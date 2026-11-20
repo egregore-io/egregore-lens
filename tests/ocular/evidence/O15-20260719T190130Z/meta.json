@@ -1,0 +1,195 @@
+{
+  "case": "O15",
+  "title": "Invalid caller credential: unregistered/truncated client key rejected with a typed error affordance (-32001), never a silent failure",
+  "blocking": false,
+  "status": "PASS",
+  "error": null,
+  "durationMs": 376,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.225 click · pointerdown {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\"}",
+      "ts": 1784487690226
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.232 click · pointerup {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\"}",
+      "ts": 1784487690232
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.233 input · input {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":1}",
+      "ts": 1784487690234
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.236 input · input {\"tag\":\"textarea\",\"text\":\"o\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":2}",
+      "ts": 1784487690237
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.239 input · input {\"tag\":\"textarea\",\"text\":\"oc\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":3}",
+      "ts": 1784487690239
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.242 input · input {\"tag\":\"textarea\",\"text\":\"ocu\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":4}",
+      "ts": 1784487690242
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.244 input · input {\"tag\":\"textarea\",\"text\":\"ocul\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":5}",
+      "ts": 1784487690244
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.246 input · input {\"tag\":\"textarea\",\"text\":\"ocula\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":6}",
+      "ts": 1784487690246
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.247 input · input {\"tag\":\"textarea\",\"text\":\"ocular\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":7}",
+      "ts": 1784487690248
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.249 input · input {\"tag\":\"textarea\",\"text\":\"ocular\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":8}",
+      "ts": 1784487690249
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.251 input · input {\"tag\":\"textarea\",\"text\":\"ocular O\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":9}",
+      "ts": 1784487690251
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.281 input · input {\"tag\":\"textarea\",\"text\":\"ocular O1\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":10}",
+      "ts": 1784487690281
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.283 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":11}",
+      "ts": 1784487690283
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.285 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":12}",
+      "ts": 1784487690285
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.286 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 c\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":13}",
+      "ts": 1784487690286
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.288 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 cr\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":14}",
+      "ts": 1784487690288
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.290 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 cre\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":15}",
+      "ts": 1784487690290
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.292 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 cred\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":16}",
+      "ts": 1784487690292
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.293 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 crede\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":17}",
+      "ts": 1784487690293
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.295 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 creden\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":18}",
+      "ts": 1784487690295
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.296 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credent\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":19}",
+      "ts": 1784487690297
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.298 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credenti\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":20}",
+      "ts": 1784487690298
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.299 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credentia\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":21}",
+      "ts": 1784487690300
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.301 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":22}",
+      "ts": 1784487690301
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.302 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":23}",
+      "ts": 1784487690303
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.304 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential p\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":24}",
+      "ts": 1784487690304
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.306 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential pr\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":25}",
+      "ts": 1784487690307
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.308 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential pro\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":26}",
+      "ts": 1784487690308
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.310 input · input {\"tag\":\"textarea\",\"text\":\"ocular O15 credential prob\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":27}",
+      "ts": 1784487690310
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.311 key · Enter {\"on\":\"textarea\"}",
+      "ts": 1784487690311
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.311 chat · send:dispatch:start {\"targetSessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"mounted\":true,\"messageCount\":6,\"mode\":\"call\",\"activeProfile\":null,\"textLen\":27,\"attachmentCount\":0}",
+      "ts": 1784487690312
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.311 chat · send:backend:start {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"mode\":\"call\"}",
+      "ts": 1784487690312
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:30.312 send/send corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487690312
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:30.320 recv/send corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487690321
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.320 chat · send:backend:ack {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"taskId\":\"e264b7a0d16a462fb8e5b15f3d6b2bf8\"}",
+      "ts": 1784487690321
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:30.327 scroll · scroll {\"on\":\"div.lens-tiled-content > div.lens-tiled-content-row > div.lens-tiled-main > div.lens-tile-region > section.lens-tile-frame\",\"top\":345,\"left\":0}",
+      "ts": 1784487690379
+    }
+  ],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "adbb8d5706f464c41c36e742996a860e32083cbc7fd1d7e9eba91f81f427db15"
+}

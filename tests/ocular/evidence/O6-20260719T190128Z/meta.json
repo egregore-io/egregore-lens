@@ -1,0 +1,14 @@
+{
+  "case": "O6",
+  "title": "Cancel queued message removes bubble without touching in-flight turn",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 264,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "f4ea81d76a42c401f40f2ccc300133692a6f8dd4e97166f332dd936c61d4e0ee"
+}

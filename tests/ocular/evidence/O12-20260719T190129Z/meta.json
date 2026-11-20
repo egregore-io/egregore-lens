@@ -1,0 +1,14 @@
+{
+  "case": "O12",
+  "title": "Daemon restart + PACTBIN2 rehydration: transcript repaints from the pact store and WS subscriptions reconnect, without reload",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "lab-process restart daemon: spawn lab-process ENOENT",
+  "durationMs": 188,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9daed2110a881ed54724383e8644c7ae3f9bb04a2823496a4263969abae767b0"
+}

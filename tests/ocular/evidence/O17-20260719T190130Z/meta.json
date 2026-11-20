@@ -1,0 +1,14 @@
+{
+  "case": "O17",
+  "title": "Real Codex session: roster appearance, DM/thread posts both directions, progressive stream, queued input/steer, restart/reconnect, exactly-once visible delivery",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "lab-agent launch codex: spawn lab-agent ENOENT",
+  "durationMs": 264,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9f719df6f21b8dec78585961da57db7c85356a6a1e0e4b1b93b8fb2d23c70d46"
+}

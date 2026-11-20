@@ -1,0 +1,14 @@
+{
+  "case": "O10",
+  "title": "Renderer reload mid-session rehydrates transcript from pact stream",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 264,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "c356dff550c42d55eed2cdac6358463ab2e96b753b696ce55dff08a0541602d5"
+}

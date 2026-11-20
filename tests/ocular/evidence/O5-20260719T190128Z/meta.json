@@ -1,0 +1,14 @@
+{
+  "case": "O5",
+  "title": "Queued send: second submit paints optimistic bubble and drains one-at-a-time",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 207,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "4d33d9593557003952e3626aaee5e3e07a350c3a4c375c6be021beffacdcc494"
+}

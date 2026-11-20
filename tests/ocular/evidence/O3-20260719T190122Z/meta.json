@@ -1,0 +1,395 @@
+{
+  "case": "O3",
+  "title": "Kickoff prompt: send drains queue and streams a turn to completion",
+  "blocking": true,
+  "status": "PASS",
+  "error": null,
+  "durationMs": 4460,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.944 click · pointerdown {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\"}",
+      "ts": 1784487682944
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.954 focus · focusin {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\"}",
+      "ts": 1784487682954
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.955 click · pointerup {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\"}",
+      "ts": 1784487682955
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.958 input · input {\"tag\":\"textarea\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":1}",
+      "ts": 1784487682958
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.962 input · input {\"tag\":\"textarea\",\"text\":\"C\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":2}",
+      "ts": 1784487682962
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.965 input · input {\"tag\":\"textarea\",\"text\":\"Co\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":3}",
+      "ts": 1784487682965
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.981 input · input {\"tag\":\"textarea\",\"text\":\"Cou\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":4}",
+      "ts": 1784487682982
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.983 input · input {\"tag\":\"textarea\",\"text\":\"Coun\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":5}",
+      "ts": 1784487682983
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.985 input · input {\"tag\":\"textarea\",\"text\":\"Count\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":6}",
+      "ts": 1784487682985
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.988 input · input {\"tag\":\"textarea\",\"text\":\"Count\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":7}",
+      "ts": 1784487682988
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.990 input · input {\"tag\":\"textarea\",\"text\":\"Count s\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":8}",
+      "ts": 1784487682990
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.992 input · input {\"tag\":\"textarea\",\"text\":\"Count sl\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":9}",
+      "ts": 1784487682992
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.994 input · input {\"tag\":\"textarea\",\"text\":\"Count slo\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":10}",
+      "ts": 1784487682995
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:22.997 input · input {\"tag\":\"textarea\",\"text\":\"Count slow\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":11}",
+      "ts": 1784487682997
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.000 input · input {\"tag\":\"textarea\",\"text\":\"Count slowl\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":12}",
+      "ts": 1784487683000
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.002 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":13}",
+      "ts": 1784487683003
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.005 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":14}",
+      "ts": 1784487683006
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.008 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly f\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":15}",
+      "ts": 1784487683008
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.011 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly fr\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":16}",
+      "ts": 1784487683011
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.013 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly fro\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":17}",
+      "ts": 1784487683013
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.015 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":18}",
+      "ts": 1784487683015
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.016 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":19}",
+      "ts": 1784487683017
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.080 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":20}",
+      "ts": 1784487683080
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.082 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":21}",
+      "ts": 1784487683082
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.084 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 t\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":22}",
+      "ts": 1784487683084
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.086 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":23}",
+      "ts": 1784487683087
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.089 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":24}",
+      "ts": 1784487683089
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.091 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":25}",
+      "ts": 1784487683091
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.093 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5,\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":26}",
+      "ts": 1784487683093
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.095 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5,\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":27}",
+      "ts": 1784487683095
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.097 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, o\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":28}",
+      "ts": 1784487683097
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.099 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, on\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":29}",
+      "ts": 1784487683099
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.101 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":30}",
+      "ts": 1784487683101
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.103 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":31}",
+      "ts": 1784487683103
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.106 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one n\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":32}",
+      "ts": 1784487683106
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.109 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one nu\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":33}",
+      "ts": 1784487683109
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.112 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one num\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":34}",
+      "ts": 1784487683112
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.115 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one numb\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":35}",
+      "ts": 1784487683115
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.117 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one numbe\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":36}",
+      "ts": 1784487683117
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.119 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":37}",
+      "ts": 1784487683179
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.180 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":38}",
+      "ts": 1784487683180
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.182 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number p\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":39}",
+      "ts": 1784487683182
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.185 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number pe\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":40}",
+      "ts": 1784487683185
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.187 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":41}",
+      "ts": 1784487683187
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.189 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":42}",
+      "ts": 1784487683189
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.192 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per l\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":43}",
+      "ts": 1784487683192
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.194 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per li\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":44}",
+      "ts": 1784487683194
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.196 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per lin\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":45}",
+      "ts": 1784487683197
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.199 input · input {\"tag\":\"textarea\",\"text\":\"Count slowly from 1 to 5, one number per line\",\"cls\":\"lens-input lens-composer-input\",\"path\":\"div.lens-composer-root > div.lens-chat-bar-column > div.lens-composer-auxbar > div.lens-docked-composer > textarea.lens-input\",\"len\":46}",
+      "ts": 1784487683200
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.201 key · Enter {\"on\":\"textarea\"}",
+      "ts": 1784487683202
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.202 chat · send:dispatch:start {\"targetSessionId\":null,\"mounted\":false,\"messageCount\":0,\"mode\":\"call\",\"activeProfile\":null,\"textLen\":46,\"attachmentCount\":0}",
+      "ts": 1784487683203
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.203 chat · send:create-session:start {\"profileId\":\"07edcf327b18413f856be13d139e798d\",\"provider\":\"opencode-go:deepseek-v4-flash\",\"scaffoldCount\":4,\"projectId\":null}",
+      "ts": 1784487683203
+    },
+    {
+      "type": "info",
+      "text": "[lens-projects] sessions:refresh:start Object",
+      "ts": 1784487683294
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.294 chat · send:create-session:done {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"provider\":null,\"scaffoldCount\":0,\"profileId\":null}",
+      "ts": 1784487683294
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.294 chat · send:init-agent:start {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"provider\":\"opencode-go:deepseek-v4-flash\"}",
+      "ts": 1784487683294
+    },
+    {
+      "type": "info",
+      "text": "[lens-projects] sessions:refresh:done Object",
+      "ts": 1784487683316
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.325 scroll · scroll {\"on\":\"div.lens-tiled-content > div.lens-tiled-content-row > div.lens-tiled-main > div.lens-tile-region > section.lens-tile-frame\",\"top\":0,\"left\":0}",
+      "ts": 1784487683326
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.505 chat · send:init-agent:done {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"provider\":\"opencode-go:deepseek-v4-flash\",\"running\":false}",
+      "ts": 1784487683506
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.506 chat · send:backend:start {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"mode\":\"call\"}",
+      "ts": 1784487683506
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:23.506 send/send corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487683506
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:23.639 recv/send corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487683640
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:23.639 chat · send:backend:ack {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"taskId\":\"3f2c4b24dc9f4ed18cbe23bd728f6b09\"}",
+      "ts": 1784487683640
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.824 hydrate/pact seq=1 corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui corr=c63f7d170a024211bb78ec701b0cee85 data: {\"type\":\"RUN_STARTED\",\"threadId\":\"c63f7d170a024211bb78ec701b0cee85\",\"runId\":\"run_41b9ba47\"}\n\n",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui:RUN_STARTED corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui corr=c63f7d170a024211bb78ec701b0cee85 data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"msg_917635f3\",\"role\":\"assistant\"}\n\n",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui:TEXT_MESSAGE_START corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui corr=c63f7d170a024211bb78ec701b0cee85 data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"msg_917635f3\",\"delta\":\"The user is asking me to count from 1 to 5, one number per line. This is a simple request that doesn't require any tool calls. Let me just respond directly.1\\n\\n2\\n\\n3\\n\\n4\\n\\n5\"}\n\n",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.825 recv/agui:TEXT_MESSAGE_CONTENT corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686825
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.826 recv/agui corr=c63f7d170a024211bb78ec701b0cee85 data: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"msg_917635f3\"}\n\n",
+      "ts": 1784487686826
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.826 recv/agui:TEXT_MESSAGE_END corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686826
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.826 recv/agui corr=c63f7d170a024211bb78ec701b0cee85 data: {\"type\":\"RUN_FINISHED\",\"threadId\":\"c63f7d170a024211bb78ec701b0cee85\",\"runId\":\"run_41b9ba47\"}\n\n",
+      "ts": 1784487686826
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.826 recv/agui:RUN_FINISHED corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686826
+    },
+    {
+      "type": "info",
+      "text": "[lens:ix] 19:01:26.826 chat · agui:run-terminal {\"sessionId\":\"c63f7d170a024211bb78ec701b0cee85\",\"terminal\":\"finished\"}",
+      "ts": 1784487686826
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.826 hydrate/pact seq=2 corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686881
+    },
+    {
+      "type": "debug",
+      "text": "[lens:data] 19:01:26.912 hydrate/pact seq=2 corr=c63f7d170a024211bb78ec701b0cee85 Object",
+      "ts": 1784487686912
+    }
+  ],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "f2bc13f3f6c9f1be980416db8d99379be0403ad568a3fc33b8de7984cf1d71d0"
+}

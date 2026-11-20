@@ -1,0 +1,18 @@
+Metadata-Version: 2.4
+Name: egregore-lens
+Version: 0.1.0
+Summary: Egregore Lens — desktop chat client (pytauri)
+Author: Earl Dennison Tan
+Requires-Python: >=3.11
+Requires-Dist: pytauri==0.8.*
+Requires-Dist: pydantic==2.*
+Requires-Dist: anyio==4.*
+Requires-Dist: aiohttp<4,>=3.11.0
+Requires-Dist: python-dotenv>=1.0
+Requires-Dist: egregore
+Requires-Dist: pactree
+Requires-Dist: ag-ui-protocol>=0.1.19
+Requires-Dist: mcp>=1.0
+Requires-Dist: egregore-claude-code
+Requires-Dist: egregore-codex
+Requires-Dist: egregore-gemini-cli

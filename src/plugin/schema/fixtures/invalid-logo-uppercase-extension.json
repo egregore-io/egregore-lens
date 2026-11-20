@@ -1,0 +1,16 @@
+{
+  "name": "invalid-logo-uppercase-extension",
+  "folder": "lens.logo",
+  "valid": false,
+  "errorContains": [
+    "lens-plugin.json#logo",
+    "logo must be a safe plugin-relative SVG path",
+    "assets/logo.svg"
+  ],
+  "raw": {
+    "id": "lens.logo",
+    "name": "Logo fixture",
+    "version": "0.1.0",
+    "logo": "logo.SVG"
+  }
+}

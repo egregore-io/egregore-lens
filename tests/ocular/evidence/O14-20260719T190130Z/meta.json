@@ -1,0 +1,14 @@
+{
+  "case": "O14",
+  "title": "Bit-flipped PACTBIN2 fixture: session load reports Corrupt, never misclassifies as pre-v0.1, never a silent blank transcript",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "ENOENT: no such file or directory, open '/tmp/nexus-lens-home/lab/fixtures.json'",
+  "durationMs": 33,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9daed2110a881ed54724383e8644c7ae3f9bb04a2823496a4263969abae767b0"
+}

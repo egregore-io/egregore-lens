@@ -1,0 +1,14 @@
+{
+  "case": "O4",
+  "title": "Mid-stream steer: submit while streaming lands after current turn (no lost text)",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 205,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "b9d6a11eaa0793e4d05039870a93d27985a132d8e534de43cf6cdc91c1170af9"
+}

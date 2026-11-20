@@ -1,0 +1,22 @@
+{
+  "schema": "lens.recording.gap.v1",
+  "reason": "boot_mismatch",
+  "previous_boot": "boot-A",
+  "new_boot": "boot-B",
+  "previous_receipt": {
+    "source": "lens:fixture",
+    "batch_id": "previous-batch",
+    "transaction_id": "previous-transaction",
+    "version": {
+      "file_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "branch_id": "main",
+      "generation": 1,
+      "revision": 1
+    },
+    "checkpoint": "eyJ2IjoxLCJkYWVtb25Cb290SWQiOiJib290LUEiLCJpZCI6MTB9",
+    "request_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "row_ids_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "row_count": 1
+  },
+  "first_observed_cursor": "eyJ2IjoxLCJkYWVtb25Cb290SWQiOiJib290LUIiLCJpZCI6MX0"
+}

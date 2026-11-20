@@ -1,0 +1,15 @@
+.nx-recording-evidence {
+  padding: var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  color: var(--lens-text-secondary);
+  overflow-wrap: anywhere;
+}
+.nx-recording-evidence__label { color: var(--lens-text-primary); }
+.nx-recording-evidence summary { cursor: pointer; }
+.nx-recording-evidence pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--lens-font-mono);
+  margin: var(--lens-space-2) 0 0;
+}

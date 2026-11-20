@@ -1,0 +1,14 @@
+{
+  "case": "O13",
+  "title": "Truncated PACTBIN2 fixture: session load surfaces the typed truncated-envelope affordance (no crash, no silent blank transcript)",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "ENOENT: no such file or directory, open '/tmp/nexus-lens-home/lab/fixtures.json'",
+  "durationMs": 83,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9daed2110a881ed54724383e8644c7ae3f9bb04a2823496a4263969abae767b0"
+}

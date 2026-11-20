@@ -1,0 +1,14 @@
+{
+  "case": "O7",
+  "title": "acceptActiveTurnEventsRef never wedges: turn_complete clears inFlight",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 225,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "28b3c4ac01979bf1f55dbf13b7dd5c3a1db94dbb5e89431b6d693409649ba556"
+}

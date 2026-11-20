@@ -1,0 +1,14 @@
+{
+  "case": "O18",
+  "title": "Real Claude session: roster appearance, DM/thread posts both directions, progressive stream, queued input/steer, restart/reconnect, exactly-once visible delivery",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "lab-agent launch claude: spawn lab-agent ENOENT",
+  "durationMs": 213,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "c6a3ab2c1bd94e4c5a3fe0605ea1ea77685011824996e5a9740c7da6053b6b6a"
+}

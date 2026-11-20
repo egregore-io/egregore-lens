@@ -1,0 +1,14 @@
+{
+  "case": "O16",
+  "title": "Daemon down surfaces offline affordance; daemon up recovers live updates without Lens reload",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "lab-process stop daemon: spawn lab-process ENOENT",
+  "durationMs": 215,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9aa24321fe0461acc4a044e7e94ac204f5a98497a547911f4eee648e80710e13"
+}

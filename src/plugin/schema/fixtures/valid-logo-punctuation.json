@@ -1,0 +1,11 @@
+{
+  "name": "valid-logo-punctuation",
+  "folder": "lens.logo",
+  "valid": true,
+  "raw": {
+    "id": "lens.logo",
+    "name": "Logo fixture",
+    "version": "0.1.0",
+    "logo": "_assets-v1.2/-logo_v2.svg"
+  }
+}

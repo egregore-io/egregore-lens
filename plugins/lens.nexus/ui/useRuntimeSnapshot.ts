@@ -1,0 +1,69 @@
+import { useEffect, useMemo, useState } from "react";
+import type { PluginContext, Unsubscribe } from "./plugin-api";
+import type { RuntimeReportBinding } from "./runtimeReportState";
+import { createRuntimeSnapshotState, reduceRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+
+export function useRuntimeSnapshot(ctx: Pick<PluginContext, "events" | "backend" | "fail">, binding: RuntimeReportBinding | undefined): RuntimeSnapshotState | undefined {
+  const owner = useMemo(() => ({ binding: binding ? { ...binding } : undefined }),
+    [ctx, binding?.gatewayUrl, binding?.agentId, binding?.runtimeId]);
+  const [current, setCurrent] = useState<{ owner: object; state: RuntimeSnapshotState }>();
+  const [watchEpoch, setWatchEpoch] = useState(0);
+  useEffect(() => {
+    const target = owner.binding;
+    if (!target || !ctx.events) return;
+    const watchId = crypto.randomUUID();
+    let cancelled = false, started = false, settled = false, failed = false;
+    let restart: ReturnType<typeof setTimeout> | undefined;
+    let listener: Unsubscribe;
+    const initial = createRuntimeSnapshotState(target);
+    try {
+      listener = ctx.events.on("runtime-snapshot", (event: unknown) => {
+        if (cancelled || failed || !event || typeof event !== "object" || (event as Record<string, unknown>).watchId !== watchId) return;
+        const value = event as Record<string, unknown>;
+        if (value.kind === "closed" && value.gatewayUrl === target.gatewayUrl && value.agentId === target.agentId && !restart) {
+          // Authentication/source replacement revokes the backend reader. Reacquire current
+          // credentials in a fresh command; never mutate or revive the old watch.
+          restart = setTimeout(() => setWatchEpoch(epoch => epoch + 1), 1000);
+        }
+        setCurrent(previous => ({ owner, state: reduceRuntimeSnapshotState(previous?.owner === owner ? previous.state : initial, event) }));
+      });
+    } catch {
+      // Older hosts have no declared runtime stream. Their REST view stays Snapshot-only.
+      return;
+    }
+    if (!listener.ready) { listener(); return; }
+    setCurrent(previous => ({ owner, state: previous?.owner === owner
+      ? { ...previous.state, phase: "awaitingSnapshot", closed: false, generation: 0, sequence: 0, subscriptionId: "",
+          report: { ...previous.state.report, phase: "awaitingSnapshot" } }
+      : initial }));
+    const unwatch = () => {
+      void ctx.backend.invoke("runtime_unwatch", { watchId }).catch(error => ctx.fail("runtime_unwatch", error));
+    };
+    void listener.ready.then(async () => {
+      if (cancelled) return;
+      started = true;
+      try {
+        await ctx.backend.invoke("runtime_watch", { watchId, gatewayUrl: target.gatewayUrl, agentId: target.agentId });
+      } finally {
+        settled = true;
+        if (cancelled) unwatch();
+      }
+    }).catch(error => {
+      if (!cancelled) {
+        failed = true;
+        listener();
+        if (started) unwatch();
+        setCurrent(previous => ({ owner, state: { ...(previous?.owner === owner ? previous.state : initial), phase: "unavailable" } }));
+        ctx.fail("runtime_watch", error);
+      }
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(restart);
+      listener();
+      // An IPC start can finish after unmount; its finally owns that exact cleanup.
+      if (started && settled) unwatch();
+    };
+  }, [ctx, owner, watchEpoch]);
+  return current?.owner === owner ? current.state : undefined;
+}

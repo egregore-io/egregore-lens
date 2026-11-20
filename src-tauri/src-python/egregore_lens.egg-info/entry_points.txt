@@ -1,0 +1,5 @@
+[console_scripts]
+lens-mcp = lens.mcp.server:main
+
+[pytauri]
+ext_mod = lens.ext_mod

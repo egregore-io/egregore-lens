@@ -1,0 +1,14 @@
+{
+  "case": "O9",
+  "title": "Offline agent: sends queue with visible Queued state; no phantom delivery",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 208,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "9af82e6401aa2fd44e055f66d4bf7e4a8efb84a770cd3888662757cb6009c984"
+}

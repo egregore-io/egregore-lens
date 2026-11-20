@@ -1,0 +1,14 @@
+{
+  "case": "O2",
+  "title": "Gateway health: status surface shows connected gateway",
+  "blocking": true,
+  "status": "PASS",
+  "error": null,
+  "durationMs": 44,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "174c82dddfa250d5eb1b87ae912fa68ce760f0e01c72dc90edc2d7d36ab3c246"
+}

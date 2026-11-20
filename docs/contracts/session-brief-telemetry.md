@@ -1,0 +1,129 @@
+# Session brief telemetry
+
+Status: IN BUILD. Owner: Bob. Requirement: Earl, 2026-09-10.
+
+The brief is a projection, not a telemetry source. Nexus's canonical runtime
+report supplies model evidence, scoped usage, effective context and account
+allowance through the existing Gateway path. Generic shared components accept
+display data; only the Nexus plugin understands the Nexus wire schema.
+
+## Invariants
+
+1. Preserve capability, availability and observation separately. No observation
+   is zero unless native data explicitly reports zero.
+2. Preserve category-specific provenance and timestamps. A connection becoming
+   live does not make cached observations fresh. Reconnect requires a canonical
+   snapshot. Inactive observer evidence is historical.
+3. Usage is a replacement snapshot for its native scope/counter/reset identity.
+   Never sum repeats or overlapping input/cache/reasoning fields into totals.
+   `lastResponse` explicitly means the latest reported native response sample,
+   displayed as **Last response**, not turn-identified or session-cumulative
+   usage. It does not require or invent a native turn ID, reset, or model. Its
+   stable counter ID describes provenance, not an instruction to accumulate.
+   `lastPrompt`, displayed as **Last prompt**, instead means the reported
+   per-active-prompt aggregate, which may span multiple native responses. It
+   likewise replaces without requiring or inventing a native turn ID. The two
+   scopes must never be conflated or silently mapped to session-cumulative.
+   Duplicate, lower and zero samples replace under existing report-revision
+   ordering; zero remains observed and no counters remains invalid. Existing
+   `turn` still requires its native turn ID. Unknown scopes are rejected, never
+   defaulted to cumulative accounting. Composer usage-limit windows remain a
+   separate account-quota projection.
+4. Context is effective current context, not lifetime usage. Per-value native,
+   derived and estimated provenance remains visible. Do not invent a capacity.
+5. Quota belongs to the reported provider/account and native window. Missing
+   account identity forbids cross-session aggregation. No inferred cost.
+6. Bind state to public gateway, agent and runtime identity. Use the canonical
+   report revision; never expose private observer tokens. Reject stale frames,
+   invalidate replacement, and fence late reads across disconnect/reconnect.
+7. Numeric/Unicode validation matches the canonical Rust schema. Preserve native
+   over-limit values and valid signed-safe timestamps beyond Date's range.
+8. Reuse composer controls: the ring shows context remaining; its popover shows
+   usage-limit windows and reset times. Here “usage” means native allowance,
+   not cumulative token totals. Account limits remain account-scoped even when
+    inspected from an agent. Use existing tokens and keyboard-accessible controls.
+    In the full composer, native and supplied telemetry occupy the same trailing
+    control group beside Send, after the flexible spacer.
+9. Preserve the existing Compact operation, captured-binding guards and failure
+   handling. Telemetry adds no automatic action or local runtime authority.
+10. The composer model chip uses the exact live runtime report, with the same
+    response / turn selection / configured precedence as the brief. Its generic
+    profile seat carries an optional `activeModelDescription` for the evidence
+    qualifier. Missing, disconnected, stopped or replaced runtime evidence must
+    not revive a cached model. A report is display evidence, never a selectable
+    catalog or native application acknowledgement; model choices still require
+    the exact-session catalog. Catalog read errors are distinct from an empty list.
+11. The shared model chip accepts optional `activeModelBrand` display metadata
+    for existing provider/harness artwork. Nexus preserves the selected observation's
+    provider id, or the exact bound runtime's harness when that observation omits
+    a provider. This is branding only, never inferred provider/model routing.
+    Model ids remain opaque and unchanged. A different desired model cannot inherit
+    the active model's brand; its artwork comes from its own catalog group.
+    Missing live model evidence clears the corresponding brand. Both session kinds
+    reuse the same composer, tokens and logo registry; unknown brands have no invented logo.
+
+## Gates
+
+The generic chat `telemetry` input is optional: omitted preserves legacy house
+subscription behavior; present but unavailable must never poll a global provider
+or reuse its cached limits. Nexus maps only its exact runtime snapshot. Supplied
+native-display percentages take precedence over token ratios; stale or missing
+context has no current ring fill. Cumulative accounting remains a distinct data
+category, not a prediction of how many prompts remain.
+
+Canonical fixture roundtrip and invalid-value tests; reducer duplicate/order/
+reset/replacement/reconnect cases; component unavailable/provenance/overage and
+disclosure tests; Python bridge preservation; Lens production build; actual
+brief UI smoke; producer-to-display evidence. Until the final gates pass this
+contract is not labeled live-enabled.
+
+### Additive scope compatibility
+
+The `runtime.last-response-usage.json` fixture is byte-identical to Nexus's
+contract fixture (SHA256
+`554817355c7de2cfff7f3e4ab5ec8ed49b2ada95b2b1a60bee3053f3b4e9b5ce`).
+The separate `runtime.last-prompt-usage.json` fixture matches Nexus SHA256
+`24939980078b4b476f6ca8fe0deae64a86e8d3fef4ca48f4b4471cf974a21cd7`.
+The pre-update Python SDK/bridge and snapshot parser reject this unknown scope;
+an unsupported scope rejects a whole canonical snapshot, not just its usage row.
+Producer enablement therefore requires compatible loaded consumers. Source
+tests are not evidence that a running old backend/renderer has been reloaded.
+
+## Live transport seat (implemented; final native/UI gates open)
+
+The portable Nexus SDK owns a read-only runtime snapshot WebSocket client.
+It uses the existing `/api/agui/ws` and captured Gateway-scoped authentication;
+it does not open a conversation or launch a harness. Each connection subscribes
+with a fresh ID, accepts only its exact agent/subscription and increasing local
+sequence, and rehydrates without `afterSeq`. A disconnected socket or invalid
+frame clears availability; `runtime.unavailable` is not empty success.
+
+The Lens integration owns watch/unwatch lifetimes and a declared generic
+`events:runtime-snapshot` bridge stream. It registers its renderer listener
+before starting the watch, fences old callbacks by watch/source identity, stops
+on auth/Gateway replacement, and releases on unmount. No telemetry is routed
+through fleet, conversation, or developer-event metadata. This adapter is a
+projection of the single canonical Gateway source, not a second runtime bus.
+
+The event subscription exposes a readiness promise for actual native listener
+registration. Older hosts without that acknowledgement stay REST Snapshot-only.
+New watches use unique IDs, preserve the durable report high-water mark across
+same-binding reconnects, and require a new full snapshot before restoring
+availability. Backend reader closure (including authentication invalidation)
+reacquires current credentials with a fresh watch after a one-second delay;
+unmount/replacement cancels that retry. A rejected watch command is cleaned up
+and cannot publish late frames. UI emission failure cannot interrupt revocation
+of the remaining readers.
+
+Connected means the canonical snapshot transport is available, not that every
+native category is fresh. Stopped/inactive observers remain Stale. Unavailable,
+Disconnected and Awaiting snapshot retain only labeled history. An authoritative
+empty snapshot removes prior values; REST cannot refill that absence. No native
+observation renders Unverified/Not reported, never a fabricated zero.
+
+The hero also separates connectivity from cached roster presence. Unavailable,
+disconnected, pending hydration and authoritative runtime absence use the neutral
+presentation state `unknown` with an explicit connectivity label and, when
+available, `last reported busy/online/offline`. This does not set durable presence
+to offline or idle. A connected source with a present runtime retains the normal
+reported presence display.

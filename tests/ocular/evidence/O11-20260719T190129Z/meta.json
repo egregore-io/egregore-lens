@@ -1,0 +1,14 @@
+{
+  "case": "O11",
+  "title": "Gateway restart/reconnect: live subscription resumes without refresh or duplicate rows",
+  "blocking": true,
+  "status": "FAIL",
+  "error": "lab-process restart gateway: spawn lab-process ENOENT",
+  "durationMs": 238,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "4c39a68843057f8ff3a9754bfdf23a5d5263bfb5c073b634f91f383b2c5e2d63"
+}

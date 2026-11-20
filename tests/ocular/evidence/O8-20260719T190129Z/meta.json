@@ -1,0 +1,14 @@
+{
+  "case": "O8",
+  "title": "Interrupt/resume: pause at yield boundary then resume without duplicate turns",
+  "blocking": false,
+  "status": "FAIL",
+  "error": "case not implemented but lab is attached (no permanent SKIP)",
+  "durationMs": 204,
+  "gatewayUrl": "http://localhost:4100",
+  "console": [],
+  "consoleViolations": [],
+  "wsFrameCount": 0,
+  "sincePollCount": 0,
+  "screenshot": "c94bd81c900618e1640c76150f9e84f7b051ad0fc892c2ba6238d1ab70ecb4fc"
+}

@@ -64,6 +64,10 @@ await ctx.plugins.bind("example.documents", 1, "read", async (args, context) => 
 interfaces; it does not expose leases, credentials, or private state. Unavailable
 providers remain visible. Invocation does not install, enable, or silently switch
 providers, and it never opens an approval prompt as a side effect.
+Frontend providers become callable after their normal Lens surface or command
+activation has bound the interface. A cold provider returns `unavailable`;
+granting access alone does not activate it. Backend/sidecar boot declarations
+do not implicitly authorize eager frontend activation.
 
 Frontend bindings must exactly match declared frontend operations. Python
 providers use `host.export_operation(contract, version, operation, handler)`;

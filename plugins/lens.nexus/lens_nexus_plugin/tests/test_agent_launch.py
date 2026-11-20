@@ -322,6 +322,7 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
                 "kind": "codex",
                 "name": "ada",
                 "cwd": "/repo",
+                "headless": False,
             },
             backend_module._LAUNCH_TIMEOUT_S,
         )
@@ -368,52 +369,89 @@ def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata
     }
 
 
-def test_agent_launch_refuses_initial_prompt_until_gateway_contract_carries_it(
-    monkeypatch,
+@pytest.mark.parametrize("kind", ["claude", "codex", "opencode", "hermes"])
+@pytest.mark.parametrize("headless", [False, True])
+@pytest.mark.parametrize("prompt", [None, "  Read <var.cwd>.\nKeep Unicode: λ  "])
+def test_agent_launch_options_reach_gateway_unchanged(
+    monkeypatch, kind, headless, prompt
 ):
     backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def post_json(path, payload, *, timeout_s=None):
+        calls.append((path, payload, timeout_s))
+        return {"sessionId": "s_ada"}
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
     monkeypatch.setattr(
-        backend,
-        "_post_json",
-        lambda *_args, **_kwargs: pytest.fail("must refuse before transport"),
+        backend, "_command_intent_client",
+        lambda *_args: pytest.fail("launch must not bypass the Gateway"),
     )
+    result = _run(backend.agent_launch(
+        NexusAgentLaunchArgs(
+            kind=kind, name="ada", cwd="/repo", headless=headless,
+            initialPrompt=prompt,
+        ),
+        object(),
+    ))
+    expected = {"kind": kind, "name": "ada", "cwd": "/repo", "headless": headless}
+    if prompt is not None:
+        expected["initialPrompt"] = prompt
+    assert calls == [("/api/v1/agents", expected, backend_module._LAUNCH_TIMEOUT_S)]
+    assert result.name == "ada"
+    assert result.session_id == "s_ada"
 
-    with pytest.raises(PluginCommandError, match="initial prompt"):
-        _run(
-            backend._launch_via_cli_parity_ingress(
-                {
-                    "kind": "codex",
-                    "name": "ada",
-                    "project": "lens",
-                    "initialPrompt": "do this",
-                    "headless": False,
-                }
-            )
-        )
 
-
-def test_agent_launch_refuses_headless_until_gateway_contract_carries_it(
-    monkeypatch,
-):
+def test_agent_launch_options_do_not_retry_a_gateway_rejection(monkeypatch):
     backend = NexusBackend(_Host({"project": "lens"}))
-    monkeypatch.setattr(
-        backend,
-        "_post_json",
-        lambda *_args, **_kwargs: pytest.fail("must refuse before transport"),
-    )
+    calls = []
+    rejection = PluginCommandError("headless launch denied", kind="forbidden")
 
-    with pytest.raises(PluginCommandError, match="headless mode"):
-        _run(
-            backend._launch_via_cli_parity_ingress(
-                {
-                    "kind": "codex",
-                    "name": "ada",
-                    "project": "lens",
-                    "initialPrompt": None,
-                    "headless": True,
-                }
-            )
-        )
+    async def post_json(path, payload, *, timeout_s=None):
+        calls.append((path, payload))
+        raise rejection
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend.agent_launch(
+            NexusAgentLaunchArgs(kind="claude", name="ada", headless=True,
+                                 initialPrompt="Read the plan."), object(),
+        ))
+    assert err.value is rejection
+    assert calls == [(
+        "/api/v1/agents",
+        {"kind": "claude", "name": "ada", "headless": True,
+         "initialPrompt": "Read the plan."},
+    )]
+
+
+def test_agent_launch_omitted_options_keep_headed_without_initial_prompt(monkeypatch):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def post_json(path, payload, *, timeout_s=None):
+        calls.append(payload)
+        return {"sessionId": "s_ada"}
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
+    _run(backend.agent_launch(NexusAgentLaunchArgs(kind="codex", name="ada"), object()))
+    assert calls == [{"kind": "codex", "name": "ada", "headless": False}]
+
+
+def test_agent_launch_preserves_explicit_empty_prompt(monkeypatch):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def post_json(path, payload, *, timeout_s=None):
+        calls.append(payload)
+        return {"sessionId": "s_ada"}
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
+    _run(backend.agent_launch(
+        NexusAgentLaunchArgs(kind="codex", name="ada", initialPrompt=""), object(),
+    ))
+    assert calls == [{"kind": "codex", "name": "ada", "headless": False,
+                      "initialPrompt": ""}]
 
 
 def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):

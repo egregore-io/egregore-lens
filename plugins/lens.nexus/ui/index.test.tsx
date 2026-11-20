@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,6 +10,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
 import { ChannelMessageTurn } from "./channelMessage";
+import { makeConversation } from "./components/Conversation";
+import { NexusUi } from "./runtime";
 import type {
   PluginContext,
   RailRender,
@@ -18,9 +21,27 @@ import type {
 import type { NexusRuntime } from "./model";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { resolveChatPaneBinding } from "@/ui/workbench/protocol";
+import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
+import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
+import recordingGapFixture from "../tests/fixtures/recording_gap.json";
 
 const { mockListProviders } = vi.hoisted(() => ({
   mockListProviders: vi.fn(async () => ({ groups: [] })),
+}));
+const attachmentRuntime = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("@/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/runtime")>()),
+  useLensRuntimeOptional: () => attachmentRuntime.current,
+}));
+vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
+  compressImageForAttachment: async (file: File) => ({
+    blob: { arrayBuffer: async () => new ArrayBuffer(1) },
+    bytes: 1,
+    originalBytes: 1,
+    compressed: false,
+    mimeType: file.type,
+    name: file.name,
+  }),
 }));
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -34,6 +55,7 @@ afterEach(() => {
   cleanup();
   document.body.innerHTML = "";
   mockListProviders.mockClear();
+  attachmentRuntime.current = null;
 });
 
 // jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
@@ -50,6 +72,7 @@ function fakeCtx(
     responses?: Record<string, unknown>;
     identity?: { name: string } | null;
     chatPlane?: PluginContext["chatPlane"] | null;
+    runtimeListenerReady?: boolean;
   } = {},
 ) {
   const bound = {
@@ -114,6 +137,9 @@ function fakeCtx(
         eventHandlers.set(stream, handlers);
         const unsubscribe = vi.fn(() => handlers.delete(handler));
         eventUnsubscribers.push(unsubscribe);
+        if (stream === "runtime-snapshot" && overrides.runtimeListenerReady) {
+          Object.assign(unsubscribe, { ready: Promise.resolve() });
+        }
         return unsubscribe;
       },
     },
@@ -1279,10 +1305,11 @@ describe("conversation", () => {
   });
 
   it("active-turn steer path honors the same readiness guard", async () => {
-    // Bob's blocker 2: the auto-steer composer path must not bypass the
-    // auth guard — signed-out steer opens sign-in, sends nothing, keeps
-    // the draft.
+    // Explicit steering and ordinary Send both honor authentication.
+    const chatPlane = createChatPlaneContract();
+    const builds = vi.spyOn(chatPlane, "buildConversation");
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      chatPlane,
       responses: {
         ...CONNECTED,
         status: {
@@ -1330,9 +1357,14 @@ describe("conversation", () => {
     );
     await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "steer while signed out" } });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Steer message" }),
-    );
+    await act(async () => {
+      await expect(
+        builds.mock.results.at(-1)!.value.core.composer.steer!({
+          text: "explicit while signed out",
+        }),
+      ).rejects.toThrow();
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
 
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(
@@ -1659,6 +1691,625 @@ describe("conversation", () => {
     ).toHaveLength(0);
   });
 
+  it.each([false, true])(
+    "surfaces failed durable history with usable live sending (live=%s)",
+    async (hasLive) => {
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: new Error("durable history unavailable"),
+        observe_tail: {
+          events: hasLive
+            ? [
+                {
+                  id: "live",
+                  role: "agent",
+                  when: 1,
+                  text: "live reply remains readable",
+                },
+              ]
+            : [],
+          turnActive: false,
+        },
+        prompt: { ok: true },
+        observe_stop: { ok: true },
+      };
+      const { ctx, bound, invoke } = fakeCtx({
+        responses,
+        identity: { name: "Earl Tan" },
+      });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{ mode: "session", target: "hugo" }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Could not load history for hugo");
+      expect(alert.textContent).toContain("durable history unavailable");
+      expect(ctx.fail).toHaveBeenCalledWith(
+        "nexus.history(hugo)",
+        expect.any(Error),
+      );
+      if (hasLive)
+        expect(screen.getByText("live reply remains readable")).toBeTruthy();
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "continue live work" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          "prompt",
+          expect.objectContaining({ message: "continue live work" }),
+        ),
+      );
+      expect(screen.getByRole("alert").textContent).toContain(
+        "durable history unavailable",
+      );
+
+      responses.session_transcript = {
+        events: [
+          {
+            id: "recovered",
+            role: "agent",
+            when: 2,
+            text: "recovered durable history",
+          },
+        ],
+      };
+      fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
+      await screen.findByText("recovered durable history");
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("does not leak a stale history failure into a replacement exact session", async () => {
+    let rejectOld!: (error: Error) => void;
+    const oldRead = new Promise((_, reject) => {
+      rejectOld = reject;
+    });
+    let reads = 0;
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        session_transcript: () =>
+          ++reads === 1
+            ? oldRead
+            : {
+                events: [
+                  {
+                    id: "new",
+                    role: "agent",
+                    when: 2,
+                    text: "replacement history",
+                  },
+                ],
+              },
+        observe_tail: (args: unknown) => {
+          if ((args as { name: string }).name === "hugo")
+            throw new Error("old observer unavailable");
+          return { events: [], turnActive: false };
+        },
+        observe_stop: { ok: true },
+      },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const view = render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "session_transcript",
+        expect.anything(),
+      ),
+    );
+    view.rerender(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "atlas",
+          agentId: "a2",
+          sessionId: "e_51",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByText("replacement history");
+    await act(async () => rejectOld(new Error("old lane history failure")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(ctx.fail).not.toHaveBeenCalledWith(
+      "nexus.history(hugo)",
+      expect.any(Error),
+    );
+    expect(screen.getByText("replacement history")).toBeTruthy();
+  });
+
+  it("keeps verified history visible when a mounted lane reload fails", async () => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: {
+        events: [
+          {
+            id: "verified",
+            role: "agent",
+            when: 1,
+            text: "verified history remains readable",
+          },
+        ],
+      },
+      observe_tail: { events: [], turnActive: false },
+      observe_stop: { ok: true },
+    };
+    const { ctx, bound } = fakeCtx({ responses });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const view = render(
+      <Conversation
+        key="first"
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByText("verified history remains readable");
+    responses.session_transcript = new Error("history reload failed");
+    view.rerender(
+      <Conversation
+        key="return"
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    expect(screen.getByText("verified history remains readable")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "history reload failed",
+    );
+    expect(screen.getByText("verified history remains readable")).toBeTruthy();
+  });
+
+  it("does not surface an old Gateway history rejection after replacement", async () => {
+    let rejectOld!: (error: Error) => void;
+    const oldRead = new Promise((_, reject) => {
+      rejectOld = reject;
+    });
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: () => oldRead,
+      observe_tail: new Error("old Gateway observer unavailable"),
+      observe_stop: { ok: true },
+    };
+    const { ctx, invoke } = fakeCtx({ responses });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const view = render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "session_transcript",
+        expect.anything(),
+      ),
+    );
+    responses.status = {
+      ...CONNECTED.status,
+      gatewayUrl: "http://replacement",
+    };
+    responses.session_transcript = {
+      events: [
+        {
+          id: "new-gateway",
+          role: "agent",
+          when: 2,
+          text: "new Gateway history",
+        },
+      ],
+    };
+    responses.observe_tail = { events: [], turnActive: false };
+    await act(() => ui.store.refresh());
+    await screen.findByText("new Gateway history");
+    await act(async () => rejectOld(new Error("old Gateway history failure")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(ctx.fail).not.toHaveBeenCalledWith(
+      "nexus.history(hugo)",
+      expect.any(Error),
+    );
+    view.unmount();
+    ui.dispose();
+  });
+
+  it("shows saved history with a recording warning across remount and clears only explicit healthy evidence", async () => {
+    const saved = { events: [{ id: "saved", role: "agent", when: 1, text: "readable saved history" }] };
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: { ...saved, recording_warning: "retained predecessor" },
+      observe_tail: { events: [], live: true },
+      observe_stop: { ok: true },
+    };
+    const { ctx, emitEvent } = fakeCtx({ responses });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const mount = () => render(<Conversation params={{ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    const view = mount();
+    await screen.findByText("readable saved history");
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("Recording paused");
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("retained predecessor");
+    expect(screen.queryByText("Could not load history for hugo")).toBeNull();
+    expect(ctx.fail).not.toHaveBeenCalled();
+    view.unmount();
+    responses.session_transcript = saved;
+    const remounted = mount();
+    await screen.findByText("readable saved history");
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+    responses.session_transcript = { ...saved, recording_warning: null };
+    act(() => emitEvent("pact", { session: "hugo" }));
+    await waitFor(() => expect(screen.queryByTestId("recording-warning-banner")).toBeNull());
+    expect(screen.getByText("readable saved history")).toBeTruthy();
+    remounted.unmount();
+    ui.dispose();
+  });
+
+  it("shows a committed restart gap briefly without reporting recording paused", async () => {
+    const { ctx } = fakeCtx({ responses: {
+      ...CONNECTED,
+      session_transcript: { events: [{
+        id: "after-restart", role: "agent", when: 1, text: "new saved reply",
+        recordingGap: recordingGapFixture,
+      }], recording_warning: null },
+      observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+    } });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const view = render(<Conversation params={{ mode: "session", target: "hugo",
+      agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    await screen.findByText("new saved reply");
+    expect(screen.getByTestId("recording-gap-banner").textContent).toContain("Some earlier output may be missing");
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    expect(ctx.fail).not.toHaveBeenCalled();
+    // The full conversation expires too; precise clock boundaries live in the component test.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 8_100)); });
+    await waitFor(() => expect(screen.queryByTestId("recording-gap-banner")).toBeNull());
+    expect(screen.getByText("new saved reply")).toBeTruthy();
+    view.unmount();
+    ui.dispose();
+  }, 15_000);
+
+  it("does not repeat a committed restart gap after a fresh UI with persisted storage and rename", async () => {
+    const responses = {
+      ...CONNECTED,
+      session_transcript: { events: [{
+        id: "after-restart", role: "agent", when: 1, text: "persisted saved reply",
+        recordingGap: recordingGapFixture,
+      }], recording_warning: null },
+      observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+    };
+    const first = fakeCtx({ responses });
+    const ui = new NexusUi(first.ctx);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const props = { params: { mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }, updateParams: () => {}, active: true };
+    const view = render(<Conversation {...props} />);
+    await screen.findByText("persisted saved reply");
+    expect(screen.getByTestId("recording-gap-banner")).toBeTruthy();
+    view.unmount();
+    ui.dispose();
+    const second = fakeCtx({ responses: { ...responses, members: {
+      members: CONNECTED.members.members.map((member) => member.agentId === "a1"
+        ? { ...member, name: "renamed-agent" } : member),
+    } } });
+    for (const [key, value] of first.kv) second.kv.set(key, value);
+    const freshUi = new NexusUi(second.ctx);
+    await freshUi.store.refresh();
+    const FreshConversation = makeConversation(freshUi);
+    const freshView = render(<FreshConversation {...props} params={{ ...props.params, target: "renamed-agent" }} />);
+    await screen.findByText("persisted saved reply");
+    expect(screen.queryByTestId("recording-gap-banner")).toBeNull();
+    freshView.unmount();
+    freshUi.dispose();
+  });
+
+  it.each(["inactive", "brief"] as const)(
+    "does not consume a committed restart gap in an %s-only conversation", async (hidden) => {
+      const saved = { id: "saved-gap", role: "agent", when: 1, text: "visible gap history", recordingGap: recordingGapFixture };
+      const { ctx, kv } = fakeCtx({ responses: {
+        ...CONNECTED,
+        session_transcript: { events: [saved], recording_warning: null },
+        observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+        agent_runtimes: { runtimes: [] }, session_artifacts: { groups: [], total: 0 },
+      } });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const authority = { agentId: "a1", sessionId: "s_475" };
+      const key = ui.sessionLaneKey("hugo", authority);
+      ui.sessionStream.seed(key, [saved], false, 0, {
+        hasBefore: false, beforeCursor: null, headRootId: "root", headRevision: 1,
+      });
+      const Conversation = makeConversation(ui);
+      const params = { mode: "session", target: "hugo", ...authority };
+      const view = render(<Conversation params={{ ...params, ...(hidden === "brief" ? { view: "brief" } : {}) }}
+        updateParams={() => {}} active={hidden !== "inactive"} />);
+      await act(async () => {});
+      expect(screen.queryByTestId("recording-gap-banner")).toBeNull();
+      expect([...kv.keys()].filter((storageKey) => storageKey.startsWith("recordingGapSeen:"))).toEqual([]);
+      view.rerender(<Conversation params={params} updateParams={() => {}} active />);
+      await screen.findByText("visible gap history");
+      expect(screen.getByTestId("recording-gap-banner")).toBeTruthy();
+      expect(ui.sessionStream.hasRecordingGap(key)).toBe(true);
+      view.unmount();
+      ui.dispose();
+    },
+  );
+
+  it("keeps a committed restart gap separate from a later recording failure and another lane", async () => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: { events: [{
+        id: "after-restart", role: "agent", when: 1, text: "saved after restart",
+        recordingGap: recordingGapFixture,
+      }], recording_warning: "later write failed" },
+      observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+    };
+    const { ctx } = fakeCtx({ responses });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const Conversation = makeConversation(ui);
+    const view = render(<Conversation params={{ mode: "session", target: "hugo",
+      agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    await screen.findByText("saved after restart");
+    expect(screen.getByTestId("recording-gap-banner")).toBeTruthy();
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("later write failed");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss history gap notice" }));
+    expect(screen.queryByTestId("recording-gap-banner")).toBeNull();
+    expect(screen.getByTestId("recording-warning-banner").textContent).toContain("later write failed");
+    responses.session_transcript = { events: [{
+      id: "other-lane", role: "agent", when: 2, text: "other saved history",
+    }], recording_warning: null };
+    view.rerender(<Conversation params={{ mode: "session", target: "atlas",
+      agentId: "a2", sessionId: "e_51" }} updateParams={() => {}} active />);
+    await screen.findByText("other saved history");
+    expect(screen.queryByTestId("recording-gap-banner")).toBeNull();
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    view.unmount();
+    ui.dispose();
+  });
+
+  it.each([false, true])(
+    "surfaces and clears background durable history failures (indexed=%s)",
+    async (indexed) => {
+      const page = {
+        events: [
+          {
+            id: "verified",
+            role: "agent",
+            when: 1,
+            text: "verified background history",
+          },
+        ],
+        ...(indexed
+          ? {
+              head: { root_id: "root", revision: 1 },
+              cursors: {
+                before: { row_id: "verified", seq: 1 },
+                after: { row_id: "verified", seq: 1 },
+              },
+              has_before: false,
+              has_after: false,
+            }
+          : {}),
+      };
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: page,
+        observe_tail: { events: [], turnActive: false },
+        observe_stop: { ok: true },
+      };
+      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{ mode: "session", target: "hugo" }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await screen.findByText("verified background history");
+
+      responses.session_transcript = new Error("background history failed");
+      act(() => emitEvent("pact", { session: "hugo" }));
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "background history failed",
+      );
+      expect(screen.getByText("verified background history")).toBeTruthy();
+
+      const reads = invoke.mock.calls.filter(
+        ([verb]) => verb === "session_transcript",
+      ).length;
+      responses.session_transcript = indexed
+        ? { ...page, events: [], cursors: {} }
+        : page;
+      act(() => emitEvent("pact", { session: "hugo" }));
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+        ).toHaveLength(reads + 1),
+      );
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.getByText("verified background history")).toBeTruthy();
+    },
+  );
+
+  it("retries an empty mounted lane on a background PACT invalidation", async () => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: new Error("empty lane history unavailable"),
+      observe_tail: { events: [], turnActive: false },
+      observe_stop: { ok: true },
+    };
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByRole("alert");
+    responses.session_transcript = { events: [] };
+    act(() => emitEvent("pact", { session: "hugo" }));
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+      ).toHaveLength(2),
+    );
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it.each([false, true])(
+    "does not let stale bootstrap success clear a newer background history failure (retry=%s)",
+    async (retry) => {
+      let resolveOld!: (value: unknown) => void;
+      const oldRead = new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: retry
+          ? new Error("initial history failure")
+          : () => oldRead,
+        observe_tail: { events: [], turnActive: false },
+        observe_stop: { ok: true },
+      };
+      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{ mode: "session", target: "hugo" }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      if (retry) {
+        await screen.findByRole("alert");
+        responses.session_transcript = () => oldRead;
+        fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
+      }
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+        ).toHaveLength(retry ? 2 : 1),
+      );
+      responses.session_transcript = new Error("newer background failure");
+      act(() => emitEvent("pact", { session: "hugo" }));
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "newer background failure",
+      );
+      await act(async () => resolveOld({ events: [] }));
+      expect(screen.getByRole("alert").textContent).toContain(
+        "newer background failure",
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "ignores stale background read outcomes (oldSucceeds=%s)",
+    async (oldSucceeds) => {
+      let resolveOld!: (value: unknown) => void;
+      let rejectOld!: (error: Error) => void;
+      const oldRead = new Promise((resolve, reject) => {
+        resolveOld = resolve;
+        rejectOld = reject;
+      });
+      const page = {
+        events: [
+          {
+            id: "verified",
+            role: "agent",
+            when: 1,
+            text: "verified concurrent history",
+          },
+        ],
+      };
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: page,
+        observe_tail: { events: [], turnActive: false },
+        observe_stop: { ok: true },
+      };
+      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{ mode: "session", target: "hugo" }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await screen.findByText("verified concurrent history");
+      responses.session_transcript = () => oldRead;
+      act(() => emitEvent("pact", { session: "hugo" }));
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+        ).toHaveLength(2),
+      );
+      responses.session_transcript = oldSucceeds
+        ? new Error("current background failure")
+        : page;
+      await act(async () => emitEvent("pact", { session: "hugo" }));
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+        ).toHaveLength(3),
+      );
+      if (oldSucceeds) await screen.findByRole("alert");
+      await act(async () => {
+        if (oldSucceeds) resolveOld(page);
+        else rejectOld(new Error("stale background failure"));
+      });
+      if (oldSucceeds)
+        expect(screen.getByRole("alert").textContent).toContain(
+          "current background failure",
+        );
+      else expect(screen.queryByRole("alert")).toBeNull();
+      expect(ctx.fail).not.toHaveBeenCalledWith(
+        "nexus.session_transcript(hugo)",
+        new Error("stale background failure"),
+      );
+      expect(screen.getByText("verified concurrent history")).toBeTruthy();
+    },
+  );
+
   it("session mode opens ON the transcript (the brief rides the right rail, not the main lane)", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -1695,6 +2346,7 @@ describe("conversation", () => {
       responses: {
         ...CONNECTED,
         observe_tail: {
+          sourceGeneration: "fixture-source",
           events: [],
           live: true,
           queue: {
@@ -1765,7 +2417,20 @@ describe("conversation", () => {
       "session-stream",
       exactHugoStreamMutation({
         op: "queue_snapshot",
-        commands: [],
+        sourceGeneration: "fixture-source",
+        commands: [
+          {
+            commandId: "cmd-model-1",
+            clientMessageId: "client-model-1",
+            sessionId: "s_475",
+            state: "queued",
+            text: "configured",
+            createdAt: 1,
+            revision: 1,
+            sequence: 1,
+            correlationOwned: true,
+          },
+        ],
         queueRevision: 1,
         queueSequence: 1,
         turnActive: true,
@@ -1777,6 +2442,7 @@ describe("conversation", () => {
         op: "command_receipt",
         commandKind: "harness.prompt",
         commandId: "cmd-model-1",
+        sourceGeneration: "fixture-source",
         clientId: "client-model-1",
         sessionId: "s_475",
         state: "completed",
@@ -1801,183 +2467,228 @@ describe("conversation", () => {
     await screen.findByTitle("Running target-model. Click to switch model.");
   });
 
-  it("submits one frozen configured prompt and retries its exact failed selection under a fresh id", async () => {
-    const promptCalls: Array<Record<string, unknown>> = [];
-    const { ctx, bound, emitEvent, invoke } = fakeCtx({
-      responses: {
-        ...CONNECTED,
-        observe_tail: {
-          events: [],
-          live: true,
-          queue: {
-            target: "hugo",
-            sessionId: "s_475",
-            turnActive: false,
-            steerCapability: "native_steer",
-            seq: 1,
-            revision: 1,
-            commands: [],
+  it.each([
+    "ack_pending_uncertain",
+    "terminal_uncertain",
+    "failed_before_ack",
+    "completed_before_ack",
+    "sparse_failed_then_terminal",
+  ] as const)(
+    "handles %s with one frozen configured submission and preserves newer work",
+    async (branch) => {
+      attachmentRuntime.current = {
+        windows: {
+          getPathForFile: (file: File) => `/tmp/${file.name}`,
+          writeImageAttachment: async () => "/tmp/thumbnail.png",
+        },
+      };
+      const promptCalls: Array<Record<string, unknown>> = [];
+      let finishPrompt!: (value: unknown) => void;
+      const pendingPrompt = new Promise((resolve) => {
+        finishPrompt = resolve;
+      });
+      const { ctx, bound, emitEvent, invoke } = fakeCtx({
+        responses: {
+          ...CONNECTED,
+          observe_tail: {
+            ...(branch === "sparse_failed_then_terminal"
+              ? { sourceGeneration: "fixture-source" }
+              : {}),
+            events: [],
+            live: true,
+            queue: {
+              target: "hugo",
+              sessionId: "s_475",
+              turnActive: false,
+              steerCapability: "native_steer",
+              seq: 1,
+              revision: 1,
+              commands: [],
+            },
           },
-        },
-        models: {
-          agentId: "a1",
-          sessionId: "s_475",
-          runtimeId: "runtime-hugo",
-          adapterGeneration: "adapter-1",
-          catalogRevision: "catalog-1",
-          availability: "selectable",
-          models: [
-            { id: "model-one", displayName: "Model One" },
-            { id: "model-two", displayName: "Model Two" },
-          ],
-        },
-        prompt: (args: unknown) => {
-          const prompt = args as Record<string, unknown>;
-          promptCalls.push(prompt);
-          return {
-            commandId: `cmd-${promptCalls.length}`,
-            clientMessageId: prompt.clientMessageId,
+          models: {
+            agentId: "a1",
             sessionId: "s_475",
-            state: "queued",
-            revision: promptCalls.length,
-            seq: promptCalls.length,
-          };
-        },
-      },
-      identity: { name: "Earl Tan" },
-    });
-    plugin.activate(ctx);
-    const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(
-      <Conversation
-        params={{ mode: "session", target: "hugo", view: "chat" }}
-        updateParams={() => {}}
-        active
-      />,
-    );
-
-    const modelTrigger = await screen.findByTitle(
-      "No model selected. Click to pick one.",
-    );
-    fireEvent.pointerDown(modelTrigger, { button: 0, ctrlKey: false });
-    fireEvent.click(modelTrigger);
-    fireEvent.click(
-      await screen.findByRole("menuitemcheckbox", { name: /Model One/ }),
-    );
-
-    const input = screen.getByPlaceholderText(
-      "Prompt session — injects a turn into hugo's session…",
-    );
-    fireEvent.change(input, { target: { value: "same configured text" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-
-    await waitFor(() => expect(promptCalls).toHaveLength(1));
-    const first = promptCalls[0];
-    expect(first).toMatchObject({
-      name: "hugo",
-      agentId: "a1",
-      sessionId: "s_475",
-      message: "same configured text",
-      clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
-      modelSelection: {
-        catalogRevision: "catalog-1",
-        modelId: "model-one",
-        expectedSessionId: "s_475",
-        expectedRuntimeId: "runtime-hugo",
-        expectedAdapterGeneration: "adapter-1",
-      },
-    });
-    expect(
-      screen.queryByTitle("Running model-one. Click to switch model."),
-    ).toBeNull();
-
-    const firstClientId = first.clientMessageId as string;
-    emitEvent(
-      "session-stream",
-      exactHugoStreamMutation({
-        op: "command_receipt",
-        commandKind: "harness.prompt",
-        commandId: "cmd-1",
-        clientId: firstClientId,
-        sessionId: "s_475",
-        state: "failed",
-        revision: 2,
-        seq: 2,
-        callerId: "s_operator",
-        callerKind: "human",
-        callerName: "Earl Tan",
-        callerSessionId: "s_operator",
-        error: { code: -32001, message: "model apply failed" },
-      }),
-    );
-    const retry = await screen.findByRole("button", {
-      name: "Retry exact prompt",
-    });
-
-    const selectedTrigger = screen.getByTitle(
-      "Selected model-one for the next turn. No model is reported as running. Click to switch model.",
-    );
-    fireEvent.pointerDown(selectedTrigger, { button: 0, ctrlKey: false });
-    fireEvent.click(selectedTrigger);
-    fireEvent.click(
-      await screen.findByRole("menuitemcheckbox", { name: /Model Two/ }),
-    );
-    fireEvent.click(retry);
-
-    await waitFor(() => expect(promptCalls).toHaveLength(2));
-    const second = promptCalls[1];
-    expect(second).toMatchObject({
-      message: "same configured text",
-      modelSelection: {
-        catalogRevision: "catalog-1",
-        modelId: "model-one",
-        expectedSessionId: "s_475",
-        expectedRuntimeId: "runtime-hugo",
-        expectedAdapterGeneration: "adapter-1",
-      },
-    });
-    expect(second.clientMessageId).not.toBe(firstClientId);
-    expect(
-      screen.queryByRole("button", { name: "Retry exact prompt" }),
-    ).toBeNull();
-    expect(
-      screen.queryByTitle("Running model-one. Click to switch model."),
-    ).toBeNull();
-
-    emitEvent(
-      "session-stream",
-      exactHugoStreamMutation({
-        op: "command_receipt",
-        commandKind: "harness.prompt",
-        commandId: "cmd-2",
-        clientId: second.clientMessageId,
-        sessionId: "s_475",
-        state: "completed",
-        revision: 3,
-        seq: 3,
-        callerId: "s_operator",
-        callerKind: "human",
-        callerName: "Earl Tan",
-        callerSessionId: "s_operator",
-        result: {
-          delivered: true,
-          appliedModel: {
-            catalogRevision: "catalog-1",
-            modelId: "model-one",
             runtimeId: "runtime-hugo",
             adapterGeneration: "adapter-1",
-            nativeAckId: "native-retry",
+            catalogRevision: "catalog-1",
+            availability: "selectable",
+            models: [
+              { id: "model-one", displayName: "Model One" },
+              { id: "model-two", displayName: "Model Two" },
+            ],
+          },
+          prompt: (args: unknown) => {
+            const prompt = args as Record<string, unknown>;
+            promptCalls.push(prompt);
+            return pendingPrompt;
           },
         },
-      }),
-    );
-    await screen.findByTitle(
-      "Selected model-two for the next turn. Running model-one. Click to switch model.",
-    );
-    expect(
-      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
-    ).toHaveLength(2);
-  });
+        identity: { name: "Earl Tan" },
+      });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{ mode: "session", target: "hugo", view: "chat" }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+
+      const modelTrigger = await screen.findByTitle(
+        "No model selected. Click to pick one.",
+      );
+      fireEvent.pointerDown(modelTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(modelTrigger);
+      fireEvent.click(
+        await screen.findByRole("menuitemcheckbox", { name: /Model One/ }),
+      );
+
+      const input = screen.getByPlaceholderText(
+        "Prompt session — injects a turn into hugo's session…",
+      );
+      emitEvent(
+        "session-stream",
+        exactHugoStreamMutation({
+          op: "turn_active",
+          turnActive: true,
+          sourceEventId: "configured-active",
+        }),
+      );
+      await screen.findByRole("button", { name: "Stop" });
+      fireEvent.change(input, { target: { value: "same configured text" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => expect(promptCalls).toHaveLength(1));
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "steer"),
+      ).toHaveLength(0);
+      const first = promptCalls[0];
+      expect(first).toMatchObject({
+        name: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
+        message: "same configured text",
+        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        modelSelection: {
+          catalogRevision: "catalog-1",
+          modelId: "model-one",
+          expectedSessionId: "s_475",
+          expectedRuntimeId: "runtime-hugo",
+          expectedAdapterGeneration: "adapter-1",
+        },
+      });
+      expect(
+        screen.queryByTitle("Running model-one. Click to switch model."),
+      ).toBeNull();
+
+      const firstClientId = first.clientMessageId as string;
+      fireEvent.change(input, { target: { value: "newer unrelated text" } });
+      fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+        target: {
+          files: [new File(["new image"], "newer.png", { type: "image/png" })],
+        },
+      });
+      await screen.findByText("newer.png");
+      const selectedTrigger = screen.getByTitle(
+        "Selected model-one for the next turn. No model is reported as running. Click to switch model.",
+      );
+      fireEvent.pointerDown(selectedTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(selectedTrigger);
+      fireEvent.click(
+        await screen.findByRole("menuitemcheckbox", { name: /Model Two/ }),
+      );
+      const outcome = JSON.parse(
+        JSON.stringify(
+          promptDispositions[
+            branch === "sparse_failed_then_terminal"
+              ? "ack_pending_uncertain"
+              : branch
+          ],
+        )
+          .replaceAll("s_otto", "s_475")
+          .replaceAll("cm_original", firstClientId),
+      );
+      if (branch === "sparse_failed_then_terminal")
+        outcome.sourceGeneration = "fixture-source";
+      await act(async () => finishPrompt(outcome));
+      if (branch === "sparse_failed_then_terminal") {
+        const terminal = JSON.parse(
+          JSON.stringify(promptDispositions.terminal_uncertain.terminal)
+            .replaceAll("s_otto", "s_475")
+            .replaceAll("cm_original", firstClientId),
+        );
+        {
+          emitEvent(
+            "session-stream",
+            exactHugoStreamMutation({
+              sourceGeneration: "fixture-source",
+              op: "queue_authority",
+              available: false,
+              error: "failed snapshot refresh unavailable",
+            }),
+          );
+          emitEvent(
+            "session-stream",
+            exactHugoStreamMutation({
+              sourceGeneration: "fixture-source",
+              op: "queue_transition",
+              command: {
+                commandId: terminal.commandId,
+                clientMessageId: firstClientId,
+                sessionId: "s_475",
+                text: "same configured text",
+                state: "failed",
+                createdAt: 1,
+                sequence: terminal.seq,
+                revision: terminal.revision,
+                correlationOwned: true,
+              },
+            }),
+          );
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+          });
+          expect(
+            screen.getByLabelText("Queue state: Unconfirmed"),
+          ).toBeTruthy();
+          emitEvent(
+            "session-stream",
+            exactHugoStreamMutation({
+              ...terminal,
+              sourceGeneration: "fixture-source",
+              op: "command_receipt",
+            }),
+          );
+          await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 6_000));
+          });
+          expect(
+            screen.getByLabelText("Queue state: Unconfirmed"),
+          ).toBeTruthy();
+          expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
+        }
+      }
+      expect(promptCalls).toHaveLength(1);
+      expect((input as HTMLTextAreaElement).value).toBe("newer unrelated text");
+      expect(screen.getByText("newer.png")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Retry exact prompt" }),
+      ).toBeNull();
+      expect(
+        screen.queryByTitle("Running model-one. Click to switch model."),
+      ).toBeNull();
+
+      await screen.findByTitle(
+        "Selected model-two for the next turn. No model is reported as running. Click to switch model.",
+      );
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1);
+    },
+    10_000,
+  );
 
   it("hydrates a mounted session pane even while a side pane owns focus", async () => {
     const { ctx, bound, invoke } = fakeCtx({
@@ -2306,6 +3017,35 @@ describe("conversation", () => {
     ).toEqual(["observe_tail", "observe_stop", "observe_tail"]);
   });
 
+  it("seats exact runtime status in the existing composer ring and clears disconnected values", async () => {
+    const { ctx, bound, invoke, emitEvent } = fakeCtx({
+      runtimeListenerReady: true,
+      responses: { ...CONNECTED, observe_tail: { events: [], live: true }, observe_stop: { ok: true },
+        runtime_watch: { ok: true }, runtime_unwatch: { ok: true } },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const view = render(<Conversation params={{ mode: "session", target: "hugo", view: "chat", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a1", gatewayUrl: "http://g" })));
+    const args = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")![1] as { watchId: string };
+    const base = { gatewayUrl: "http://g", agentId: "a1", watchId: args.watchId, subscriptionId: "telemetry", connectionGeneration: 1 };
+    const runtime = { ...structuredClone(telemetryFixture), agentId: "a1", runtimeId: "s_475" };
+    act(() => {
+      emitEvent("runtime-snapshot", { ...base, kind: "connecting" });
+      emitEvent("runtime-snapshot", { ...base, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "telemetry", agentId: "a1", sequence: 1, runtimes: [runtime] } });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Context remaining · 75% · Live" }));
+    expect(await screen.findByText("Usage limits")).toBeTruthy();
+    expect(screen.getByText("Account limits · opaque/provider · non-secret/account")).toBeTruthy();
+    expect(screen.getByText("89.5%")).toBeTruthy();
+    expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
+    act(() => emitEvent("runtime-snapshot", { ...base, kind: "disconnected" }));
+    expect(screen.getByRole("button", { name: "Context remaining · Disconnected" })).toBeTruthy();
+    expect(screen.queryByText("89.5%")).toBeNull();
+    view.unmount();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId: args.watchId }));
+  });
+
   it("session mode: observe rows + the inject-a-turn composer", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -2317,7 +3057,15 @@ describe("conversation", () => {
           ],
           live: true,
         },
-        prompt: { ok: true },
+        prompt: (args: unknown) => ({
+          commandId: "cmd-carry-on",
+          clientMessageId: (args as { clientMessageId: string })
+            .clientMessageId,
+          sessionId: "s_475",
+          state: "queued",
+          revision: 1,
+          seq: 1,
+        }),
       },
       identity: { name: "Earl Tan" },
     });
@@ -2348,33 +3096,230 @@ describe("conversation", () => {
         agentId: "a1",
         sessionId: "s_475",
         message: "carry on",
+        expectedGatewayUrl: "http://g",
         clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
       }),
     );
   });
 
+  it("keeps Unconfirmed visible and surfaces a durable dismissal failure", async () => {
+    const failure = new Error("dismissal storage unavailable");
+    const { ctx, invoke } = fakeCtx({ responses: {
+      ...CONNECTED,
+      queue_snapshot: { sessionId: "s_475", sourceGeneration: "source", commands: [], seq: 1 },
+      queue_dismiss: failure,
+      observe_tail: { events: [], live: true },
+      session_transcript: { events: [] },
+      observe_stop: { ok: true },
+    }, identity: { name: "Earl Tan" } });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const authority = { agentId: "a1", sessionId: "s_475" };
+    await ui.bootstrapSession("hugo", authority.sessionId, true, authority);
+    const key = ui.sessionLaneKey("hugo", authority);
+    const Conversation = makeConversation(ui);
+    const view = render(<Conversation params={{ mode: "session", target: "hugo", view: "chat", ...authority }} updateParams={() => {}} active />);
+    await screen.findByRole("textbox");
+    act(() => ui.sessionStream.apply({ session: key, op: "queue_transition", command: {
+      commandId: "original", clientMessageId: "original", sessionId: "s_475",
+      text: "still unconfirmed", state: "saving", createdAt: 1,
+      deliveryEvidence: "ack_pending_uncertain",
+    } }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss queue message" }));
+    await waitFor(() => expect(ctx.fail).toHaveBeenCalledWith("nexus.queue_dismiss(hugo)", failure));
+    expect(screen.getByTestId("durable-command-queue").textContent).toContain("still unconfirmed");
+    expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
+    view.unmount();
+    ui.dispose();
+  });
+
+  it.each([
+    { state: "claimed" as const, timer: false },
+    { state: "failed" as const, timer: false },
+    { state: "failed" as const, timer: true },
+  ])(
+    "dismisses status without exposing canonical unsent input (%j)",
+    async ({ state, timer }) => {
+      const { ctx, invoke } = fakeCtx({
+        responses: {
+          ...CONNECTED,
+          queue_snapshot: { sessionId: "s_475", sourceGeneration: "source", commands: [], seq: 0 },
+          queue_dismiss: (args: { commandId: string; clientMessageId?: string }) => ({
+            sourceGeneration: "source", sessionId: "s_475",
+            dismissed: [{ commandId: args.commandId, clientMessageId: args.clientMessageId ?? null }],
+          }),
+          observe_tail: { events: [], live: true },
+          session_transcript: { events: [] },
+          observe_stop: { ok: true },
+        },
+        identity: { name: "Earl Tan" },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const authority = { agentId: "a1", sessionId: "s_475" };
+      await ui.bootstrapSession("hugo", authority.sessionId, true, authority);
+      const key = ui.sessionLaneKey("hugo", authority);
+      const Conversation = makeConversation(ui);
+      const view = render(
+        <Conversation
+          params={{
+            mode: "session",
+            target: "hugo",
+            view: "chat",
+            ...authority,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await screen.findByRole("textbox");
+      vi.useFakeTimers();
+      try {
+        const command = {
+          commandId: "cmd-hidden",
+          clientMessageId: "client-hidden",
+          sessionId: authority.sessionId,
+          text: "not delivered",
+          state,
+          createdAt: 1,
+          revision: 1,
+          sequence: 1,
+        };
+        const canonical = {
+          id: "client-hidden",
+          messageId: "client-hidden",
+          role: "operator",
+          when: 1,
+          text: "not delivered",
+        };
+        await act(async () =>
+          ui.sessionStream.applyBatch([
+            { session: key, op: "queue_transition", command },
+            { session: key, op: "upsert", row: canonical },
+          ]),
+        );
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          0,
+        );
+        if (timer) {
+          await act(async () => vi.advanceTimersByTimeAsync(5_000));
+          await act(async () => vi.advanceTimersByTimeAsync(180));
+        } else
+          await act(async () => fireEvent.click(
+            screen.getByRole("button", { name: "Dismiss queue message" }),
+          ));
+        expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          0,
+        );
+        await act(async () =>
+          ui.sessionStream.apply({
+            session: key,
+            op: "upsert",
+            row: canonical,
+          }),
+        );
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          0,
+        );
+        await act(async () =>
+          ui.sessionStream.apply({
+            session: key,
+            op: "queue_snapshot",
+            queueSequence: 2,
+            commands: [],
+          }),
+        );
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          0,
+        );
+        await act(async () =>
+          ui.sessionStream.apply({
+            session: key,
+            op: "queue_snapshot",
+            queueSequence: 3,
+            commands: [command],
+          }),
+        );
+        expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          0,
+        );
+        await act(async () =>
+          ui.sessionStream.applyBatch([
+            {
+              session: key,
+              op: "queue_transition",
+              command: {
+                ...command,
+                state: state === "claimed" ? "started" : "cancelled",
+                sequence: 4,
+                revision: 4,
+              },
+            },
+            { session: key, op: "upsert", row: canonical },
+          ]),
+        );
+        expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(
+          state === "claimed" ? 1 : 0,
+        );
+        expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+        if (state === "claimed") {
+          await act(async () =>
+            ui.sessionStream.applyBatch([
+              {
+                session: key,
+                op: "queue_transition",
+                command: {
+                  ...command,
+                  state: "completed",
+                  sequence: 5,
+                  revision: 5,
+                },
+              },
+              {
+                session: key,
+                op: "queue_transition",
+                command: {
+                  ...command,
+                  commandId: "no-echo",
+                  clientMessageId: "no-echo-client",
+                  state: "completed",
+                  sequence: 6,
+                  revision: 6,
+                },
+              },
+            ]),
+          );
+          expect(
+            document.querySelectorAll(".lens-chat-user-text"),
+          ).toHaveLength(1);
+        }
+        expect(
+          invoke.mock.calls.filter(([verb]) =>
+            /prompt|steer|interrupt|cancel/iu.test(verb),
+          ),
+        ).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        view.unmount();
+        ui.dispose();
+      }
+    },
+  );
+
   it("withholds an accepted canonical row until the queue starts without fabricating one", async () => {
-    let acceptPrompt!: (value: {
-      commandId: string;
-      clientMessageId: string;
-      sessionId: string;
-      state: "started";
-      revision: number;
-      seq: number;
-    }) => void;
-    const prompt = new Promise<{
-      commandId: string;
-      clientMessageId: string;
-      sessionId: string;
-      state: "started";
-      revision: number;
-      seq: number;
-    }>((resolve) => {
+    let acceptPrompt!: (value: unknown) => void;
+    const prompt = new Promise<unknown>((resolve) => {
       acceptPrompt = resolve;
     });
     const responses: Record<string, unknown> = {
       ...CONNECTED,
-      observe_tail: { events: [], live: true },
+      observe_tail: {
+        events: [],
+        live: true,
+        sourceGeneration: "fixture-source",
+      },
       prompt,
     };
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
@@ -2429,8 +3374,10 @@ describe("conversation", () => {
         "session-stream",
         exactHugoStreamMutation({
           op: "queue_transition",
+          sourceGeneration: "fixture-source",
           command: {
             commandId: "cmd-1",
+            correlationOwned: true,
             clientMessageId,
             sessionId: "s_475",
             text: "carry on",
@@ -2455,7 +3402,7 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("started", 3);
-    await screen.findByLabelText("Queue state: Sent");
+    await screen.findByLabelText("Queue state: Dispatching");
     await waitFor(() => {
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "carry on",
@@ -2478,12 +3425,18 @@ describe("conversation", () => {
       }),
     );
     acceptPrompt({
-      commandId: "cmd-1",
-      clientMessageId,
+      disposition: "acknowledged",
+      sourceGeneration: "fixture-source",
       sessionId: "s_475",
-      state: "started",
-      revision: 3,
-      seq: 3,
+      clientMessageId,
+      receipt: {
+        commandId: "cmd-1",
+        clientMessageId,
+        sessionId: "s_475",
+        state: "started",
+        revision: 3,
+        seq: 3,
+      },
     });
 
     await waitFor(() => {
@@ -2630,8 +3583,116 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
   });
 
-  it("uses WebSocket active-turn state to auto-steer without submit-time polling", async () => {
+  it.each([undefined, "none", "native_steer", "interrupt_and_send"])(
+    "submits once across active-to-idle without inferred auto support (%s)",
+    async (steerCapability) => {
+      let nativeActive = true;
+      const { ctx, bound, emitEvent, invoke } = fakeCtx({
+        identity: { name: "Earl Tan" },
+        responses: {
+          ...CONNECTED,
+          session_transcript: { events: [] },
+          observe_tail: {
+            events: [],
+            live: true,
+            turnActive: false,
+            queue: {
+              target: "hugo",
+              sessionId: "s_475",
+              turnActive: false,
+              ...(steerCapability ? { steerCapability } : {}),
+              seq: 3,
+              revision: 3,
+              commands: [],
+            },
+          },
+          steer: () => {
+            if (!nativeActive) throw new Error("no active turn to steer");
+            return { accepted: true };
+          },
+          prompt: (args: unknown) => {
+            expect(nativeActive).toBe(false);
+            return {
+              commandId: "cmd-boundary",
+              clientMessageId: (args as { clientMessageId: string })
+                .clientMessageId,
+              sessionId: "s_475",
+              state: "queued",
+              revision: 4,
+              seq: 4,
+            };
+          },
+        },
+      });
+      plugin.activate(ctx);
+      const Conversation = bound.surfaces.get("nexus-conversation")!;
+      render(
+        <Conversation
+          params={{
+            mode: "session",
+            target: "hugo",
+            agentId: "a1",
+            sessionId: "s_475",
+            view: "chat",
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      emitEvent(
+        "session-stream",
+        exactHugoStreamMutation({
+          op: "turn_active",
+          turnActive: true,
+          sourceEventId: "native-active",
+        }),
+      );
+      await screen.findByRole("button", { name: "Stop" });
+      fireEvent.change(input, {
+        target: { value: "send across the turn boundary" },
+      });
+      const pollsBefore = invoke.mock.calls.filter(
+        ([verb]) => verb === "observe_tail" || verb === "queue_snapshot",
+      ).length;
+      nativeActive = false; // Completion is deliberately not projected before Enter.
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+        ).toHaveLength(1),
+      );
+      expect(invoke.mock.calls.find(([verb]) => verb === "prompt")).toEqual([
+        "prompt",
+        {
+          name: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          message: "send across the turn boundary",
+          expectedGatewayUrl: "http://g",
+          clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+        },
+      ]);
+      expect(
+        invoke.mock.calls.filter(
+          ([verb]) => verb === "steer" || verb === "interrupt",
+        ),
+      ).toHaveLength(0);
+      expect(
+        invoke.mock.calls.filter(
+          ([verb]) => verb === "observe_tail" || verb === "queue_snapshot",
+        ),
+      ).toHaveLength(pollsBefore);
+      expect(input.value).toBe("");
+      expect(ctx.fail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps explicit steering strict without submit-time polling", async () => {
+    const chatPlane = createChatPlaneContract();
+    const builds = vi.spyOn(chatPlane, "buildConversation");
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      chatPlane,
       responses: {
         ...CONNECTED,
         observe_tail: {
@@ -2652,6 +3713,7 @@ describe("conversation", () => {
           accepted: true,
           delivery: "native_steer",
           turnId: "turn_1",
+          sessionId: "s_475",
         },
       },
       identity: { name: "Earl Tan" },
@@ -2683,9 +3745,11 @@ describe("conversation", () => {
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Steer message" }),
-    );
+    await act(async () => {
+      await builds.mock.results.at(-1)!.value.core.composer.steer!({
+        text: "look here next",
+      });
+    });
 
     await waitFor(() => {
       const call = invoke.mock.calls.find(([verb]) => verb === "steer");
@@ -2696,6 +3760,7 @@ describe("conversation", () => {
           agentId: "a1",
           sessionId: "s_475",
           message: "look here next",
+          expectedGatewayUrl: "http://g",
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
       ]);
@@ -2729,6 +3794,199 @@ describe("conversation", () => {
         "look here next",
       ),
     );
+  });
+
+  it("routes the next composer attempt as a prompt after stale steer truth wins over a busy snapshot", async () => {
+    const chatPlane = createChatPlaneContract();
+    const builds = vi.spyOn(chatPlane, "buildConversation");
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      chatPlane,
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        steer: new Error("nexus.steer: no active turn to steer"),
+        queue_snapshot: {
+          target: "hugo",
+          sessionId: "s_475",
+          turnActive: true,
+          steerCapability: "native_steer",
+          seq: 4,
+          revision: 4,
+          commands: [],
+        },
+        prompt: (args: unknown) => {
+          const prompt = args as Record<string, unknown>;
+          return {
+            commandId: "cmd-recovered",
+            clientMessageId: prompt.clientMessageId,
+            sessionId: "s_475",
+            state: "queued",
+            revision: 5,
+            seq: 5,
+          };
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-stale-active",
+      }),
+    );
+    fireEvent.change(input, { target: { value: "send this from Lens" } });
+    await act(async () => {
+      await expect(
+        builds.mock.results.at(-1)!.value.core.composer.steer!({
+          text: "send this from Lens",
+        }),
+      ).rejects.toThrow("no active turn to steer");
+    });
+
+    await waitFor(() => expect(input.value).toBe("send this from Lens"));
+    const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
+    expect(steerCall).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+    ).toHaveLength(0);
+
+    const sendButton = await screen.findByRole("button", { name: "Send" });
+    await waitFor(() =>
+      expect((sendButton as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(sendButton);
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
+    expect(promptCall).toEqual([
+      "prompt",
+      expect.objectContaining({
+        name: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
+        message: "send this from Lens",
+        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      }),
+    ]);
+    expect(
+      (promptCall?.[1] as { clientMessageId: string }).clientMessageId,
+    ).not.toBe((steerCall?.[1] as { clientMessageId: string }).clientMessageId);
+  });
+
+  it("does not let a queue-only busy bit turn an idle composer into Steer", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: true,
+            steerCapability: "native_steer",
+            seq: 12,
+            revision: 12,
+            commands: [],
+          },
+        },
+        queue_snapshot: {
+          target: "hugo",
+          sessionId: "s_475",
+          turnActive: true,
+          steerCapability: "native_steer",
+          seq: 11,
+          revision: 11,
+          commands: [],
+        },
+        prompt: (args: unknown) => {
+          const prompt = args as Record<string, unknown>;
+          return {
+            commandId: "cmd-idle-send",
+            clientMessageId: prompt.clientMessageId,
+            sessionId: "s_475",
+            state: "queued",
+            revision: 13,
+            seq: 13,
+          };
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot").length,
+      ).toBeGreaterThanOrEqual(1),
+    );
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    fireEvent.change(input, { target: { value: "ordinary Lens send" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toEqual([]);
   });
 
   it("does not present local prompt acceptance as an active agent turn", async () => {

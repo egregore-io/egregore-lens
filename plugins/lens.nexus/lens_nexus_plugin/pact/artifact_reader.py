@@ -2,8 +2,11 @@
 
 Transcript pages and Session Brief artifacts deliberately use different
 single-worker executors, caches, and in-flight maps. A historical artifact
-search therefore cannot block chat hydration, and neither path opens a full
-ContextTree: both consume Pact v1's bounded ``stream_page`` API.
+search therefore cannot block chat hydration. Transcript pages use PACTBIN2's
+indexed ``message_surface`` API, not a full ContextTree or ``open_head_fast``.
+Row limits do not bound hydrated payload bytes: disposable reader processes
+also have memory/CPU budgets on Linux. Artifacts use indexed selectors and
+bounded fields. Linux reads and recording have no lifetime file-size guard.
 """
 
 from __future__ import annotations
@@ -19,10 +22,9 @@ import sys
 import threading
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Any, Callable
-
-from .pact_recorder import ensure_temporary_pact_safety_limit
 
 _artifact_process_executor: ProcessPoolExecutor | None = None
 _transcript_process_executor: ProcessPoolExecutor | None = None
@@ -42,6 +44,47 @@ _artifact_state_lock = threading.Lock()
 _transcript_state_lock = threading.Lock()
 _ARTIFACT_CACHE_LIMIT = 8
 _TRANSCRIPT_CACHE_LIMIT = 32
+_READ_SECONDS = 30
+_RESULT_MEMORY_BYTES = 16 * 1024 * 1024
+_CACHE_MEMORY_BYTES = 64 * 1024 * 1024
+
+
+def _limit_reader_resources() -> None:
+    if not sys.platform.startswith("linux"):
+        return
+    import resource
+
+    for kind, budget in (
+        (resource.RLIMIT_AS, 768 * 1024 * 1024),
+        (resource.RLIMIT_CPU, 30),
+    ):
+        soft, hard = resource.getrlimit(kind)
+        limits = [budget, *(v for v in (soft, hard) if v != resource.RLIM_INFINITY)]
+        limit = min(limits)
+        resource.setrlimit(kind, (limit, limit))
+
+
+def _arm_reader_deadline() -> None:
+    if sys.platform.startswith("linux"):
+        # Default SIGALRM terminates even while native code holds the GIL.
+        # Every worker runs one request only, so this never kills a later read.
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(_READ_SECONDS)
+
+
+def _payload_memory(value: Any) -> int:
+    size = sys.getsizeof(value)
+    if isinstance(value, dict):
+        size += sum(_payload_memory(k) + _payload_memory(v) for k, v in value.items())
+    elif isinstance(value, (list, tuple)):
+        size += sum(_payload_memory(v) for v in value)
+    return size
+
+
+def _guard_reader_result(result: dict[str, Any]) -> dict[str, Any]:
+    if _payload_memory(result) > _RESULT_MEMORY_BYTES:
+        raise RuntimeError("PACT history page exceeds the reader response memory budget")
+    return result
 
 
 def _new_executor() -> ProcessPoolExecutor:
@@ -49,6 +92,7 @@ def _new_executor() -> ProcessPoolExecutor:
         max_workers=1,
         mp_context=multiprocessing.get_context("spawn"),
         max_tasks_per_child=1,
+        initializer=_limit_reader_resources,
     )
 
 
@@ -77,6 +121,17 @@ def _shutdown_executors() -> None:
     for executor in (artifact, transcript):
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _discard_broken_executor(executor: ProcessPoolExecutor) -> None:
+    global _artifact_process_executor, _transcript_process_executor
+    with _artifact_executor_lock:
+        if _artifact_process_executor is executor:
+            _artifact_process_executor = None
+    with _transcript_executor_lock:
+        if _transcript_process_executor is executor:
+            _transcript_process_executor = None
+    executor.shutdown(wait=False, cancel_futures=True)
 
 
 atexit.register(_shutdown_executors)
@@ -110,6 +165,7 @@ def _read_artifacts_worker(
     limit: int,
 ) -> tuple[int, dict[str, Any]]:
     _arm_parent_death(parent_pid)
+    _arm_reader_deadline()
     try:
         os.nice(10)
     except OSError:
@@ -126,7 +182,7 @@ def _read_artifacts_worker(
             query=query,
             limit=limit,
         )
-        return os.getpid(), result
+        return os.getpid(), _guard_reader_result(result)
     except Exception as exc:  # noqa: BLE001 - native exceptions are not picklable
         return os.getpid(), _worker_error(exc)
 
@@ -141,6 +197,7 @@ def _read_transcript_worker(
     limit: int,
 ) -> tuple[int, dict[str, Any]]:
     _arm_parent_death(parent_pid)
+    _arm_reader_deadline()
     try:
         os.nice(10)
     except OSError:
@@ -159,7 +216,7 @@ def _read_transcript_worker(
             direction=direction,
             limit=limit,
         )
-        return os.getpid(), result
+        return os.getpid(), _guard_reader_result(result)
     except Exception as exc:  # noqa: BLE001 - native exceptions are not picklable
         return os.getpid(), _worker_error(exc)
 
@@ -199,7 +256,9 @@ def _cache_put(
     with lock:
         cache[key] = value
         cache.move_to_end(key)
-        while len(cache) > limit:
+        while len(cache) > limit or sum(
+            _payload_memory(entry) for entry in cache.values()
+        ) > _CACHE_MEMORY_BYTES:
             cache.popitem(last=False)
 
 
@@ -218,15 +277,22 @@ async def _coalesced_read(
         return cached
     loop = asyncio.get_running_loop()
     inflight_key = (id(loop), key)
-    with lock:
-        future = inflight.get(inflight_key)
-        if future is None:
-            future = loop.run_in_executor(executor, call)
-            inflight[inflight_key] = future
+    future = None
     try:
+        with lock:
+            future = inflight.get(inflight_key)
+            if future is None:
+                future = loop.run_in_executor(executor, call)
+                inflight[inflight_key] = future
         value = await asyncio.shield(future)
+    except BrokenProcessPool as exc:
+        _discard_broken_executor(executor)
+        raise RuntimeError(
+            "PACT history reader process stopped (time/memory limit or native failure); "
+            "saved history was not changed. Retry history to open a new reader."
+        ) from exc
     finally:
-        if future.done():
+        if future is not None and future.done():
             with lock:
                 if inflight.get(inflight_key) is future:
                     inflight.pop(inflight_key, None)
@@ -257,9 +323,7 @@ async def session_artifact_groups_streamed(
     query: str | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
-    ensure_temporary_pact_safety_limit(
-        Path(sessions_root) / session_key / "pact" / "session.pact"
-    )
+    _ensure_indexed_read_safety(Path(sessions_root) / session_key / "pact" / "session.pact")
     normalized_query = query.strip().lower() if query and query.strip() else None
     bounded_limit = min(max(1, int(limit)), 1_000)
     for attempt in range(2):
@@ -288,6 +352,40 @@ async def session_artifact_groups_streamed(
     raise AssertionError("unreachable artifact projection retry")
 
 
+def _ensure_indexed_read_safety(path: Path) -> None:
+    try:
+        with path.open("rb") as handle:
+            indexed = handle.read(8) == b"PACTBIN2"
+        if not indexed:
+            raise RuntimeError(
+                "Saved Nexus history requires PACTBIN2; the existing file has an "
+                "unsupported or invalid header. It was not modified."
+            )
+    except FileNotFoundError:
+        indexed = False
+    if not indexed or not sys.platform.startswith("linux"):
+        # The native handle validates PACTBIN2 metadata; magic is not validation.
+        # Retain the old protection where OS resource budgets are unavailable.
+        _ensure_unbudgeted_read_safety(path)
+
+
+def _ensure_unbudgeted_read_safety(path: Path) -> None:
+    """Legacy read-only fallback for platforms without process budgets.
+
+    This is not a recording limit and is not used for Linux PACTBIN2 reads.
+    """
+    limit = 8 * 1024 * 1024
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return
+    if size > limit:
+        raise RuntimeError(
+            f"{path} exceeds the temporary PACT safety limit ({limit} bytes); "
+            "this platform lacks isolated read resource budgets"
+        )
+
+
 async def session_transcript_rows_streamed(
     sessions_root: Path,
     session_key: str,
@@ -297,9 +395,7 @@ async def session_transcript_rows_streamed(
     direction: str = "before",
     limit: int = 80,
 ) -> dict[str, Any]:
-    ensure_temporary_pact_safety_limit(
-        Path(sessions_root) / session_key / "pact" / "session.pact"
-    )
+    _ensure_indexed_read_safety(Path(sessions_root) / session_key / "pact" / "session.pact")
     bounded_limit = min(max(1, int(limit)), 500)
     for attempt in range(2):
         base = _snapshot_key(sessions_root, session_key)

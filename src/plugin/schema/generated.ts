@@ -7,6 +7,9 @@ import type {
 } from "@/ui/workbench/protocol/paneContextBinding";
 
 export const PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$";
+export const PLUGIN_LOGO_PATTERN_SOURCE = "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.svg(?![\\s\\S])";
+export const PLUGIN_LOGO_PATTERN = new RegExp(PLUGIN_LOGO_PATTERN_SOURCE);
+export const PLUGIN_LOGO_MAX_LENGTH = 256;
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
@@ -20,6 +23,7 @@ export const PLUGIN_CAPABILITIES = [
   "events:terminal",
   "events:pact",
   "events:session-stream",
+  "events:runtime-snapshot",
   "bus:transport",
   "agent:tools",
   "agent:scaffolds",
@@ -64,6 +68,7 @@ const TOP_LEVEL_FIELDS = [
   "name",
   "version",
   "description",
+  "logo",
   "kernel",
   "contributes",
   "capabilities",
@@ -194,6 +199,10 @@ const GATE_FIXES = {
   "versionMissing": {
     "violation": "missing version",
     "fix": "Add a semver version"
+  },
+  "logoInvalid": {
+    "violation": "logo must be a safe plugin-relative SVG path of at most 256 characters",
+    "fix": "Use a path such as assets/logo.svg with slash-separated segments starting with a letter, digit, underscore, or hyphen and containing only those characters or dots; omit logo for the placeholder"
   },
   "capabilitiesArray": {
     "violation": "capabilities must be an array",
@@ -614,6 +623,7 @@ export interface RawPluginManifest {
   name: string;
   version: string;
   description?: string;
+  logo?: string;
   kernel?: string;
   contributes?: {
     surfaces?: Array<
@@ -657,6 +667,7 @@ export interface PluginManifest {
   readonly name: string;
   readonly version: string;
   readonly description?: string;
+  readonly logo?: string;
   readonly kernel?: string;
   readonly contributes: Readonly<PluginContributes>;
   readonly capabilities: readonly Capability[];
@@ -800,6 +811,13 @@ export function validateRawPluginManifest(
   }
   if (!stringValue(raw.version)) {
     return fail(folder, "lens-plugin.json#version", "versionMissing");
+  }
+  if ("logo" in raw && (
+    typeof raw.logo !== "string" ||
+    raw.logo.length > PLUGIN_LOGO_MAX_LENGTH ||
+    !PLUGIN_LOGO_PATTERN.test(raw.logo)
+  )) {
+    return fail(folder, "lens-plugin.json#logo", "logoInvalid");
   }
 
   const capabilities = raw.capabilities ?? [];

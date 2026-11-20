@@ -26,6 +26,12 @@ export type OverseerRuntimeStatus = {
 };
 
 export type PendingMessage = {
+  deliveryEvidence?:
+    | "ack_pending_uncertain"
+    | "terminal_uncertain"
+    | "reconciling"
+    | "dispatching"
+    | "sent";
   id: string;
   content: string;
   attachments?: ChatMediaAttachment[];

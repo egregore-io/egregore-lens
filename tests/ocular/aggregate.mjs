@@ -241,6 +241,56 @@ export function assembleAggregates({ runRoot, runId, readinessSha256, candidateD
   return { E2, D3, E1 };
 }
 
+/** Assemble only the live lens.nexus evidence that proves Nexus behavior.
+ * Webconsole/WebUI, PACTBIN2, and the O catalog remain available to their own
+ * release commands, but none can veto the Nexus v0.1.5 release. */
+export function assembleNexusRelease({
+  runRoot,
+  runId,
+  readinessSha256,
+  candidateDigest,
+  livePluginResultPath,
+}) {
+  if (!CANDIDATE_DIGEST_RE.test(candidateDigest ?? "")) {
+    throw new Error("result doc requires candidateDigest as sha256:<64hex> supplied by the run seal (never invented here)");
+  }
+  if (!livePluginResultPath) {
+    throw new Error("Nexus release requires the live lens.nexus LP1-LP16 result");
+  }
+  const identity = { runRoot, runId, readinessSha256, candidateDigest };
+  const livePlugin = readLivePluginResult(livePluginResultPath, {
+    runId,
+    readinessSha256,
+    candidateDigest,
+  });
+
+  const E2 = writeGate({
+    ...identity,
+    gate: "E2",
+    dirName: "E2-lens-ocular",
+    files: {
+      ocularSummary: {
+        runId,
+        surfaces: livePlugin.surfaces.map((row) => ({
+          id: row.id,
+          surface: row.surface,
+          status: row.status,
+        })),
+      },
+      affordanceCoverage: { livePlugin },
+      artifactsIndex: {
+        liveSurfaces: livePlugin.surfaces.map((row) => ({
+          id: row.id,
+          surface: row.surface,
+          ...(row.evidence ? { evidence: row.evidence } : {}),
+        })),
+      },
+    },
+  });
+
+  return { E2 };
+}
+
 // -- release CLI (Paul m_929f38d1 / m_edf538a9) ------------------------------
 // Usage inside the packed lab only:
 //   OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release
@@ -254,11 +304,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (args.includes("--help")) {
     // Own usage on stdout, exit 0, no side effects — never intercepted by
     // the imported live-plugin module.
-    console.log("Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release");
+    console.log("Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release|--nexus-release");
     process.exit(0);
   }
-  if (!args.includes("--release")) {
-    console.error("Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release");
+  const nexusRelease = args.includes("--nexus-release");
+  if (!args.includes("--release") && !nexusRelease) {
+    console.error("Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release|--nexus-release");
     process.exit(2);
   }
   try {
@@ -276,10 +327,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     const runRoot = path.join(labRoot, "evidence", runId);
     const livePluginResultPath = path.join(labRoot, "lab", "live-plugin-result.json");
-    const { E2, D3, E1 } = assembleAggregates({
-      runRoot, runId, readinessSha256, candidateDigest, livePluginResultPath,
-    });
-    for (const doc of [E1, D3, E2]) {
+    const results = nexusRelease
+      ? assembleNexusRelease({
+          runRoot, runId, readinessSha256, candidateDigest, livePluginResultPath,
+        })
+      : assembleAggregates({
+          runRoot, runId, readinessSha256, candidateDigest, livePluginResultPath,
+        });
+    for (const doc of Object.values(results)) {
       console.log(`PASS ${doc.gate} ${doc.requiredArtifacts.length} artifacts`);
     }
     process.exit(0);

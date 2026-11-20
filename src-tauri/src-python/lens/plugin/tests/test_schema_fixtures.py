@@ -39,6 +39,8 @@ def test_shared_schema_fixture_corpus(tmp_path: Path, fixture: dict) -> None:
     if fixture["valid"]:
         manifest = load_manifest(plugin_dir)
         assert manifest.id == fixture["folder"]
+        if "logo" in fixture["raw"]:
+            assert manifest.logo == fixture["raw"]["logo"]
         return
 
     with pytest.raises(PluginGateError) as err:

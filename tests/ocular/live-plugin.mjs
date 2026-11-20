@@ -226,15 +226,19 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     const {
       attach, openNexusSurface, configureGateway, signIn, discoverIdentities,
-      SURFACE_DRIVERS, stableMemberId,
+      restProvenanceRows, SURFACE_DRIVERS, stableMemberId,
     } = await import("./live-drivers.mjs");
     driver = await attach(cfg);
     // Shared visible preamble — its outcome IS LP1 (health-auth).
     try {
       await openNexusSurface(driver);
       manualGatewayConfigured = await configureGateway(driver);
+      // Identity snapshot BEFORE the visible sign-in (Paul's integrated
+      // review): the whoami/members waits accept ONLY rows the plugin
+      // appends after this point — never preserved same-run rows.
+      const identityIndex0 = restProvenanceRows().length;
       await signIn(driver, cfg.runId);
-      identities = await discoverIdentities(cfg, cfg.runId);
+      identities = await discoverIdentities(cfg, cfg.runId, identityIndex0);
       results.push({ ...LIVE_SURFACES[0], blocking: true, status: "PASS" });
     } catch (err) {
       results.push({

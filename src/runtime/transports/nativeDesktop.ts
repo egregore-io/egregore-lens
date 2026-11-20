@@ -6,6 +6,7 @@ import type {
   LensNativeWindowCommand,
 } from "../LensRuntimeContract";
 import { isTauriRuntime } from "./nativeBackend";
+import { nativeSurfaceStateFragment, validateNativeSurfaceState } from "@/ui/workbench/contracts/nativeSurfaceState";
 
 export async function pickFolderPath(): Promise<string | null | undefined> {
   if (typeof window === "undefined") return null;
@@ -88,6 +89,7 @@ export async function runNativeWindowCommand(
 
 export async function openNativePaneWindow({
   paneId,
+  surfaceState,
   title,
   sessionId,
   chatBinding,
@@ -96,9 +98,14 @@ export async function openNativePaneWindow({
   bounds,
 }: LensNativePaneWindowInput): Promise<void> {
   const windowTitle = title?.trim() || "Lens";
+  const transfer = surfaceState === undefined ? undefined : validateNativeSurfaceState(surfaceState);
   if (window.lensElectron?.openPaneWindow) {
-    await window.lensElectron.openPaneWindow({
+    if (transfer && window.lensElectron.nativePaneStateTransferVersion !== 1) {
+      throw new Error("Restart Lens before detaching to enable state transfer.");
+    }
+    const opened = await window.lensElectron.openPaneWindow({
       paneId,
+      ...(transfer ? { surfaceState: transfer } : {}),
       title: windowTitle,
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(chatBinding !== undefined ? { chatBinding } : {}),
@@ -106,14 +113,18 @@ export async function openNativePaneWindow({
       ...(associations !== undefined ? { associations } : {}),
       ...(bounds !== undefined ? { bounds } : {}),
     });
+    if (transfer && opened?.stateTransferVersion !== 1) {
+      throw new Error("The native host did not confirm state transfer. Restart Lens before detaching.");
+    }
     return;
   }
 
-  if (!isTauriRuntime()) return;
+  if (!isTauriRuntime()) throw new Error("Native windows are unavailable.");
 
-  const label = nativePaneWindowLabel(paneId);
+  const label = nativePaneWindowLabel(transfer?.surfaceId ?? paneId);
   const existing = await WebviewWindow.getByLabel(label);
   if (existing) {
+    if (transfer) throw new Error("A native window already owns this surface.");
     await existing.setFocus();
     return;
   }
@@ -128,7 +139,7 @@ export async function openNativePaneWindow({
         chatBinding,
         params,
         associations,
-      )}`,
+      )}${transfer ? `#${nativeSurfaceStateFragment(transfer)}` : ""}`,
       width: bounds?.width ?? 980,
       height: bounds?.height ?? 720,
       minWidth: 560,

@@ -3,14 +3,22 @@
 Commit-once contract: deltas NEVER reach the recorder. Finalized message/tool
 rows wait for RUN_FINISHED/RUN_ERROR, then one record_batch() mirrors the
 canonical PACT turn boundary. Reconnects carry the recorder's durable cursor
-as `afterId`; an incomplete turn remains redrawable from Nexus, not durable.
+as opaque `after`; an incomplete turn remains redrawable from Nexus, not durable.
 """
 
 from __future__ import annotations
 
+import base64
+import asyncio
+import fcntl
 import json
 import threading
+import time
 from collections import deque
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
 
 from lens_nexus_plugin.projections import observe
 from lens_nexus_plugin.projections.observe import ObserveReader
@@ -21,6 +29,13 @@ class FakeRecorder:
         self.calls: list[tuple[str, dict, str | None]] = []
         self.batches: list[tuple[str, list[dict], str | None]] = []
         self._cursor = cursor
+        self.sources = {}
+
+    def bind_source(self, session, gateway, agent_id, session_id):
+        source = (gateway, agent_id, session_id)
+        if session in self.sources and self.sources[session] != source:
+            raise RuntimeError("conflicting recorder source binding")
+        self.sources[session] = source
 
     def record(self, session, row, *, cursor=None):
         self.calls.append((session, row, cursor))
@@ -29,9 +44,83 @@ class FakeRecorder:
         snapshots = [dict(row) for row in rows]
         self.batches.append((session, snapshots, cursor))
         self.calls.extend((session, row, cursor) for row in snapshots)
+        return True
 
     def cursor(self, session):
         return self._cursor
+
+
+def _source_ready(**overrides):
+    return {"type": "CUSTOM", "name": "nexus.recording.source", "value": {
+        "version": 1, "mode": "retained-agent", "sessionId": "session-exact",
+        "daemonBootId": "boot-A", **overrides,
+    }}
+
+
+def test_recording_url_selects_retained_source_without_changing_saved_checkpoint():
+    checkpoint = _opaque_cursor("boot-A", 40)
+    recorder = FakeRecorder(cursor=checkpoint)
+    reader = _bound_reader(recorder)
+    reader._separate_recording = True
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert query["replay"] == ["retained"]
+    assert query["after"] == [checkpoint]
+    assert "replay" not in parse_qs(urlsplit(reader._display_ws_url()).query)
+    assert recorder.cursor("otto") == checkpoint
+
+
+@pytest.mark.parametrize("source", [None, _source_ready(version=True),
+    _source_ready(mode="fanout"), _source_ready(sessionId="foreign"),
+    _source_ready(daemonBootId="boot-B"), _source_ready(daemonBootId="")])
+def test_recording_rejects_unverified_retained_source_without_committing(source):
+    checkpoint = _opaque_cursor("boot-A", 40)
+    recorder = FakeRecorder(cursor=checkpoint)
+    reader = _bound_reader(recorder)
+    reader._separate_recording = True
+    reader._ws_url()
+    frames = list(_recording_burst_frames(1))
+    reader._consume_recording_message(json.dumps(frames[0]))
+    if source is not None:
+        reader._consume_recording_message(json.dumps(source))
+    for event in frames[1:]:
+        reader._consume_recording_message(json.dumps(event))
+    assert reader._recording_stalled
+    assert recorder.batches == []
+    assert recorder.cursor("otto") == checkpoint
+    assert not reader._events
+
+
+def test_retained_source_handshake_requires_binding_and_is_not_a_checkpoint():
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    reader._separate_recording = True
+    reader._ws_url()
+    reader._consume_recording_message(json.dumps(_source_ready()))
+    assert reader._recording_stalled
+    assert recorder.batches == []
+    assert recorder.cursor("otto") is None
+
+
+def test_retained_source_records_after_empty_ready_and_revalidates_on_reconnect():
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    reader._separate_recording = True
+    reader._ws_url()
+    frames = list(_recording_burst_frames(1))
+    reader._consume_recording_message(json.dumps(frames[0]))
+    reader._consume_recording_message(json.dumps(_source_ready()))
+    assert not reader._recording_stalled and recorder.batches == []
+    assert recorder.cursor("otto") is None
+    for event in frames[1:]:
+        reader._consume_recording_message(json.dumps(event))
+    assert len(recorder.batches) == 1
+    assert recorder.batches[0][2] == _opaque_cursor("boot-A", 2)
+    assert not reader._events
+    reader._ws_url()
+    reader._consume_recording_message(json.dumps(frames[0]))
+    reader._consume_recording_message(json.dumps(frames[1]))
+    assert reader._recording_stalled, "each socket must confirm its retained source"
+    assert len(recorder.batches) == 1
 
 
 def _bare_reader(recorder=None) -> ObserveReader:
@@ -56,6 +145,8 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._steer_results = {}
     reader._lock = threading.Lock()
     reader._recorder = recorder
+    # Historical synthetic fixtures explicitly opt out of canonical source proof.
+    reader._recording_legacy_fixture = True
     reader.live = True
     return reader
 
@@ -63,6 +154,26 @@ def _bare_reader(recorder=None) -> ObserveReader:
 def _feed(reader: ObserveReader, *events: dict) -> None:
     for i, event in enumerate(events):
         reader._consume_message(json.dumps({"streamEventId": f"e{i}", **event}))
+
+
+@pytest.mark.parametrize("partial", [{}, {"expected_agent_id": "agent-exact"}, {"expected_session_id": "session-exact"}])
+def test_registry_legacy_observer_cannot_poison_exact_recording(monkeypatch, partial):
+    # Exercise real constructor and URL admission without opening a socket.
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    recorder = FakeRecorder()
+    failures = []
+    recorder.report_failure = lambda name, detail: failures.append((name, detail))
+    registry = observe.ObserveRegistry(recorder=recorder)
+    legacy = registry.ensure("http://localhost:19999", {}, "otto", **partial)
+    legacy._ws_url()
+    assert failures == []
+    assert legacy._recorder is None
+    exact = registry.ensure("http://localhost:19999", {}, "otto",
+                            expected_agent_id="agent-exact", expected_session_id="session-exact")
+    exact._ws_url()
+    assert exact._recorder is recorder
+    assert recorder.sources["otto"] == ("http://localhost:19999", "agent-exact", "session-exact")
+    assert failures == []
 
 
 def test_text_message_records_once_at_turn_end_with_full_text() -> None:
@@ -121,7 +232,7 @@ def test_run_finished_settles_open_rows() -> None:
     )
     rows = {call[1]["id"]: call[1] for call in recorder.calls}
     assert set(rows) == {"tool:c1", "m1"}
-    assert rows["tool:c1"]["tool"]["status"] == "done"  # force-settled
+    assert rows["tool:c1"]["tool"]["status"] == "unknown"  # observation settled, result absent
     assert rows["m1"]["text"] == "partial"
     assert reader._open_messages == {}
 
@@ -158,7 +269,7 @@ def test_run_error_redraws_and_durably_seals_bounded_partial_rows() -> None:
 
     assert len(recorder.batches) == 1
     rows = {row["id"]: row for row in recorder.batches[0][1]}
-    assert rows["tool:c1"]["tool"]["status"] == "error"
+    assert rows["tool:c1"]["tool"]["status"] == "unknown"
     assert rows["tool:c1"]["tool"]["args"] == "echo partial"
     assert rows["m1"]["text"] == "partial answer"
     terminal = mutations[-5:]
@@ -228,8 +339,8 @@ def test_recorder_backpressure_retries_the_same_turn_boundary_on_pong() -> None:
         def record_batch(self, session, rows, *, cursor=None):
             if self.blocked:
                 self.blocked = False
-                raise RuntimeError("queue full")
-            super().record_batch(session, rows, cursor=cursor)
+                return False
+            return super().record_batch(session, rows, cursor=cursor)
 
     recorder = BackpressuredRecorder()
     reader = _bare_reader(recorder)
@@ -250,12 +361,356 @@ def test_recorder_backpressure_retries_the_same_turn_boundary_on_pong() -> None:
     assert reader._pending_record_turns == deque()
 
 
-def test_ws_url_seeds_after_id_from_recorder_cursor(monkeypatch) -> None:
+def _completed_text_turn(reader: ObserveReader, turn: str) -> None:
+    for index, event in enumerate((
+        {"type": "TEXT_MESSAGE_START", "messageId": turn, "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": turn, "delta": turn},
+        {"type": "TEXT_MESSAGE_END", "messageId": turn},
+        {"type": "RUN_FINISHED"},
+    )):
+        reader._consume_message(json.dumps({
+            "streamEventId": f"{turn}:{index}", **event,
+        }))
+
+
+def test_declined_admission_keeps_a_ahead_of_b_through_real_receive_path() -> None:
+    class AdmissionRecorder(FakeRecorder):
+        blocked = True
+
+        def __init__(self):
+            super().__init__(cursor="confirmed:0")
+            self.attempts = []
+
+        def record_batch(self, session, rows, *, cursor=None):
+            self.attempts.append(([row["id"] for row in rows], cursor))
+            if self.blocked:
+                return False
+            super().record_batch(session, rows, cursor=cursor)
+            self._cursor = cursor
+            return True
+
+    recorder = AdmissionRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+
+    assert recorder.batches == []
+    assert [ids for ids, _ in recorder.attempts] == [["A"], ["A"]]
+    assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A", "B"]
+    assert recorder.cursor("otto") == "confirmed:0"
+    visible_before = json.dumps(list(reader._events), sort_keys=True)
+
+    recorder.blocked = False
+    reader._consume_message(json.dumps({"t": "pong"}))
+
+    assert [(rows[0]["id"], cursor) for _, rows, cursor in recorder.batches] == [
+        ("A", "A:3"), ("B", "B:3"),
+    ]
+    assert recorder.cursor("otto") == "B:3"
+    assert not reader._pending_record_turns
+    assert json.dumps(list(reader._events), sort_keys=True) == visible_before
+
+
+@pytest.mark.parametrize("admitted", [None, False, {}, 1], ids=["none", "false", "dict", "int"])
+def test_only_explicit_batch_admission_releases_the_oldest_turn(admitted) -> None:
+    class UnconfirmedRecorder:
+        calls = 0
+
+        def record_batch(self, session, rows, *, cursor=None):
+            self.calls += 1
+            return admitted
+
+    recorder = UnconfirmedRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A"]
+    reader._consume_message(json.dumps({"t": "pong"}))
+    assert recorder.calls == (2 if admitted is False else 1)
+    assert reader._recording_stalled is (admitted is not False)
+    if admitted is not False:
+        _completed_text_turn(reader, "B")
+        assert recorder.calls == 1
+        assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A"]
+
+
+def test_missing_batch_admission_never_falls_back_to_per_row_writes() -> None:
+    class LegacyRecorder:
+        def __init__(self):
+            self.row_writes = []
+
+        def record(self, session, row, *, cursor=None):
+            self.row_writes.append(row)
+
+    recorder = LegacyRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    assert recorder.row_writes == []
+    assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A"]
+    reader._consume_message(json.dumps({"t": "pong"}))
+    _completed_text_turn(reader, "B")
+    assert recorder.row_writes == []
+    assert reader._recording_stalled is True
+
+
+def test_batch_admission_does_not_advance_durable_checkpoint() -> None:
+    recorder = FakeRecorder(cursor="unchanged-durable-checkpoint")
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    assert not reader._pending_record_turns
+    assert len(recorder.batches) == 1
+    assert recorder.cursor("otto") == "unchanged-durable-checkpoint"
+
+
+def test_exception_after_handoff_is_not_assumed_safe_to_retry() -> None:
+    class AmbiguousRecorder:
+        def __init__(self):
+            self.handoffs = []
+
+        def record_batch(self, session, rows, *, cursor=None):
+            self.handoffs.append(([row["id"] for row in rows], cursor))
+            raise RuntimeError("response lost after handoff")
+
+    recorder = AmbiguousRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    reader._consume_message(json.dumps({"t": "pong"}))
+
+    assert recorder.handoffs == [(["A"], "A:3")]
+    assert reader._recording_stalled is True
+    assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A"]
+
+
+def test_recording_reconnect_uses_confirmed_cursor_not_visible_high_water() -> None:
+    # Exact Gateway v1 cursor envelope; consumers must preserve this opaque value.
+    cursor = base64.urlsafe_b64encode(json.dumps({
+        "v": 1, "daemonBootId": "captured-boot", "id": 40,
+    }, separators=(",", ":")).encode()).decode().rstrip("=")
+    recorder = FakeRecorder(cursor=cursor)
+    reader = _bare_reader(recorder)
+    reader._base_url = "https://captured.example:4443"
+    reader.expected_agent_id = "agent-exact"
+    reader.expected_session_id = "session-exact"
+    _completed_text_turn(reader, "B")
+    assert reader._last_stream_id == "B:3"
+
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert urlsplit(reader._ws_url()).netloc == "captured.example:4443"
+    assert urlsplit(reader._ws_url()).scheme == "wss"
+    assert query.get("after") == [cursor]
+    assert "afterId" not in query
+    assert "historyTurns" not in query
+    assert query["agentId"] == ["agent-exact"]
+    assert query["expectedSessionId"] == ["session-exact"]
+    assert query["session"] == ["otto"]
+    assert reader._last_stream_id == "B:3"
+
+
+def _opaque_cursor(boot: str, sequence: int) -> str:
+    return base64.urlsafe_b64encode(json.dumps({
+        "v": 1, "daemonBootId": boot, "id": sequence,
+    }, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _canonical_turn(reader: ObserveReader, *, boot: str = "boot-A") -> None:
+    content_cursor = _opaque_cursor(boot, 41)
+    terminal_cursor = _opaque_cursor(boot, 42)
+    for event in (
+        {"type": "RUN_STARTED", "runId": "run-A", "cursor": content_cursor},
+        {"type": "TEXT_MESSAGE_START", "messageId": "canonical-A", "role": "assistant", "streamEventId": 41, "cursor": content_cursor},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "canonical-A", "delta": "answer", "streamEventId": 41, "cursor": content_cursor},
+        {"type": "TEXT_MESSAGE_END", "messageId": "canonical-A", "streamEventId": 41, "cursor": content_cursor},
+        {"type": "RUN_FINISHED", "runId": "run-A", "cursor": terminal_cursor},
+    ):
+        reader._consume_message(json.dumps({**event, "epoch": boot}))
+
+
+def test_recorded_checkpoint_is_the_opaque_terminal_group_not_last_message_id() -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    _canonical_turn(reader)
+    assert len(recorder.batches) == 1
+    assert recorder.batches[0][2] == _opaque_cursor("boot-A", 42)
+    assert reader._last_stream_id == "41"  # display legacy high-water is separate
+
+
+def test_changed_recording_epoch_cannot_commit_an_open_predecessor() -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    reader._consume_message(json.dumps({
+        "type": "TEXT_MESSAGE_START", "messageId": "open-A", "role": "assistant",
+        "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41), "epoch": "boot-A",
+    }))
+    reader._consume_message(json.dumps({
+        "type": "RUN_FINISHED", "runId": "foreign-terminal",
+        "cursor": _opaque_cursor("boot-B", 42), "epoch": "boot-B",
+    }))
+    assert recorder.batches == []
+    assert reader._recording_stalled is True
+
+
+@pytest.mark.parametrize("cursor,epoch", [
+    ("41", "boot-A"),
+    ("not-an-opaque-cursor", "boot-A"),
+    (_opaque_cursor("boot-B", 41), "boot-A"),
+    (_opaque_cursor("boot-A", -1), "boot-A"),
+    (_opaque_cursor("boot-A", 2**53), "boot-A"),
+], ids=["numeric", "malformed", "contradictory-epoch", "negative", "unsafe-integer"])
+def test_recording_rejects_unverified_cursor_metadata(cursor, epoch) -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    reader._consume_message(json.dumps({
+        "type": "RUN_STARTED", "runId": "bad", "cursor": cursor, "epoch": epoch,
+    }))
+    _canonical_turn(reader)
+    assert recorder.batches == []
+    assert reader._recording_stalled is True
+
+
+def test_saved_checkpoint_epoch_constrains_first_incoming_recording_frame() -> None:
+    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 40))
+    reader = _bare_reader(recorder)
+    assert parse_qs(urlsplit(reader._ws_url()).query)["after"] == [_opaque_cursor("boot-A", 40)]
+    _canonical_turn(reader, boot="boot-B")
+    assert recorder.batches == []
+    assert reader._recording_stalled is True
+
+def test_without_recording_reconnect_keeps_observed_cursor() -> None:
+    reader = _bare_reader()
+    _completed_text_turn(reader, "B")
+    assert parse_qs(urlsplit(reader._ws_url()).query)["afterId"] == ["B:3"]
+
+
+def test_recording_gap_cannot_adopt_server_resync_cursor_or_record_successor() -> None:
+    recorder = FakeRecorder(cursor="confirmed:0")
+    reader = _bare_reader(recorder)
+    reader.turn_active = True
+    reader._consume_message(json.dumps({
+        "type": "CUSTOM",
+        "name": "nexus.session.resync",
+        "value": {
+            "reason": "stale_cursor", "cursor": "server:90", "daemonBootId": "boot-B",
+        },
+        "cursor": "server:90", "epoch": "boot-B",
+    }))
+    assert reader.turn_active is True
+    _completed_text_turn(reader, "successor")
+
+    assert recorder.batches == []
+    assert recorder.cursor("otto") == "confirmed:0"
+    assert reader._recording_stalled is True
+
+
+def test_recording_gap_surfaces_through_recorder_error_without_opening_worker(tmp_path, monkeypatch) -> None:
+    from lens_nexus_plugin.pact import pact_recorder
+
+    def forbidden_worker(*args, **kwargs):
+        pytest.fail("a gap must not open a native worker")
+
+    monkeypatch.setattr(pact_recorder, "_RecorderWorker", forbidden_worker)
+    recorder = pact_recorder.PactRecorder(tmp_path)
+    errors = []
+    recorder.set_on_error(lambda session, detail: errors.append((session, detail)))
+    reader = _bare_reader(recorder)
+    gap = json.dumps({
+        "type": "CUSTOM", "name": "nexus.session.resync",
+        "value": {"reason": "boot_mismatch", "cursor": "new-boot-cursor", "daemonBootId": "new-boot"},
+    })
+
+    reader._consume_message(gap)
+    failure = recorder.error("otto")
+    assert failure is not None and "boot_mismatch" in failure
+    reader._consume_message(gap)
+    _completed_text_turn(reader, "B")
+    assert errors == [("otto", failure)]
+    assert recorder.error("other") is None
+    with pytest.raises(RuntimeError, match="boot_mismatch"):
+        recorder.record_batch("otto", [{"id": "B", "text": "B"}], cursor="new-boot-cursor")
+
+
+def test_gap_retains_unadmitted_predecessor_and_partial_rows_without_live_reset() -> None:
+    class BlockedRecorder(FakeRecorder):
+        def record_batch(self, session, rows, *, cursor=None):
+            return False
+
+    recorder = BlockedRecorder(cursor="confirmed:0")
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    _feed(reader,
+        {"type": "TEXT_MESSAGE_START", "messageId": "partial", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "partial", "delta": "unfinished"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "partial"},
+    )
+    pending_before = json.dumps(reader._pending_record_rows, sort_keys=True)
+    live_before = json.dumps(list(reader._events), sort_keys=True)
+    reader.turn_active = True
+    reader._consume_message(json.dumps({
+        "type": "CUSTOM", "name": "nexus.session.resync",
+        "value": {"reason": "stale_cursor", "cursor": "latest", "daemonBootId": "boot"},
+    }))
+    reader._consume_message(json.dumps({"t": "pong"}))
+    reader._flush_record_batch()
+
+    assert reader._recording_stalled is True
+    assert [rows[0]["id"] for rows, _ in reader._pending_record_turns] == ["A"]
+    assert json.dumps(reader._pending_record_rows, sort_keys=True) == pending_before
+    assert json.dumps(list(reader._events), sort_keys=True) == live_before
+    assert reader.turn_active is True
+    assert recorder.batches == []
+
+
+def test_receive_replay_rebuilds_lost_unadmitted_batches_despite_visible_dedupe() -> None:
+    class AdmissionRecorder(FakeRecorder):
+        blocked = True
+
+        def record_batch(self, session, rows, *, cursor=None):
+            if self.blocked:
+                return False
+            super().record_batch(session, rows, cursor=cursor)
+            self._cursor = cursor
+            return True
+
+    recorder = AdmissionRecorder(cursor="confirmed:0")
+    reader = _bare_reader(recorder)
+    mutations = []
+    reader._on_mutation = mutations.append
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+    assert recorder.batches == []
+    visible_before = json.dumps(list(reader._events), sort_keys=True)
+    mutation_count = len(mutations)
+    reader.turn_active = True  # independent current live activity
+    reader._pending_inputs = {"original": {"t": "steer", "text": "never replay"}}
+    reader._steer_results = {"original": {"state": "pending"}}
+
+    # Model loss of volatile, unadmitted staging while keeping the live view.
+    # Draining the old queue on a duplicate frame must not satisfy this test:
+    # replay must actually rebuild the rows from the incoming event sequence.
+    # This is NOT evidence for the transport reconnect or overflow mechanism.
+    reader._pending_record_turns.clear()
+    reader._pending_record_rows.clear()
+
+    recorder.blocked = False
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+
+    assert [(rows[0]["id"], cursor) for _, rows, cursor in recorder.batches] == [
+        ("A", "A:3"), ("B", "B:3"),
+    ]
+    assert json.dumps(list(reader._events), sort_keys=True) == visible_before
+    assert len(mutations) == mutation_count
+    assert reader.turn_active is True
+    assert reader._pending_inputs == {"original": {"t": "steer", "text": "never replay"}}
+    assert reader._steer_results == {"original": {"state": "pending"}}
+
+
+def test_legacy_numeric_recorder_cursor_cannot_claim_cross_boot_continuity(monkeypatch) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     recorder = FakeRecorder(cursor="123456")
     reader = ObserveReader("http://localhost:19999", {}, "otto", recorder=recorder)
-    assert "afterId=123456" in reader._ws_url()
-    assert "historyTurns" not in reader._ws_url()
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert reader._recording_stalled is True
+    assert "afterId" not in query and "after" not in query
+    assert recorder.cursor("otto") == "123456"
 
 
 def test_cursorless_ws_url_requests_a_bounded_visible_history(monkeypatch) -> None:
@@ -282,6 +737,8 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     reader._input_errors = deque(maxlen=32)
     reader._lock = threading.Lock()
     reader._recorder = None
+    reader._pending_inputs = {"m1": {"t": "input", "clientMessageId": "m1"}}
+    reader._pending_mutations = {}
 
     reader._consume_message(
         json.dumps({"t": "input.err", "clientMessageId": "m1", "error": "policy denied"})
@@ -312,7 +769,7 @@ def test_cursor_survives_bracket_frames_without_stream_id() -> None:
     assert "afterId=42" in reader._ws_url()
 
 
-def test_replayed_text_with_regenerated_message_id_is_collapsed() -> None:
+def test_unmarked_lookalike_ids_are_not_collapsed_by_equal_text() -> None:
     recorder = FakeRecorder()
     reader = _bare_reader(recorder)
 
@@ -340,16 +797,21 @@ def test_replayed_text_with_regenerated_message_id_is_collapsed() -> None:
 
     reader._consume_message(json.dumps({"type": "RUN_FINISHED", "streamEventId": "43"}))
 
-    assert [row["text"] for row in reader.tail()] == ["same finalized answer"]
-    assert len(recorder.calls) == 1
+    assert [row["text"] for row in reader.tail()] == ["same finalized answer"] * 2
+    assert len(recorder.calls) == 2
 
 
 def test_steer_reply_is_correlated_for_backend_waiter() -> None:
     reader = _bare_reader()
+    reader.expected_agent_id = "a_otto"
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs = {"st1": {"t": "steer", "clientMessageId": "st1"}}
+    reader._pending_mutations = {}
     reader._consume_message(
         json.dumps(
             {
                 "t": "steer.ack",
+                "sessionId": "s_otto",
                 "clientMessageId": "st1",
                 "accepted": True,
                 "delivery": "steered",
@@ -359,6 +821,7 @@ def test_steer_reply_is_correlated_for_backend_waiter() -> None:
     )
     assert reader.steer_result("st1") == {
         "t": "steer.ack",
+        "sessionId": "s_otto",
         "clientMessageId": "st1",
         "accepted": True,
         "delivery": "steered",
@@ -389,3 +852,853 @@ def test_settled_message_redelivery_never_duplicates_or_mangles(monkeypatch) -> 
     )
     texts = [e["text"] for e in reader._events if e.get("text")]
     assert texts == ["Hello peter"]
+
+
+def _bound_reader(recorder):
+    reader = _bare_reader(recorder)
+    reader._recording_legacy_fixture = False
+    reader.expected_agent_id = "agent-exact"
+    reader.expected_session_id = "session-exact"
+    reader._consume_message(json.dumps({
+        "t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact",
+    }))
+    return reader
+
+
+@pytest.mark.parametrize("missing", ["agent", "session", "bound", "metadata"])
+def test_canonical_recording_requires_exact_captured_and_socket_binding(missing):
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    reader._recording_legacy_fixture = False
+    reader.expected_agent_id = None if missing == "agent" else "agent-exact"
+    reader.expected_session_id = None if missing == "session" else "session-exact"
+    if missing != "bound":
+        reader._consume_message(json.dumps({
+            "t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact",
+        }))
+    if missing == "metadata":
+        _completed_text_turn(reader, "A")
+    else:
+        _canonical_turn(reader)
+    assert recorder.batches == []
+    assert reader._recording_stalled is True
+
+
+def test_recording_reconnect_without_receipt_never_uses_visible_high_water():
+    reader = _bare_reader(FakeRecorder())
+    _completed_text_turn(reader, "A")
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert "afterId" not in query
+    assert query["historyTurns"] == [str(observe._INITIAL_HISTORY_TURNS)]
+
+
+def test_backlog_pressure_retains_a_and_every_predecessor(monkeypatch):
+    class BlockedRecorder(FakeRecorder):
+        errors = []
+
+        def record_batch(self, session, rows, *, cursor=None):
+            return False
+
+        def report_failure(self, session, detail):
+            self.errors.append(detail)
+
+    monkeypatch.setattr(observe, "_PENDING_RECORD_TURN_LIMIT", 2)
+    recorder = BlockedRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+    frozen = json.dumps(list(reader._pending_record_turns), sort_keys=True)
+    _completed_text_turn(reader, "C")
+    assert json.dumps(list(reader._pending_record_turns), sort_keys=True) == frozen
+    assert set(reader._pending_record_rows) == {"C"}
+    assert reader._recording_stalled is True
+    assert recorder.errors
+
+
+def test_actual_receive_reconstruction_is_byte_stable_without_source_timestamp(monkeypatch):
+    class BlockedRecorder(FakeRecorder):
+        blocked = True
+        attempts = []
+
+        def record_batch(self, session, rows, *, cursor=None):
+            self.attempts.append(json.dumps((rows, cursor), sort_keys=True))
+            return False if self.blocked else super().record_batch(session, rows, cursor=cursor)
+
+    recorder = BlockedRecorder()
+    reader = _bound_reader(recorder)
+    monkeypatch.setattr(observe.time, "time", lambda: 1)
+    _canonical_turn(reader)
+    before = recorder.attempts[0]
+    reader._pending_record_turns.clear()
+    reader._pending_record_rows.clear()
+    recorder.blocked = False
+    monkeypatch.setattr(observe.time, "time", lambda: 999)
+    _canonical_turn(reader)
+    assert len(recorder.batches) == 1
+    assert recorder.attempts[-1] == before
+
+
+def test_canonical_replay_does_not_reexecute_live_turn_boundaries():
+    class BlockedRecorder(FakeRecorder):
+        blocked = True
+
+        def record_batch(self, session, rows, *, cursor=None):
+            return False if self.blocked else super().record_batch(session, rows, cursor=cursor)
+
+    recorder = BlockedRecorder(cursor=_opaque_cursor("boot-A", 40))
+    reader = _bound_reader(recorder)
+    mutations = []
+    reader._on_mutation = mutations.append
+    _canonical_turn(reader)
+    reader.turn_active = True
+    reader._pending_inputs = {"original": {"t": "steer", "text": "unchanged"}}
+    reader._steer_results = {"original": {"state": "pending"}}
+    before = json.dumps((list(reader._events), mutations), sort_keys=True)
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert query["after"] == [_opaque_cursor("boot-A", 40)]
+    reader._consume_message(json.dumps({
+        "t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact",
+    }))
+    reader._pending_record_turns.clear()
+    recorder.blocked = False
+    _canonical_turn(reader)
+    assert len(recorder.batches) == 1
+    assert json.dumps((list(reader._events), mutations), sort_keys=True) == before
+    assert reader.turn_active is True
+    assert reader._pending_inputs == {"original": {"t": "steer", "text": "unchanged"}}
+    assert reader._steer_results == {"original": {"state": "pending"}}
+    assert reader._last_stream_id == "41"
+
+
+def test_replayed_retained_batches_are_not_readmitted_after_fifo_drain():
+    class BlockedRecorder(FakeRecorder):
+        blocked = True
+
+        def record_batch(self, session, rows, *, cursor=None):
+            return False if self.blocked else super().record_batch(session, rows, cursor=cursor)
+
+    recorder = BlockedRecorder()
+    reader = _bare_reader(recorder)
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+    recorder.blocked = False
+    _completed_text_turn(reader, "A")
+    _completed_text_turn(reader, "B")
+    assert [rows[0]["id"] for _, rows, _ in recorder.batches] == ["A", "B"]
+
+
+@pytest.mark.parametrize("text", ["same finalized answer", "different finalized answer"])
+def test_regenerated_source_message_ids_have_stable_recording_identity(text):
+    def receive(reader, message_id, content):
+        for event in (
+            {"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": content},
+            {"type": "TEXT_MESSAGE_END", "messageId": message_id},
+            {"type": "RUN_FINISHED"},
+        ):
+            reader._consume_message(json.dumps({
+                **event, "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41),
+                "epoch": "boot-A", "timestamp": 123,
+                "nexusMessageOrigin": {"kind": "generated", "sessionId": "session-exact",
+                    "sourceEventId": 41, "channel": "text"},
+            }))
+
+    original = FakeRecorder()
+    replay = FakeRecorder()
+    receive(_bound_reader(original), "s_otto:stream:41:msg:1", "same finalized answer")
+    receive(_bound_reader(replay), "s_otto:stream:41:msg:8", text)
+    first = original.batches[0][1][0]
+    second = replay.batches[0][1][0]
+    if text == "same finalized answer":
+        assert first == second
+    else:
+        # Identity is source-owned; changed payload is not a fresh occurrence.
+        # Native immutable-batch validation, not text hashing, rejects drift.
+        assert first["id"] == second["id"]
+        assert first["text"] != second["text"]
+
+
+@pytest.mark.parametrize("field", ["agentId", "sessionId"])
+def test_foreign_canonical_frame_stalls_before_recording(field):
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    reader._consume_message(json.dumps({
+        "type": "RUN_STARTED", "cursor": _opaque_cursor("boot-A", 41),
+        "epoch": "boot-A", field: "foreign",
+    }))
+    _canonical_turn(reader)
+    assert reader._recording_stalled
+    assert recorder.batches == []
+
+
+def test_socket_binding_must_be_reproved_after_reconnect():
+    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 40))
+    reader = _bound_reader(recorder)
+    reader._ws_url()
+    _canonical_turn(reader)
+    assert recorder.batches == []
+    assert reader._recording_stalled
+
+
+def test_open_turn_pressure_keeps_partial_predecessor_bounded(monkeypatch):
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    monkeypatch.setattr(observe, "MAX_TURN_ROWS", 2)
+    for row_id in ("A", "B", "C", "D"):
+        reader._consume_message(json.dumps({
+            "type": "TEXT_MESSAGE_START", "messageId": row_id,
+            "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41), "epoch": "boot-A",
+        }))
+    assert reader._recording_stalled
+    assert [row["messageId"] for row in reader._recording_turn.rows.values()] == ["A", "B"]
+    assert recorder.batches == []
+
+
+def test_distinct_stable_message_ids_with_identical_text_are_not_semantically_dropped():
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    for message_id in ("stable-A", "stable-B"):
+        for event in (
+            {"type": "TEXT_MESSAGE_START", "messageId": message_id},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": "same"},
+            {"type": "TEXT_MESSAGE_END", "messageId": message_id},
+        ):
+            reader._consume_message(json.dumps({
+                **event, "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41), "epoch": "boot-A",
+            }))
+    reader._consume_message(json.dumps({
+        "type": "RUN_FINISHED", "cursor": _opaque_cursor("boot-A", 42), "epoch": "boot-A",
+    }))
+    assert [row["messageId"] for row in recorder.batches[0][1]] == ["stable-A", "stable-B"]
+    assert len({row["id"] for row in recorder.batches[0][1]}) == 2
+
+
+@pytest.mark.asyncio
+async def test_socket_receive_replay_reconstructs_partial_recording_without_sending_controls():
+    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 40))
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    reader._pending_inputs = {"original": {"t": "steer", "text": "never resend"}}
+    reader._input_queue = observe._InputDeque()
+
+    class ReadOnlySocket:
+        close_code = 1006
+
+        def __init__(self, frames):
+            self.frames = frames
+
+        async def __aiter__(self):
+            for frame in self.frames:
+                yield SimpleNamespace(type=observe.aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+
+        async def send_json(self, frame):
+            pytest.fail("recording replay must not send controls")
+
+    bound = {"t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact"}
+    frames = [{**event, "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41), "epoch": "boot-A"} for event in (
+        {"type": "TEXT_MESSAGE_START", "messageId": "A"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "A", "delta": "first"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "A", "delta": " second"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "A"},
+    )]
+    with pytest.raises(RuntimeError, match="websocket ended"):
+        await reader._receive_messages(ReadOnlySocket(frames[:2]))
+    assert recorder.batches == []
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert query["after"] == [_opaque_cursor("boot-A", 40)]
+    with pytest.raises(RuntimeError, match="websocket ended"):
+        await reader._receive_messages(ReadOnlySocket([
+            bound, *frames,
+            {"type": "RUN_FINISHED", "cursor": _opaque_cursor("boot-A", 42), "epoch": "boot-A"},
+        ]))
+    assert len(recorder.batches) == 1
+    assert recorder.batches[0][1][0]["text"] == "first second"
+    assert recorder.batches[0][2] == _opaque_cursor("boot-A", 42)
+    assert reader._pending_inputs == {"original": {"t": "steer", "text": "never resend"}}
+    assert reader._input_queue._items == deque()
+
+
+def test_canonical_source_is_bound_before_any_cursor_lookup():
+    class BoundRecorder(FakeRecorder):
+        def cursor(self, session):
+            assert self.sources[session] == ("http://localhost:19999", "agent-exact", "session-exact")
+            return super().cursor(session)
+
+    recorder = BoundRecorder(cursor=_opaque_cursor("boot-A", 40))
+    reader = _bare_reader(recorder)
+    reader._recording_legacy_fixture = False
+    reader.expected_agent_id = "agent-exact"
+    reader.expected_session_id = "session-exact"
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert query["after"] == [_opaque_cursor("boot-A", 40)]
+    assert not reader._recording_stalled
+
+
+@pytest.mark.parametrize("field,value", [
+    ("_base_url", "http://foreign:19999"),
+    ("expected_agent_id", "foreign-agent"),
+    ("expected_session_id", "foreign-session"),
+])
+def test_equal_name_cannot_rebind_recording_to_another_canonical_source(field, value):
+    recorder = FakeRecorder()
+    first = _bound_reader(recorder)
+    second = _bare_reader(recorder)
+    second._recording_legacy_fixture = False
+    second.expected_agent_id = "agent-exact"
+    second.expected_session_id = "session-exact"
+    setattr(second, field, value)
+    second._ws_url()
+    _canonical_turn(second)
+    assert second._recording_stalled
+    assert recorder.batches == []
+    _canonical_turn(first)
+    assert len(recorder.batches) == 1
+    assert recorder.sources["otto"] == ("http://localhost:19999", "agent-exact", "session-exact")
+
+
+def test_canonical_recorder_without_source_binding_support_fails_closed():
+    recorder = FakeRecorder()
+    recorder.bind_source = None
+    reader = _bound_reader(recorder)
+    _canonical_turn(reader)
+    assert reader._recording_stalled
+    assert recorder.batches == []
+
+
+def test_recording_row_order_follows_source_open_not_completion_order():
+    recorder = FakeRecorder()
+    reader = _bound_reader(recorder)
+    for event in (
+        {"type": "TEXT_MESSAGE_START", "messageId": "A"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "A", "delta": "answer"},
+        {"type": "TOOL_CALL_START", "toolCallId": "C", "toolCallName": "shell"},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "C", "content": "done"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "A"},
+        {"type": "RUN_FINISHED"},
+    ):
+        reader._consume_message(json.dumps({
+            **event, "streamEventId": 41, "cursor": _opaque_cursor("boot-A", 41), "epoch": "boot-A",
+        }))
+    assert [row.get("messageId") or f"tool:{row['tool']['id']}" for row in recorder.batches[0][1]] == ["A", "tool:C"]
+
+
+@pytest.mark.parametrize("lose_unadmitted_staging", [False, True], ids=["retained", "reconstructed"])
+def test_actual_native_observer_replay_keeps_unadmitted_a_before_b(tmp_path, lose_unadmitted_staging):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder, _WORKER_IDLE_S
+
+    recorder = PactRecorder(tmp_path)
+    condition = threading.Condition()
+    receipts = []
+    errors = []
+
+    def committed(session):
+        checkpoint = recorder.cursor(session)
+        with condition:
+            receipts.append((session, checkpoint))
+            condition.notify_all()
+
+    def failed(session, detail):
+        with condition:
+            errors.append((session, detail))
+            condition.notify_all()
+
+    def await_receipts(count):
+        with condition:
+            assert condition.wait_for(lambda: len(receipts) >= count or errors, timeout=20)
+            assert errors == []
+
+    def receive_turn(reader, name, sequence):
+        for event in (
+            {"type": "RUN_STARTED", "runId": name},
+            {"type": "TEXT_MESSAGE_START", "messageId": name, "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": name, "delta": name},
+            {"type": "TEXT_MESSAGE_END", "messageId": name},
+            {"type": "RUN_FINISHED", "runId": name},
+        ):
+            terminal = event["type"] == "RUN_FINISHED"
+            reader._consume_message(json.dumps({
+                **event, "epoch": "boot-A", "timestamp": 123 + sequence,
+                "cursor": _opaque_cursor("boot-A", sequence + int(terminal)),
+                **({"streamEventId": sequence} if event["type"].startswith("TEXT") else {}),
+            }))
+
+    recorder.set_on_commit(committed)
+    recorder.set_on_error(failed)
+    locks = []
+    try:
+        # Occupy both real worker slots with synthetic, advisory-locked lanes.
+        # No mocked recorder/admission result can satisfy this causal gate.
+        for session in ("occupied-1", "occupied-2"):
+            directory = tmp_path / session
+            directory.mkdir()
+            lock = (directory / ".writer.lock").open("a+")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locks.append(lock)
+            recorder.bind_source(session, "http://localhost:19999", session, session)
+            assert recorder.record_batch(session, [{
+                "id": session, "role": "agent", "text": "synthetic slot occupant", "when": 123,
+            }], cursor=_opaque_cursor("boot-A", 1)) is True
+
+        reader = _bound_reader(recorder)
+        mutations = []
+        reader._on_mutation = mutations.append
+        receive_turn(reader, "A", 41)
+        receive_turn(reader, "B", 43)
+        assert [rows[0]["messageId"] for rows, _ in reader._pending_record_turns] == ["A", "B"]
+        expected_ids = [[rows[0]["occurrenceId"]] for rows, _ in reader._pending_record_turns]
+        assert recorder.cursor("otto") is None
+        assert not (tmp_path / "otto" / "pact" / "session.pact").exists()
+        visible = json.dumps((list(reader._events), mutations), sort_keys=True)
+        reader.turn_active = True
+        reader._pending_inputs = {"original": {"t": "steer", "text": "never resend"}}
+
+        query = parse_qs(urlsplit(reader._ws_url()).query)
+        assert "afterId" not in query and "after" not in query
+        assert query["historyTurns"] == [str(observe._INITIAL_HISTORY_TURNS)]
+        reader._consume_message(json.dumps({
+            "t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact",
+        }))
+        if lose_unadmitted_staging:
+            # Target A/B have never crossed admission: only source replay,
+            # not draining old rows, can satisfy this reconstruction variant.
+            reader._pending_record_turns.clear()
+            reader._pending_record_rows.clear()
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        await_receipts(2)
+        recorder._retire_idle(now=time.monotonic() + _WORKER_IDLE_S + 1)
+
+        receive_turn(reader, "A", 41)
+        await_receipts(3)
+        assert [entry for entry in receipts if entry[0] == "otto"] == [("otto", _opaque_cursor("boot-A", 42))]
+        assert recorder.cursor("otto") == _opaque_cursor("boot-A", 42)
+        receive_turn(reader, "B", 43)
+        reader._consume_message(json.dumps({"t": "pong"}))
+        await_receipts(4)
+        recorder.flush(timeout=10)
+        assert [entry for entry in receipts if entry[0] == "otto"] == [
+            ("otto", _opaque_cursor("boot-A", 42)), ("otto", _opaque_cursor("boot-A", 44)),
+        ]
+        assert not reader._pending_record_turns
+        assert reader.turn_active is True
+        assert reader._pending_inputs == {"original": {"t": "steer", "text": "never resend"}}
+        assert json.dumps((list(reader._events), mutations), sort_keys=True) == visible
+
+        handle = pactree.open_handle(tmp_path / "otto" / "pact" / "session.pact", branch_id="main")
+        try:
+            assert handle.info()["revision"] == 2
+            facts = handle.extensions(kind="pactree.append.receipt.v1", direction="before", limit=10)["rows"]
+            assert [row["record"]["payload"]["row_ids"] for row in facts] == expected_ids
+        finally:
+            handle.close()
+    finally:
+        for lock in locks:
+            lock.close()
+        recorder.stop()
+
+
+def _recording_burst_frames(count):
+    yield {"t": "session.bound", "agentId": "agent-exact", "sessionId": "session-exact"}
+    for number in range(count):
+        for event in (
+            {"type": "TEXT_MESSAGE_START", "messageId": f"burst-{number}", "role": "assistant"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": f"burst-{number}", "delta": str(number)},
+            {"type": "TEXT_MESSAGE_END", "messageId": f"burst-{number}"},
+            {"type": "RUN_FINISHED", "runId": f"turn-{number}"},
+        ):
+            sequence = number * 2 + 1 + int(event["type"] == "RUN_FINISHED")
+            yield {**event, "cursor": _opaque_cursor("boot-A", sequence), "epoch": "boot-A", "timestamp": 123,
+                   **({"streamEventId": number * 2 + 1} if event["type"].startswith("TEXT") else {})}
+
+
+class _RecordingBurstSocket:
+    close_code = 1006
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.consumed = 0
+        self.exhausted = asyncio.Event()
+
+    async def __aiter__(self):
+        for frame in self.frames:
+            self.consumed += 1
+            yield SimpleNamespace(type=observe.aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+        self.exhausted.set()
+        await asyncio.Event().wait()
+
+    async def send_json(self, frame):
+        pytest.fail("recording socket must never send input, steer or application controls")
+
+
+class _CapacityRecorder(FakeRecorder):
+    def __init__(self, count):
+        super().__init__()
+        self.blocked = True
+        self.failure = None
+        self.total = count
+        self.complete = asyncio.Event()
+        self.blocked_once = asyncio.Event()
+        self.failures = []
+
+    def record_batch(self, session, rows, *, cursor=None):
+        if self.blocked:
+            self.blocked_once.set()
+            return False
+        result = super().record_batch(session, rows, cursor=cursor)
+        self._cursor = cursor
+        if len(self.batches) == self.total:
+            self.complete.set()
+        return result
+
+    def error(self, session):
+        return self.failure
+
+    def report_failure(self, session, detail):
+        self.failures.append(detail)
+
+
+def _recording_receive(reader, socket):
+    method = getattr(reader, "_receive_recording_messages", None)
+    assert callable(method), "missing recording-only capacity-controlled receive path"
+    return method(socket)
+
+
+@pytest.mark.asyncio
+async def test_recording_only_burst_backpressure_progresses_without_new_inbound_frames():
+    count = 25
+    recorder = _CapacityRecorder(count)
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    socket = _RecordingBurstSocket(_recording_burst_frames(count))
+    task = asyncio.create_task(_recording_receive(reader, socket))
+    try:
+        await asyncio.wait_for(recorder.blocked_once.wait(), 1)
+        await asyncio.sleep(0.1)
+        assert not reader._recording_stalled
+        assert len(reader._pending_record_turns) <= observe._PENDING_RECORD_TURN_LIMIT
+        assert socket.consumed < len(socket.frames)
+        assert recorder.batches == []
+        assert not reader._events
+        recorder.blocked = False
+        await asyncio.wait_for(recorder.complete.wait(), 3)
+        await asyncio.wait_for(socket.exhausted.wait(), 1)
+        assert [rows[0]["messageId"] for _, rows, _ in recorder.batches] == [f"burst-{i}" for i in range(count)]
+        assert recorder.cursor("otto") == _opaque_cursor("boot-A", count * 2)
+        assert not reader._pending_record_turns
+        assert recorder.failures == []
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["cancel", "stop", "failure"])
+async def test_recording_capacity_wait_has_bounded_disposal_and_surfaces_failure(finish):
+    recorder = _CapacityRecorder(25)
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    socket = _RecordingBurstSocket(_recording_burst_frames(25))
+    task = asyncio.create_task(_recording_receive(reader, socket))
+    try:
+        await asyncio.wait_for(recorder.blocked_once.wait(), 1)
+        await asyncio.sleep(0.1)
+        if finish == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 0.3)
+        else:
+            if finish == "stop":
+                reader._stop.set()
+            else:
+                recorder.failure = "native predecessor rejected"
+            await asyncio.wait_for(task, 0.3)
+        assert recorder.batches == []
+        assert reader._pending_record_turns[0][0][0]["messageId"] == "burst-0"
+        assert reader._recording_stalled is (finish == "failure")
+        assert bool(recorder.failures) is (finish == "failure")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_live_control_socket_does_not_stage_recording_or_steal_recording_checkpoint(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    recorder = FakeRecorder(cursor=_opaque_cursor("boot-A", 4))
+    reader = ObserveReader("http://localhost:19999", {}, "otto", recorder=recorder,
+                           expected_agent_id="agent-exact", expected_session_id="session-exact")
+    for frame in _recording_burst_frames(2):
+        reader._consume_message(json.dumps(frame))
+    assert recorder.batches == []
+    assert not reader._pending_record_turns
+    assert [row["text"] for row in reader.tail()] == ["0", "1"]
+    display_url = getattr(reader, "_display_ws_url", None)
+    assert callable(display_url), "display and recording URL state must be separate"
+    query = parse_qs(urlsplit(display_url()).query)
+    assert query["afterId"] == ["3"]
+    assert "after" not in query
+
+
+@pytest.mark.asyncio
+async def test_paused_recording_does_not_block_live_steer_ack(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    recorder = _CapacityRecorder(25)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", recorder=recorder,
+                           expected_agent_id="agent-exact", expected_session_id="session-exact")
+    recording = asyncio.create_task(reader._receive_recording_messages(_RecordingBurstSocket(_recording_burst_frames(25))))
+    control = None
+    try:
+        await asyncio.wait_for(recorder.blocked_once.wait(), 1)
+        await asyncio.sleep(0.1)
+        reader._pending_inputs["original"] = {"t": "steer", "clientMessageId": "original"}
+        ack = {"t": "steer.ack", "sessionId": "session-exact", "clientMessageId": "original",
+               "accepted": True, "delivery": "steered", "turnId": "active-turn"}
+        control_socket = _RecordingBurstSocket([ack])
+        control = asyncio.create_task(reader._receive_messages(control_socket))
+        await asyncio.wait_for(control_socket.exhausted.wait(), 0.3)
+        assert reader.steer_result("original") == ack
+        assert recorder.blocked and recorder.batches == []
+        assert not recording.done() and not reader._recording_stalled
+    finally:
+        tasks = [task for task in (recording, control) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_recording_subscription_survives_live_reconnect_and_owner_cancels_every_task(monkeypatch):
+    reader = _bound_reader(FakeRecorder())
+    reader._stop = threading.Event()
+    reader._separate_recording = True
+    monkeypatch.setattr(observe, "_BACKOFF_BASE_S", 0.01)
+    second_live = asyncio.Event()
+    actors = []
+    starts = []
+    partial = object()
+    binding = object()
+    reader._recording_turn = partial
+    reader._recording_bound = binding
+
+    async def recording():
+        starts.append("recording")
+        actors.append(asyncio.current_task())
+        await asyncio.Event().wait()
+
+    async def live():
+        starts.append("live")
+        if starts.count("live") == 1:
+            await asyncio.sleep(0)
+            raise RuntimeError("display transport reconnect")
+        actors.append(asyncio.current_task())
+        second_live.set()
+        await asyncio.Event().wait()
+
+    reader._run_recording_subscription = recording
+    reader._run_ws_once = live
+    owner = asyncio.create_task(reader._run_socket_pair())
+    ready = asyncio.create_task(second_live.wait())
+    try:
+        done, _ = await asyncio.wait({owner, ready}, timeout=1, return_when=asyncio.FIRST_COMPLETED)
+        assert ready in done and not owner.done(), "live reconnect must not dispose the recording subscription"
+        assert starts.count("recording") == 1
+        assert reader._recording_turn is partial
+        assert reader._recording_bound is binding
+        reader._stop.set()
+        await asyncio.wait_for(owner, 0.3)
+        assert all(task.done() for task in actors)
+    finally:
+        owner.cancel()
+        ready.cancel()
+        await asyncio.gather(owner, ready, return_exceptions=True)
+
+
+def test_display_url_does_not_reset_recording_and_cursorless_recording_ignores_display():
+    recorder = _CapacityRecorder(1)
+    reader = _bound_reader(recorder)
+    reader._separate_recording = True
+    for frame in _recording_burst_frames(1):
+        reader._consume_recording_message(json.dumps(frame))
+    pending = json.dumps(list(reader._pending_record_turns), sort_keys=True)
+    partial = reader._recording_turn
+    bound = reader._recording_bound
+    reader._last_stream_id = "900"
+    assert parse_qs(urlsplit(reader._display_ws_url()).query)["afterId"] == ["900"]
+    assert reader._recording_turn is partial and reader._recording_bound is bound
+    assert json.dumps(list(reader._pending_record_turns), sort_keys=True) == pending
+    query = parse_qs(urlsplit(reader._ws_url()).query)
+    assert "afterId" not in query and "after" not in query
+    assert query["historyTurns"] == [str(observe._INITIAL_HISTORY_TURNS)]
+    assert json.dumps(list(reader._pending_record_turns), sort_keys=True) == pending
+
+
+@pytest.mark.parametrize("frame", [
+    {"t": "session.bound", "agentId": "foreign", "sessionId": "session-exact"},
+    {"type": "CUSTOM", "name": "nexus.session.resync", "value": {"reason": "stale_cursor", "cursor": "never adopt"}},
+])
+def test_recording_only_binding_and_gap_failures_leave_live_controls_untouched(frame):
+    recorder = _CapacityRecorder(1)
+    reader = _bound_reader(recorder)
+    reader.turn_active = True
+    reader._pending_inputs = {"original": {"t": "steer", "text": "unchanged"}}
+    for event in _recording_burst_frames(1):
+        reader._consume_recording_message(json.dumps(event))
+    reader._consume_recording_message(json.dumps(frame))
+    assert reader._recording_stalled and recorder.failures
+    assert reader._pending_record_turns[0][0][0]["messageId"] == "burst-0"
+    assert recorder.batches == []
+    assert reader.turn_active and reader.live
+    assert reader._pending_inputs == {"original": {"t": "steer", "text": "unchanged"}}
+
+
+@pytest.mark.asyncio
+async def test_idle_recording_receive_retries_pending_turn_without_pong():
+    recorder = _CapacityRecorder(1)
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    socket = _RecordingBurstSocket(_recording_burst_frames(1))
+    task = asyncio.create_task(reader._receive_recording_messages(socket))
+    try:
+        await asyncio.wait_for(socket.exhausted.wait(), 1)
+        assert recorder.batches == []
+        recorder.blocked = False
+        await asyncio.wait_for(recorder.complete.wait(), 0.3)
+        assert not reader._pending_record_turns and recorder.failures == []
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+class _AsyncContext:
+    def __init__(self, value):
+        self.value = value
+
+    async def __aenter__(self):
+        return self.value
+
+    async def __aexit__(self, *args):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_recording_connector_preserves_auth_and_omits_receive_dependent_heartbeat(monkeypatch):
+    headers = {"Authorization": "synthetic-test-only"}
+    recorder = _CapacityRecorder(25)
+    with monkeypatch.context() as construction:
+        construction.setattr(threading.Thread, "start", lambda self: None)
+        reader = ObserveReader("https://captured.example:4443", headers, "otto", recorder=recorder,
+                               expected_agent_id="agent-exact", expected_session_id="session-exact",
+                               protocols=("nexus-csrf.synthetic-test",))
+    headers["Authorization"] = "later-mutation"
+    frames = list(_recording_burst_frames(25))
+    frames.insert(1, _source_ready())
+    socket = _RecordingBurstSocket(frames)
+    connections = []
+
+    class Session:
+        def ws_connect(self, url, **kwargs):
+            connections.append((url, kwargs))
+            return _AsyncContext(socket)
+
+    def client_session(*, headers):
+        assert headers == {"Authorization": "synthetic-test-only"}
+        return _AsyncContext(Session())
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", client_session)
+    task = asyncio.create_task(reader._run_recording_subscription())
+    try:
+        await asyncio.wait_for(recorder.blocked_once.wait(), 1)
+        await asyncio.sleep(0.1)
+        assert len(connections) == 1
+        url, kwargs = connections[0]
+        assert urlsplit(url).netloc == "captured.example:4443"
+        assert parse_qs(urlsplit(url).query)["expectedSessionId"] == ["session-exact"]
+        assert kwargs["protocols"] == ("nexus-csrf.synthetic-test",)
+        assert kwargs.get("heartbeat") is None, "a paused recording reader cannot service client PONG deadlines"
+        assert not reader._recording_stalled and not task.done()
+    finally:
+        reader._stop.set()
+        await asyncio.wait_for(task, 0.3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejection", [4401, 4403, 401, 403])
+async def test_recording_auth_rejection_stalls_without_reconnect(rejection, monkeypatch):
+    recorder = _CapacityRecorder(1)
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    reader._recording_headers = {}
+    reader._recording_protocols = ()
+    attempts = []
+
+    class Socket:
+        close_code = rejection
+
+        async def __aiter__(self):
+            if False:
+                yield None
+
+    class Session:
+        def ws_connect(self, url, **kwargs):
+            attempts.append(url)
+            if rejection < 1000:
+                raise observe.aiohttp.WSServerHandshakeError(
+                    SimpleNamespace(real_url=url), (), status=rejection, message="synthetic rejection",
+                )
+            return _AsyncContext(Socket())
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", lambda **kwargs: _AsyncContext(Session()))
+    await asyncio.wait_for(reader._run_recording_subscription(), 0.2)
+    assert len(attempts) == 1
+    assert reader._recording_stalled and str(rejection) in recorder.failures[0]
+    assert reader.live and recorder.batches == []
+
+
+@pytest.mark.asyncio
+async def test_actual_native_recording_only_receiver_handles_25_turn_burst(tmp_path):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+
+    recorder = PactRecorder(tmp_path)
+    reader = _bound_reader(recorder)
+    reader._stop = threading.Event()
+    complete = asyncio.Event()
+    failures = []
+    commits = []
+    loop = asyncio.get_running_loop()
+
+    def on_commit(session):
+        commits.append(session)
+        if len(commits) == 25:
+            loop.call_soon_threadsafe(complete.set)
+
+    def on_error(session, detail):
+        failures.append((session, detail))
+        loop.call_soon_threadsafe(complete.set)
+
+    recorder.set_on_commit(on_commit)
+    recorder.set_on_error(on_error)
+    task = asyncio.create_task(reader._receive_recording_messages(_RecordingBurstSocket(_recording_burst_frames(25))))
+    try:
+        await asyncio.wait_for(complete.wait(), 20)
+        assert failures == []
+        assert not reader._recording_stalled and not reader._pending_record_turns
+        assert recorder.cursor("otto") == _opaque_cursor("boot-A", 50)
+        assert reader._events == deque(maxlen=500)
+        handle = pactree.open_handle(tmp_path / "otto" / "pact" / "session.pact", branch_id="main")
+        try:
+            assert handle.info()["revision"] == 25
+            rows = handle.extensions(kind="pactree.append.receipt.v1", direction="before", limit=50)["rows"]
+            from lens_nexus_plugin.projections.occurrence import text_occurrence_id
+            source = ("http://localhost:19999", "agent-exact", "session-exact")
+            assert [row["record"]["payload"]["row_ids"] for row in rows] == [
+                [text_occurrence_id(source, f"burst-{i}", ("boot-A", i * 2 + 1))]
+                for i in range(25)
+            ]
+        finally:
+            handle.close()
+    finally:
+        reader._stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        recorder.stop()

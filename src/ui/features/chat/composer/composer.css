@@ -375,6 +375,7 @@
   }
 
   .lens-composer-usage-ring {
+    color: var(--lens-text-muted);
     display: flex;
     width: var(--lens-space-7);
     height: var(--lens-space-7);
@@ -384,23 +385,20 @@
   }
 
   .lens-composer-usage-ring[data-level="ok"] {
-    color: var(--lens-text-muted);
+    color: var(--lens-good);
   }
 
   .lens-composer-usage-ring[data-level="warn"] {
-    /* lens-style-allow: amber-400 = usage warning color, no token yet */
-    color: #fbbf24;
+    color: var(--lens-warning);
   }
 
   .lens-composer-usage-ring[data-level="danger"] {
     color: var(--lens-danger);
   }
 
-  /* After the data-level rules so hover wins, like the original
-     hover:text-foreground over the static ring color. */
+  /* Hover changes the hit target, never the context-pressure signal. */
   .lens-composer-usage-ring:hover {
     background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
   }
 
   .lens-composer-usage-popover {
@@ -463,6 +461,42 @@
 
   .lens-composer-usage-fill[data-level="danger"] {
     background: var(--lens-danger);
+  }
+
+  .lens-composer-telemetry .lens-composer-usage-body,
+  .lens-composer-telemetry .lens-composer-usage-buckets {
+    gap: var(--lens-space-4);
+  }
+
+  .lens-composer-telemetry .lens-composer-usage-bar {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-composer-telemetry .lens-composer-usage-bar-head > [data-metric="percent"] {
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-xl);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+  }
+
+  .lens-composer-telemetry .lens-composer-usage-track {
+    height: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-composer-telemetry-details {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-tiny);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-telemetry-details > summary {
+    cursor: pointer;
+  }
+
+  .lens-composer-telemetry-details[open] > summary {
+    margin-bottom: var(--lens-space-2);
   }
 
   /* ── AuxiliaryChatBar.tsx ──────────────────────────────────────────── */

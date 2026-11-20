@@ -113,6 +113,12 @@
     pointer-events: auto;
   }
 
+  /* Keep docked inputs on the same baseline without inventing status data.
+     Explicit footer seating (including hidden/centered draft) owns its space. */
+  .lens-chat-shell-bottom-chrome-inner[data-reserve-status-space="true"] {
+    padding-bottom: var(--lens-space-6);
+  }
+
   /* -----------------------------------------------------------------------
      Empty-draft centered layout
      Applied via [data-chat-empty="true"] on .lens-chat-shell-root.

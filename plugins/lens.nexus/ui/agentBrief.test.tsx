@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,12 +12,331 @@ import { NexusUi } from "./runtime";
 import { AgentBrief } from "./agentBrief";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
+import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
+import { makeConversation, makeSideChat } from "./components/Conversation";
+import type { SurfaceRenderProps } from "./plugin-api";
 
 afterEach(() => {
   cleanup();
 });
 
 describe("AgentBrief", () => {
+  it("mounts without local PACT events and exposes unavailable artifact queries", async () => {
+    const { ui, invoke } = await fakeUi({ artifactResponses: [new Error("Artifact groups unavailable: Gateway resource is not defined")] });
+    const subscribe = ui.ctx.events.on.bind(ui.ctx.events);
+    const on = vi.spyOn(ui.ctx.events, "on").mockImplementation((stream, handler) => {
+      if (stream === "pact") throw new Error("events:pact capability is not declared");
+      return subscribe(stream, handler);
+    });
+    render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledWith(
+      "nexus.session_artifacts(hugo)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
+    ));
+    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "hugo", limit: 200 });
+    expect(on.mock.calls.some(([stream]) => stream === "pact")).toBe(false);
+    ui.dispose();
+  });
+  it.each(["main", "side"] as const)("keeps the %s embedded brief on its captured Gateway", async (surface) => {
+    const { ui } = await fakeUi();
+    Object.assign(ui.ctx, { chatPlane: { buildConversation: vi.fn(() => ({})) } });
+    const View = surface === "main" ? makeConversation(ui) : makeSideChat(ui);
+    const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "hugo", view: "brief", agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://nexus" } };
+    const view = render(<View {...props} />);
+    expect(screen.getByText("online")).toBeTruthy();
+    const snapshot = ui.store.getSnapshot();
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://other" } });
+    view.rerender(<View {...props} />);
+    expect(screen.queryByText("online")).toBeNull();
+    view.unmount(); spy.mockRestore(); ui.dispose();
+  });
+  it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
+    const { ui, invoke } = await fakeUi();
+    render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://nexus" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    const snapshot = ui.store.getSnapshot();
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(change === "gateway"
+      ? { ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://other" } }
+      : { ...snapshot, members: [{ ...snapshot.members[0]!, agentId: "a_other", sessionId: "s_other" }] });
+    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Evict" }));
+    await act(async () => {});
+    expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
+    spy.mockRestore(); ui.dispose();
+  });
+  it("does not read or reuse name-only artifacts for an exact brief", async () => {
+    const { ui, invoke } = await fakeUi({ sessionArtifacts: { total: 1, groups: [{ id: "latest", label: "LATEST", turn: null, artifacts: [
+      { id: "wrong", name: "other-agent.md", path: "/tmp/other-agent.md", kind: "md", turn: null, created_at_ms: 1 },
+    ] }] } });
+    const legacy = render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("other-agent.md")).toBeTruthy();
+    legacy.unmount(); invoke.mockClear();
+    render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://nexus" />);
+    await act(async () => {});
+    expect(screen.queryByText("other-agent.md")).toBeNull();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_artifacts")).toEqual([]);
+    ui.dispose();
+  });
+  it("reads live artifacts from only the exact lane and clears them across gateways", async () => {
+    const { ui } = await fakeUi();
+    const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+    const lane = ui.sessionLaneKey("hugo", authority);
+    ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "input", role: "operator", text: "write", when: 1 } });
+    ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "tool", role: "agent", text: "", when: 2,
+      tool: { id: "tool", name: "write_file", args: '{"path":"/tmp/exact.md"}', result: "", status: "done" } } });
+    const view = render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
+    expect(await screen.findByText("exact.md")).toBeTruthy();
+    view.rerender(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://other" />);
+    expect(screen.queryByText("exact.md")).toBeNull();
+    ui.dispose();
+  });
+  it("keeps an exact runtime across rename and old-name reuse", async () => {
+    const { ui, invoke } = await fakeUi({ runtime: { agentId: "a_hugo", runtimeId: "s_hugo", harness: "opencode", model: "glm-5.2" } });
+    const snapshot = ui.store.getSnapshot();
+    const old = snapshot.members[0];
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, members: [
+      { ...old, name: "kestrel", agent: "opencode" },
+      { ...old, name: "hugo", agentId: "a_other", sessionId: "s_other", presence: "offline" },
+    ] });
+    const view = render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://nexus" />);
+    expect(await screen.findByText("kestrel")).toBeTruthy();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_hugo" }));
+    expect(screen.getByText("glm-5.2")).toBeTruthy();
+    expect(screen.queryByText("offline")).toBeNull();
+    view.unmount(); spy.mockRestore(); ui.dispose();
+  });
+  it("does not rebind an exact brief to a different Gateway", async () => {
+    const { ui, invoke } = await fakeUi({ runtimeStream: true });
+    const view = render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://other" />);
+    await act(async () => {});
+    expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes")).toBe(false);
+    view.unmount(); ui.dispose();
+  });
+  it.each(["disconnected", "unavailable", "empty", "gateway"] as const)("qualifies cached busy hero after %s instead of claiming live presence", async (transition) => {
+    const { ui, invoke, emit } = await fakeUi({ runtimeStream: true, presence: "busy" });
+    const rendered = render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
+    const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "hero" };
+    const frame = { t: "runtime.snapshot", subscriptionId: "hero", agentId: "a_hugo", sequence: 1,
+      runtimes: [{ ...structuredClone(telemetryFixture), agentId: "a_hugo", runtimeId: "s_hugo", presence: "busy" }] };
+    act(() => {
+      emit("runtime-snapshot", { ...common, kind: "connecting" });
+      emit("runtime-snapshot", { ...common, kind: "frame", frame });
+    });
+    expect(await screen.findByText("busy")).toBeTruthy();
+    let restore: (() => void) | undefined;
+    if (transition === "gateway") {
+      const snapshot = ui.store.getSnapshot();
+      const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, status: { ...snapshot.status!, connected: false } });
+      restore = () => spy.mockRestore();
+      rendered.rerender(<AgentBrief ui={ui} name="hugo" />);
+    } else act(() => {
+      if (transition === "disconnected") emit("runtime-snapshot", { ...common, kind: "disconnected" });
+      else emit("runtime-snapshot", { ...common, kind: "frame", frame: transition === "empty"
+        ? { ...frame, sequence: 2, runtimes: [] }
+        : { t: "runtime.unavailable", subscriptionId: "hero", agentId: "a_hugo", sequence: 2, reason: "unavailable" } });
+    });
+    try {
+      const label = transition === "empty" ? "runtime absent" : transition === "unavailable" ? "connection unavailable" : "disconnected";
+      expect(screen.getByText(`${label} · last reported busy`)).toBeTruthy();
+      expect(document.querySelector('.lens-brief-dot[data-state="running"]')).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeNull();
+      expect(ui.store.getSnapshot().members.find(member => member.name === "hugo")?.presence).toBe("busy");
+    } finally { restore?.(); rendered.unmount(); ui.dispose(); }
+  });
+  it("seats the live runtime watch, invalidates availability and honors authoritative absence", async () => {
+    const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
+    const rendered = render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.objectContaining({ agentId: "a_hugo", gatewayUrl: "http://nexus" })));
+    const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
+    const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
+    expect(screen.getAllByText("Awaiting snapshot")).toHaveLength(3);
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "first" };
+    const row = structuredClone(telemetryFixture);
+    row.agentId = "a_hugo"; row.runtimeId = "s_hugo";
+    row.modelReport.telemetry.usage.observation.totalTokens = 7;
+    act(() => {
+      emit("runtime-snapshot", { ...common, kind: "connecting" });
+      emit("runtime-snapshot", { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "first", agentId: "a_hugo", sequence: 1, runtimes: [row],
+      } });
+    });
+    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(screen.getAllByText("Connected")).toHaveLength(3);
+    act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
+      t: "runtime.unavailable", subscriptionId: "first", agentId: "a_hugo", sequence: 2, reason: "unavailable",
+    } }));
+    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
+      t: "runtime.snapshot", subscriptionId: "first", agentId: "a_hugo", sequence: 3, runtimes: [],
+    } }));
+    expect(screen.queryByText("7 tokens · session cumulative")).toBeNull();
+    expect(screen.getAllByText("Connected")).toHaveLength(3);
+    rendered.unmount();
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId });
+    ui.dispose();
+  });
+  it("labels a stopped canonical runtime historical even while the roster is still online", async () => {
+    const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
+    const rendered = render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    const call = invoke.mock.calls.find(([verb]) => verb === "runtime_watch")!;
+    const watchId = (call as unknown as [string, { watchId: string }])[1].watchId;
+    const common = { watchId, gatewayUrl: "http://nexus", agentId: "a_hugo", connectionGeneration: 1, subscriptionId: "stopped" };
+    const row = { ...structuredClone(telemetryFixture), agentId: "a_hugo", runtimeId: "s_hugo", active: false, stoppedAt: 2 };
+    act(() => {
+      emit("runtime-snapshot", { ...common, kind: "connecting" });
+      emit("runtime-snapshot", { ...common, kind: "frame", frame: {
+        t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_hugo", sequence: 1, runtimes: [row],
+      } });
+    });
+    expect(await screen.findByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(screen.getAllByText("Stale")).toHaveLength(3);
+    rendered.unmount(); ui.dispose();
+  });
+  it("fences late runtime reads when the displayed gateway changes", async () => {
+    const { ui, invoke } = await fakeUi();
+    const original = invoke.getMockImplementation()!;
+    let resolveOld!: (value: { runtimes: unknown[] }) => void;
+    invoke.mockImplementation((verb: string) => verb === "agent_runtimes"
+      ? new Promise((resolve) => { resolveOld = resolve; }) : original(verb));
+    const rendered = render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(resolveOld).toBeTypeOf("function"));
+    const next = structuredClone(telemetryFixture);
+    next.agentId = "a_hugo"; next.runtimeId = "s_hugo";
+    next.modelReport.telemetry.usage.observation.totalTokens = 7;
+    invoke.mockImplementation((verb: string) => verb === "agent_runtimes"
+      ? Promise.resolve({ runtimes: [next] }) : original(verb));
+    const snapshot = ui.store.getSnapshot();
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl: "http://new" } });
+    rendered.rerender(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    const old = { ...telemetryFixture, agentId: "a_hugo", runtimeId: "s_hugo" };
+    await act(async () => resolveOld({ runtimes: [old] }));
+    expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
+    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    spy.mockRestore(); ui.dispose();
+  });
+
+  it("displays exact-bound canonical telemetry as a snapshot in the real brief", async () => {
+    const runtime = { ...telemetryFixture, agentId: "a_hugo", runtimeId: "s_hugo" };
+    const { ui } = await fakeUi({ runtime });
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
+    expect(screen.getByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(screen.getAllByText("Snapshot")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Compact" })).toBeTruthy();
+    ui.dispose();
+  });
+
+  it.each(["agent", "runtime"])("does not display another %s's telemetry", async (changed) => {
+    const runtime = { ...telemetryFixture, agentId: "a_hugo", runtimeId: "s_hugo" };
+    if (changed === "agent") runtime.agentId = "foreign";
+    else runtime.runtimeId = "foreign";
+    const { ui, invoke } = await fakeUi({ runtime });
+    render(<AgentBrief ui={ui} name="hugo" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "hugo" }));
+    expect(screen.queryByText("75% remaining · native")).toBeNull();
+    ui.dispose();
+  });
+
+  it("marks an inactive observer's telemetry historical instead of live", async () => {
+    const runtime = structuredClone(telemetryFixture);
+    runtime.agentId = "a_hugo";
+    runtime.runtimeId = "s_hugo";
+    runtime.modelReport.observerActive = false;
+    const { ui } = await fakeUi({ runtime });
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
+    expect(screen.getAllByText("Stale")).toHaveLength(3);
+    ui.dispose();
+  });
+
+  it.each(["gateway", "session"])(
+    "rejects Compact completion after its captured %s changes",
+    async (changed) => {
+      const { ui, invoke } = await fakeUi();
+      render(<AgentBrief ui={ui} name="hugo" />);
+      const button = await screen.findByRole("button", { name: "Compact" });
+      let resolve!: () => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean }>((done) => {
+            resolve = () => done({ ok: true });
+          }),
+      );
+      fireEvent.click(button);
+      await waitFor(() => expect(resolve).toBeTypeOf("function"));
+      const captured = ui.store.getSnapshot();
+      const current =
+        changed === "gateway"
+          ? {
+              ...captured,
+              status: { ...captured.status!, gatewayUrl: "http://new" },
+            }
+          : {
+              ...captured,
+              members: captured.members.map((member) => ({
+                ...member,
+                sessionId: "s_new",
+              })),
+            };
+      const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(current);
+      resolve();
+      await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("button", { name: "Compact sent" })).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: "Compact" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "compact"),
+      ).toHaveLength(1);
+      spy.mockRestore();
+      ui.dispose();
+    },
+  );
+
+  it.each(["missing", "duplicate", "stale session", "stale gateway"])(
+    "rejects Compact when displayed authority becomes %s",
+    async (scenario) => {
+      const { ui, invoke } = await fakeUi();
+      render(<AgentBrief ui={ui} name="hugo" />);
+      const button = await screen.findByRole("button", { name: "Compact" });
+      const snapshot = ui.store.getSnapshot();
+      const current = {
+        ...snapshot,
+        members:
+          scenario === "missing"
+            ? []
+            : scenario === "duplicate"
+              ? [...snapshot.members, ...snapshot.members]
+              : scenario === "stale session"
+                ? snapshot.members.map((member) => ({
+                    ...member,
+                    sessionId: "s_new",
+                  }))
+                : snapshot.members,
+        status:
+          scenario === "stale gateway"
+            ? { ...snapshot.status!, gatewayUrl: "http://new" }
+            : snapshot.status,
+      };
+      const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(current);
+      invoke.mockClear();
+      fireEvent.click(button);
+      await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledTimes(1));
+      expect(invoke.mock.calls.filter(([verb]) => verb === "compact")).toEqual(
+        [],
+      );
+      spy.mockRestore();
+      ui.dispose();
+    },
+  );
+
   it("fills the shared session brief contract from nexus agent data", async () => {
     const { ui, invoke, nav } = await fakeUi();
 
@@ -44,7 +364,12 @@ describe("AgentBrief", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("compact", { name: "hugo" }),
+      expect(invoke).toHaveBeenCalledWith("compact", {
+        name: "hugo",
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        expectedGatewayUrl: "http://nexus",
+      }),
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
@@ -240,7 +565,7 @@ describe("AgentBrief", () => {
     ).toHaveLength(2);
   });
 
-  it("retains the last artifact projection until a PACT update replaces it", async () => {
+  it("retains the last artifact projection on read failure without local PACT refresh", async () => {
     const artifact = (name: string) => ({
       session_id: "hugo",
       total: 1,
@@ -284,8 +609,10 @@ describe("AgentBrief", () => {
     expect(screen.getByText("cached.md")).toBeTruthy();
 
     emit("pact", { session: "hugo" });
-    expect(await screen.findByText("updated.md")).toBeTruthy();
-    expect(screen.queryByText("cached.md")).toBeNull();
+    await act(async () => {});
+    expect(screen.queryByText("updated.md")).toBeNull();
+    expect(screen.getByText("cached.md")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_artifacts")).toHaveLength(2);
   });
 
   it("opens attach-capable runtimes through the terminal plane", async () => {
@@ -322,6 +649,7 @@ async function fakeUi(
     sessionArtifacts?: unknown;
     artifactResponses?: Array<unknown | Error>;
     presence?: string;
+    runtimeStream?: boolean;
   } = {},
 ) {
   let killed = false;
@@ -380,6 +708,7 @@ async function fakeUi(
       );
     }
     if (verb === "compact") return { ok: true };
+    if (options.runtimeStream && (verb === "runtime_watch" || verb === "runtime_unwatch")) return { ok: true };
     if (verb === "kill_agent" || verb === "evict_agent") {
       return { ok: true };
     }
@@ -410,7 +739,8 @@ async function fakeUi(
         const handlers = eventHandlers.get(stream) ?? new Set();
         handlers.add(handler);
         eventHandlers.set(stream, handlers);
-        return () => handlers.delete(handler);
+        const stop = () => { handlers.delete(handler); };
+        return options.runtimeStream && stream === "runtime-snapshot" ? Object.assign(stop, { ready: Promise.resolve() }) : stop;
       },
     },
     terminal: { open: terminalOpen },

@@ -15,6 +15,38 @@ afterEach(() => {
 });
 
 describe("SessionBrief", () => {
+  it("restores Compact after a rejected request and only reports sent after retry succeeds", async () => {
+    let reject!: (error: Error) => void;
+    let resolve!: () => void;
+    const first = new Promise<void>((_resolve, fail) => {
+      reject = fail;
+    });
+    const second = new Promise<void>((done) => {
+      resolve = done;
+    });
+    const compact = vi
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    render(<SessionBrief contract={contract({ compact })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    expect(compact).toHaveBeenCalledTimes(1);
+    reject(new Error("binding changed"));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Compact" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByText("Compact sent")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    expect(compact).toHaveBeenCalledTimes(2);
+    resolve();
+    expect(
+      await screen.findByRole("button", { name: "Compact sent" }),
+    ).toBeTruthy();
+  });
+
   it("renders the wire-locked hero, context strip, and four tabs", () => {
     render(<SessionBrief contract={contract()} />);
 

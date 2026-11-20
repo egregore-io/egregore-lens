@@ -28,7 +28,7 @@ import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
-import type { NexusUi } from "./runtime";
+import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
 import {
@@ -45,6 +45,10 @@ import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
 } from "./liveArtifacts";
+import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import { buildTelemetrySummary } from "./telemetryBrief";
+import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
@@ -59,6 +63,16 @@ export function agentModel(
   runtime?: NexusRuntime | null,
 ): string | null {
   if (!member) return null;
+  if (runtime?.modelReport != null) {
+    if (!member.agentId || !member.sessionId || runtime.agentId !== member.agentId || runtime.runtimeId !== member.sessionId) return null;
+    try {
+      const report = parseRuntimeModelReport(runtime.modelReport);
+      for (const [slot, label] of [[report.responseReported, "response"], [report.turnSelected, "turn selection"], [report.configured, "configured"]] as const) {
+        if (slot.status === "observed") return `${slot.observation.modelId} · ${label}${report.observerActive ? "" : " · historical"}`;
+      }
+    } catch { /* Invalid canonical evidence must not fall back to a cached model string. */ }
+    return null;
+  }
   const live = runtime?.model;
   if (typeof live === "string" && live) return live;
   return null;
@@ -82,37 +96,56 @@ export function selectRuntime(
 export function AgentBrief({
   ui,
   name,
+  authority,
+  gatewayUrl,
   backLabel,
   onBack,
 }: {
   ui: NexusUi;
   name: string;
+  authority?: NexusSessionLaneAuthority;
+  gatewayUrl?: string;
   backLabel?: string;
   onBack?: () => void;
 }) {
   const snapshot = useNexusSnapshot(ui.store);
-  const member =
-    snapshot.members.find((candidate) => candidate.name === name) ?? null;
+  const sourceCurrent = !gatewayUrl || snapshot.status?.gatewayUrl === gatewayUrl;
+  const member = sourceCurrent ? ui.memberForAgent(name, authority) : null;
+  const displayName = member?.name ?? name;
   const identity = member ? memberIdentity(member) : name;
   const avatar = member
     ? avatarForMember(member, snapshot.avatars)
     : ({ kind: "identicon", identity, seed: identity } satisfies NexusAvatar);
-  const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
-    null,
-  );
+  // Local read generation, not a native owner token. Even A -> B -> A invalidates
+  // the first A request; a late lifecycle/REST completion cannot repopulate it.
+  const readBinding = useMemo(() => ({}), [name, authority?.agentId, authority?.sessionId, sourceCurrent, member?.agentId, member?.sessionId,
+    snapshot.status?.gatewayUrl, snapshot.status?.connected]);
+  const [runtimeRead, setRuntimeRead] = useState<{ binding: object; rows: readonly NexusRuntime[] | null }>({ binding: readBinding, rows: null });
+  const setRuntimes = useCallback((rows: readonly NexusRuntime[] | null) => {
+    setRuntimeRead({ binding: readBinding, rows });
+  }, [readBinding]);
+  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+    snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
+      ? { gatewayUrl: snapshot.status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
+      : undefined);
+  // A supported watch owns its complete snapshot, including authoritative absence.
+  // REST is only the legacy-host fallback, never a source to refill an empty live list.
+  const runtimes = runtimeSnapshot ? runtimeSnapshot.runtimes ?? null
+    : runtimeRead.binding === readBinding ? runtimeRead.rows : null;
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
+    if (!sourceCurrent) return [];
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
-        { agentId: name },
+        { agentId: authority?.agentId ?? name },
       );
-      return result.runtimes;
+      return authority ? result.runtimes.filter(row => row.agentId === authority.agentId && row.runtimeId === authority.sessionId) : result.runtimes;
     } catch {
       return [];
     }
-  }, [name, ui.ctx.backend]);
+  }, [name, authority?.agentId, authority?.sessionId, sourceCurrent, ui.ctx.backend, readBinding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,9 +156,9 @@ export function AgentBrief({
     return () => {
       cancelled = true;
     };
-  }, [readRuntimes]);
+  }, [readRuntimes, setRuntimes]);
 
-  const runtime = selectRuntime(runtimes);
+  const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
 
   // Reported state only — derived straight from live runtime telemetry.
   const model = agentModel(ui, member, runtime);
@@ -134,7 +167,7 @@ export function AgentBrief({
     async (verb: LifecycleVerb) => {
       await pollLifecycleProjection({
         ui,
-        name,
+        name: displayName,
         verb,
         beforeMember: member,
         beforeRuntimes: runtimes,
@@ -142,33 +175,27 @@ export function AgentBrief({
         setRuntimes,
       });
     },
-    [member, name, readRuntimes, runtimes, ui],
+    [member, displayName, readRuntimes, runtimes, ui],
   );
 
-  // The PACT recorder (plugin backend) keys each observed feed by the
-  // observe target — the agent name — recorded into the plugin's OWN
-  // sessions space (C23), read back through the plugin's OWN command.
-  // Refetch signal: the recorder's commit event (events:pact — fires once
-  // after a completed turn's canonical seal/save). Roster churn does not
-  // reopen PACT; useSessionArtifacts retains the last good projection until
-  // this canonical update arrives.
-  const [pactCommits, setPactCommits] = useState(0);
-  useEffect(() => {
-    const events = ui.ctx.events;
-    if (!events) return;
-    return events.on("pact", (event) => {
-      const session = (event as { session?: unknown } | null)?.session;
-      if (session === name) setPactCommits((count) => count + 1);
-    });
-  }, [name, ui.ctx.events]);
+  // Gateway does not yet expose durable artifact groups. The backend reports
+  // explicit unavailability; no local PACT read or commit subscription remains.
   const fetchArtifacts = useCallback(
     async (query?: string) => {
       const args = query ? { name, query, limit: 200 } : { name, limit: 200 };
-      const read = () =>
-        ui.ctx.backend.invoke<{
-          groups: readonly SessionArtifactGroup[];
-          total: number;
-        }>("session_artifacts", args);
+      const read = async () => {
+        try {
+          return await ui.ctx.backend.invoke<{
+            groups: readonly SessionArtifactGroup[];
+            total: number;
+          }>("session_artifacts", args);
+        } catch (error) {
+          // The shared artifact cache retains its last verified projection on
+          // rejection; report through Lens's visible failure door as well.
+          ui.ctx.fail(`nexus.session_artifacts(${name})`, error);
+          throw error;
+        }
+      };
       const result = await read();
       if (query) return result;
       const retained = result.groups.reduce(
@@ -188,24 +215,28 @@ export function AgentBrief({
       }
       return result;
     },
-    [name, ui.ctx.backend],
+    [name, ui.ctx.backend, ui.ctx.fail],
   );
-  const artifacts = useSessionArtifacts(name, {
-    refresh: pactCommits,
+  // The legacy artifact endpoint accepts only a name, not source identity.
+  // Exact briefs must not read or inherit that name's durable artifact cache.
+  const artifacts = useSessionArtifacts(sourceCurrent && !authority ? name : null, {
     fetch: fetchArtifacts,
     cacheScope: ui.ctx.backend,
   });
+  const artifactLane = sourceCurrent && (!authority || member)
+    ? ui.sessionLaneKey(name, authority) : null;
   const liveArtifactRevision = useSyncExternalStore(
     ui.sessionStream.subscribe,
-    () => ui.sessionStream.getArtifactRevision(name),
-    () => ui.sessionStream.getArtifactRevision(name),
+    () => artifactLane ? ui.sessionStream.getArtifactRevision(artifactLane) : 0,
+    () => artifactLane ? ui.sessionStream.getArtifactRevision(artifactLane) : 0,
   );
   const openLiveArtifact = useCallback((path: string) => {
     requestPaneActivation(FILES_SURFACE_ID);
     requestExplorerFileOpen(path);
   }, []);
   const liveArtifactProjection = useMemo(() => {
-    const stream = ui.sessionStream.getSnapshot(name);
+    if (!artifactLane) return { artifacts: [], turnActive: false };
+    const stream = ui.sessionStream.getSnapshot(artifactLane);
     return {
       artifacts: latestArtifactsFromStream(
         [...stream.rows.values()],
@@ -213,15 +244,18 @@ export function AgentBrief({
       ),
       turnActive: stream.turnActive,
     };
-  }, [liveArtifactRevision, name, openLiveArtifact, ui.sessionStream]);
+  }, [liveArtifactRevision, artifactLane, openLiveArtifact, ui.sessionStream]);
 
   const contract = useMemo(
     () =>
       buildAgentBriefContract({
         ui,
-        name,
+        name: displayName,
+        authority,
+        gatewayUrl,
         member,
         runtime,
+        runtimePhase: runtimeSnapshot?.phase,
         runtimes,
         avatar,
         model,
@@ -230,7 +264,7 @@ export function AgentBrief({
         liveArtifacts: liveArtifactProjection.artifacts,
         turnActive: liveArtifactProjection.turnActive,
         refreshAfterLifecycle,
-        onAttach: () => openAgentTerminal(ui, name),
+        onAttach: sourceCurrent ? () => openAgentTerminal(ui, authority?.agentId ?? displayName) : undefined,
       }),
     [
       artifacts,
@@ -238,11 +272,19 @@ export function AgentBrief({
       member,
       model,
       name,
+      displayName,
+      authority?.agentId,
+      authority?.sessionId,
+      gatewayUrl,
+      sourceCurrent,
       liveArtifactProjection,
       refreshAfterLifecycle,
       runtime,
+      runtimeSnapshot?.phase,
       runtimes,
       snapshot.threads,
+      snapshot.status?.gatewayUrl,
+      snapshot.status?.connected,
       ui,
     ],
   );
@@ -282,8 +324,11 @@ export function openAgentTerminal(ui: NexusUi, name: string): void {
 function buildAgentBriefContract({
   ui,
   name,
+  authority,
+  gatewayUrl,
   member,
   runtime,
+  runtimePhase,
   runtimes,
   avatar,
   model,
@@ -296,8 +341,11 @@ function buildAgentBriefContract({
 }: {
   ui: NexusUi;
   name: string;
+  authority?: NexusSessionLaneAuthority;
+  gatewayUrl?: string;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
+  runtimePhase?: RuntimeSnapshotState["phase"];
   runtimes: readonly NexusRuntime[] | null;
   avatar: NexusAvatar;
   model: string | null;
@@ -308,10 +356,43 @@ function buildAgentBriefContract({
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
-  const harness = harnessKind(member?.agent);
+  const capturedGateway = ui.store.getSnapshot().status?.gatewayUrl;
+  const requireCurrentBinding = () => {
+    const current = ui.store.getSnapshot();
+    if (!capturedGateway || current.status?.gatewayUrl !== capturedGateway ||
+        (gatewayUrl && gatewayUrl !== capturedGateway) ||
+        (authority && !ui.memberForAgent(name, authority))) {
+      throw new Error("Agent brief no longer matches its captured Gateway and session binding");
+    }
+  };
+  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId;
+  const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence = member?.presence ?? "offline";
   const live = isLivePresence(presence);
+  const connected = ui.store.getSnapshot().status?.connected;
+  // Connectivity is presentation evidence, not permission to mutate durable presence.
+  // Retain roster status only as explicitly historical when the live source cannot confirm it.
+  const unavailable = !connected || runtimePhase === "disconnected" ? "disconnected"
+    : runtimePhase === "unavailable" ? "connection unavailable"
+    : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
+    : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
+  let telemetry: SessionBriefContract["telemetry"];
+  if (runtime?.modelReport != null && member?.agentId && member.sessionId
+      && runtime.agentId === member.agentId && runtime.runtimeId === member.sessionId) {
+    try {
+      const report = parseRuntimeModelReport(runtime.modelReport);
+      telemetry = buildTelemetrySummary(report.telemetry, !connected ? "disconnected"
+        : runtimePhase && runtimePhase !== "ready" ? runtimePhase
+        : !live || runtime.active === false || !isLivePresence(runtime.presence) || !report.observerActive
+          ? "stale" : runtimePhase === "ready" ? "connected" : "snapshot");
+    } catch {
+      telemetry = { rows: buildTelemetrySummary(undefined).rows.map((row) => ({ ...row, status: "invalid" })) };
+    }
+  }
+  if (!telemetry && runtimePhase) {
+    telemetry = buildTelemetrySummary(undefined, runtimePhase === "ready" ? "connected" : runtimePhase);
+  }
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
   const joinedThreads = threads.filter((thread) =>
     thread.members.includes(name),
@@ -320,10 +401,18 @@ function buildAgentBriefContract({
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {
+      requireCurrentBinding();
+    } catch (error) {
+      // Detail-card actions are fire-and-forget; report the rejected binding
+      // here without leaking an unhandled rejection or dispatching a command.
+      ui.ctx.fail(`nexus.${verb}(${name})`, error);
+      return;
+    }
+    try {
       if (verb === "kill_agent") {
-        await ui.killAgent(member?.agentId ?? name);
+        await ui.killAgent(authority?.agentId ?? member?.agentId ?? name);
       } else {
-        await ui.ctx.backend.invoke(verb, { name });
+        await ui.ctx.backend.invoke(verb, { name: authority?.agentId ?? name });
       }
       await refreshAfterLifecycle(verb);
     } catch (error) {
@@ -340,7 +429,10 @@ function buildAgentBriefContract({
       ? {
           label: "Open terminal",
           tone: "normal" as const,
-          run: onAttach ?? (() => undefined),
+          run: () => {
+            try { requireCurrentBinding(); onAttach?.(); }
+            catch (error) { ui.ctx.fail(`nexus.attach(${name})`, error); }
+          },
         }
       : null;
 
@@ -353,9 +445,10 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: {
-        state: presence === "busy" ? "running" : live ? "online" : "offline",
+        state: unavailable ? "unknown" : presence === "busy" ? "running" : live ? "online" : "offline",
         label:
-          presence === "busy"
+          unavailable ? `${unavailable} · ${member ? `last reported ${presence}` : "presence unknown"}`
+          : presence === "busy"
             ? "busy"
             : live
               ? "online"
@@ -376,12 +469,38 @@ function buildAgentBriefContract({
         title: descriptor?.name ?? member?.agent ?? "unknown",
       },
     },
-    // The gateway has no per-session context stats yet — report nothing.
-    // Compact is a real verb (harness.compact), so the button stays.
+    telemetry,
+    // Canonical telemetry owns numbers; Compact remains a separate guarded action.
     context: {
       compact: async () => {
         try {
-          await ui.ctx.backend.invoke("compact", { name });
+          const requireCapturedBinding = () => {
+            const current = ui.store.getSnapshot();
+            const matches = current.members.filter(
+              (candidate) => candidate.name === name,
+            );
+            if (
+              !capturedGateway ||
+              capturedGateway !== current.status?.gatewayUrl ||
+              !member?.agentId?.trim() ||
+              !member.sessionId?.trim() ||
+              matches.length !== 1 ||
+              matches[0].agentId !== member.agentId ||
+              matches[0].sessionId !== member.sessionId
+            ) {
+              throw new Error(
+                "Compact requires the uniquely resolved displayed session binding",
+              );
+            }
+          };
+          requireCapturedBinding();
+          await ui.ctx.backend.invoke("compact", {
+            name,
+            agentId: member!.agentId,
+            sessionId: member!.sessionId,
+            expectedGatewayUrl: capturedGateway,
+          });
+          requireCapturedBinding();
         } catch (error) {
           ui.ctx.fail(`nexus.compact(${name})`, error);
           throw error;

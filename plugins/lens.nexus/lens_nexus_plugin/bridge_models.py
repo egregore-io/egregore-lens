@@ -28,6 +28,12 @@ from lens_nexus.models import (
     FrozenSessionModelSelection,
     SessionModelCatalog,
 )
+from lens_nexus.models.sessions import QueueTurnObservation, PromptOutcome
+from lens_nexus.models.runtime_telemetry import RuntimeModelReport
+
+
+class NexusPromptOutcome(PromptOutcome):
+    """Existing prompt command outcome; handled is not native delivery."""
 
 
 class _Camel(BaseModel):
@@ -53,10 +59,47 @@ class NexusStatusResult(_Camel):
     # the (nexus_human + nexus_csrf) pair or a bearer. Surfaces key the
     # sign-in affordance off this, never off any renderer-local identity echo.
     write_authenticated: bool = Field(default=False, alias="writeAuthenticated")
+    recording_mode: Literal["gateway"] = Field(default="gateway", alias="recordingMode")
 
 
 class NexusEmptyArgs(_Camel):
     pass
+
+
+class NexusPromptRejection(_Camel):
+    """Local preparation failed before any enqueue; not a transport inference."""
+    disposition: Literal["rejected_before_submission"] = "rejected_before_submission"
+    session_id: StrictStr = Field(alias="sessionId")
+    client_message_id: StrictStr = Field(alias="clientMessageId")
+    error: StrictStr
+
+
+class NexusSubmissionInspection(_Camel):
+    client_message_id: StrictStr = Field(alias="clientMessageId")
+    text: StrictStr
+    created_at: StrictInt = Field(alias="createdAt")
+    operation: Literal["prompt", "steer"]
+    command: Any = None
+    lookup_sequence: StrictInt | None = Field(default=None, alias="lookupSequence")
+    lookup_revision: StrictInt | None = Field(default=None, alias="lookupRevision")
+    status: Literal["searching", "accepted", "unavailable", "operation_changed"]
+
+
+class NexusQueueDismissal(_Camel):
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+    client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
+
+
+class NexusQueueDismissResult(_Camel):
+    source_generation: StrictStr = Field(alias="sourceGeneration")
+    session_id: StrictStr = Field(alias="sessionId")
+    dismissed: list[NexusQueueDismissal] = Field(default_factory=list)
+
+
+class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
+    source_generation: StrictStr = Field(alias="sourceGeneration")
+    session_id: StrictStr = Field(alias="sessionId")
+    entries: list[NexusSubmissionInspection]
 
 
 class NexusThread(_Camel):
@@ -147,6 +190,7 @@ class NexusRuntime(_Camel):
     # Reported model, straight from the gateway row. Optional: absent rows
     # render as "not reported" — nothing downstream may fabricate one.
     model: str | None = None
+    model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
 
 
 class NexusRuntimesResult(_Camel):
@@ -203,7 +247,7 @@ class _ExactSessionArgs(_Camel):
     @field_validator("agent_id", "session_id")
     @classmethod
     def _valid_exact_session_id(cls, value: str, info) -> str:
-        if not value:
+        if not value.strip():
             raise ValueError(f"{info.field_name} must not be empty")
         if len(value.encode("utf-8")) > 256:
             raise ValueError(f"{info.field_name} exceeds 256 bytes")
@@ -217,7 +261,20 @@ class _ExactSessionArgs(_Camel):
         return value
 
 
-class NexusPromptArgs(_ExactSessionArgs):
+class _ExactSessionMutationArgs(_ExactSessionArgs):
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl"
+    )
+
+    @field_validator("expected_gateway_url")
+    @classmethod
+    def _valid_gateway_selector(cls, value: str | None) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("expectedGatewayUrl must be a non-empty gateway URL")
+        return value
+
+
+class NexusPromptArgs(_ExactSessionMutationArgs):
     message: StrictStr
     client_message_id: StrictStr | None = Field(
         default=None,
@@ -361,15 +418,13 @@ class NexusConfiguredTurnError(_Camel):
         return value
 
 
-class NexusSteerArgs(_Camel):
+class NexusSteerArgs(_ExactSessionMutationArgs):
     """Immediate redirect through the daemon-advertised harness adapter.
 
     The daemon chooses native steer, atomic interrupt-and-send, or rejects;
     Lens never writes directly to a harness PTY.
     """
 
-    name: str
-    session_id: str | None = Field(default=None, alias="sessionId")
     message: str
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
@@ -392,40 +447,55 @@ class NexusQueueCommand(_Camel):
         "queued", "claimed", "started", "completed", "failed", "cancelled"
     ]
     mode: Literal["queue", "redirect"] | None = None
-    revision: int = 0
-    seq: int = 0
+    revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
+    seq: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     created_at: int = Field(default=0, alias="createdAt")
     error: str | None = None
+    error_code: StrictInt | None = Field(default=None, alias="errorCode", ge=-2147483648, le=2147483647)
+    correlation_owned: StrictBool | None = Field(default=None, alias="correlationOwned")
 
 
 class NexusQueueSnapshotResult(_Camel):
+    source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
+    observation: QueueTurnObservation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     target: str
     session_id: str | None = Field(default=None, alias="sessionId")
     turn_active: bool = Field(default=False, alias="turnActive")
     steer_capability: Literal[
         "native_steer", "interrupt_and_send", "none"
     ] = Field(default="none", alias="steerCapability")
-    seq: int = 0
-    revision: int = 0
+    seq: StrictInt = Field(default=0, ge=0, le=9007199254740991)
+    revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     commands: list[NexusQueueCommand] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_observation_session(self):
+        if (
+            self.observation is not None
+            and self.observation.session_id != self.session_id
+        ):
+            raise ValueError("observation does not match the queue session")
+        return self
 
 
 class NexusSteerResult(_Camel):
+    session_id: str = Field(alias="sessionId")
     accepted: bool
     delivery: str
     turn_id: str | None = Field(default=None, alias="turnId")
 
 
-class NexusInterruptArgs(_Camel):
+class NexusInterruptArgs(_ExactSessionMutationArgs):
     """Stop the active agent-session turn WITHOUT injecting replacement
     input (the visible session Stop). Distinct from steer: no message."""
 
-    name: str
-    session_id: str | None = Field(default=None, alias="sessionId")
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
 
 class NexusInterruptResult(_Camel):
+    session_id: str = Field(alias="sessionId")
     # Returned only after BOTH the interrupt.ack and the completed
     # caller-bound command.receipt arrive (either order — they race).
     interrupted: bool
@@ -438,10 +508,7 @@ class NexusQueueExpectedRevision(_Camel):
     revision: int
 
 
-class NexusQueueMutationArgs(_Camel):
-    name: str
-    agent_id: str | None = Field(default=None, alias="agentId")
-    session_id: str | None = Field(default=None, alias="sessionId")
+class NexusQueueMutationArgs(_ExactSessionMutationArgs):
     action: Literal["cancel", "edit", "reorder", "redirect_now"]
     client_mutation_id: str = Field(alias="clientMutationId")
     command_id: str | None = Field(default=None, alias="commandId")
@@ -465,17 +532,16 @@ class NexusQueueMutationResult(_Camel):
     seq: int
 
 
-class NexusCompactArgs(_Camel):
-    name: str
+class NexusCompactArgs(_ExactSessionMutationArgs):
+    pass
 
 
 # -- structured commands (SPEC-ws-full-command-access v1) ---------------------
 
 
-class NexusCommandArgs(_Camel):
+class NexusCommandArgs(_ExactSessionMutationArgs):
     """Invoke one catalog command on a session over the AG-UI websocket."""
 
-    name: str  # target session
     command: str  # catalog command name (e.g. "compact", "model")
     args: dict[str, str | int | float | bool] | None = None
     client_command_id: str | None = Field(default=None, alias="clientCommandId")
@@ -573,6 +639,28 @@ class NexusObserveArgs(_Camel):
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")
     gateway: str | None = None
+    # Optional original submission selector for queue_snapshot only, never a resend.
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+
+
+class NexusReconciledSubmission(_Camel):
+    client_message_id: StrictStr = Field(alias="clientMessageId", min_length=1, max_length=256)
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+
+
+class NexusSubmissionRecoveryArgs(NexusObserveArgs):
+    reconciled: list[NexusReconciledSubmission] = Field(default_factory=list, max_length=128)
+    queue_entries: list[NexusQueueDismissal] = Field(default_factory=list, max_length=128, alias="queueEntries")
+
+
+class NexusQueueDismissArgs(_Camel):
+    name: StrictStr
+    agent_id: StrictStr = Field(alias="agentId", min_length=1)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    gateway: StrictStr = Field(min_length=1)
+    source_generation: StrictStr = Field(alias="sourceGeneration", min_length=1)
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+    client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
 
 
 class NexusReadMessageArgs(_Camel):
@@ -601,6 +689,9 @@ class NexusObserveToolCall(_Camel):
 
 class NexusObserveEvent(_Camel):
     id: str | None = None
+    channel: Literal["reasoning"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    occurrence_id: str | None = Field(default=None, alias="occurrenceId",
+                                     exclude_if=lambda value: value is None)
     message_id: str | None = Field(default=None, alias="messageId")
     stream_event_id: str | int | None = Field(default=None, alias="streamEventId")
     source_seq: str | int | None = Field(default=None, alias="sourceSeq")
@@ -612,6 +703,7 @@ class NexusObserveEvent(_Camel):
 
 
 class NexusObserveTailResult(_Camel):
+    source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     events: list[NexusObserveEvent]
     live: bool
     #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
@@ -625,6 +717,7 @@ class NexusLoginArgs(_Camel):
 
 
 class NexusLoginResult(_Camel):
+    source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     ok: bool = True
     name: str
 
@@ -691,6 +784,9 @@ class NexusSessionArtifactsArgs(_Camel):
 
 class NexusSessionTranscriptArgs(_Camel):
     name: str
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)
+    expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl", min_length=1, max_length=4096)
     anchor_row_id: str | None = Field(default=None, alias="anchorRowId")
     anchor_seq: int | None = Field(default=None, alias="anchorSeq")
     direction: Literal["before", "after"] = "before"

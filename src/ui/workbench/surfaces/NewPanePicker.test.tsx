@@ -33,6 +33,20 @@ describe("NewPanePicker", () => {
 
   afterEach(cleanup);
 
+  it("renders the provider's logo instead of a generic picker icon", () => {
+    registerPanePickerContribution({
+      id: "test.logo",
+      owner: "plugin:test.brand",
+      title: "Branded pane",
+      icon: "SquareTerminal",
+      Icon: ({ className }) => <span className={className} data-testid="plugin-logo" />,
+      open: { surfaceId: "home" },
+    });
+    render(<NewPanePicker {...renderProps()} />);
+    expect(screen.getByTestId("plugin-logo").className).toBe("lens-new-pane-card-icon");
+    expect(screen.getByRole("button", { name: "Branded pane" }).querySelector("svg")).toBeNull();
+  });
+
   it("renders pane picker contributions and opens their declared surface", () => {
     registerPanePickerContribution({
       id: "test.custom",

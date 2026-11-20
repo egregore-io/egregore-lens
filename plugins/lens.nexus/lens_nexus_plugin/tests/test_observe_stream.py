@@ -36,6 +36,13 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader._recording_stalled = False
     reader._input_errors = deque(maxlen=32)
     reader._input_results = {}
+    reader._steer_results = {}
+    reader._interrupt_results = {}
+    reader._pending_inputs = {}
+    reader._queued_input_ids = set()
+    reader._known_command_ids = {}
+    reader._command_receipts = {}
+    reader._input_queue = observe._InputDeque()
     reader._queue_snapshot = {
         "target": "otto",
         "sessionId": None,
@@ -60,6 +67,465 @@ def _reader(mutations: list[dict]) -> ObserveReader:
 
 def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error", "cancel", "success"])
+async def test_attempted_steer_is_inspected_not_replayed(failure):
+    reader = _reader([])
+    reader._stop = threading.Event()
+    payload = {"t": "steer", "clientMessageId": "original"}
+    reader._pending_inputs["original"] = payload
+    reader._queued_input_ids.add("original")
+    reader._input_queue.put(payload)
+    sent = []
+
+    class Socket:
+        async def send_json(self, frame):
+            sent.append(frame)
+            if failure == "cancel":
+                raise asyncio.CancelledError()
+            if failure == "error":
+                raise ConnectionError("acknowledgement lost")
+            reader._stop.set()
+
+    reader._record_provenance = lambda *_args, **_kwargs: None
+    if failure == "success":
+        await reader._send_inputs(Socket())
+    else:
+        with pytest.raises((ConnectionError, asyncio.CancelledError)):
+            await reader._send_inputs(Socket())
+    reader._stop.clear()
+    reader._requeue_pending_inputs()
+    assert sent == [payload]
+    assert reader._pending_inputs["original"] == payload
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+
+@pytest.mark.parametrize("owned,mode", [(True, "redirect"), (False, "redirect"), (True, "queue")])
+def test_steer_admission_read_releases_pending_without_native_success(owned, mode):
+    reader = _reader([])
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs["original"] = {"t": "steer", "clientMessageId": "original"}
+    reader._attempted_steers = {"original"}
+    reader.reconcile_queue_snapshot({
+        "target": "otto", "sessionId": "s_otto", "seq": 9, "revision": 2,
+        "commands": [{"commandId": "cmd", "clientMessageId": "original",
+            "sessionId": "s_otto", "seq": 9, "revision": 2, "state": "started",
+            "mode": mode, "correlationOwned": owned}],
+    })
+    if owned and mode == "redirect":
+        assert "original" not in reader._pending_inputs
+        assert "original" not in reader._attempted_steers
+        assert reader._known_command_ids["original"] == "cmd"
+    else:
+        assert "original" in reader._pending_inputs
+    assert reader._steer_results == {}
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("pending_type,mode", [("steer", "queue"), ("input", "redirect")])
+def test_observer_terminal_cannot_guess_original_operation(known, pending_type, mode):
+    reader = _reader([])
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs["original"] = {"t": pending_type, "clientMessageId": "original"}
+    if known:
+        reader._known_command_ids["original"] = "cmd"
+    reader.reconcile_queue_snapshot({
+        "target": "otto", "sessionId": "s_otto", "seq": 9, "revision": 2,
+        "commands": [{"commandId": "cmd", "clientMessageId": "original",
+            "sessionId": "s_otto", "seq": 9, "revision": 2, "state": "completed",
+            "mode": mode, "correlationOwned": True}],
+    })
+    assert ("original" not in reader._pending_inputs) == known
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 500, None])
+def test_post_enqueue_error_keeps_observer_original_pending(monkeypatch, status):
+    monkeypatch.setattr(ObserveReader,"_run",lambda self: None)
+    reader = ObserveReader("http://localhost:19999",{},"otto",expected_agent_id="a_otto",expected_session_id="s_otto")
+    reader.send_input("original", client_message_id="same")
+    _feed(reader,{"t":"input.err","clientMessageId":"same","sessionId":"s_otto","status":status,"error":"unconfirmed"})
+    assert "same" in reader._pending_inputs
+    assert reader._input_queue.get_nowait()["clientMessageId"] == "same"
+
+
+def test_observer_terminal_snapshot_removal_cannot_be_resurrected(monkeypatch):
+    monkeypatch.setattr(ObserveReader,"_run",lambda self: None)
+    reader = ObserveReader("http://localhost:19999",{},"otto",expected_agent_id="a_otto",expected_session_id="s_otto")
+    reader.send_input("original",client_message_id="same")
+    original = reader._input_queue.get_nowait()
+    reader.reconcile_queue_snapshot({"target":"otto","sessionId":"s_otto","seq":2,"revision":2,"commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_otto","state":"failed","seq":2,"revision":2,"errorCode":-32011,"correlationOwned":True}]})
+    reader._requeue_input_at_head(original)
+    reader._requeue_pending_inputs()
+    assert "same" not in reader._pending_inputs
+    with pytest.raises(queue.Empty): reader._input_queue.get_nowait()
+    assert not reader._queue_hydrated
+
+
+@pytest.mark.parametrize("malformation", ["duplicate-command", "boolean-cursor", "boolean-revision", "sparse-header", "older-http"])
+def test_observer_snapshot_atomic_identity_and_cursor_fence(malformation):
+    reader = _reader([])
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs = {cid:{"t":"input", "clientMessageId":cid} for cid in ("c1", "c2")}
+    commands = [{"commandId":cid, "clientMessageId":cid, "sessionId":"s_otto", "state":"failed", "seq":5, "revision":1, "correlationOwned":True} for cid in ("c1", "c2")]
+    value = {"target":"otto", "sessionId":"s_otto", "seq":5, "revision":1, "commands":commands}
+    if malformation == "duplicate-command":
+        commands[1]["commandId"] = "c1"
+    elif malformation == "boolean-cursor":
+        value["seq"] = True
+    elif malformation == "boolean-revision":
+        value["revision"] = False
+    elif malformation == "sparse-header":
+        del value["seq"]
+    else:
+        reader.reconcile_queue_snapshot({"target":"otto", "sessionId":"s_otto", "seq":10, "revision":1, "commands":[]})
+    if malformation in {"sparse-header", "older-http"}:
+        reader.reconcile_queue_snapshot(value)
+    else:
+        with pytest.raises(RuntimeError, match="snapshot authority"):
+            reader.reconcile_queue_snapshot(value)
+    assert set(reader._pending_inputs) == {"c1", "c2"}
+    assert reader._queue_snapshot["seq"] == 0
+
+
+@pytest.mark.asyncio
+async def test_observer_sender_checks_retirement_after_dequeue(monkeypatch):
+    reader = _reader([])
+    reader.expected_session_id = "s_otto"
+    reader._stop = threading.Event()
+    original = {"t":"input", "clientMessageId":"original"}
+    unrelated = {"t":"input", "clientMessageId":"unrelated"}
+    reader._pending_inputs = {"original":original,"unrelated":unrelated}
+    frames = deque([original, unrelated, None])
+    def dequeue():
+        frame = frames.popleft()
+        if frame is original:
+            reader.reconcile_queue_snapshot({"target":"otto", "sessionId":"s_otto", "seq":5, "revision":1, "commands":[{"commandId":"cmd", "clientMessageId":"original", "sessionId":"s_otto", "state":"completed", "seq":5, "revision":1, "correlationOwned":True}]})
+            reader._requeue_input_at_head(original)
+        return frame
+    monkeypatch.setattr(reader._input_queue,"get_nowait",dequeue)
+    monkeypatch.setattr(reader,"_record_provenance",lambda *_args, **_kwargs:None)
+    sent = []
+    class Socket:
+        async def send_json(self, frame): sent.append(frame)
+    await reader._send_inputs(Socket())
+    assert sent == [unrelated]
+    assert set(reader._pending_inputs) == {"unrelated"}
+
+
+def test_registry_constructor_callback_has_reserved_current_source(monkeypatch):
+    observed = threading.Event()
+    def run(reader):
+        reader._emit_mutation({"op":"upsert", "row":{"text":"first callback"}})
+        observed.set()
+    monkeypatch.setattr(ObserveReader,"_run",run)
+    registry = ObserveRegistry()
+    events = []
+    registry.set_on_mutation(events.append)
+    reader = registry.ensure("http://localhost:19999",{},"otto","s_otto",expected_agent_id="a_otto")
+    try:
+        assert observed.wait(1)
+        assert events[0]["sourceGeneration"] == registry.source_generation
+        assert events[0]["row"]["text"] == "first callback"
+    finally:
+        registry.stop_all()
+
+
+def test_registry_replacement_fences_saved_old_callback_and_results(monkeypatch):
+    monkeypatch.setattr(ObserveReader,"_run",lambda self: None)
+    events = []
+    registry = ObserveRegistry()
+    registry.set_on_mutation(events.append)
+    old = registry.ensure("http://localhost:19999",{"Cookie":"A"},"otto","s_otto",expected_agent_id="a_otto")
+    old.send_input("old",client_message_id="same")
+    callback = old._on_mutation
+    current = registry.ensure("http://localhost:19999",{"Cookie":"B"},"otto","s_otto",expected_agent_id="a_otto")
+    callback({"op":"input_uncertain","clientMessageId":"same"})
+    _feed(old,{"t":"input.err","clientMessageId":"same","sessionId":"s_otto","error":"old"})
+    assert events == []
+    assert old.input_result("same") is None
+    current._emit_mutation({"op":"input_uncertain","clientMessageId":"same"})
+    assert len(events) == 1
+    assert isinstance(events[0]["sourceGeneration"], str)
+
+
+def test_rename_keeps_the_original_exact_pending_envelope(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    reader.send_input("original", client_message_id="same")
+    original = json.loads(json.dumps(reader._pending_inputs["same"]))
+    reader.retarget("otto", "new label")
+    assert reader._pending_inputs["same"] == original
+    assert reader._input_queue.get_nowait() == original
+
+
+@pytest.mark.parametrize("original,foreign", [
+    (original, foreign)
+    for original in ("input", "steer", "interrupt", "queue.mutation")
+    for foreign in ("input", "steer", "interrupt", "queue.mutation")
+    if original != foreign
+])
+@pytest.mark.parametrize("suffix", ["ack", "err"])
+def test_reply_family_cannot_retire_or_project_another_operation(monkeypatch, original, foreign, suffix):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    mutations = []
+    reader._on_mutation = mutations.append
+    reader.turn_active = True
+    if original in ("input", "steer"):
+        getattr(reader, f"send_{original}")("draft", client_message_id="same")
+    elif original == "interrupt":
+        reader.send_interrupt(client_message_id="same")
+    else:
+        reader.send_queue_mutation("cancel", client_mutation_id="same")
+    getters = {
+        "input": reader.input_result, "steer": reader.steer_result,
+        "interrupt": reader.interrupt_result, "queue.mutation": reader.queue_mutation_result,
+    }
+    def reply(family, kind):
+        key = "clientMutationId" if family == "queue.mutation" else "clientMessageId"
+        return {"t": f"{family}.{kind}", key: "same", "sessionId": "s_otto", **({"commandId": "cmd:same", "state": "queued", "revision": 1, "seq": 1} if kind == "ack" and family == "input" else {"error": "rejected"})}
+    pending = reader._pending_mutations if original == "queue.mutation" else reader._pending_inputs
+    with pytest.raises(RuntimeError, match="operation"):
+        _feed(reader, reply(foreign, suffix))
+    assert "same" in pending
+    assert getters[foreign]("same") is None
+    assert mutations == []
+    assert reader.turn_active is True
+    matching = reply(original, "ack")
+    _feed(reader, matching)
+    assert "same" not in pending
+    assert getters[original]("same") == matching
+    _feed(reader, matching)
+    assert getters[original]("same") == matching
+
+
+def test_structured_done_requires_original_correlation_and_rejects_explicit_foreign_session(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    reader.send_command("compact", client_command_id="original")
+    _feed(reader, {"t": "command.done", "clientCommandId": "foreign", "ok": True})
+    assert reader.command_result("foreign") is None
+    for session in (None, "", "s_other"):
+        with pytest.raises(RuntimeError):
+            _feed(reader, {"t": "command.done", "clientCommandId": "original", "ok": True, "sessionId": session})
+        assert reader.command_result("original") is None
+    _feed(reader, {"t": "command.done", "clientCommandId": "original", "ok": True})
+    assert reader.command_result("original")["ok"] is True
+
+
+def test_session_bound_is_checked_transport_metadata_not_adopted_authority(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    for identity in ({}, {"agentId": "a_foreign", "sessionId": "s_otto"}, {"agentId": "a_otto", "sessionId": "s_other"}):
+        with pytest.raises(RuntimeError):
+            _feed(reader, {"t": "session.bound", **identity})
+    _feed(reader, {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+    assert reader.expected_agent_id == "a_otto"
+    assert reader.expected_session_id == "s_otto"
+    assert reader.turn_active is False
+    assert reader.tail() == []
+
+
+@pytest.mark.parametrize("binding", [
+    {},
+    {"expected_agent_id": "a_otto"},
+    {"expected_session_id": "s_otto"},
+    {"expected_agent_id": "a_otto", "expected_session_id": "s_otto"},
+])
+def test_session_bound_allows_observation_without_adopting_mutation_authority(
+    monkeypatch, binding,
+):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", **binding)
+    _feed(reader, {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+    _feed(reader, {
+        "t": "queue.snapshot", "target": "otto", "sessionId": "s_otto",
+        "seq": 1, "revision": 1, "commands": [],
+    })
+    _feed(reader, {
+        "type": "TEXT_MESSAGE_START", "messageId": "observed",
+        "role": "assistant", "streamEventId": "10",
+    })
+    _feed(reader, {
+        "type": "TEXT_MESSAGE_CONTENT", "messageId": "observed",
+        "delta": "live output", "streamEventId": "11",
+    })
+    _feed(reader, {
+        "type": "TEXT_MESSAGE_END", "messageId": "observed",
+        "streamEventId": "12",
+    })
+    assert [row["text"] for row in reader.tail()] == ["live output"]
+    assert reader.expected_agent_id == binding.get("expected_agent_id")
+    assert reader.expected_session_id == binding.get("expected_session_id")
+    assert reader.observed_session_id == "s_otto"
+    if len(binding) < 2:
+        mutations = [
+            lambda: reader.send_input("draft", client_message_id="input"),
+            lambda: reader.send_steer("draft", client_message_id="steer"),
+            lambda: reader.send_interrupt(client_message_id="interrupt"),
+            lambda: reader.send_command("compact", client_command_id="command"),
+            *[
+                lambda operation=operation: reader.send_queue_mutation(
+                    operation, client_mutation_id=operation,
+                )
+                for operation in ("cancel", "edit", "reorder", "redirect_now")
+            ],
+        ]
+        for mutate in mutations:
+            with pytest.raises(RuntimeError, match="captured stable agent"):
+                mutate()
+        assert reader._pending_inputs == {}
+        assert reader._pending_mutations == {}
+        with pytest.raises(queue.Empty):
+            reader._input_queue.get_nowait()
+
+
+@pytest.mark.parametrize("binding,field", [
+    ({"expected_agent_id": "a_otto"}, "agentId"),
+    ({"expected_session_id": "s_otto"}, "sessionId"),
+    ({"expected_agent_id": "a_otto", "expected_session_id": "s_otto"}, "agentId"),
+    ({"expected_agent_id": "a_otto", "expected_session_id": "s_otto"}, "sessionId"),
+])
+def test_session_bound_rejects_each_captured_field_mismatch(monkeypatch, binding, field):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", **binding)
+    event = {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"}
+    event[field] = "foreign"
+    with pytest.raises(RuntimeError, match="does not match the captured session binding"):
+        _feed(reader, event)
+    assert reader.expected_agent_id == binding.get("expected_agent_id")
+    assert reader.expected_session_id == binding.get("expected_session_id")
+
+
+@pytest.mark.parametrize("field", ["agentId", "sessionId"])
+@pytest.mark.parametrize("value", [None, "", " ", 1])
+def test_session_bound_rejects_malformed_observation_identity(monkeypatch, field, value):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    event = {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"}
+    event[field] = value
+    with pytest.raises(RuntimeError, match="does not match the captured session binding"):
+        _feed(reader, event)
+
+
+@pytest.mark.parametrize("operation,kind", [("input", "prompt"), ("steer", "steer"), ("interrupt", "interrupt")])
+def test_receipt_before_ack_keeps_original_operation_correlation(monkeypatch, operation, kind):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    if operation == "interrupt":
+        reader.send_interrupt(client_message_id="same")
+    else:
+        getattr(reader, f"send_{operation}")("draft", client_message_id="same")
+    receipt = _terminal_receipt(f"harness.{kind}", "same")
+    with pytest.raises(RuntimeError, match="operation"):
+        _feed(reader, {**receipt, "commandKind": "harness.compact"})
+    assert reader.command_receipt("same") is None
+    assert "same" in reader._pending_inputs
+    if operation in {"input", "steer"}:
+        _feed(reader, {"t":"command.transition", "commandKind":f"harness.{kind}", "commandId":receipt["commandId"], "clientMessageId":"same", "sessionId":"s_otto", "state":"started", "seq":1, "revision":1, "correlationOwned":True})
+    _feed(reader, receipt)
+    _feed(reader, {"t": f"{operation}.ack", "clientMessageId": "same", "sessionId": "s_otto", **({"commandId":receipt["commandId"], "state":"queued", "revision":1, "seq":1} if operation == "input" else {})})
+    assert reader.command_receipt("same") == receipt
+    assert "same" not in reader._pending_inputs
+
+
+@pytest.mark.parametrize("operation", ["input", "steer", "interrupt", "queue.mutation"])
+def test_explicit_foreign_error_does_not_clear_original_pending(monkeypatch, operation):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    if operation in ("input", "steer"):
+        getattr(reader, f"send_{operation}")("draft", client_message_id="stable")
+    elif operation == "interrupt":
+        reader.send_interrupt(client_message_id="stable")
+    else:
+        reader.send_queue_mutation("cancel", client_mutation_id="stable")
+    key = "clientMutationId" if operation == "queue.mutation" else "clientMessageId"
+    pending = reader._pending_mutations if operation == "queue.mutation" else reader._pending_inputs
+    for session in (None, "", "s_other"):
+        with pytest.raises(RuntimeError):
+            _feed(reader, {"t": f"{operation}.err", key: "stable", "sessionId": session, "error": "rejected"})
+        assert "stable" in pending
+    _feed(reader, {"t": f"{operation}.err", key: "stable", "error": "rejected"})
+    assert ("stable" in pending) is (operation == "input")
+
+
+@pytest.mark.parametrize("operation", ["input", "steer", "interrupt", "cancel", "edit", "reorder", "redirect_now", "command"])
+def test_mutation_emitter_uses_only_captured_exact_pair(monkeypatch, operation) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    if operation == "input":
+        reader.send_input("draft", client_message_id="stable")
+    elif operation == "steer":
+        reader.send_steer("draft", client_message_id="stable")
+    elif operation == "interrupt":
+        reader.send_interrupt(client_message_id="stable")
+    elif operation == "command":
+        reader.send_command("compact", client_command_id="stable")
+    else:
+        reader.send_queue_mutation(operation, client_mutation_id="stable")
+    frame = reader._input_queue.get_nowait()
+    assert frame["agentId"] == "a_otto"
+    assert frame["expectedSessionId"] == "s_otto"
+    if isinstance(frame.get("target"), dict):
+        assert frame["target"]["agentId"] == "a_otto"
+        assert frame["target"]["expectedSessionId"] == "s_otto"
+
+
+@pytest.mark.parametrize("operation", ["input", "steer", "interrupt", "cancel", "command"])
+@pytest.mark.parametrize("binding", [{}, {"expected_agent_id": "a_otto"}, {"expected_agent_id": "a_otto", "expected_session_id": " "}])
+def test_unbound_reader_cannot_enqueue_mutations(monkeypatch, operation, binding) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", **binding)
+    with pytest.raises(RuntimeError):
+        if operation == "input":
+            reader.send_input("draft", client_message_id="stable")
+        elif operation == "steer":
+            reader.send_steer("draft", client_message_id="stable")
+        elif operation == "interrupt":
+            reader.send_interrupt(client_message_id="stable")
+        elif operation == "command":
+            reader.send_command("compact", client_command_id="stable")
+        else:
+            reader.send_queue_mutation(operation, client_mutation_id="stable")
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+
+@pytest.mark.parametrize("operation", ["input", "steer", "interrupt", "cancel"])
+def test_reader_rejects_caller_agent_override(monkeypatch, operation) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    with pytest.raises(RuntimeError):
+        if operation in ("input", "steer"):
+            getattr(reader, f"send_{operation}")("draft", client_message_id="stable", agent_id="a_foreign")
+        elif operation == "interrupt":
+            reader.send_interrupt(client_message_id="stable", agent_id="a_foreign")
+        else:
+            reader.send_queue_mutation(operation, client_mutation_id="stable", agent_id="a_foreign")
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+
+@pytest.mark.parametrize("operation", ["input", "steer", "interrupt", "queue.mutation"])
+@pytest.mark.parametrize("observed", [{}, {"sessionId": None}, {"sessionId": ""}, {"sessionId": "s_other"}])
+def test_reader_ack_validates_exact_session_before_pending_settlement(monkeypatch, operation, observed) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
+    if operation in ("input", "steer"):
+        getattr(reader, f"send_{operation}")("draft", client_message_id="stable")
+    elif operation == "interrupt":
+        reader.send_interrupt(client_message_id="stable")
+    else:
+        reader.send_queue_mutation("cancel", client_mutation_id="stable")
+    key = "clientMutationId" if operation == "queue.mutation" else "clientMessageId"
+    result = reader.queue_mutation_result if operation == "queue.mutation" else getattr(reader, f"{operation}_result")
+    with pytest.raises(RuntimeError):
+        _feed(reader, {"t": f"{operation}.ack", key: "stable", **observed})
+    assert result("stable") is None
+    assert "stable" in (reader._pending_mutations if operation == "queue.mutation" else reader._pending_inputs)
 
 
 def _terminal_receipt(
@@ -191,7 +657,13 @@ def test_many_text_deltas_use_bounded_chunks_and_stop_projection_amplification(
 def test_emits_correlated_input_ack_error_and_turn_state() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
-    _feed(reader, {"t": "input.ack", "clientMessageId": "client-1"})
+    reader.expected_agent_id = "a_otto"
+    reader.expected_session_id = "s_otto"
+    reader._pending_inputs = {
+        cid: {"t": "input", "clientMessageId": cid}
+        for cid in ("client-1", "client-2")
+    }
+    _feed(reader, {"t": "input.ack", "sessionId": "s_otto", "clientMessageId": "client-1", "commandId":"cmd:client-1", "state":"queued", "revision":1, "seq":1})
     _feed(
         reader,
         {
@@ -203,7 +675,7 @@ def test_emits_correlated_input_ack_error_and_turn_state() -> None:
     _feed(reader, {"type": "RUN_STARTED", "streamEventId": "20"})
     _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "21"})
 
-    assert mutations == [
+    assert [mutation for mutation in mutations if mutation["op"] != "queue_transition"] == [{"agentId": "a_otto", "runtimeSessionId": "s_otto", **mutation} for mutation in [
         {
             "session": "otto",
             "op": "input_ack",
@@ -211,13 +683,14 @@ def test_emits_correlated_input_ack_error_and_turn_state() -> None:
         },
         {
             "session": "otto",
-            "op": "input_error",
+            "op": "input_uncertain",
+            "disposition": "ack_pending_uncertain",
             "clientMessageId": "client-2",
             "error": "denied",
         },
         {"session": "otto", "op": "turn_active", "turnActive": True},
         {"session": "otto", "op": "turn_active", "turnActive": False},
-    ]
+    ]]
 
 
 def test_steer_timeout_waits_for_durable_receipt_without_false_error(
@@ -226,7 +699,7 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     mutations: list[dict] = []
     reader = ObserveReader(
-        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto", on_mutation=mutations.append
     )
     reader.send_steer(
         "redirect now",
@@ -246,6 +719,7 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
 
     assert "steer-timeout" in reader._pending_inputs
     assert mutations == []
+    reader._known_command_ids["steer-timeout"] = "cmd:steer-timeout"  # preceding admitted command association
 
     _feed(
         reader,
@@ -257,6 +731,7 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
             {
                 "session": "otto",
                 "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
                 "op": "command_receipt",
             "commandKind": "harness.steer",
             "commandId": "cmd:steer-timeout",
@@ -274,10 +749,75 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
             {
                 "session": "otto",
                 "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
                 "op": "input_ack",
             "clientMessageId": "steer-timeout",
         }
     ]
+
+
+@pytest.mark.parametrize("receipt_first", [False, True])
+def test_exact_steer_completion_retires_original_input_across_ack_race(
+    monkeypatch, receipt_first,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+        on_mutation=mutations.append,
+    )
+    reader.send_steer("original", client_message_id="exact-steer", agent_id="a_otto")
+    original = reader._input_queue.get_nowait()
+    reader._known_command_ids["exact-steer"] = "cmd:exact-steer"
+    receipt = _terminal_receipt(
+        "harness.steer",
+        "exact-steer",
+        result={
+            "sessionId": "s_otto",
+            "accepted": True,
+            "delivery": "steered",
+            "turnId": "native-turn",
+        },
+    )
+    timeout = {
+        "t": "steer.err",
+        "clientMessageId": "exact-steer",
+        "sessionId": "s_otto",
+        "status": 503,
+        "error": "daemon IPC request timed out after 10000ms: rpc_exact",
+    }
+    for event in ([receipt, timeout] if receipt_first else [timeout, receipt]):
+        _feed(reader, event)
+    _feed(reader, receipt)
+
+    assert "exact-steer" not in reader._pending_inputs
+    assert reader.command_receipt("exact-steer") == receipt
+    assert [m["op"] for m in mutations].count("command_receipt") == 1
+    assert [m["op"] for m in mutations].count("input_ack") == (0 if receipt_first else 1)
+    reader._requeue_input_at_head(original)
+    reader._requeue_pending_inputs()
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"accepted": False, "delivery": "steered"},
+        {"accepted": True, "delivery": "steered", "sessionId": "s_foreign"},
+        {"accepted": True, "delivery": "steered", "sessionId": ""},
+        {"accepted": True, "delivery": "steered", "sessionId": None},
+    ],
+)
+def test_steer_completion_requires_positive_acceptance_and_matching_result_session(
+    result,
+):
+    receipt = _terminal_receipt("harness.steer", "exact-steer", result=result)
+    assert not observe.is_completed_steer_receipt(receipt, "exact-steer")
 
 
 def test_invalid_steer_result_cannot_settle_a_pending_timeout(
@@ -286,7 +826,7 @@ def test_invalid_steer_result_cannot_settle_a_pending_timeout(
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     mutations: list[dict] = []
     reader = ObserveReader(
-        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto", on_mutation=mutations.append
     )
     reader.send_steer(
         "redirect now",
@@ -307,6 +847,7 @@ def test_invalid_steer_result_cannot_settle_a_pending_timeout(
         "steer-invalid",
         result={"accepted": True, "delivery": "invented"},
     )
+    reader._known_command_ids["steer-invalid"] = receipt["commandId"]
 
     _feed(reader, receipt)
 
@@ -315,6 +856,7 @@ def test_invalid_steer_result_cannot_settle_a_pending_timeout(
             {
                 "session": "otto",
                 "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
                 "op": "command_receipt",
             **{key: value for key, value in receipt.items() if key != "t"},
         }
@@ -327,7 +869,7 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     mutations: list[dict] = []
     reader = ObserveReader(
-        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto", on_mutation=mutations.append
     )
     reader.send_steer(
         "redirect now",
@@ -335,10 +877,8 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
         agent_id="a_otto",
     )
 
-    _feed(
-        reader,
-        _terminal_receipt("harness.steer", "steer-race"),
-    )
+    reader._known_command_ids["steer-race"] = "cmd:steer-race"
+    _feed(reader, _terminal_receipt("harness.steer", "steer-race"))
     _feed(
         reader,
         {
@@ -353,6 +893,7 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
             {
                 "session": "otto",
                 "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
                 "op": "command_receipt",
             "commandKind": "harness.steer",
             "commandId": "cmd:steer-race",
@@ -366,24 +907,32 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
             "callerName": "Operator",
             "callerSessionId": "s_human",
             "result": {"accepted": True, "delivery": "steered"},
-        },
-            {
-                "session": "otto",
-                "gateway": "http://localhost:19999",
-                "op": "input_ack",
-            "clientMessageId": "steer-race",
         }
     ]
 
 
-def test_typed_steer_rejection_still_emits_error_and_clears_pending(
+def test_typed_no_active_turn_rejection_settles_stale_busy_projection(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     mutations: list[dict] = []
     reader = ObserveReader(
-        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto", on_mutation=mutations.append
     )
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "native_steer",
+            "seq": 4,
+            "revision": 4,
+            "commands": [],
+        },
+    )
+    mutations.clear()
     reader.send_steer("redirect now", client_message_id="steer-rejected")
 
     _feed(
@@ -392,19 +941,31 @@ def test_typed_steer_rejection_still_emits_error_and_clears_pending(
             "t": "steer.err",
             "clientMessageId": "steer-rejected",
             "status": 409,
-            "error": "no active turn",
+            "error": "no active turn to steer",
         },
     )
 
     assert "steer-rejected" not in reader._pending_inputs
+    assert reader.turn_active is False
+    assert reader.queue_snapshot()["turnActive"] is False
     assert mutations == [
-            {
-                "session": "otto",
-                "gateway": "http://localhost:19999",
-                "op": "input_error",
+        {
+            "session": "otto",
+            "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
+            "runtimeSessionId": "s_otto",
+            "op": "turn_active",
+            "turnActive": False,
+        },
+        {
+            "session": "otto",
+            "gateway": "http://localhost:19999",
+                "agentId": "a_otto", "runtimeSessionId": "s_otto",
+            "runtimeSessionId": "s_otto",
+            "op": "input_error",
             "clientMessageId": "steer-rejected",
-            "error": "no active turn",
-        }
+            "error": "no active turn to steer",
+        },
     ]
 
 
@@ -463,6 +1024,7 @@ def test_queue_snapshot_and_transition_project_daemon_truth_without_losing_text(
 
     snapshot = reader.queue_snapshot()
     assert snapshot["turnActive"] is True
+    assert reader.turn_active is False
     assert snapshot["steerCapability"] == "interrupt_and_send"
     assert snapshot["seq"] == 5
     assert snapshot["commands"] == [
@@ -493,6 +1055,7 @@ def test_queue_snapshot_and_transition_project_daemon_truth_without_losing_text(
         "queue_snapshot",
         "queue_transition",
     ]
+    assert "turnActive" not in mutations[0]
 
     # Older replay cannot rewind the queue after the transition, and updating
     # cmd-1 did not move it behind cmd-2.
@@ -549,6 +1112,7 @@ def test_session_socket_url_binds_the_exact_agent_identity() -> None:
     assert parse_qs(parsed.query) == {
         "session": ["otto"],
         "agentId": ["a_current"],
+        "expectedSessionId": ["s_current"],
         "historyTurns": [str(observe._INITIAL_HISTORY_TURNS)],
     }
 
@@ -655,7 +1219,7 @@ def test_initial_queue_err_tears_down_socket_and_requeues_via_full_receiver(
     # _run_ws_once, tearing down the socket, flipping live=False, and
     # requeueing pending input for the backoff reconnect.
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_input("hello", client_message_id="client-queue-err")
 
     socket = _ScriptedSocket(
@@ -799,7 +1363,7 @@ def test_semantic_replay_key_preserves_identical_messages_on_distinct_anchors() 
     ]
 
 
-def test_semantic_replay_with_regenerated_id_converges_live_to_one_row() -> None:
+def test_unmarked_native_lookalike_ids_remain_two_live_rows() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
     for message_id in ("session:stream:42:msg:1", "session:stream:42:msg:9"):
@@ -840,10 +1404,10 @@ def test_semantic_replay_with_regenerated_id_converges_live_to_one_row() -> None
         elif mutation["op"] == "remove":
             projected.pop(mutation["rowId"], None)
 
-    assert [row["text"] for row in reader.tail()] == ["same finalized answer"]
-    assert list(projected) == ["session:stream:42:msg:1"]
+    assert [row["text"] for row in reader.tail()] == ["same finalized answer"] * 2
+    assert list(projected) == ["session:stream:42:msg:1", "session:stream:42:msg:9"]
     assert [mutation["op"] for mutation in mutations[-2:]] == [
-        "remove",
+        "upsert",
         "settle",
     ]
 
@@ -872,7 +1436,7 @@ def test_input_write_failure_requeues_same_correlated_envelope_at_head(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_input("hello", client_message_id="client-stable")
 
     class BrokenSocket:
@@ -886,13 +1450,14 @@ def test_input_write_failure_requeues_same_correlated_envelope_at_head(
     retry = reader._input_queue.get_nowait()
     assert retry == {
         "t": "input",
+        "agentId": "a_otto", "expectedSessionId": "s_otto",
         "text": "hello",
         "clientMessageId": "client-stable",
     }
     assert reader._pending_inputs["client-stable"] is retry
 
     reader._consume_message(
-        json.dumps({"t": "input.ack", "clientMessageId": "client-stable"})
+        json.dumps({"t": "input.ack", "sessionId": "s_otto", "clientMessageId": "client-stable", "commandId":"cmd:client-stable", "state":"queued", "revision":1, "seq":1})
     )
     assert "client-stable" not in reader._pending_inputs
 
@@ -901,7 +1466,7 @@ def test_input_write_failure_ends_socket_cycle_for_immediate_reconnect(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_input("hello", client_message_id="client-reconnect")
 
     class BrokenSocket:
@@ -949,7 +1514,7 @@ def test_queue_mutation_write_failure_retries_same_id_until_correlated_ack(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_queue_mutation(
         "edit",
         client_mutation_id="mutation-stable",
@@ -970,6 +1535,7 @@ def test_queue_mutation_write_failure_retries_same_id_until_correlated_ack(
     assert retry is reader._pending_mutations["mutation-stable"]
     assert retry == {
         "t": "queue.edit",
+        "agentId": "a_otto", "expectedSessionId": "s_otto",
         "clientMutationId": "mutation-stable",
         "commandId": "cmd-1",
         "expectedRevision": 3,
@@ -979,7 +1545,7 @@ def test_queue_mutation_write_failure_retries_same_id_until_correlated_ack(
     reader._consume_message(
         json.dumps(
             {
-                "t": "queue.mutation.ack",
+                "t": "queue.mutation.ack", "sessionId": "s_otto",
                 "action": "edit",
                 "clientMutationId": "mutation-stable",
                 "commandId": "cmd-1",
@@ -1018,7 +1584,7 @@ def test_pending_input_capacity_fails_loud_without_dropping_unacked_inputs(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     for index in range(observe._PENDING_INPUT_LIMIT):
         reader.send_input(f"message-{index}", client_message_id=f"client-{index}")
 
@@ -1695,6 +2261,17 @@ def test_contract_stale_matching_snapshot_still_proves_hydration() -> None:
     assert authority and authority[-1]["available"] is False
 
 
+def test_lower_queue_cursor_preserves_newer_native_observation():
+    mutations = []
+    reader = _reader(mutations)
+    first = {**_queue_snapshot_frame(10), "observation":{"sessionId":"s_otto", "state":"nativeOpen", "owner":"A", "revision":2, "steerCapability":"none"}}
+    _feed(reader, first)
+    _feed(reader, {**first, "seq":9, "observation":{**first["observation"], "state":"verifiedIdle", "revision":3}})
+    assert reader.queue_snapshot()["seq"] == 10
+    assert reader.queue_snapshot()["observation"]["state"] == "verifiedIdle"
+    assert mutations[-1]["observation"]["revision"] == 3
+
+
 def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
     # Actual _run loop proof: repeated socket failures retry with growing
     # backoff (base, then doubled) and leave live=False between attempts.
@@ -1834,14 +2411,15 @@ def test_send_interrupt_emits_exactly_one_frame_and_refuses_duplicates(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
 
     reader.send_interrupt(client_message_id="int-1", agent_id="a_otto")
 
     frame = reader._input_queue.get_nowait()
     assert frame == {
         "t": "interrupt",
-        "target": {"name": "otto", "agentId": "a_otto"},
+        "agentId": "a_otto", "expectedSessionId": "s_otto",
+        "target": {"name": "otto", "agentId": "a_otto", "expectedSessionId": "s_otto"},
         "clientMessageId": "int-1",
     }
     # A socket drop must requeue the SAME unacknowledged frame — pending
@@ -1851,12 +2429,12 @@ def test_send_interrupt_emits_exactly_one_frame_and_refuses_duplicates(
         reader.send_interrupt(client_message_id="int-1", agent_id="a_otto")
 
 
-def test_send_interrupt_without_agent_id_targets_by_name(monkeypatch) -> None:
+def test_send_interrupt_without_caller_id_uses_captured_pair(monkeypatch) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_interrupt(client_message_id="int-2")
     frame = reader._input_queue.get_nowait()
-    assert frame["target"] == "otto"
+    assert frame["target"] == {"name": "otto", "agentId": "a_otto", "expectedSessionId": "s_otto"}
 
 
 def test_interrupt_ack_and_completed_receipt_route_in_either_order(
@@ -1867,7 +2445,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
     # clientId (NOT clientMessageId) and success vocabulary is exactly
     # state == "completed".
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_interrupt(client_message_id="int-3", agent_id="a_otto")
 
     _feed(
@@ -1876,7 +2454,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
     )
     _feed(
         reader,
-        {"t": "interrupt.ack", "clientMessageId": "int-3", "interrupted": True},
+        {"t": "interrupt.ack", "sessionId": "s_otto", "clientMessageId": "int-3", "interrupted": True},
     )
 
     receipt = reader.command_receipt("int-3")
@@ -1893,7 +2471,7 @@ def test_interrupt_err_is_the_failure_terminal_and_clears_pending(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_interrupt(client_message_id="int-4", agent_id="a_otto")
 
     _feed(
@@ -1921,11 +2499,12 @@ def test_sent_interrupt_dropped_before_ack_requeues_exactly_once(
     # socket silently lost the Stop. The accepted-then-dropped envelope must
     # re-send with the SAME clientMessageId exactly once.
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_interrupt(client_message_id="int-drop", agent_id="a_otto")
     expected = {
         "t": "interrupt",
-        "target": {"name": "otto", "agentId": "a_otto"},
+        "agentId": "a_otto", "expectedSessionId": "s_otto",
+        "target": {"name": "otto", "agentId": "a_otto", "expectedSessionId": "s_otto"},
         "clientMessageId": "int-drop",
     }
     # Stop the sender loop after the one accepted frame.
@@ -1958,7 +2537,7 @@ def test_sent_interrupt_dropped_before_ack_requeues_exactly_once(
 
     reader._consume_message(
         json.dumps(
-            {"t": "interrupt.ack", "clientMessageId": "int-drop", "interrupted": True}
+            {"t": "interrupt.ack", "sessionId": "s_otto", "clientMessageId": "int-drop", "interrupted": True}
         )
     )
     assert "int-drop" not in reader._pending_inputs
@@ -1985,7 +2564,7 @@ def test_send_boundary_records_sent_envelopes_with_exact_client_message_id(
 ) -> None:
     _lab_env(monkeypatch, tmp_path)
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_interrupt(client_message_id="int-ev", agent_id="a_otto")
     reader._input_queue.put(None)
 
@@ -2100,6 +2679,7 @@ def test_prompt_command_receipt_emits_exact_terminal_result_or_error() -> None:
         }
     )
 
+    reader._known_command_ids.update({completed["clientId"]: completed["commandId"], failed["clientId"]: failed["commandId"]})
     _feed(reader, completed)
     _feed(reader, failed)
 
@@ -2145,6 +2725,7 @@ def test_observer_passes_state_appropriate_raw_terminal_payload() -> None:
         result={"delivered": True, "producerExtension": {"opaque": 1}},
     )
 
+    reader._known_command_ids[receipt["clientId"]] = receipt["commandId"]
     _feed(reader, receipt)
 
     assert reader.command_receipt("raw-prompt") == receipt
@@ -2163,7 +2744,7 @@ def test_malformed_receipt_has_zero_storage_waiter_or_steer_settlement(
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
     mutations: list[dict] = []
     reader = ObserveReader(
-        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+        "http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto", on_mutation=mutations.append
     )
     reader.send_steer(
         "redirect now",
@@ -2215,7 +2796,9 @@ def test_command_receipt_carrier_accepts_prompt_steer_interrupt_and_compact() ->
         ("harness.interrupt", "interrupt-1"),
         ("harness.compact", "compact-1"),
     ):
-        _feed(reader, _terminal_receipt(command_kind, client_id))
+        receipt = _terminal_receipt(command_kind, client_id)
+        reader._known_command_ids[client_id] = receipt["commandId"]
+        _feed(reader, receipt)
 
     assert [
         mutation["commandKind"]
@@ -2255,7 +2838,7 @@ def test_send_boundary_records_sent_command_envelope_with_exact_client_command_i
     # recorded — t=command with the exact clientCommandId and name.
     _lab_env(monkeypatch, tmp_path)
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
-    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader = ObserveReader("http://localhost:19999", {}, "otto", expected_agent_id="a_otto", expected_session_id="s_otto")
     reader.send_command("compact", client_command_id="cmd-ev-1")
     reader._input_queue.put(None)
 

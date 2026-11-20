@@ -62,7 +62,7 @@ export function MarkdownPathLink({
     // Web links mirror the local-file affordance (Earl): default click opens
     // the IN-APP browser surface; the hover card offers both actions.
     const openInApp = () => {
-      requestPaneActivation(BROWSER_SURFACE_ID);
+      requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
       requestBrowserUrlOpen(webUrl);
     };
     const openExternal = () => {
@@ -127,7 +127,7 @@ export function MarkdownPathLink({
   }
 
   const openInApp = () => {
-    requestPaneActivation(FILES_SURFACE_ID);
+    requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
     requestExplorerFileOpen(target.path);
   };
 

@@ -79,7 +79,7 @@ describe("wire snapshot backend", () => {
     expect(() =>
       validateWireSnapshot(
         fixture,
-        "/home/user/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json",
+        "src/testing/fixtures/wire/nexus-snapshot.json",
       ),
     ).not.toThrow();
     expect(WIRE_SNAPSHOT_SCHEMA.requiredRootKeys).toContain("gatewayUrl");

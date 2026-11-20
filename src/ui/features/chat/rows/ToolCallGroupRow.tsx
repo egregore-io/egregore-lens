@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  CircleHelp,
   ChevronRight,
   XCircle,
 } from "lucide-react";
@@ -42,6 +43,7 @@ function ToolCallGroupRowImpl({
   const summary = useMemo(() => summarizeToolCalls(calls), [calls]);
   const segments = useMemo(() => segmentToolCalls(calls), [calls]);
   const hasRunning = calls.some((call) => call.status === "running");
+  const hasUnknown = calls.some((call) => call.status === "unknown");
   const canOpen = !hasRunning;
   const isOpen = canOpen && (open ?? uncontrolledOpen);
   // Only the CALL that errored goes red (its own row / prompt line); the
@@ -62,7 +64,7 @@ function ToolCallGroupRowImpl({
   return (
     <div
       className="lens-tool-group u-stack u-gap-1"
-      data-status={allErrored ? "error" : hasRunning ? "running" : "done"}
+      data-status={allErrored ? "error" : hasRunning ? "running" : hasUnknown ? "unknown" : "done"}
       data-auxiliary={isAuxiliaryGroup ? "true" : "false"}
     >
       <div className="lens-tool-group-head u-row u-min-w-0">
@@ -75,7 +77,7 @@ function ToolCallGroupRowImpl({
           className="lens-tool-group-toggle u-min-w-0 u-flex-1"
           title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
         >
-          <StatusIcon running={hasRunning} error={allErrored} auxiliary={isAuxiliaryGroup} />
+          <StatusIcon running={hasRunning} error={allErrored} unknown={hasUnknown} auxiliary={isAuxiliaryGroup} />
           <span className="lens-tool-group-label u-shrink-0">{summary.label}</span>
           <span className="lens-tool-group-names u-min-w-0 u-truncate">
             · {summary.detail}
@@ -139,10 +141,12 @@ function StatusIcon({
   auxiliary,
   error,
   running,
+  unknown,
 }: {
   auxiliary?: boolean;
   error: boolean;
   running: boolean;
+  unknown: boolean;
 }) {
   const cls = "lens-tool-group-glyph u-shrink-0";
   const tone = auxiliary ? "auxiliary" : "default";
@@ -150,6 +154,7 @@ function StatusIcon({
     return <Spinner className={`${cls} lens-tool-spin`} data-tone={tone} />;
   }
   if (error) return <XCircle className={cls} data-tone="error" />;
+  if (unknown) return <CircleHelp className={cls} data-tone={tone} />;
   return <CheckCircle2 className={cls} data-tone={tone} />;
 }
 
@@ -188,11 +193,16 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
     searches: 0,
     errors: 0,
     running: 0,
+    unknown: 0,
     other: 0,
   };
 
   for (const call of calls) {
     const kind = classifyToolCall(call);
+    if (call.status === "unknown") {
+      counts.unknown += 1;
+      continue;
+    }
     if (call.status === "error") counts.errors += 1;
     if (call.status === "running") counts.running += 1;
 
@@ -205,6 +215,7 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
   }
 
   const parts: string[] = [];
+  if (counts.unknown > 0) parts.push("Result unavailable");
   if (counts.edits.size > 0) {
     parts.push(`edited ${formatCount(counts.edits.size, "file")}`);
   }

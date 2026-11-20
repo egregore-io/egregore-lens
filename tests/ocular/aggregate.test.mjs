@@ -7,7 +7,12 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { writeCanonicalCase } from "./evidence.mjs";
 import { caseArtifactNames } from "./evidence.mjs";
-import { assembleAggregates, buildResultDoc, readCaseManifest } from "./aggregate.mjs";
+import {
+  assembleAggregates,
+  assembleNexusRelease,
+  buildResultDoc,
+  readCaseManifest,
+} from "./aggregate.mjs";
 import { CASES, WEBUI_CASES, PACTBIN2_MAGIC } from "./helpers.mjs";
 import { LIVE_SURFACES } from "./live-plugin.mjs";
 
@@ -112,6 +117,79 @@ describe("aggregate producers (D3/E1/E2)", () => {
 });
 
 const AGG_IDENTITY = { runId: RUN_ID, readinessSha256: READINESS, candidateDigest: DIGEST };
+
+describe("Nexus-only ocular release boundary", () => {
+  it("publishes only E2 from LP1-LP16 without WebUI, O cases, D3, or E1", () => {
+    const runRoot = mkFullRun();
+    for (const row of [...CASES, ...WEBUI_CASES]) {
+      fs.rmSync(path.join(runRoot, "cases", row.id), { recursive: true });
+    }
+    const humanId = "s_human01";
+    const agentId = "a_agent01";
+    const lp = {
+      schemaVersion: 1,
+      runId: RUN_ID,
+      readinessSha256: READINESS,
+      candidateDigest: DIGEST,
+      candidateBound: true,
+      hostStateRefused: true,
+      manualGatewayConfigured: true,
+      command: "OCULAR_LAB=1 node tests/ocular/live-plugin.mjs --release",
+      humanId,
+      agentId,
+      surfaces: LIVE_SURFACES.map((surface) => ({
+        id: surface.id,
+        surface: surface.surface,
+        status: "PASS",
+      })),
+      attributionRows: [
+        ...[
+          "thread-create", "thread-post", "thread-reply", "dm-two-way",
+          "session-prompt-stream", "queued-send", "steer", "interrupt-cancel",
+          "compact",
+        ].map((surface) => ({
+          surface,
+          origin: "human",
+          callerId: humanId,
+          targetAgentId: agentId,
+        })),
+        ...["thread-agent-reply", "dm-two-way"].map((surface) => ({
+          surface,
+          origin: "agent",
+          authorId: agentId,
+          targetHumanId: humanId,
+        })),
+      ],
+    };
+    const lpPath = path.join(runRoot, "live-plugin-result.json");
+    fs.writeFileSync(lpPath, JSON.stringify(lp));
+
+    const result = assembleNexusRelease({
+      runRoot,
+      ...AGG_IDENTITY,
+      livePluginResultPath: lpPath,
+    });
+
+    expect(Object.keys(result)).toEqual(["E2"]);
+    expect(fs.existsSync(path.join(runRoot, "results", "E1-pactbin2-session-store"))).toBe(false);
+    expect(fs.existsSync(path.join(runRoot, "results", "D3-webui-browser"))).toBe(false);
+    expect(result.E2.requiredArtifacts).toEqual([
+      "ocularSummary", "affordanceCoverage", "artifactsIndex",
+    ]);
+    const summary = JSON.parse(fs.readFileSync(
+      path.join(runRoot, "results", "E2-lens-ocular", "ocularSummary.payload"),
+      "utf-8",
+    ));
+    expect(summary.surfaces.map((row) => row.id)).toEqual(
+      LIVE_SURFACES.map((row) => row.id),
+    );
+    const index = JSON.parse(fs.readFileSync(
+      path.join(runRoot, "results", "E2-lens-ocular", "artifactsIndex.payload"),
+      "utf-8",
+    ));
+    expect(index).not.toHaveProperty("webuiCases");
+  });
+});
 
 describe("validator + publish contract (Paul m_4854f7e3 / m_d3f2397a)", () => {
   it("gate dirs contain result.json as the ONLY .json (payloads are non-.json)", () => {

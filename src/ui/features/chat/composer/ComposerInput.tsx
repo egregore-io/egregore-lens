@@ -99,6 +99,7 @@ export function ComposerInput({
     contract.addOns.profile.available &&
     typeof contract.addOns.profile.listModelGroups === "function";
   const steer = contract.core.composer.steer;
+  const submitByDefault = contract.core.composer.defaultSubmitMode === "submit";
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
   const modelAcceptsAttachments = useImageAttachmentCapability(
@@ -128,15 +129,17 @@ export function ComposerInput({
   const [internalDraft, setInternalDraft] = useState("");
   const draft = controlled ? value : internalDraft;
   const draftRef = useRef(draft);
+  const draftRevisionRef = useRef(0);
   const submitInFlightRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const stopInFlightRef = useRef(false);
+  const [stopping, setStopping] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     attachImageFile,
     attachmentError,
     attachments,
-    clearAttachments,
     discardUnsupportedAttachments,
     handleDragOver,
     handleDrop,
@@ -152,8 +155,12 @@ export function ComposerInput({
   });
   const hasAttachments = attachments.length > 0;
   const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
+  // House submit callbacks own their readiness independently of the chat lane.
+  const submissionUnavailable =
+    disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
   const setDraft = useCallback(
     (next: string) => {
+      draftRevisionRef.current += 1;
       draftRef.current = next;
       if (!controlled) setInternalDraft(next);
       onChange?.(next);
@@ -162,6 +169,7 @@ export function ComposerInput({
   );
 
   useEffect(() => {
+    if (draftRef.current !== draft) draftRevisionRef.current += 1;
     draftRef.current = draft;
   }, [draft]);
 
@@ -217,7 +225,9 @@ export function ComposerInput({
   const submit = async (modeOverride?: "queue" | "steer") => {
     const text = draft.trim();
     const requestedMode =
-      inFlight && steer ? (modeOverride ?? "steer") : "queue";
+      inFlight && steer
+        ? (modeOverride ?? (submitByDefault ? "queue" : "steer"))
+        : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
@@ -226,12 +236,21 @@ export function ComposerInput({
       customSubmit: Boolean(onSubmit),
       followUpMode: inFlight ? requestedMode : null,
     });
-    if (disabled || submitInFlightRef.current) return;
+    if (
+      submissionUnavailable ||
+      submitInFlightRef.current ||
+      stopInFlightRef.current
+    ) {
+      return;
+    }
     if (outgoingAttachments.length > 0 && !canAttachImages) {
       discardUnsupportedAttachments();
       return;
     }
     const attachmentsToSend = outgoingAttachments;
+    const submittedAttachmentIds = attachments.map(
+      (attachment) => attachment.id,
+    );
     if (!text && attachmentsToSend.length === 0) {
       if (
         !onSubmit &&
@@ -246,7 +265,9 @@ export function ComposerInput({
 
     submitInFlightRef.current = true;
     setSubmitting(true);
+    const submittedDraft = draft;
     if (text) setDraft("");
+    const clearedDraftRevision = draftRevisionRef.current;
     try {
       if (onSubmit) {
         await onSubmit(text, attachmentsToSend);
@@ -263,9 +284,11 @@ export function ComposerInput({
           await contract.core.composer.submit(input);
         }
       }
-      clearAttachments();
+      submittedAttachmentIds.forEach(removeAttachment);
     } catch (error) {
-      if (text && !draftRef.current.trim()) setDraft(text);
+      if (text && draftRevisionRef.current === clearedDraftRevision) {
+        setDraft(submittedDraft);
+      }
       surfaceUserActionError(error, {
         action:
           !onSubmit && requestedMode === "steer"
@@ -282,6 +305,32 @@ export function ComposerInput({
     } finally {
       submitInFlightRef.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const stop = async () => {
+    if (
+      disabled ||
+      contract.core.composer.readonly ||
+      submitInFlightRef.current ||
+      stopInFlightRef.current ||
+      !contract.core.composer.stop
+    ) {
+      return;
+    }
+    stopInFlightRef.current = true;
+    setStopping(true);
+    try {
+      await contract.core.composer.stop();
+    } catch (error) {
+      surfaceUserActionError(error, {
+        action: "message.stop",
+        area: "composer",
+        message: "Could not stop the running turn.",
+      });
+    } finally {
+      stopInFlightRef.current = false;
+      setStopping(false);
     }
   };
 
@@ -309,18 +358,14 @@ export function ComposerInput({
     placeholder ??
     contract.core.composer.placeholder ??
     (inFlight
-      ? steer
+      ? steer && !submitByDefault
         ? interruptAndSend
           ? "Type to interrupt this turn and send next…"
           : "Type to steer the running turn…"
         : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
-    disabled ||
-    submitting ||
-    (onSubmit
-      ? !draft.trim() && !hasAttachments
-      : !ready || (!draft.trim() && !hasAttachments));
+    submissionUnavailable || submitting || stopping || !hasDraftContent;
 
   const attachMenu = (
     <AttachmentMenu
@@ -358,14 +403,15 @@ export function ComposerInput({
     </div>
   ) : null;
   const sendButton =
-    !onSubmit && inFlight && !hasDraftContent ? (
+    !onSubmit && inFlight && !hasDraftContent && !submitting ? (
       <IconButton
         type="button"
         title="Stop the running turn"
         aria-label="Stop"
         variant="secondary"
         size="icon-sm"
-        onClick={() => void contract.core.composer.stop?.()}
+        onClick={() => void stop()}
+        disabled={disabled || contract.core.composer.readonly || stopping}
         className="lens-composer-action lens-composer-send"
       >
         <Square className="lens-composer-icon-sm" />
@@ -374,7 +420,7 @@ export function ComposerInput({
       <IconButton
         type="button"
         title={
-          inFlight
+          inFlight && !submitByDefault
             ? steer
               ? interruptAndSend
                 ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
@@ -383,7 +429,7 @@ export function ComposerInput({
             : submitLabel
         }
         aria-label={
-          inFlight
+          inFlight && !submitByDefault
             ? steer
               ? interruptAndSend
                 ? "Interrupt & send message"
@@ -423,6 +469,7 @@ export function ComposerInput({
             className="lens-composer-slim-input"
           />
           <ModelChip />
+          {contract.addOns.telemetry ? <UsageRing /> : null}
           {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
           <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
             <Glasses className="lens-composer-icon" />
@@ -469,9 +516,10 @@ export function ComposerInput({
           ))}
         {contract.addOns.profile.available ? <ModelChip /> : null}
         <div className="u-flex-1" />
+        {contract.addOns.telemetry ? <UsageRing /> : null}
         {contract.addOns.profile.available && !chatScopedModelCatalog ? (
           <>
-            <UsageRing />
+            {!contract.addOns.telemetry ? <UsageRing /> : null}
             <ReasoningEffortSelect />
           </>
         ) : null}
@@ -651,6 +699,7 @@ function ModelChip() {
   const profile = contract.addOns.profile;
   const { inFlight } = contract.core.lifecycle;
   const activeModel = profile.available ? profile.activeModel : null;
+  const modelDescription = profile.available ? profile.activeModelDescription : undefined;
   const listModelGroups =
     profile.available && typeof profile.listModelGroups === "function"
       ? profile.listModelGroups
@@ -667,10 +716,12 @@ function ModelChip() {
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
   const [loading, setLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
   const [query, setQuery] = useState("");
 
   const refreshModels = async () => {
     setLoading(true);
+    setCatalogError(false);
     try {
       const nextGroups = listModelGroups
         ? await listModelGroups()
@@ -679,6 +730,7 @@ function ModelChip() {
     } catch (error) {
       console.warn("[models] failed to load provider catalog", error);
       setGroups([]);
+      setCatalogError(true);
     } finally {
       setLoading(false);
     }
@@ -710,6 +762,11 @@ function ModelChip() {
 
   const hasModels = groups.some((group) => group.models.length > 0);
   const hasMatchingModels = totalMatches > 0;
+  // Branding is presentation, never a rewrite of an opaque selection id.
+  // A next-turn choice must not borrow the running model's artwork.
+  const modelBrand = desiredPending
+    ? groups.find((group) => group.models.some((model) => model.id === provider))?.provider
+    : profile.available && activeProvider ? profile.activeModelBrand : undefined;
 
   return (
     <DropdownMenu
@@ -729,7 +786,9 @@ function ModelChip() {
                 ? `Selected ${desiredProvider} for the next turn. Running ${activeProvider}. Click to switch model.`
                 : `Selected ${desiredProvider} for the next turn. No model is reported as running. Click to switch model.`
               : activeProvider
-                ? `Running ${activeProvider}. Click to switch model.`
+                ? modelDescription
+                  ? `${activeProvider} · ${modelDescription}. Click for model choices.`
+                  : `Running ${activeProvider}. Click to switch model.`
                 : "No model selected. Click to pick one."
           }
           variant="ghost"
@@ -737,7 +796,7 @@ function ModelChip() {
           className="lens-composer-control lens-composer-chip"
         >
           {provider ? (
-            <ProviderLogo providerKey={provider} size={14} />
+            <ProviderLogo providerKey={modelBrand ?? provider} size={14} />
           ) : (
             <span aria-hidden>◆</span>
           )}
@@ -779,7 +838,10 @@ function ModelChip() {
         {loading && (
           <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>
         )}
-        {!loading && !hasModels && (
+        {!loading && catalogError && (
+          <DropdownMenuItem disabled>Could not load model choices</DropdownMenuItem>
+        )}
+        {!loading && !catalogError && !hasModels && (
           <DropdownMenuItem disabled>No models available</DropdownMenuItem>
         )}
         {!loading && hasModels && !hasMatchingModels && (
@@ -889,6 +951,128 @@ function formatModelLabel(provider: string): string {
 // breakdown. Last good result is cached per provider so transient backend
 // unavailability doesn't make the button blink out.
 function UsageRing() {
+  const { addOns } = useChatContract();
+  return addOns.telemetry ? <TelemetryUsageRing /> : <SubscriptionUsageRing />;
+}
+
+function UsageRingGlyph({ percent }: { percent?: number }) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        opacity="0.25"
+      />
+      {percent !== undefined && (
+        <circle
+          cx="8"
+          cy="8"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c - (Math.max(0, Math.min(percent, 100)) / 100) * c}
+          transform="rotate(-90 8 8)"
+        />
+      )}
+    </svg>
+  );
+}
+
+function TelemetryUsageRing() {
+  const telemetry = useChatContract().addOns.telemetry!;
+  const { context, usage } = telemetry;
+  const percent = context.remainingPercent;
+  const title = `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
+  const level =
+    percent === undefined
+      ? undefined
+      : percent <= 10
+        ? "danger"
+        : percent <= 30
+          ? "warn"
+          : "ok";
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <IconButton
+          type="button"
+          title={title}
+          variant="ghost"
+          size="icon-sm"
+          className="lens-composer-usage-ring"
+          data-level={level}
+        >
+          <UsageRingGlyph percent={percent} />
+        </IconButton>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="lens-composer-usage-popover lens-composer-telemetry">
+        <div className="lens-composer-usage-body u-stack u-gap-2">
+          <div className="lens-composer-usage-head u-row">
+            <span className="lens-composer-usage-plan" title={usage.scope}>Usage limits{usage.scopeLabel && <span className="lens-composer-usage-note"> · {usage.scopeLabel}</span>}</span>
+            <span className="lens-composer-muted">{usage.state === "Live" ? "Remaining" : usage.state}</span>
+          </div>
+          <div className="lens-composer-usage-buckets u-stack">
+            {usage.windows.map((window) => (
+              <UsageBar
+                key={window.id}
+                label={window.label}
+                pct={window.remainingPercent ?? window.usedPercent ?? null}
+                remaining={window.remainingPercent !== undefined}
+                valueLabel={
+                  (window.remainingPercent !== undefined
+                    ? `${window.remainingPercent}%`
+                    : window.usedPercent !== undefined
+                      ? `${window.usedPercent}% used`
+                      : window.summary)
+                }
+                hideUnknownTrack
+                compactReset
+                resetsAt={window.resetsAt ?? null}
+              />
+            ))}
+            {usage.windows.length === 0 && (
+              <div className="lens-composer-usage-note">
+                No usage limits reported
+              </div>
+            )}
+          </div>
+          <UsageBar
+            label="Context"
+            pct={percent ?? null}
+            remaining
+            valueLabel={
+              percent === undefined ? context.state : `${context.state === "Estimated" ? "≈" : ""}${percent}%`
+            }
+            hideUnknownTrack
+            resetsAt={null}
+          />
+          <details className="lens-composer-telemetry-details">
+            <summary>Details</summary>
+            <div className="lens-composer-usage-note u-stack u-gap-2">
+              {usage.scope && <div>{usage.scope}</div>}
+              {usage.note && <div>{usage.note}</div>}
+              {usage.windows.map(window => <div key={window.id}>{window.id}{window.summary ? ` · ${window.summary}` : ""}</div>)}
+              <div>{context.state}</div>
+              {context.summary && <div>{context.summary}</div>}
+              {context.note && <div>{context.note}</div>}
+            </div>
+          </details>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function SubscriptionUsageRing() {
   const contract = useChatContract();
   const providerPort = useProviderPort();
   const profile = contract.addOns.profile;
@@ -958,9 +1142,6 @@ function UsageRing() {
     const p = b.utilization_pct ?? 0;
     return p > acc ? p : acc;
   }, 0);
-  const r = 6;
-  const c = 2 * Math.PI * r;
-  const offset = c - (Math.min(topPct, 100) / 100) * c;
   const ringLevel = topPct >= 90 ? "danger" : topPct >= 70 ? "warn" : "ok";
 
   return (
@@ -976,29 +1157,7 @@ function UsageRing() {
           className="lens-composer-usage-ring"
           data-level={ringLevel}
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-            <circle
-              cx="8"
-              cy="8"
-              r={r}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              opacity="0.25"
-            />
-            <circle
-              cx="8"
-              cy="8"
-              r={r}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeDasharray={c}
-              strokeDashoffset={offset}
-              transform="rotate(-90 8 8)"
-            />
-          </svg>
+          <UsageRingGlyph percent={topPct} />
         </IconButton>
       </PopoverTrigger>
       <PopoverContent align="end" className="lens-composer-usage-popover">
@@ -1146,31 +1305,57 @@ function UsageBar({
   label,
   pct,
   resetsAt,
+  remaining = false,
+  valueLabel,
+  hideUnknownTrack = false,
+  compactReset = false,
 }: {
   label: string;
   pct: number | null;
   resetsAt: string | null;
+  remaining?: boolean;
+  valueLabel?: string;
+  hideUnknownTrack?: boolean;
+  compactReset?: boolean;
 }) {
   const value = pct ?? 0;
-  const level = value >= 90 ? "danger" : value >= 70 ? "warn" : "ok";
+  const utilization = remaining ? 100 - value : value;
+  const level =
+    pct == null
+      ? undefined
+      : utilization >= 90
+        ? "danger"
+        : utilization >= 70
+          ? "warn"
+          : "ok";
   return (
     <div className="lens-composer-usage-bar u-stack">
       <div className="lens-composer-usage-bar-head">
         <span>{label}</span>
-        <span className="lens-composer-muted">
-          {pct == null ? "—" : `${value.toFixed(0)}%`}
+        <span className="lens-composer-muted" data-metric={pct != null ? "percent" : undefined}>
+          {valueLabel ??
+            (pct == null
+              ? "Not reported"
+              : `${value.toFixed(0)}%${remaining ? " remaining" : ""}`)}
         </span>
       </div>
-      <div className="lens-composer-usage-track">
-        <div
-          className="lens-composer-usage-fill"
-          data-level={level}
-          style={{ width: `${Math.min(value, 100)}%` }}
-        />
-      </div>
+      {(!hideUnknownTrack || pct != null) && (
+        <div className="lens-composer-usage-track">
+          <div
+            className="lens-composer-usage-fill"
+            data-level={level}
+            style={{ width: `${Math.max(0, Math.min(value, 100))}%` }}
+          />
+        </div>
+      )}
       {resetsAt && (
         <div className="lens-composer-usage-note">
-          resets {new Date(resetsAt).toLocaleString()}
+          resets{" "}
+          {Number.isNaN(new Date(resetsAt).getTime())
+            ? resetsAt
+            : compactReset
+              ? new Date(resetsAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+              : new Date(resetsAt).toLocaleString()}
         </div>
       )}
     </div>

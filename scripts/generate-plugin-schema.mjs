@@ -37,6 +37,8 @@ function fieldNames(defOrSchema) {
 const context = {
   capabilities: enumValues("fixedCapability"),
   pluginIdPattern: defs.pluginId.pattern,
+  pluginLogoPattern: defs.pluginLogo.pattern,
+  pluginLogoMaxLength: defs.pluginLogo.maxLength,
   pluginOpenCapPattern: defs.pluginOpenCapability.pattern,
   slots: enumValues("slot"),
   chromes: enumValues("chrome"),
@@ -74,6 +76,9 @@ import type {
 } from "@/ui/workbench/protocol/paneContextBinding";
 
 export const PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)};
+export const PLUGIN_LOGO_PATTERN_SOURCE = ${q(c.pluginLogoPattern)};
+export const PLUGIN_LOGO_PATTERN = new RegExp(PLUGIN_LOGO_PATTERN_SOURCE);
+export const PLUGIN_LOGO_MAX_LENGTH = ${c.pluginLogoMaxLength};
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)};
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
@@ -241,6 +246,7 @@ export interface RawPluginManifest {
   name: string;
   version: string;
   description?: string;
+  logo?: string;
   kernel?: string;
   contributes?: {
     surfaces?: Array<
@@ -284,6 +290,7 @@ export interface PluginManifest {
   readonly name: string;
   readonly version: string;
   readonly description?: string;
+  readonly logo?: string;
   readonly kernel?: string;
   readonly contributes: Readonly<PluginContributes>;
   readonly capabilities: readonly Capability[];
@@ -427,6 +434,13 @@ export function validateRawPluginManifest(
   }
   if (!stringValue(raw.version)) {
     return fail(folder, "lens-plugin.json#version", "versionMissing");
+  }
+  if ("logo" in raw && (
+    typeof raw.logo !== "string" ||
+    raw.logo.length > PLUGIN_LOGO_MAX_LENGTH ||
+    !PLUGIN_LOGO_PATTERN.test(raw.logo)
+  )) {
+    return fail(folder, "lens-plugin.json#logo", "logoInvalid");
   }
 
   const capabilities = raw.capabilities ?? [];
@@ -891,6 +905,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)}
+PLUGIN_LOGO_PATTERN_SOURCE = ${q(c.pluginLogoPattern)}
+PLUGIN_LOGO_PATTERN = re.compile(PLUGIN_LOGO_PATTERN_SOURCE)
+PLUGIN_LOGO_MAX_LENGTH = ${c.pluginLogoMaxLength}
 PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)}
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
@@ -1065,6 +1082,7 @@ class PluginManifest(_Model):
     name: str
     version: str
     description: str | None = None
+    logo: str | None = None
     kernel: str | None = None
     contributes: Contributions = Field(default_factory=Contributions)
     capabilities: list[str] = Field(default_factory=list)
@@ -1163,6 +1181,14 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
         return _gate(folder, "lens-plugin.json#name", "nameMissing")
     if not _string(raw.get("version")):
         return _gate(folder, "lens-plugin.json#version", "versionMissing")
+    if "logo" in raw:
+        logo = raw["logo"]
+        if (
+            not isinstance(logo, str)
+            or len(logo) > PLUGIN_LOGO_MAX_LENGTH
+            or not PLUGIN_LOGO_PATTERN.fullmatch(logo)
+        ):
+            return _gate(folder, "lens-plugin.json#logo", "logoInvalid")
 
     capabilities = raw.get("capabilities", [])
     if not isinstance(capabilities, list):

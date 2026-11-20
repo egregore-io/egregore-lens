@@ -10,6 +10,19 @@ Lens feature genuinely needs them. Speculative items stay here.
 - [ ] `Agent.from_session()` round-trip — required for app restart persistence
 - [ ] Sqlite-backed `ContextHistory` or `LocalStorage` — JSON-per-snapshot will not scale
 
+## Blocking Nexus history follow-up (2026-09-07)
+
+- [ ] **Public bounded PACTBIN2 message writer/importer.** Installed pactree
+  `ContextTree.from_file` reconstructs the ledger; `seal_staged` appends native
+  transactions but still holds history-sized state. `open_extension_writer`
+  cannot author message components and can replay the ledger during maintenance.
+  Lens needs the existing PACT authority to support bounded append/import plus
+  an atomic source-identity/checkpoint extension in the same transaction, so
+  interrupted native-transcript recovery can deduplicate on reopen. No parallel
+  Lens history store or format change is proposed. Until supported, the large
+  existing-session recording guard remains and missing native history is not
+  claimed recovered. See the September 7 Nexus PACTBIN2 repair plan and C28.
+
 ## Wanted (no blocking feature yet)
 
 - [ ] Cleaner scaffold imports — `from egregore.scaffolds import Shell, InternalNotes, FileManager` (currently `from egregore.core.context_scaffolds.builtins.shell_scaffold import Shell` etc., split across three import paths). Lens hits this in `lens/__init__.py` scaffold registry.

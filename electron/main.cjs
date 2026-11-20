@@ -206,23 +206,23 @@ function resolvePython() {
 const legacyChat =
   process.argv.includes("--legacy-chat") || process.env.LENS_LEGACY_CHAT === "1";
 
-function loadAppWindow(win, routeSearch = "") {
+function loadAppWindow(win, routeSearch = "", fragment = "") {
   const params = new URLSearchParams(
     routeSearch.startsWith("?") ? routeSearch.slice(1) : routeSearch,
   );
   if (legacyChat) params.set("legacyChat", "1");
   const search = params.toString() ? `?${params.toString()}` : "";
   if (isDev) {
-    win.loadURL(`${devUrl}${search}`);
+    return win.loadURL(`${devUrl}${search}${fragment ? `#${fragment}` : ""}`);
   } else {
     const query = search
       ? Object.fromEntries(new URLSearchParams(search.slice(1)))
       : undefined;
-    win.loadFile(path.join(rootDir, "dist", "index.html"), { query });
+    return win.loadFile(path.join(rootDir, "dist", "index.html"), { query, hash: fragment });
   }
 }
 
-function createWindow(routeSearch = "", bounds = null) {
+async function createWindow(routeSearch = "", bounds = null, fragment = "") {
   const win = new BrowserWindow({
     title: "Egregore Lens",
     width: bounds?.width || 1200,
@@ -252,7 +252,7 @@ function createWindow(routeSearch = "", bounds = null) {
     process.stdout.write(`[renderer] ${message}\n`);
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${url}\n`);
+    process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${String(url).split("#", 1)[0]}\n`);
   });
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
@@ -261,7 +261,13 @@ function createWindow(routeSearch = "", bounds = null) {
     isKnownPartition: (partition) => browserGuestHost.isKnownPartition(partition),
   });
 
-  loadAppWindow(win, routeSearch);
+  try {
+    await loadAppWindow(win, routeSearch, fragment);
+    return win;
+  } catch (error) {
+    if (!win.isDestroyed()) win.destroy();
+    throw error;
+  }
 }
 
 ipcMain.handle("lens:invoke", (_event, command, args) => {
@@ -399,9 +405,11 @@ ipcMain.handle("lens:open-external", async (_event, url) => {
   return { ok: true };
 });
 
-ipcMain.handle("lens:open-pane-window", (_event, args) => {
+ipcMain.handle("lens:open-pane-window", async (_event, args) => {
   const paneId = typeof args?.paneId === "string" ? args.paneId : "";
-  if (!paneId) return;
+  if (!paneId) throw new Error("Missing native pane identity.");
+  const { nativeSurfaceStateFragment } = require("./nativePaneWindow.cjs");
+  const fragment = nativeSurfaceStateFragment(args?.surfaceState);
   const title =
     typeof args?.title === "string" && args.title.trim()
       ? args.title.trim()
@@ -410,6 +418,7 @@ ipcMain.handle("lens:open-pane-window", (_event, args) => {
   if (typeof args?.sessionId === "string" && args.sessionId) {
     search.set("session", args.sessionId);
   }
+  if (args?.chatBinding) search.set("chatBinding", JSON.stringify(args.chatBinding));
   if (args?.params && typeof args.params === "object") {
     try {
       search.set("params", JSON.stringify(args.params));
@@ -430,7 +439,8 @@ ipcMain.handle("lens:open-pane-window", (_event, args) => {
     Number.isFinite(width) && Number.isFinite(height) && width >= 400 && height >= 300
       ? { width: Math.round(width), height: Math.round(height) }
       : null;
-  createWindow(`?${search.toString()}`, bounds);
+  await createWindow(`?${search.toString()}`, bounds, fragment);
+  return { stateTransferVersion: 1 };
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {
@@ -461,7 +471,7 @@ ipcMain.handle("lens:pick-image-file-path", async (event) => {
 
 app.whenReady().then(() => {
   bridge.start();
-  createWindow();
+  void createWindow().catch((error) => console.error("Could not open Lens window", error));
 });
 
 app.on("window-all-closed", () => {
@@ -469,7 +479,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  if (BrowserWindow.getAllWindows().length === 0) {
+    void createWindow().catch((error) => console.error("Could not open Lens window", error));
+  }
 });
 
 app.on("before-quit", () => {

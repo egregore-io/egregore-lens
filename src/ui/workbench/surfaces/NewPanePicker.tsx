@@ -64,7 +64,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
     <div className="lens-new-pane u-stack u-center u-flex-1 u-min-h-0">
       <div className="lens-new-pane-grid">
         {options.map((option) => {
-          const Icon = ICONS[option.icon ?? ""] ?? MessageSquarePlus;
+          const Icon = option.Icon ?? ICONS[option.icon ?? ""] ?? MessageSquarePlus;
           const kind = option.open.surfaceId as SurfaceKind;
           return (
             <button

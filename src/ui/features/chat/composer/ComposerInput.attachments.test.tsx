@@ -682,6 +682,122 @@ describe("ComposerInput image attachments", () => {
     ).toBeTruthy();
   });
 
+  it.each([false, true])(
+    "preserves next-draft images after acceptance (submitted image=%s)",
+    async (submittedImage) => {
+      let accept!: () => void;
+      mockSendMessage.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            accept = resolve;
+          }),
+      );
+      mockCreateObjectURL
+        .mockReturnValueOnce("blob:submitted-image")
+        .mockReturnValue("blob:next-image");
+      renderComposer();
+      const textbox = screen.getByRole("textbox");
+      const fileInput = screen.getByLabelText("Choose image attachment");
+      if (submittedImage) {
+        fireEvent.change(fileInput, {
+          target: {
+            files: [
+              new File(["first"], "submitted.png", { type: "image/png" }),
+            ],
+          },
+        });
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Remove submitted.png" }),
+          ).toBeTruthy(),
+        );
+      }
+      fireEvent.change(textbox, { target: { value: "first prompt" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.change(textbox, { target: { value: "next draft" } });
+      fireEvent.change(fileInput, {
+        target: {
+          files: [new File(["next"], "next.png", { type: "image/png" })],
+        },
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Remove next.png" }),
+        ).toBeTruthy(),
+      );
+      await act(async () => accept());
+      expect(textbox).toHaveProperty("value", "next draft");
+      expect(
+        screen.getByRole("button", { name: "Remove next.png" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Remove submitted.png" }),
+      ).toBeNull();
+      expect(mockSendMessage).toHaveBeenCalledOnce();
+      if (submittedImage) {
+        expect(mockSendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            attachments: [expect.objectContaining({ label: "submitted.png" })],
+          }),
+        );
+        expect(mockRevokeObjectURL).toHaveBeenCalledExactlyOnceWith(
+          "blob:submitted-image",
+        );
+      } else {
+        expect(mockSendMessage).toHaveBeenCalledExactlyOnceWith({
+          text: "first prompt",
+        });
+        expect(mockRevokeObjectURL).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("keeps submitted and next-draft images on rejection without replacing newer text", async () => {
+    let reject!: (error: Error) => void;
+    mockSendMessage.mockImplementation(
+      () =>
+        new Promise<void>((_resolve, decline) => {
+          reject = decline;
+        }),
+    );
+    renderComposer();
+    const textbox = screen.getByRole("textbox");
+    const fileInput = screen.getByLabelText("Choose image attachment");
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File(["first"], "submitted.png", { type: "image/png" })],
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Remove submitted.png" }),
+      ).toBeTruthy(),
+    );
+    fireEvent.change(textbox, { target: { value: "first prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.change(textbox, { target: { value: "next draft" } });
+    fireEvent.change(fileInput, {
+      target: {
+        files: [new File(["next"], "next.png", { type: "image/png" })],
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Remove next.png" }),
+      ).toBeTruthy(),
+    );
+    await act(async () => reject(new Error("rejected")));
+    expect(textbox).toHaveProperty("value", "next draft");
+    expect(
+      screen.getByRole("button", { name: "Remove submitted.png" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Remove next.png" }),
+    ).toBeTruthy();
+    expect(mockRevokeObjectURL).not.toHaveBeenCalled();
+    expect(mockSendMessage).toHaveBeenCalledOnce();
+  });
+
   it("passes image attachments through the custom onSubmit path", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     renderComposer(<ComposerInput onSubmit={onSubmit} />);
@@ -1420,6 +1536,251 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
+  function editableQueueContract(
+    editQueuedMessage: (
+      id: string,
+      content: string,
+      revision?: number,
+    ) => Promise<void> | void,
+    message: {
+      content?: string;
+      state?: "queued" | "claimed" | "started";
+      mode?: "queue" | "redirect";
+    } = {},
+  ) {
+    const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+    return buildChatContract({
+      ...base,
+      addOns: {
+        ...base.addOns,
+        queue: {
+          available: true,
+          authority: "runtime",
+          pendingMessages: [
+            {
+              id: "cmd-1",
+              commandId: "cmd-1",
+              content: "original",
+              timestamp: 1,
+              state: "queued",
+              revision: 1,
+              ...message,
+            },
+          ],
+          removeQueuedMessage: vi.fn(),
+          sendQueuedMessages: vi.fn(),
+          editQueuedMessage,
+        },
+      },
+    });
+  }
+
+  function queueEditor(contract: ChatContract) {
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  it.each([
+    { state: "claimed" as const },
+    { state: "started" as const },
+    { state: "queued" as const, mode: "redirect" as const },
+  ])(
+    "closes a queued editor when remote eligibility becomes $state/$mode",
+    (message) => {
+      const edit = vi.fn();
+      const { rerender } = render(queueEditor(editableQueueContract(edit)));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      );
+      fireEvent.change(
+        screen.getByRole("textbox", { name: "Edit queued message" }),
+        { target: { value: "unsaved edit" } },
+      );
+      rerender(queueEditor(editableQueueContract(edit, message)));
+      expect(
+        screen.queryByRole("textbox", { name: "Edit queued message" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(edit).not.toHaveBeenCalled();
+      rerender(queueEditor(editableQueueContract(edit)));
+      expect(
+        screen.queryByRole("textbox", { name: "Edit queued message" }),
+      ).toBeNull();
+    },
+  );
+
+  it("reloads current queue content on every explicit edit without overwriting an active draft", () => {
+    const edit = vi.fn();
+    const { rerender } = render(queueEditor(editableQueueContract(edit)));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Edit queued message" }),
+      { target: { value: "my draft" } },
+    );
+    rerender(
+      queueEditor(editableQueueContract(edit, { content: "remote edit" })),
+    );
+    expect(
+      (
+        screen.getByRole("textbox", {
+          name: "Edit queued message",
+        }) as HTMLInputElement
+      ).value,
+    ).toBe("my draft");
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    rerender(
+      queueEditor(
+        editableQueueContract(edit, { content: "newest remote edit" }),
+      ),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    expect(
+      (
+        screen.getByRole("textbox", {
+          name: "Edit queued message",
+        }) as HTMLInputElement
+      ).value,
+    ).toBe("newest remote edit");
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "rejection"])(
+    "keeps the queue edit draft pending and settles safely on %s",
+    async (outcome) => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const edit = vi.fn(
+        () =>
+          new Promise<void>((yes, no) => {
+            resolve = yes;
+            reject = no;
+          }),
+      );
+      render(queueEditor(editableQueueContract(edit)));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      );
+      const input = screen.getByRole("textbox", {
+        name: "Edit queued message",
+      }) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: "keep my edit" } });
+      const save = screen.getByRole("button", { name: "Save" });
+      fireEvent.click(save);
+      fireEvent.click(save);
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("textbox", { name: "Edit queued message" })).toBe(
+        input,
+      );
+      expect(input.disabled).toBe(true);
+      expect((save as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => {
+        if (outcome === "success") resolve();
+        else reject(new Error("edit rejected"));
+      });
+      if (outcome === "success") {
+        expect(
+          screen.queryByRole("textbox", { name: "Edit queued message" }),
+        ).toBeNull();
+        expect(mockSurfaceUserActionError).not.toHaveBeenCalled();
+      } else {
+        expect(
+          (
+            screen.getByRole("textbox", {
+              name: "Edit queued message",
+            }) as HTMLInputElement
+          ).value,
+        ).toBe("keep my edit");
+        expect(input.disabled).toBe(false);
+        expect(
+          (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+            .disabled,
+        ).toBe(false);
+        expect(mockSurfaceUserActionError).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it("does not reopen an editor when a pending edit rejects after remote claim", async () => {
+    let reject!: (error: Error) => void;
+    const edit = vi.fn(
+      () =>
+        new Promise<void>((_resolve, no) => {
+          reject = no;
+        }),
+    );
+    const { rerender } = render(queueEditor(editableQueueContract(edit)));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Edit queued message" }),
+      { target: { value: "pending edit" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    rerender(queueEditor(editableQueueContract(edit, { state: "claimed" })));
+    expect(
+      screen.queryByRole("textbox", { name: "Edit queued message" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await act(async () => {
+      reject(new Error("already claimed"));
+    });
+    expect(
+      screen.queryByRole("textbox", { name: "Edit queued message" }),
+    ).toBeNull();
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(mockSurfaceUserActionError).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports reorder refresh trouble once with neutral action wording", async () => {
+    const error = new Error(
+      "Reorder accepted, but queue projection refresh failed: unavailable",
+    );
+    const contract = editableQueueContract(vi.fn());
+    const queue = contract.addOns.queue;
+    if (!queue.available) throw new Error("queue fixture unavailable");
+    render(
+      queueEditor(
+        buildChatContract({
+          ...contract,
+          addOns: {
+            ...contract.addOns,
+            queue: {
+              ...queue,
+              pendingMessages: [
+                ...queue.pendingMessages,
+                {
+                  id: "cmd-2",
+                  content: "second",
+                  state: "queued",
+                  timestamp: 2,
+                },
+              ],
+              reorderQueuedMessages: vi.fn().mockRejectedValue(error),
+            },
+          },
+        }),
+      ),
+    );
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Move queued message down" })[0]!,
+    );
+    await waitFor(() =>
+      expect(mockSurfaceUserActionError).toHaveBeenCalledTimes(1),
+    );
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      error,
+      expect.objectContaining({ message: "Queue reorder needs attention." }),
+    );
+  });
+
   it("renders and controls a daemon-owned queue without opening the native session queue", async () => {
     const cancelQueuedMessage = vi.fn();
     const editQueuedMessage = vi.fn();
@@ -1599,6 +1960,87 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(removeQueuedMessage).toHaveBeenCalledWith("cmd-claimed");
     expect(cancelQueuedMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    "ack_pending_uncertain",
+    "terminal_uncertain",
+    "reconciling",
+  ] as const)(
+    "keeps %s inspectable beyond ordinary failure dismissal",
+    async (deliveryEvidence) => {
+      mockListProviders.mockResolvedValue([]);
+      vi.useFakeTimers();
+      try {
+        const removeQueuedMessage = vi.fn();
+        const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+        const contract = buildChatContract({
+          ...base,
+          addOns: {
+            ...base.addOns,
+            queue: {
+              available: true,
+              authority: "runtime",
+              pendingMessages: [
+                {
+                  id: "original",
+                  content: "frozen original",
+                  timestamp: 1,
+                  state: "failed",
+                  deliveryEvidence,
+                },
+              ],
+              removeQueuedMessage,
+            },
+          },
+        });
+        renderComposerWithAuxiliaryBar(contract);
+        expect(
+          screen.getByLabelText(
+            `Queue state: ${deliveryEvidence === "reconciling" ? "Reconnecting" : "Unconfirmed"}`,
+          ),
+        ).toBeTruthy();
+        await act(async () => {
+          vi.advanceTimersByTime(10_000);
+        });
+        expect(removeQueuedMessage).not.toHaveBeenCalled();
+        expect(screen.getByText("frozen original")).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["started", "dispatching", "Dispatching"],
+    ["completed", "sent", "Sent"],
+    ["started", undefined, "Sent"],
+  ] as const)(
+    "projects %s with explicit delivery evidence %s as %s",
+    (state, deliveryEvidence, label) => {
+      const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      const contract = buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            pendingMessages: [
+              {
+                id: "original",
+                content: "frozen original",
+                timestamp: 1,
+                state,
+                deliveryEvidence,
+              },
+            ],
+          },
+        },
+      });
+      renderComposerWithAuxiliaryBar(contract);
+      expect(screen.getByLabelText(`Queue state: ${label}`)).toBeTruthy();
+    },
+  );
 
   it("fades a failed queue row and dismisses its local projection", async () => {
     vi.useFakeTimers();

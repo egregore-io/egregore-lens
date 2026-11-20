@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .recording_gap import validate_recording_gap
+
 def _children(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, dict):
         return []
@@ -72,9 +74,12 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
     for component in components:
         kind = component.get("componentType")
         aux = _aux(component)
+        gap = ({"recordingGap": validate_recording_gap(aux["recording_gap"])}
+               if "recording_gap" in aux and kind in {"text_content", "tool_call"}
+               else {})
         if kind == "text_content":
-            text = component.get("content")
-            if not isinstance(text, str) or not text:
+            text = component.get("content", "")
+            if not isinstance(text, str):
                 continue
             source_row_id = _aux_value(aux, "source_row_id")
             message_id = _aux_value(aux, "message_id") or source_row_id
@@ -83,10 +88,14 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
             rows.append(
                 {
                     "id": row_id,
+                    **gap,
+                    **({"occurrenceId": str(aux["occurrence_id"])}
+                       if _aux_value(aux, "occurrence_id") else {}),
                     "messageId": str(message_id or row_id),
                     "streamEventId": _aux_value(aux, "stream_event_id"),
                     "sourceSeq": _aux_value(aux, "source_seq"),
                     "role": role,
+                    **({"channel": "reasoning"} if aux.get("channel") == "reasoning" else {}),
                     "from": _aux_value(aux, "source_from"),
                     "when": _when_ms(component, turn),
                     "text": text,
@@ -105,6 +114,9 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
         rows.append(
             {
                 "id": str(source_row_id or f"tool:{tool_id}"),
+                **gap,
+                **({"occurrenceId": str(aux["occurrence_id"])}
+                   if _aux_value(aux, "occurrence_id") else {}),
                 "messageId": None,
                 "streamEventId": _aux_value(aux, "stream_event_id"),
                 "sourceSeq": _aux_value(aux, "source_seq"),
@@ -115,9 +127,9 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
                 "tool": {
                     "id": tool_id,
                     "name": str(component.get("tool_name") or "tool"),
-                    "status": "error" if success is False else "done",
+                    "status": ("error" if success is False else "done") if result is not None else "unknown",
                     "args": _json_args(component.get("parameters")),
-                    "result": _result_text(result),
+                    "result": _result_text(result) if result is not None else str(aux.get("tool_partial_result") or ""),
                 },
             }
         )

@@ -78,6 +78,12 @@ describe("shared plugin manifest fixture corpus (TS)", () => {
       if (fixture.valid) {
         expect(result.error).toBeNull();
         expect(result.manifest?.id).toBe(fixture.folder);
+        if (Object.prototype.hasOwnProperty.call(fixture.raw, "logo")) {
+          expect(result.manifest).toHaveProperty(
+            "logo",
+            (fixture.raw as Record<string, unknown>).logo,
+          );
+        }
         return;
       }
 

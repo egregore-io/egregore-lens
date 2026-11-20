@@ -34,7 +34,7 @@ export type DesignTokenBinding = {
   foundationFiles: readonly string[];
   appearanceKeys: readonly string[];
   runtimeWriter: false | {
-    file: "/home/user/Projects/egregore-lens/src/lib/appearance.ts";
+    file: "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts";
     function: "applyAppearanceSettings";
   };
   aliases: readonly DesignTokenName[];

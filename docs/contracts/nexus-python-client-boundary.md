@@ -20,6 +20,186 @@ integration built on that client.
 
 ## Portable package ownership
 
+### Gateway-only recording ownership (2026-10-06)
+
+#### Plain agent-hook observations (2026-10-10)
+
+The forward hook path records `nexus.recording.hook.v1`, not a fabricated
+processing handoff. Its exact version-1 payload contains the Gateway/agent/session
+binding, configured callback `generation`, and an `event` with protocol
+`nexus.agent-hook/v1`, `invocationId`, exact agent/runtime/session binding and
+`document: {kind, data}`. The source observes output before the volatile Core
+append; the observation does not prove that Core stored anything or completed
+a turn. No Core receipt, prepared-result digest or source cursor is invented.
+
+Lens accepts an inline `payload.event` or the unchanged chunk manifest plus
+Gateway-verified `entry.hook`. Gateway owns native fragment order/digest checking;
+Lens validates the event, exact binding, portable JSON and schema without native
+I/O. Internal `nexus.recording.hook.chunk.v1` fragments are not viewport rows.
+The whole source document, empty values and metadata remain inspectable under a
+distinct `nexus-hook:v1:` evidence identity. No tool-success, queue, activity or
+input/control state is inferred. Old source-evidence and processing records
+remain explicitly supported reads, never adopted as the new write target.
+
+Hook service health is exactly `{version: 1, mode: "hook", binding, state, error}`;
+it has no destination field. `configured`, `waiting`, `active` and `stopped`
+require null error; stopped remains visible. `retryable`, `terminal` and
+`unavailable` require a 1–80-character lowercase/underscore public error code.
+Health is not native commit evidence; invalid health cannot hide verified history.
+Existing Gateway authentication and input/control paths remain unchanged, with
+no local writer or history fallback. Source tests do not certify installation,
+live hook delivery, complete capture, or restart recovery.
+
+Enforcement: `lens_nexus_plugin/tests/test_gateway_recording_hook.py` and
+`ui/recordingEvidenceHook.test.tsx`, alongside the existing source/processing
+reader regressions.
+
+#### Direct optional processing evidence (2026-10-10)
+
+The earlier processing producer is a configured Gateway-owned direct destination,
+not an SDK event subscriber. After the authoritative Core disposition, Gateway
+hands the exact original/resolved processing document to the separate PACT
+integration. Generic handoff acceptance is not a native commit; optional
+recording failure cannot hold or replay the main agent write/delivery. Lens
+neither starts that process nor owns its recovery.
+
+Lens reads both explicitly versioned historical `nexus.recording.evidence.v1`
+and new `nexus.recording.processing.v1` entries through the same authenticated,
+exact-session SDK history resource. New entries retain the processing work and
+generation, full runtime binding, original document, resolved document, actual
+Core disposition and destination identity. They do not manufacture the old
+source/boot/cursor envelope. A chunked native manifest remains unchanged in
+`entry.record`; Gateway supplies its checked reconstruction separately in
+`entry.processing`. Lens never reads native chunks or files itself.
+
+Producer compatibility follows the frozen generic
+`processing.producers.v1.json` at `c61d407849225b6345a680ad43b34febdecf326e`.
+A plan requires `text` (string), `entries` (list), or both; every present field
+validates independently. Both are content-editable only with exact presence
+preserved. Tool `id` is any portable string, including empty/whitespace/control
+content, not a Nexus authority token; optional `tool` must be a string when
+present. Tool id/name/status, Claude `content` and all other metadata remain
+read-only. Only the existing `title`/`input`/`output` mask is editable, without
+adding or dropping those fields. Turn-end accepts portable metadata entirely
+read-only, with no inferred outcome. `handlerApplied` remains strictly boolean;
+false requires unchanged original/resolved documents. Exact Nexus identities,
+portable-number/depth limits and neutral inline/chunked evidence remain gated.
+The recorder's handoff/read gates and Lens page validator share these rules;
+hash-pinned producer-fixture tests do not certify installed or live activation.
+
+Direct health is separate from native commit evidence. A `mode:direct` status
+contains version 1, the exact binding, destination identity/generation, state
+and error. Service-owned `configured`, `waiting` and `active` with null error
+are not subscriber pauses and do not assert native completion. `stopped` stays
+visible; `retryable`, `terminal` and `unavailable` require a bounded public error
+code. Invalid health cannot claim readiness or hide successfully read history.
+
+This is an additive reader contract, not proof of installation or Core hook
+attachment. Existing histories are not rewritten/adopted. Input/control and
+read authentication remain unchanged. The prepared-result digest is
+not interpreted as a PACT receipt, provider success or permission to send input.
+
+The recording read path is always `lens_nexus_plugin -> egregore_nexus -> Gateway`;
+the separately packaged PACT recorder is supervised by Gateway. The generic Python
+SDK is lazy-imported for exact-session history/status reads. Missing SDK,
+Gateway configuration, scoped bearer, unsupported endpoints, or recorder health
+produce visible unavailability, never local recording or local-history fallback.
+`LENS_NEXUS_RECORDING_MODE` is retired: unset, `local`, and other stale values
+cannot select another path. Backend status reports only `recordingMode: gateway`.
+The renderer rejects missing/unsupported recording capability before issuing a
+history request, while live observation and input/control remain independent.
+Unavailable recording must not suppress subsequent live rows or turn/queue
+state. Non-evidence rows retain live-aggregate provenance metadata; one compact
+session-level Live view indicator explains this distinction without altering
+message bodies or tool names. Saved evidence keeps its distinct renderer.
+This source change does not install packages, activate a service, move data,
+migrate existing history, or change send/steer/interrupt/queue controls.
+
+The integration never constructs `PactRecorder`, accesses `host.pact` or the
+sessions space, or imports `artifact_reader`. The manifest declares no PACT
+engine provision, recording data space or local PACT event capability. Neither
+the roster nor the UI starts a local recording subscription. Artifact-group
+reads are explicitly unavailable until Gateway defines that resource; failures
+are surfaced through the plugin failure door, not interpreted as empty history.
+
+Each SDK read captures the canonical Gateway URL, its bearer, stable agent id,
+and exact session id. Credentials stay backend-only. The bridge argument includes
+`expectedGatewayUrl`, `agentId`, and `sessionId`; display name is presentation.
+The SDK checks exact response binding headers/body and uses bounded HTTP pages.
+The adapter discards results when Gateway/auth changes during a read. Renderer
+reads are fenced by Gateway/auth epoch and exact lane, including pagination.
+
+History and recording health are independent: a stopped/error/gap writer does
+not hide committed evidence. Mounted exact lanes poll bounded history/status
+every two seconds after the prior read finishes; released/disposed lanes stop.
+No local `nexus:pact` event is required for Gateway durability refresh.
+Explicit session entry/Retry history refreshes backend capability before
+verifying the selected runtime and reading history. A recovered capability
+restarts mounted-lane polling without an unrelated roster event. This check
+cannot redirect the captured lane to another Gateway or survive disposal/auth
+replacement; ordinary two-second polling does not refresh the whole roster.
+
+#### Read authentication and failure recovery (2026-10-06 correction)
+
+The Lens backend obtains a separate recording-read credential through existing
+Gateway authentication endpoints. The generic SDK remains bearer-only. This
+credential is held in process memory, never renderer state, generic plugin
+storage, or the bearer used for input/control. Its exact scopes are
+`message:read` and `agent:read`; inherited identity tier grants no additional
+scope. Read readiness must not mark the composer write-authenticated.
+
+Existing exact-scoped bearer or human-cookie/CSRF authority exchanges through
+`POST /api/v1/auth/tokens`. Rejection stays visible: there is no anonymous or
+operator-bootstrap fallback from a denied exchange. Configured credentials with
+missing or foreign provenance likewise cannot authorize unsigned bootstrap.
+Only absent (`None`) credential material is unsigned; configured empty or
+malformed material is an error. Gateway token-management dispatch must reject
+unresolved explicit credentials before local-operator fallback. Automatic
+exchange must not be activated with a Gateway that lacks this guard.
+
+Unsigned bootstrap is restricted to the already-selected trusted local Gateway
+from normal configuration/discovery. Loopback alone is not identity proof.
+Credential-free `GET /api/login` must attest local/local-operator mode and an
+identity; credential-free `GET /api/v1/whoami` must match its name/project and
+local-operator human identity. Only then may the backend request the two read
+scopes at `/api/v1/auth/operator-token` using that returned identity. All calls
+remain on the captured canonical endpoint, reject redirects, and revalidate the
+Gateway selection/auth generation before accepting results. An arbitrary server
+returning these markers is not a new trust source.
+
+The access lifetime is fifteen minutes and the requested refresh lifetime is
+one hour. The refresh deadline is fixed for the family; an access token issued
+near that deadline can remain valid for up to fifteen minutes after it. Refresh
+is single-flight, rotates both secrets, and preserves the exact read scopes.
+An old refresh secret is consumed before sending; ambiguous
+failure never replays it. Explicit recovery must revalidate original authority
+before obtaining another family, not widen scope or replay commands. Mint
+admission is bounded to eight attempts per rolling hour per backend process,
+including stale/ambiguous attempts. Discarded results are not server revocation;
+unused orphan families expire at the server, and process restart resets the
+local admission budget. No persistent credential store is introduced.
+
+Compatibility is explicit: a supplied generic read-only bearer lacking mint
+authority cannot be exchanged automatically. Denial requires authentication
+through the supported authority rather than passing broad or unverified scopes
+to the recording reader. Ordinary input/control credential handling is unchanged.
+
+A failed history read pauses automatic durable polling only for its current
+mounted lane/source generation, with one notification per incident and a
+retained inline error. Other lanes, verified rows, live observation and controls
+continue. Successful explicit Retry revalidates source/runtime and resumes
+polling; stale completions cannot pause a successor or clear its loading state.
+These correction requirements do not certify host activation or provisioning.
+
+Enforcement: `lens_nexus_plugin/tests/test_gateway_recording.py` (actual generic
+SDK with fake HTTP, no native dependency) and `ui/gatewayRecording.test.tsx`
+(projection, exact scope, polling lifecycle, stale response, immutable identity).
+The authentication correction is covered by `tests/test_recording_auth.py` in
+that plugin package; `ui/runtimeHistoryPollingFailure.test.ts` covers the
+lane-specific pause, shared-error ownership and explicit recovery controls.
+SDK tests require the SDK on the test interpreter's import path; no
+production fallback or runtime dependency installation is performed.
+
 `lens_nexus` may own only:
 
 - canonical Gateway discovery and explicit Gateway configuration;
@@ -41,7 +221,8 @@ constructing a Lens backend host.
 - Lens `BackendHost` registration and bridge request/response schemas;
 - plugin storage, sign-in affordances, and renderer-facing status;
 - Lens event and transcript projections;
-- PACTBIN2 recording, reading, artifacts, and viewport policy;
+- read-only Gateway recording evidence presentation and viewport policy,
+  never recording ownership or native history access;
 - terminal attachment and subprocess lifecycle;
 - harness-specific model, command, and presentation policy.
 
@@ -67,6 +248,20 @@ constructing a Lens backend host.
    client operations.
 
 ## Enforcement
+
+### Agent-launch options (2026-09-15)
+
+The existing `nexus.agent_launch` adapter uses authenticated `POST /api/v1/agents`
+for all four harnesses. It preserves explicit `headless` mode and the optional
+`initialPrompt` string through the Gateway's strict schema to `admin.spawn`.
+An omitted mode retains the daemon's headed default. Project and display role
+remain Lens metadata written after launch, not new runtime authority. There is
+no direct-store fallback, mode downgrade, second prompt submission, or automatic
+retry when the Gateway rejects a launch. Older Gateways require an update before
+using these options; a response is not proof of native turn completion.
+
+The regression and rollout evidence is tracked in
+[the launch-options plan](../superpowers/plans/2026-09-15-nexus-agent-launch-options.md).
 
 C32 is enforced by:
 

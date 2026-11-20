@@ -13,15 +13,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .artifacts import artifact_groups_from_component_sources
-from .pact_recorder import (
-    _ARTIFACT_ACTION_BY_TOOL,
-    _normalized_tool_name,
-)
+from .indexed_artifacts import read_artifact_sources
 from .session_projection import _turn_rows
 
 PACTBIN2_MAGIC = b"PACTBIN2"
 _TRANSCRIPT_PAGE_LIMIT = 80
-_ARTIFACT_PAGE_LIMIT = 500
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -88,36 +84,6 @@ def _empty_transcript(session_key: str) -> dict[str, Any]:
     }
 
 
-def _artifact_tagged(component: dict[str, Any]) -> bool:
-    tags = component.get("tags")
-    return isinstance(tags, list) and any(
-        isinstance(tag, str) and (tag == "artifact" or tag.startswith("artifact:"))
-        for tag in tags
-    )
-
-
-def _artifact_candidate(component: dict[str, Any], *, archived: bool) -> bool:
-    if component.get("componentType") != "tool_call":
-        return False
-    if _artifact_tagged(component):
-        return True
-    return archived and _normalized_tool_name(
-        str(component.get("tool_name") or "")
-    ) in _ARTIFACT_ACTION_BY_TOOL
-
-
-def _logical_turn_id(turn: dict[str, Any]) -> str | None:
-    aux = turn.get("aux")
-    if isinstance(aux, dict) and aux.get("turn_id") is not None:
-        return str(aux["turn_id"])
-    for child in turn.get("children") or []:
-        child_aux = child.get("aux") if isinstance(child, dict) else None
-        if isinstance(child_aux, dict) and child_aux.get("turn_id") is not None:
-            return str(child_aux["turn_id"])
-    value = turn.get("id")
-    return str(value) if value is not None and str(value) else None
-
-
 def _pactbin2_paths(session_dir: Path) -> list[tuple[Path, bool]]:
     pact_dir = Path(session_dir) / "pact"
     if not pact_dir.is_dir():
@@ -151,10 +117,7 @@ def _pactbin2_paths(session_dir: Path) -> list[tuple[Path, bool]]:
     return readable
 
 
-def _hydrate_turn_children(handle: Any, page: dict[str, Any]) -> None:
-    component = getattr(handle, "component", None)
-    if not callable(component):
-        raise RuntimeError("PACTBIN2 read handle has no indexed component API")
+def _check_turn_children(page: dict[str, Any]) -> None:
     for row in page.get("rows") or []:
         payload = row.get("payload") if isinstance(row, dict) else None
         if (
@@ -164,16 +127,10 @@ def _hydrate_turn_children(handle: Any, page: dict[str, Any]) -> None:
             continue
         if payload.get("id") == "active":
             continue
-        if isinstance(payload.get("children"), list):
-            continue
-        child_ids = payload.get("child_ids")
-        if not isinstance(child_ids, list):
-            raise RuntimeError("PACTBIN2 turn row omitted child_ids")
-        payload["children"] = [
-            _mapping(component(child_id))
-            for child_id in child_ids
-            if isinstance(child_id, str) and child_id
-        ]
+        if not isinstance(payload.get("children"), list):
+            # message_surface is the complete native subtree contract. Do not
+            # fall back to component(), which may replay a whole older ledger.
+            raise RuntimeError("PACTBIN2 message_surface omitted complete children")
 
 
 def _checked_page(value: Any) -> dict[str, Any]:
@@ -203,7 +160,7 @@ def _stream_reader(
 
         def read(**kwargs: Any) -> dict[str, Any]:
             page = _checked_page(stream(mode="message_surface", **kwargs))
-            _hydrate_turn_children(handle, page)
+            _check_turn_children(page)
             return page
 
         yield read
@@ -260,10 +217,10 @@ def session_transcript_page(
     for turn in _turn_payloads(page):
         for event in _turn_rows(turn):
             tool = event.get("tool")
-            identity = (
+            identity = str(event.get("occurrenceId") or "") or (
                 f"tool:{tool.get('id')}"
                 if isinstance(tool, dict) and tool.get("id")
-                else str(event.get("messageId") or event.get("id") or "")
+                else str(event.get("occurrenceId") or event.get("messageId") or event.get("id") or "")
             )
             if not identity or identity in seen:
                 continue
@@ -288,60 +245,6 @@ def session_transcript_page(
     }
 
 
-def _paged_turns(engine: Any, path: Path) -> Iterator[dict[str, Any]]:
-    anchor: str | None = None
-    with _stream_reader(engine, path) as read:
-        while True:
-            page = read(
-                anchor_row_id=anchor,
-                anchor_seq=None,
-                direction="after",
-                limit=_ARTIFACT_PAGE_LIMIT,
-            )
-            yield from _turn_payloads(page)
-            if not page.get("has_after"):
-                return
-            after = _cursor(page, "after")
-            next_anchor = after.get("row_id") if after else None
-            if not isinstance(next_anchor, str) or next_anchor == anchor:
-                raise RuntimeError("PACTBIN2 artifact stream cursor did not advance")
-            anchor = next_anchor
-
-
-def _collect_artifact_sources(
-    turns: Iterator[dict[str, Any]],
-    *,
-    archived: bool,
-    source_prefix: str,
-) -> tuple[
-    list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]],
-    str | None,
-]:
-    sources: list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]] = []
-    latest_turn_id: str | None = None
-    for turn in turns:
-        if not archived:
-            latest_turn_id = _logical_turn_id(turn)
-        children = [
-            child for child in turn.get("children") or [] if isinstance(child, dict)
-        ]
-        failed_tool_ids = {
-            str(child.get("tool_call_id"))
-            for child in children
-            if child.get("componentType") == "tool_result"
-            and child.get("success") is False
-            and child.get("tool_call_id")
-        }
-        for child in children:
-            tool_id = str(child.get("tool_call_id") or "")
-            if (
-                _artifact_candidate(child, archived=archived)
-                and tool_id not in failed_tool_ids
-            ):
-                sources.append((child, turn, archived, source_prefix))
-    return sources, latest_turn_id
-
-
 def session_artifact_groups_paged(
     engine: Any,
     sessions_root: Path,
@@ -358,19 +261,14 @@ def session_artifact_groups_paged(
     latest_turn_id: str | None = None
     for pact_path, archived in pact_paths:
         source_prefix = pact_path.name if archived else "current"
-        try:
-            selected, selected_latest = _collect_artifact_sources(
-                _paged_turns(engine, pact_path),
-                archived=archived,
-                source_prefix=source_prefix,
-            )
-            sources.extend(selected)
-            if selected_latest is not None:
-                latest_turn_id = selected_latest
-        except Exception:
-            if archived:
-                continue
-            raise
+        selected, selected_latest = read_artifact_sources(
+            engine, pact_path,
+            archived=archived,
+            source_prefix=source_prefix,
+        )
+        sources.extend(selected)
+        if selected_latest is not None:
+            latest_turn_id = selected_latest
 
     return artifact_groups_from_component_sources(
         session_key,

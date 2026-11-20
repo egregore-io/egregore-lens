@@ -21,8 +21,9 @@ import pytest
 
 from lens.plugin import PluginCommandError
 from lens_nexus import Nexus
+from lens_nexus.models import PromptOutcome, QueueReceipt
 from lens_nexus_plugin.backend import NexusBackend, resolve_gateway_url
-from lens_nexus_plugin.projections.observe import ObserveReader
+from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 from lens_nexus_plugin.bridge_models import (
     NexusAgentArgs,
     NexusCommandArgs,
@@ -105,11 +106,14 @@ class _App:
 def _backend() -> NexusBackend:
     backend = object.__new__(NexusBackend)
     backend._host = _Host()
-    backend._pact_recorder = None
     backend._terminals = {}
     backend._fleet = None
     backend._bus_topics = ()
     backend._rest_provenance_count = 0
+    backend._observers = ObserveRegistry()
+    backend._session_source_generation = "fixture-generation"
+    backend._portable_scope = None
+    backend._portable_clients = {}
     return backend
 
 
@@ -127,6 +131,7 @@ class _FakeGateway:
         path: str,
         params: dict[str, Any] | None = None,
         anonymous: bool = False,
+        captured_scope=None,
     ) -> Any:
         params = params or {}
         self.calls.append(("GET", path, {**params, "anonymous": anonymous}))
@@ -256,12 +261,6 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
     monkeypatch.setattr(backend, "_resolve_gateway", gateway.resolve)
     monkeypatch.setattr(backend, "_get", gateway.get)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_args: None)
-    monkeypatch.setattr(backend, "_bind_recorder_emitter", lambda *_args: None)
-
-    async def no_autoattach(_members: Any) -> None:
-        assert backend._pact_recorder is None
-
-    monkeypatch.setattr(backend, "_autoattach_observers", no_autoattach)
     monkeypatch.setattr(backend, "_ensure_conversation_topic", lambda *_args: None)
 
     status = await backend.status(NexusEmptyArgs(), app)
@@ -287,6 +286,7 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
         "capabilitiesVersion": 1,
         "error": None,
         "writeAuthenticated": True,
+        "recordingMode": "gateway",
     }
     assert threads.model_dump(by_alias=True)["threads"] == [
         {"name": "core", "members": ["a_bob"], "lastAt": 9}
@@ -393,7 +393,7 @@ class _FakeSessionReader:
         )
 
     def steer_result(self, client_id: str) -> dict[str, Any]:
-        return {"accepted": True, "delivery": "native", "turnId": "turn_1"}
+        return {"t": "steer.ack", "clientMessageId": client_id, "sessionId": "s_bob", "accepted": True, "delivery": "native", "turnId": "turn_1"}
 
     def send_interrupt(self, *, client_message_id: str, agent_id: str | None) -> None:
         self.frames.append(
@@ -401,15 +401,17 @@ class _FakeSessionReader:
         )
 
     def interrupt_result(self, client_id: str) -> dict[str, Any]:
-        return {"t": "interrupt.ack", "clientMessageId": client_id, "interrupted": True}
+        return {"t": "interrupt.ack", "clientMessageId": client_id, "sessionId": "s_bob", "interrupted": True}
 
     def command_receipt(self, client_id: str) -> dict[str, Any]:
         return {
             "t": "command.receipt",
             "commandKind": "harness.interrupt",
+            "sessionId": "s_bob",
             "commandId": "cmd_interrupt",
             "clientId": client_id,
             "state": "completed",
+            "revision":1,"seq":1,"callerId":"s_human","callerKind":"local.human","callerName":"Human","callerSessionId":"s_human",
         }
 
     def send_queue_mutation(self, action: str, **payload: Any) -> None:
@@ -463,7 +465,7 @@ class _FakePortableBoundSession:
         *,
         client_message_id: str | None = None,
         model_selection: Any = None,
-    ) -> dict[str, Any]:
+    ) -> PromptOutcome:
         self._calls.append(
             (
                 "prompt",
@@ -474,17 +476,18 @@ class _FakePortableBoundSession:
                 },
             )
         )
-        return {
+        return PromptOutcome(disposition="acknowledged", sessionId="s_bob", clientMessageId=client_message_id, receipt=QueueReceipt(**{
             "commandId": "cmd_prompt",
             "clientMessageId": client_message_id,
             "sessionId": "s_bob",
             "state": "queued",
             "revision": 1,
             "seq": 1,
-        }
+        }))
 
 
 class _FakePortableSessions:
+    source_generation = "fixture-generation"
     def __init__(self, calls: list[tuple[str, Any]]) -> None:
         self._calls = calls
 
@@ -516,9 +519,10 @@ class _FakePortable:
 
 @pytest.mark.asyncio
 async def test_session_command_matrix_preserves_exact_target_and_correlation(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
     backend = _backend()
+    backend._host.storage_dir = tmp_path
     reader = _FakeSessionReader()
     app = _App()
     bindings: list[tuple[str, str | None, str | None]] = []
@@ -556,12 +560,12 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     )
     steer = await backend.steer(
         NexusSteerArgs(
-            name="Bob", sessionId="s_bob", message="redirect", clientMessageId="steer_1"
+            name="Bob", agentId="a_bob", sessionId="s_bob", message="redirect", clientMessageId="steer_1"
         ),
         app,
     )
     interrupt = await backend.interrupt(
-        NexusInterruptArgs(name="Bob", sessionId="s_bob", clientMessageId="stop_1"),
+        NexusInterruptArgs(name="Bob", agentId="a_bob", sessionId="s_bob", clientMessageId="stop_1"),
         app,
     )
     mutation = await backend.queue_mutate(
@@ -581,14 +585,18 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     )
     command = await backend.command(
         NexusCommandArgs(
-            name="Bob", command="status", args={"verbose": True}, clientCommandId="command_1"
+            name="Bob", agentId="a_bob", sessionId="s_bob", command="status", args={"verbose": True}, clientCommandId="command_1"
         ),
         app,
     )
-    compact = await backend.compact(NexusCompactArgs(name="Bob"), app)
+    compact = await backend.compact(NexusCompactArgs(name="Bob", agentId="a_bob", sessionId="s_bob"), app)
 
     assert receipt.client_message_id == "input_1"
+    assert receipt.disposition == "acknowledged"
+    assert receipt.receipt.command_id == "cmd_prompt"
+    assert receipt.source_generation == "fixture-generation"
     assert steer.model_dump(by_alias=True) == {
+        "sessionId": "s_bob",
         "accepted": True,
         "delivery": "native",
         "turnId": "turn_1",
@@ -650,13 +658,14 @@ def test_reconnect_keeps_stable_identity_and_requeues_pending_input_once() -> No
     reader._requeue_pending_inputs()
 
     assert reader._ws_url() == (
-        "ws://127.0.0.1:4551/api/agui/ws?session=Bob&agentId=a_bob&afterId=88"
+        "ws://127.0.0.1:4551/api/agui/ws?session=Bob&agentId=a_bob&expectedSessionId=s_bob&afterId=88"
     )
     assert list(queued) == [sent]
     assert sent == {
         "t": "input",
         "text": "hello",
         "clientMessageId": "input_reconnect",
+        "expectedSessionId": "s_bob",
         "agentId": "a_bob",
     }
 
@@ -729,6 +738,7 @@ async def test_portable_resource_results_match_the_frozen_backend_shapes() -> No
                 "lastHeartbeat": None,
                 "capabilities": None,
                 "model": None,
+                "modelReport": None,
             }
         ],
     }

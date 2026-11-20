@@ -11,7 +11,8 @@ import path from "node:path";
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const AGGREGATE = path.join(DIR, "aggregate.mjs");
 const LIVE_PLUGIN = path.join(DIR, "live-plugin.mjs");
-const AGG_USAGE = "Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release";
+const AGG_USAGE =
+  "Usage: OCULAR_LAB=1 node tests/ocular/aggregate.mjs --release|--nexus-release";
 const LP_USAGE =
   "Usage: OCULAR_LAB=1 node tests/ocular/live-plugin.mjs [--list|--release]";
 

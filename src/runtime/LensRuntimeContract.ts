@@ -1,4 +1,5 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
 import type {
@@ -42,6 +43,8 @@ export type LensNativeWindowCommand = "minimize" | "maximize" | "close";
 
 export type LensNativePaneWindowInput = {
   paneId: string;
+  /** Transient validated instance-state handoff; never persisted in layout. */
+  surfaceState?: NativeSurfaceStateTransfer;
   title?: string;
   /** Window size (px) — the detaching surface's on-screen w x h, so the native
    *  window opens the same size the surface had. Omitted → platform default. */

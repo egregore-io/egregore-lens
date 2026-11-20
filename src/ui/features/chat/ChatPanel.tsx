@@ -189,7 +189,10 @@ export function ChatPanel({
         ref={bottomChromeRef}
         className="lens-chat-shell-bottom-chrome u-absolute"
       >
-        <div className="lens-chat-shell-bottom-chrome-inner">
+        <div
+          className="lens-chat-shell-bottom-chrome-inner"
+          data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
+        >
           {composer}
           {footerStatus?.contract.placement === "below-composer"
             ? footerStatusNode

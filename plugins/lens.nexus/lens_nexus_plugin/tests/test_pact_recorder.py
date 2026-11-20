@@ -13,6 +13,7 @@ import multiprocessing
 import os
 import signal
 import struct
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,281 @@ import pytest
 from lens_nexus_plugin.pact import pact_recorder as pact_recorder_module
 from lens_nexus_plugin.pact.pact_recorder import PactRecorder
 
+_REAL_WORKER_MAIN = pact_recorder_module._worker_main
+
+
+def test_recording_preserves_explicit_empty_native_message_and_next_turn(tmp_path):
+    from lens_nexus_plugin.projections.observe import _RecordingTurn
+    from lens_nexus_plugin.pact.append_writer import native_cursor
+
+    # Real source shape: text item with text="", followed by turn_end.
+    turn = _RecordingTurn()
+    message_id = "msg_explicit_empty"
+    rows = []
+    for event in (
+        {"type": "TEXT_MESSAGE_START", "messageId": message_id, "role": "assistant", "streamEventId": 12759},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": "", "streamEventId": 12759},
+        {"type": "TEXT_MESSAGE_END", "messageId": message_id, "streamEventId": 12760},
+        {"type": "RUN_FINISHED", "streamEventId": 12760},
+    ):
+        settled, _ = turn.consume(event)
+        rows.extend(settled)
+    assert len(rows) == 1 and rows[0]["text"] == ""
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("empty", rows, cursor="12760") is True
+        recorder.flush(10)
+        first = native_cursor(tmp_path / "empty/pact/session.pact")
+        assert first["row_ids"] == [message_id]
+        assert first["checkpoint"] == "12760"
+        assert recorder.record_batch("empty", [_text_row("next", "next turn")], cursor="12762") is True
+        recorder.flush(10)
+        assert recorder.cursor("empty") == "12762"
+    finally:
+        recorder.stop()
+    engine = pact_recorder_module._default_engine()
+    handle = engine.open_handle(tmp_path / "empty/pact/session.pact", branch_id="main")
+    try:
+        page = handle.stream(mode="message_surface", direction="before", limit=5)
+        assert len(page["rows"]) == 2
+        empty = page["rows"][0]
+        assert empty["payload"]["aux"]["source_row_id"] == message_id
+        component = handle.component(empty["component_id"])
+        assert component["role"] == "assistant"
+        assert component["children"][0]["componentType"] == "text_content"
+        assert component["children"][0].get("content", "") == ""
+    finally:
+        handle.close()
+
+
+@pytest.mark.parametrize("text", [None, 0, {}, []])
+def test_recording_rejects_nontext_message_without_advancing(tmp_path, text):
+    state = pact_recorder_module._SessionState(tmp_path / "nontext")
+    row = _text_row("nontext", "placeholder")
+    row["text"] = text
+    batch = {pact_recorder_module._BATCH_ROWS_KEY: [row]}
+    try:
+        state.buffer(batch, "bad")
+        with pytest.raises(ValueError, match="no supported content"):
+            state.drain_backlog(pact_recorder_module._default_engine())
+        assert state.cursor is None
+        assert list(state.backlog) == [(batch, "bad")]
+        assert state.tree.latest_receipt() is None
+    finally:
+        state.close()
+
+
+def test_empty_system_row_keeps_existing_rejection():
+    with pytest.raises(ValueError, match="no supported content"):
+        pact_recorder_module._native_message(
+            None, _text_row("system-empty", "", role="system"), turn_key="turn"
+        )
+
+
+def test_rejected_batch_retains_whole_predecessor(tmp_path, monkeypatch):
+    state = pact_recorder_module._SessionState(tmp_path / "a")
+    first = {pact_recorder_module._BATCH_ROWS_KEY: [_text_row("a", "A"), {"id": "bad"}]}
+    state.buffer(first, "A")
+    monkeypatch.setattr(pact_recorder_module, "_commit_rows", lambda *_args: (_ for _ in ()).throw(ValueError("bad row")))
+    try:
+        with pytest.raises(ValueError, match="bad row"):
+            state.drain_backlog(None)
+        assert list(state.backlog) == [(first, "A")]
+        assert state.cursor is None
+        assert not state.dirty
+    finally:
+        state.close()
+
+
+def test_backlog_pressure_never_evicts_accepted_predecessor(tmp_path, monkeypatch):
+    monkeypatch.setattr(pact_recorder_module, "_HANDOFF_BACKLOG", 2)
+    state = pact_recorder_module._SessionState(tmp_path / "a")
+    first = {pact_recorder_module._BATCH_ROWS_KEY: [_text_row("a", "A"), _text_row("b", "B")]}
+    try:
+        state.buffer(first, "A")
+        with pytest.raises(RuntimeError, match="capacity"):
+            state.buffer(_text_row("c", "C"), "C")
+        assert list(state.backlog) == [(first, "A")]
+        assert state.dropped_backlog_rows == 0
+    finally:
+        state.close()
+
+
+def test_native_batch_receipt_precedes_sidecar_and_whole_rejection(tmp_path):
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("a", [_text_row("a", "A", role="operator"), _text_row("b", "B")], cursor="A") is True
+        recorder.flush(10)
+        from lens_nexus_plugin.pact.append_writer import native_cursor
+        receipt = native_cursor(tmp_path / "a/pact/session.pact")
+        assert receipt["checkpoint"] == "A"
+        assert receipt["row_ids"] == ["a", "b"]
+        assert recorder.cursor("a") == "A"
+        assert recorder.record_batch("a", [_text_row("c", "C"), {"id": "bad"}], cursor="B") is True
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            recorder.flush(10)
+        assert recorder.cursor("a") == "A"
+        with pytest.raises(RuntimeError):
+            recorder.record_batch("a", [_text_row("d", "D")], cursor="C")
+    finally:
+        recorder.stop()
+
+
+def test_two_worker_admission_retains_fifo_and_pending_slot(tmp_path, monkeypatch):
+    class Worker:
+        def __init__(self, *_args):
+            self._worker = SimpleNamespace(is_alive=lambda: True)
+            self.pending = True
+            self.last_activity = 0.0
+            self.stopped = False
+        def set_on_commit(self, callback): self.commit = callback
+        def set_on_error(self, callback): pass
+        def record_batch(self, *_args, **_kwargs): return True
+        def stop(self): self.stopped = True; return True
+        def error(self, _session): return None
+    monkeypatch.setattr(pact_recorder_module, "_RecorderWorker", Worker)
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("a", [_text_row("a", "A")]) is True
+        assert recorder.record_batch("b", [_text_row("b", "B")]) is True
+        assert recorder.record_batch("c", [_text_row("c", "C")]) is False
+        assert recorder.record_batch("d", [_text_row("d", "D")]) is False
+        assert len(recorder._recorders) == 2
+        assert recorder.record_batch("c", [_text_row("c", "C")]) is False
+        recorder._recorders["a"].pending = False
+        recorder._retire_idle(now=31.0)
+        assert recorder.record_batch("d", [_text_row("d", "D")]) is False
+        assert recorder.record_batch("c", [_text_row("c", "C")]) is True
+        assert len(recorder._recorders) == 2
+    finally:
+        recorder.stop()
+
+
+def test_exact_binding_cannot_reuse_another_sources_name(tmp_path):
+    recorder = PactRecorder(tmp_path)
+    try:
+        recorder.bind_source("a", "http://localhost:4100", "agent-a", "runtime-a")
+        assert recorder.record_batch("a", [_text_row("a", "A")], cursor="A") is True
+        recorder.flush()
+        assert recorder.cursor("a") == "A"
+        with pytest.raises(RuntimeError, match="another runtime"):
+            recorder.bind_source("a", "http://localhost:4100", "agent-b", "runtime-b")
+    finally:
+        recorder.stop()
+    restarted = PactRecorder(tmp_path)
+    try:
+        restarted.bind_source("a", "http://localhost:4100", "agent-b", "runtime-b")
+        with pytest.raises(RuntimeError, match="exact source receipt"):
+            restarted.cursor("a")
+        assert restarted.record_batch("a", [_text_row("b", "must not mix")], cursor="B") is True
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            restarted.flush()
+    finally:
+        restarted.stop()
+
+
+def test_failed_worker_retirement_keeps_failure_latched(tmp_path):
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("a", [{"id": "bad"}], cursor="A") is True
+        with pytest.raises(RuntimeError):
+            recorder.flush()
+        recorder._retire_idle(now=time.monotonic() + 31)
+        assert "a" not in recorder._recorders
+        assert recorder.error("a") is not None
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            recorder.flush()
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            recorder.record_batch("a", [_text_row("b", "B")], cursor="B")
+    finally:
+        recorder.stop()
+
+
+def test_initial_state_failure_is_reported_without_silent_pending(tmp_path):
+    (tmp_path / "a").write_text("not a directory")
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("a", [_text_row("a", "A")]) is True
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            recorder.flush(2)
+        assert recorder.error("a")
+    finally:
+        recorder.stop()
+
+
+def test_retirement_never_releases_unconfirmed_process_slot(tmp_path):
+    recorder = PactRecorder(tmp_path)
+    class SurvivingWorker:
+        pending = False
+        last_activity = 0.0
+        def stop(self): return False
+    worker = SurvivingWorker()
+    recorder._recorders["a"] = worker
+    recorder._retire_idle(now=31.0)
+    assert recorder._recorders.get("a") is worker
+    assert "a" in recorder._retiring
+    assert recorder.error("a") is not None
+    recorder._recorders.clear()  # Fixture owns no actual process.
+    recorder.stop()
+
+
+def _missing_engine_worker(sessions_root, rows, events, parent_pid):
+    def missing():
+        raise ImportError("native engine unavailable")
+    pact_recorder_module._default_engine = missing
+    _REAL_WORKER_MAIN(sessions_root, rows, events, parent_pid)
+
+
+def test_missing_engine_reports_failure_for_the_admitted_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(pact_recorder_module, "_worker_main", _missing_engine_worker)
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("a", [_text_row("a", "A")]) is True
+        with pytest.raises(RuntimeError, match="native engine unavailable"):
+            recorder.flush(2)
+        assert recorder.error("a")
+    finally:
+        recorder.stop()
+
+
+def test_unexpected_worker_exit_becomes_visible_without_more_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(pact_recorder_module, "_worker_main", _blocked_session_worker)
+    recorder = PactRecorder(tmp_path)
+    try:
+        assert recorder.record_batch("blocked", [_text_row("a", "A")]) is True
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "entered").exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert (tmp_path / "entered").exists()
+        worker = recorder._recorders["blocked"]
+        worker._worker.terminate()
+        worker._worker.join(2)
+        deadline = time.monotonic() + 3
+        while recorder.error("blocked") is None and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert recorder.error("blocked") is not None
+        with pytest.raises(RuntimeError):
+            recorder.flush(.1)
+    finally:
+        (tmp_path / "release").touch()
+        recorder.stop()
+
+
+def test_parent_cursor_never_turns_stat_failure_into_genesis(tmp_path, monkeypatch):
+    path = tmp_path / "a/pact/session.pact"
+    original = Path.stat
+    def denied(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("cannot inspect native history")
+        return original(candidate, *args, **kwargs)
+    monkeypatch.setattr(Path, "stat", denied)
+    recorder = PactRecorder(tmp_path)
+    try:
+        with pytest.raises(PermissionError, match="cannot inspect"):
+            recorder.cursor("a")
+    finally:
+        recorder.stop()
+
 
 def _text_row(mid: str, text: str, *, role: str = "agent", when: int = 1_700_000_000_000):
     return {
@@ -32,6 +308,113 @@ def _text_row(mid: str, text: str, *, role: str = "agent", when: int = 1_700_000
         "when": when,
         "text": text,
     }
+
+
+def _blocked_session_worker(sessions_root, rows, events, parent_pid):
+    original = pact_recorder_module._SessionState.ensure_tree
+
+    def ensure_tree(state, engine):
+        if state.session_dir.name == "blocked":
+            (Path(sessions_root) / "entered").touch()
+            while not (Path(sessions_root) / "release").exists():
+                time.sleep(0.01)
+        return original(state, engine)
+
+    pact_recorder_module._SessionState.ensure_tree = ensure_tree
+    _REAL_WORKER_MAIN(sessions_root, rows, events, parent_pid)
+
+
+def test_blocked_history_does_not_block_another_sessions_commit(tmp_path, monkeypatch):
+    # The fixture parks actual native-open admission, not an artificial parent
+    # queue. A shared worker cannot reach the healthy session until release.
+    monkeypatch.setattr(pact_recorder_module, "_worker_main", _blocked_session_worker)
+    recorder = PactRecorder(tmp_path)
+    try:
+        recorder.record("blocked", _text_row("b", "blocked history"), cursor="b")
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "entered").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "entered").exists()
+        recorder.record("healthy", _text_row("h", "healthy history"), cursor="h")
+        deadline = time.monotonic() + 5
+        while recorder.cursor("healthy") is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert recorder.cursor("healthy") == "h"
+        assert recorder.cursor("blocked") is None
+    finally:
+        (tmp_path / "release").touch()
+        recorder.stop()
+
+
+def test_stop_cannot_overtake_an_admitted_enqueue(tmp_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    stopped = threading.Event()
+    order = []
+
+    class Worker:
+        def __init__(self, *_args):
+            self.pending = False
+            self.last_activity = time.monotonic()
+
+        def set_on_commit(self, _callback):
+            pass
+
+        def set_on_error(self, _callback):
+            pass
+
+        def record_batch(self, *_args, **_kwargs):
+            entered.set()
+            assert release.wait(5)
+            order.append("enqueued")
+            self.pending = True
+            return True
+
+        def stop(self):
+            order.append("stopped")
+
+    monkeypatch.setattr(pact_recorder_module, "_RecorderWorker", Worker)
+    recorder = PactRecorder(tmp_path)
+    writer = threading.Thread(target=lambda: recorder.record("a", _text_row("a", "body")))
+    stopper = threading.Thread(target=lambda: (recorder.stop(), stopped.set()))
+    writer.start()
+    try:
+        assert entered.wait(5)
+        stopper.start()
+        assert not stopped.wait(0.1)
+    finally:
+        release.set()
+        writer.join(5)
+        if stopper.ident is not None:
+            stopper.join(5)
+    assert order == ["enqueued", "stopped"]
+    with pytest.raises(RuntimeError, match="stopped"):
+        recorder.record("a", _text_row("b", "late"))
+
+
+def test_stop_signals_all_session_workers_before_waiting(tmp_path):
+    entered = [threading.Event(), threading.Event()]
+    release = threading.Event()
+
+    class Worker:
+        def __init__(self, marker):
+            self.marker = marker
+
+        def stop(self):
+            self.marker.set()
+            assert release.wait(5)
+
+    recorder = PactRecorder(tmp_path)
+    recorder._recorders = {str(i): Worker(marker) for i, marker in enumerate(entered)}
+    stopper = threading.Thread(target=recorder.stop)
+    stopper.start()
+    try:
+        assert entered[0].wait(1)
+        assert entered[1].wait(1)
+    finally:
+        release.set()
+        stopper.join(5)
+    assert not stopper.is_alive()
 
 
 def _tool_row(tool_id: str, name: str, args: Any, *, result: str = "ok", status: str = "done"):
@@ -50,8 +433,9 @@ def _tool_row(tool_id: str, name: str, args: Any, *, result: str = "ok", status:
     }
 
 
-def test_oversized_existing_pact_is_rejected_before_worker_enqueue(
-    tmp_path: Path,
+@pytest.mark.parametrize("batch", [False, True])
+def test_existing_file_size_does_not_reject_before_worker_enqueue(
+    tmp_path: Path, batch: bool,
 ) -> None:
     pact = tmp_path / "Bob" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
@@ -64,14 +448,22 @@ def test_oversized_existing_pact_is_rejected_before_worker_enqueue(
         def put_nowait(self, value: object) -> None:
             queued.append(value)
 
-    recorder = PactRecorder.__new__(PactRecorder)
+    recorder = pact_recorder_module._RecorderWorker.__new__(pact_recorder_module._RecorderWorker)
     recorder._sessions_root = tmp_path
     recorder._rows = _Rows()
+    recorder._admission_lock = threading.Lock()
+    recorder._pending_done = threading.Event()
+    recorder.pending = False
+    recorder.last_activity = time.monotonic()
 
-    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+    if batch:
         recorder.record_batch("Bob", [_text_row("m1", "new answer")], cursor="2")
+    else:
+        recorder.record("Bob", _text_row("m1", "new answer"), cursor="2")
 
-    assert queued == []
+    # File validity is checked by the native writer, not a lifetime byte cap
+    # in the enqueue path. Real-file append/reopen is covered separately.
+    assert len(queued) == 1
 
 
 @pytest.fixture()
@@ -90,7 +482,8 @@ def _projection(sessions_root: Path, sid: str) -> dict:
 
 
 def _abrupt_owner(sessions_root: str, ready) -> None:
-    rec = PactRecorder(sessions_root=Path(sessions_root))
+    # Direct worker fixture exercises its parent-death/queue-drain lifecycle.
+    rec = pact_recorder_module._RecorderWorker(sessions_root=Path(sessions_root))
     rec.record("s_a", _text_row("m1", "before parent death"), cursor="1")
     rec.flush()
     identity = _pid_identity(rec._worker.pid)
@@ -279,6 +672,7 @@ def test_write_tool_row_surfaces_as_artifact(recorder: PactRecorder, tmp_path: P
     from lens.context_artifact_reader.artifacts import artifact_groups_from_tool_rows
 
     recorder.record("s_a", _text_row("m1", "writing your file"), cursor="1")
+    recorder.flush()
     recorder.record(
         "s_a",
         _tool_row("call_9", "Write", {"file_path": "/tmp/proof.md", "content": "x"}),
@@ -399,9 +793,6 @@ def test_session_artifacts_ignore_historical_pactbin1_archives(
     engine = pact_recorder_module._default_engine()
     pact_dir = tmp_path / "s_history" / "pact"
     (pact_dir / "session.pre-v0.1.pact").write_bytes(b"PACTBIN1fixture")
-    (pact_dir / "session.experimental-v01.pact").write_bytes(
-        b"PACTBIN2excluded-experiment"
-    )
 
     result = session_artifact_groups(engine, tmp_path, "s_history")
     assert [group["label"] for group in result["groups"]] == ["LATEST"]
@@ -430,6 +821,7 @@ def test_latest_artifacts_are_the_full_last_completed_turn(
     latest_b["when"] = 1_700_000_101_000
 
     recorder.record_batch("s_turns", [first], cursor="turn-1")
+    recorder.flush()
     recorder.record_batch("s_turns", [latest_a, latest_b], cursor="turn-2")
     recorder.flush()
 
@@ -565,96 +957,66 @@ def test_turn_batch_preserves_projection_order_and_emits_once(tmp_path: Path) ->
         rec.stop()
 
 
-def test_turn_batch_dedupes_repeated_row_ids(recorder: PactRecorder, tmp_path: Path) -> None:
-    duplicate = _text_row("m1", "only once in batch")
-    recorder.record_batch("s_a", [duplicate, dict(duplicate)], cursor="2")
-    recorder.flush()
-
-    texts = [str(row) for row in _projection(tmp_path, "s_a").get("chat_rows") or []]
-    assert sum("only once in batch" in row for row in texts) == 1
-
-
-def test_turn_batch_isolates_malformed_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine = pact_recorder_module._default_engine()
+def test_turn_batch_rejects_repeated_row_ids_whole(tmp_path: Path) -> None:
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    real_stage = pact_recorder_module._stage_row
-    ContextTree = engine.context.base.ContextTree
-    real_seal = ContextTree.seal_staged
-    seals = 0
-
-    def stage_row(engine, state, row, *, turn_key="legacy"):
-        if row.get("id") == "bad":
-            raise ValueError("malformed row")
-        return real_stage(engine, state, row, turn_key=turn_key)
-
-    def counted_seal(tree, boundary="adhoc"):
-        nonlocal seals
-        seals += 1
-        return real_seal(tree, boundary)
-
-    monkeypatch.setattr(pact_recorder_module, "_stage_row", stage_row)
-    monkeypatch.setattr(ContextTree, "seal_staged", counted_seal)
+    duplicate = _text_row("m1", "only once in batch")
+    batch = {pact_recorder_module._BATCH_ROWS_KEY: [duplicate, dict(duplicate)]}
     try:
-        state.buffer(
-            {
-                pact_recorder_module._BATCH_ROWS_KEY: [
-                    _text_row("good1", "good one"),
-                    _text_row("bad", "bad one"),
-                    _text_row("good2", "good two"),
-                ]
-            },
-            "3",
-        )
-        state.drain_backlog(engine)
-        state.save()
-
-        rendered = str(_projection(tmp_path, "s_a"))
-        assert "good one" in rendered
-        assert "good two" in rendered
-        assert "bad one" not in rendered
-        assert state.cursor == "3"
-        assert seals == 1
+        state.buffer(batch, "2")
+        with pytest.raises(Exception):
+            state.drain_backlog(pact_recorder_module._default_engine())
+        assert state.tree.latest_receipt() is None
+        assert state.cursor is None
+        assert list(state.backlog) == [(batch, "2")]
     finally:
         state.close()
 
-
-def test_replay_turns_preserve_one_pact_seal_per_turn(
+def test_turn_batch_retains_every_row_when_one_is_malformed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine = pact_recorder_module._default_engine()
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    ContextTree = engine.context.base.ContextTree
-    real_seal = ContextTree.seal_staged
-    seals = 0
+    original = pact_recorder_module._native_message
+    def convert(engine, row, *, turn_key):
+        if row["id"] == "bad":
+            raise ValueError("malformed row")
+        return original(engine, row, turn_key=turn_key)
+    monkeypatch.setattr(pact_recorder_module, "_native_message", convert)
+    batch = {pact_recorder_module._BATCH_ROWS_KEY: [
+        _text_row("good1", "good one"), _text_row("bad", "bad one"),
+        _text_row("good2", "good two")]}
+    try:
+        state.buffer(batch, "3")
+        with pytest.raises(ValueError, match="malformed row"):
+            state.drain_backlog(engine)
+        assert state.tree.latest_receipt() is None
+        assert list(state.backlog) == [(batch, "3")]
+        assert state.cursor is None
+        with pytest.raises(RuntimeError, match="predecessor"):
+            state.drain_backlog(engine)
+    finally:
+        state.close()
 
-    def counted_seal(tree, boundary="adhoc"):
-        nonlocal seals
-        seals += 1
-        return real_seal(tree, boundary)
-
-    monkeypatch.setattr(ContextTree, "seal_staged", counted_seal)
+def test_replay_turns_preserve_one_native_transaction_per_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = pact_recorder_module._default_engine()
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    def eager_forbidden(*args, **kwargs):
+        raise AssertionError("bounded append must not seal an eager tree")
+    monkeypatch.setattr(engine.ContextTree, "seal_staged", eager_forbidden)
     try:
         for index in range(3):
-            state.buffer(
-                {
-                    pact_recorder_module._BATCH_ROWS_KEY: [
-                        _text_row(f"m{index}", f"turn {index}")
-                    ]
-                },
-                str(index + 1),
-            )
+            state.buffer({pact_recorder_module._BATCH_ROWS_KEY: [
+                _text_row(f"m{index}", f"turn {index}")]}, str(index + 1))
         state.drain_backlog(engine)
         state.save()
-
-        assert seals == 3
+        assert state.tree.latest_receipt()["version"]["revision"] == 3
         rendered = str(_projection(tmp_path, "s_a"))
         assert rendered.index("turn 0") < rendered.index("turn 1") < rendered.index("turn 2")
         assert state.cursor == "3"
     finally:
         state.close()
-
 
 def test_unparseable_args_stay_honest(recorder: PactRecorder, tmp_path: Path) -> None:
     row = _tool_row("call_2", "shell", {})
@@ -669,6 +1031,7 @@ def test_unparseable_args_stay_honest(recorder: PactRecorder, tmp_path: Path) ->
 def test_duplicate_rows_commit_once(recorder: PactRecorder, tmp_path: Path) -> None:
     row = _text_row("m1", "only once")
     recorder.record("s_a", row, cursor="4")
+    recorder.flush()
     recorder.record("s_a", dict(row), cursor="4")
     recorder.flush()
 
@@ -722,7 +1085,9 @@ def test_recorder_startup_never_renames_engine_owned_pact_bytes(tmp_path: Path) 
     try:
         assert pact_path.read_bytes() == pactbin2_bytes
         assert json.loads(sidecar.read_text())["cursor"] == "legacy-99"
-        assert rec.cursor("s_a") == "legacy-99"
+        with pytest.raises(Exception):
+            rec.cursor("s_a")
+        assert pact_path.read_bytes() == pactbin2_bytes
     finally:
         rec.stop()
 
@@ -759,44 +1124,27 @@ def test_writer_takeover_preserves_pact_and_cursor_pair(tmp_path: Path) -> None:
         state.close()
 
 
-def test_tree_open_failure_is_attempted_once_and_fails_closed(tmp_path: Path) -> None:
-    session_dir = tmp_path / "s_a"
-    pact_path = session_dir / "pact" / "session.pact"
-    pact_path.parent.mkdir(parents=True)
-    pact_path.write_bytes(b"CORRUPT2")
-    attempts = 0
-
-    class BrokenContextTree:
-        @classmethod
-        def from_file(cls, _path):
-            nonlocal attempts
-            attempts += 1
-            raise RuntimeError("broken durable tree")
-
-    engine = SimpleNamespace(
-        context=SimpleNamespace(base=SimpleNamespace(ContextTree=BrokenContextTree))
-    )
-    state = pact_recorder_module._SessionState(session_dir)
+def test_native_open_failure_is_attempted_once_and_fails_closed(tmp_path: Path) -> None:
+    attempts = []
+    def broken_open(*args, **kwargs):
+        attempts.append(args)
+        raise RuntimeError("broken durable file")
+    engine = SimpleNamespace(PACT_APPEND_CAPABILITY="pact.append.v1",
+                             open_append_writer=broken_open)
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    batch = {pact_recorder_module._BATCH_ROWS_KEY: [
+        _text_row("m1", "one"), _text_row("m2", "two"), _text_row("m3", "three")]}
     try:
-        state.buffer(
-            {
-                pact_recorder_module._BATCH_ROWS_KEY: [
-                    _text_row("m1", "one"),
-                    _text_row("m2", "two"),
-                    _text_row("m3", "three"),
-                ]
-            },
-            "3",
-        )
-        with pytest.raises(RuntimeError, match="broken durable tree"):
+        state.buffer(batch, "3")
+        with pytest.raises(RuntimeError, match="broken durable file"):
             state.drain_backlog(engine)
-        with pytest.raises(RuntimeError, match="session is unsafe"):
+        with pytest.raises(RuntimeError, match="predecessor"):
             state.drain_backlog(engine)
-        assert attempts == 1
+        assert len(attempts) == 1
         assert state.cursor is None
+        assert list(state.backlog) == [(batch, "3")]
     finally:
         state.close()
-
 
 def test_pactbin1_is_rejected_as_an_offline_legacy_artifact(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_legacy"
@@ -859,6 +1207,7 @@ def test_concatenated_args_fragments_parse(recorder: PactRecorder, tmp_path: Pat
     row = _tool_row("call_3", "write", {})
     row["tool"]["args"] = '{}{"content":"hi","filePath":"/tmp/frag.md"}'
     recorder.record("s_a", row, cursor="5")
+    recorder.flush()
     row2 = _tool_row("call_4", "shell", {})
     row2["tool"]["args"] = "nullnullnull"
     recorder.record("s_a", row2, cursor="6")
@@ -883,6 +1232,40 @@ def test_on_commit_notifies_per_saved_session(tmp_path: Path) -> None:
         rec.stop()
 
 
+def test_worker_failure_is_reported_once_and_not_acknowledged_as_success(tmp_path: Path) -> None:
+    # An unreadable durable file is a real child-process failure, not a mocked
+    # parent queue. Its bytes must remain untouched and healthy lanes continue.
+    pact = tmp_path / "broken" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    pact.write_bytes(b"PACTBIN1-not-a-current-recording")
+    rec = PactRecorder(tmp_path)
+    failures: list[tuple[str, str]] = []
+    notified = threading.Event()
+
+    def failed(session: str, detail: str) -> None:
+        failures.append((session, detail))
+        notified.set()
+
+    rec.set_on_error(failed)
+    try:
+        rec.record("broken", _text_row("m1", "must not disappear"), cursor="1")
+        assert notified.wait(5)
+        assert rec.error("broken")
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            rec.flush()
+        with pytest.raises(RuntimeError, match="recording stopped"):
+            rec.record("broken", _text_row("m2", "later"), cursor="2")
+        rec.record("healthy", _text_row("h", "still records"), cursor="h")
+        rec._recorders["healthy"].flush()
+        assert rec.cursor("healthy") == "h"
+        with pytest.raises(Exception):
+            rec.cursor("broken")
+        assert len(failures) == 1
+        assert pact.read_bytes() == b"PACTBIN1-not-a-current-recording"
+    finally:
+        rec.stop()
+
+
 def test_second_recorder_on_same_root_yields_writer_lock(tmp_path: Path) -> None:
     """Two Lens instances share one data root: only ONE recorder may write a
     given session's .pact (interleaved multi-process saves corrupt the file).
@@ -893,7 +1276,8 @@ def test_second_recorder_on_same_root_yields_writer_lock(tmp_path: Path) -> None
         first.record("s_a", _text_row("m1", "from the winner"), cursor="1")
         first.flush()
         second.record("s_a", _text_row("m2", "from the loser"), cursor="2")
-        second.flush()
+        with pytest.raises(TimeoutError):
+            second.flush(timeout=0.2)
 
         texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
         assert "from the winner" in texts
@@ -928,14 +1312,17 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
     try:
         first.record("s_a", _text_row("m1", "winner one"), cursor="1")
         first.flush()
-        second.record("s_a", _text_row("m1", "winner one"), cursor="1")
-        second.record("s_a", _text_row("m2", "shared two"), cursor="2")
-        second.flush()
+        assert second.record("s_a", _text_row("m1", "winner one"), cursor="1")
+        assert second.record("s_a", _text_row("m2", "shared two"), cursor="2") is False
+        with pytest.raises(TimeoutError):
+            second.flush(timeout=0.2)
         first.record("s_a", _text_row("m2", "shared two"), cursor="2")
         first.flush()
         first.stop()
-
-        second.record("s_a", _text_row("m3", "takeover three"), cursor="3")
+        second.flush()
+        assert second.record("s_a", _text_row("m2", "shared two"), cursor="2")
+        second.flush()
+        assert second.record("s_a", _text_row("m3", "takeover three"), cursor="3")
         second.flush()
 
         texts = [
@@ -947,8 +1334,7 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
         assert sum("takeover three" in row for row in texts) == 1
         assert second.cursor("s_a") == "3"
     finally:
-        if first._worker.is_alive():
-            first.stop()
+        first.stop()
         second.stop()
 
 
@@ -964,9 +1350,10 @@ def test_existing_loser_retries_takeover_while_input_is_idle(
         first.flush()
 
         second.record("s_a", _text_row("m2", "buffered final row"), cursor="2")
-        # The flush ack proves the second worker processed m2 into its handoff
-        # backlog while the first worker still owned the lock.
-        second.flush()
+        # Admission retains the predecessor; flush cannot claim durability
+        # while the first worker still owns its lock.
+        with pytest.raises(TimeoutError):
+            second.flush(timeout=0.2)
         assert "buffered final row" not in str(
             _projection(tmp_path, "s_a").get("chat_rows")
         )
@@ -988,8 +1375,7 @@ def test_existing_loser_retries_takeover_while_input_is_idle(
         assert second.cursor("s_a") == "2"
         assert committed == ["s_a"]
     finally:
-        if first._worker.is_alive():
-            first.stop()
+        first.stop()
         second.stop()
 
 
@@ -1091,8 +1477,8 @@ def test_parent_death_waits_for_inflight_save_before_releasing_lock(
         replacement.record(
             "s_a", _text_row("m2", "replacement after durable save"), cursor="2"
         )
-        replacement.flush()
-        assert replacement.cursor("s_a") is None
+        with pytest.raises(TimeoutError):
+            replacement.flush(timeout=0.2)
 
         release.touch()
         assert _wait_for_process_exit(worker_identity, timeout=5.0)
@@ -1138,150 +1524,135 @@ def test_normal_stop_drains_rows_before_releasing_lock(tmp_path: Path) -> None:
     assert rec.cursor("s_a") == "1"
 
 
-def test_drain_backlog_discards_staged_work_from_failed_row(
+def test_drain_backlog_retains_failed_row_and_every_successor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine = pact_recorder_module._default_engine()
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    real_commit_row = pact_recorder_module._commit_row
-
-    def commit_row(engine, state, row, cursor) -> None:
+    original = pact_recorder_module._native_message
+    def convert(engine, row, *, turn_key):
         if row["id"] == "bad":
-            state.ensure_tree(engine).add_message(
-                "assistant", engine.components.TextContent("bad staged content")
-            )
             raise RuntimeError("bad buffered row")
-        real_commit_row(engine, state, row, cursor)
-
-    monkeypatch.setattr(pact_recorder_module, "_commit_row", commit_row)
+        return original(engine, row, turn_key=turn_key)
+    monkeypatch.setattr(pact_recorder_module, "_native_message", convert)
     try:
         state.buffer(_text_row("good1", "good one"), "1")
         state.buffer(_text_row("bad", "bad row"), "2")
         state.buffer(_text_row("good2", "good two"), "3")
-
-        state.drain_backlog(engine)
-        state.save()
-
-        texts = [
-            str(row)
-            for row in (_projection(tmp_path, "s_a").get("chat_rows") or [])
-        ]
-        assert sum("good one" in row for row in texts) == 1
-        assert sum("good two" in row for row in texts) == 1
-        assert all("bad staged content" not in row for row in texts)
-        assert not state.tree.has_staged()
-        assert not state.backlog
+        with pytest.raises(RuntimeError, match="bad buffered row"):
+            state.drain_backlog(engine)
+        assert [row[0]["id"] for row in state.backlog] == ["bad", "good2"]
+        assert state.cursor == "1"
+        assert state.tree.latest_receipt()["row_ids"] == ["good1"]
+        rendered = str(_projection(tmp_path, "s_a"))
+        assert "good one" in rendered
+        assert "good two" not in rendered and "bad row" not in rendered
     finally:
         state.close()
 
-
-def test_drain_backlog_aborts_session_when_staged_cleanup_fails(
+def test_drain_backlog_aborts_session_when_native_append_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class BrokenTree:
-        def has_staged(self) -> bool:
-            return True
-
-        def discard_staged(self) -> None:
-            raise RuntimeError("cleanup failed")
-
-        def save(self, _path: Path) -> None:
-            raise AssertionError("unsafe tree must not be saved")
-
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    state.tree = BrokenTree()
-    state.dirty = True
-    attempted: list[str] = []
-
-    def commit_row(_engine, _state, row, _cursor) -> None:
-        attempted.append(row["id"])
-        if row["id"] == "bad":
-            raise RuntimeError("bad buffered row")
-
-    monkeypatch.setattr(pact_recorder_module, "_commit_row", commit_row)
+    attempted = []
+    def failed_commit(_engine, _state, rows):
+        attempted.append([row["id"] for row, _cursor in rows])
+        raise RuntimeError("native append failed")
+    monkeypatch.setattr(pact_recorder_module, "_commit_rows", failed_commit)
     try:
-        state.buffer({"id": "bad"}, "1")
-        state.buffer({"id": "later"}, "2")
-
-        with pytest.raises(RuntimeError, match="cleanup failed"):
+        state.buffer(_text_row("bad", "bad"), "1")
+        state.buffer(_text_row("later", "later"), "2")
+        with pytest.raises(RuntimeError, match="native append failed"):
             state.drain_backlog(object())
-        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+        with pytest.raises(RuntimeError, match="predecessor"):
             state.drain_backlog(object())
-        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+        with pytest.raises(RuntimeError, match="predecessor"):
             state.save()
-
-        assert attempted == ["bad"]
-        assert [row[0]["id"] for row in state.backlog] == ["later"]
+        assert attempted == [["bad"]]
+        assert [row[0]["id"] for row in state.backlog] == ["bad", "later"]
     finally:
         state.close()
 
-
-def test_drain_backlog_fails_closed_when_seal_advances_then_raises(
+def test_drain_backlog_retains_batch_when_receipt_delivery_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from lens_nexus_plugin.pact.append_writer import AppendWriter, native_cursor
     engine = pact_recorder_module._default_engine()
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    ContextTree = engine.context.base.ContextTree
-    real_seal_staged = ContextTree.seal_staged
-    seal_calls = 0
-
-    def late_failing_seal(tree, boundary="adhoc"):
-        nonlocal seal_calls
-        seal_calls += 1
-        commit = real_seal_staged(tree, boundary)
-        if seal_calls == 1:
-            assert not tree.has_staged()
-            raise RuntimeError("late seal failure")
-        return commit
-
-    monkeypatch.setattr(ContextTree, "seal_staged", late_failing_seal)
+    original = AppendWriter.append
+    def late_failure(writer, *args, **kwargs):
+        original(writer, *args, **kwargs)
+        raise RuntimeError("late receipt delivery failure")
+    monkeypatch.setattr(AppendWriter, "append", late_failure)
     try:
-        state.buffer(_text_row("bad", "sealed without metadata"), "1")
-        state.buffer(_text_row("later", "must not follow unsafe seal"), "2")
-
-        with pytest.raises(RuntimeError, match="late seal failure"):
+        state.buffer(_text_row("first", "durable without local acknowledgement"), "1")
+        state.buffer(_text_row("later", "must not follow uncertain delivery"), "2")
+        with pytest.raises(RuntimeError, match="late receipt delivery failure"):
             state.drain_backlog(engine)
-
         assert state._staged_cleanup_failed
-        assert state.tree is None
-        assert [row[0]["id"] for row in state.backlog] == ["later"]
-        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+        assert [row[0]["id"] for row in state.backlog] == ["first", "later"]
+        with pytest.raises(RuntimeError, match="predecessor"):
             state.save()
-        assert not state.pact_path.exists()
+        assert native_cursor(state.pact_path)["row_ids"] == ["first"]
+        assert native_cursor(state.pact_path)["checkpoint"] == "1"
     finally:
         state.close()
 
-
-def test_dirty_state_with_empty_backlog_remains_save_candidate(tmp_path: Path) -> None:
-    class FlakyTree:
-        def __init__(self) -> None:
-            self.save_attempts = 0
-
-        def save(self, _path: Path) -> None:
-            self.save_attempts += 1
-            if self.save_attempts == 1:
-                raise OSError("transient save failure")
-
+def test_failed_native_persistence_retains_batch_for_exact_restart_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens_nexus_plugin.pact.append_writer import AppendWriter
+    engine = pact_recorder_module._default_engine()
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    tree = FlakyTree()
-    state.tree = tree
-    state.dirty = True
+    original = AppendWriter.append
+    replay = _text_row("bad", "replay identical rejected content")
     try:
-        with pytest.raises(OSError, match="transient save failure"):
-            state.save()
+        pact_recorder_module._commit_row(engine, state, _text_row("first", "durable"), "1")
+        state.save()
+        def rejected(writer, *args, **kwargs):
+            raise OSError("native persistence refused")
+        monkeypatch.setattr(AppendWriter, "append", rejected)
+        state.buffer(replay, "2")
+        with pytest.raises(OSError, match="native persistence refused"):
+            state.drain_backlog(engine)
+        assert state._staged_cleanup_failed
+        assert state.cursor == "1"
+        assert state.tree.latest_receipt()["row_ids"] == ["first"]
+        assert list(state.backlog) == [(replay, "2")]
+        with pytest.raises(RuntimeError, match="predecessor"):
+            state.drain_backlog(engine)
+    finally:
+        state.close()
+        monkeypatch.setattr(AppendWriter, "append", original)
+    recovered = pact_recorder_module._SessionState(tmp_path / "s_a")
+    try:
+        recovered.buffer(replay, "2")
+        recovered.drain_backlog(engine)
+        recovered.save()
+        assert recovered.cursor == "2"
+        assert recovered.tree.latest_receipt()["row_ids"] == ["bad"]
+        rendered = str(_projection(tmp_path, "s_a"))
+        assert "durable" in rendered and "replay identical rejected content" in rendered
+    finally:
+        recovered.close()
 
-        assert state.dirty
-        assert not state.backlog
-        assert state.drain_backlog(object())
+def test_dirty_receipt_with_empty_backlog_remains_cache_save_candidate(tmp_path: Path) -> None:
+    engine = pact_recorder_module._default_engine()
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    try:
+        state.buffer(_text_row("m1", "durable before cache"), "1")
+        assert state.drain_backlog(engine)
+        assert state.dirty and not state.backlog
+        receipt = state.tree.latest_receipt()
+        assert state.drain_backlog(engine)
         assert state.save()
         assert not state.dirty
-        assert tree.save_attempts == 2
-        assert not state.drain_backlog(object())
+        assert not state.drain_backlog(engine)
+        assert state.tree.latest_receipt() == receipt
     finally:
         state.close()
 
-
-def test_explicit_flush_retries_transient_worker_save_failure(tmp_path: Path) -> None:
+def test_native_receipt_survives_transient_sidecar_cache_failure(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     blocked_tmp = session_dir / "nexus_recorder.json.tmp"
     blocked_tmp.mkdir(parents=True)
@@ -1289,7 +1660,8 @@ def test_explicit_flush_retries_transient_worker_save_failure(tmp_path: Path) ->
     try:
         rec.record("s_a", _text_row("m1", "worker save retry"), cursor="1")
         rec.flush()
-        assert rec.cursor("s_a") is None
+        assert rec.cursor("s_a") == "1"
+        assert rec.error("s_a") is None
 
         blocked_tmp.rmdir()
         rec.flush()
@@ -1304,7 +1676,7 @@ def test_explicit_flush_retries_transient_worker_save_failure(tmp_path: Path) ->
         rec.stop()
 
 
-def test_turn_cursor_and_commit_wait_for_canonical_batch_save(tmp_path: Path) -> None:
+def test_turn_cursor_and_commit_follow_native_receipt_not_sidecar_cache(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     blocked_tmp = session_dir / "nexus_recorder.json.tmp"
     blocked_tmp.mkdir(parents=True)
@@ -1322,8 +1694,9 @@ def test_turn_cursor_and_commit_wait_for_canonical_batch_save(tmp_path: Path) ->
         )
         rec.flush()
 
-        assert rec.cursor("s_a") is None
-        assert commits == []
+        assert rec.cursor("s_a") == "turn-2"
+        assert commits == ["s_a"]
+        assert rec.error("s_a") is None
 
         blocked_tmp.rmdir()
         rec.flush()

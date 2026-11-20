@@ -1,6 +1,7 @@
 {
   "id": "lens.nexus",
   "name": "Nexus",
+  "logo": "assets/logo.svg",
   "version": "0.1.0",
   "description": "The nexus bus: channels, agents, sessions, notifications.",
   "kernel": ">=1 <2",
@@ -37,7 +38,10 @@
           "mode",
           "target",
           "me",
-          "projectId"
+          "projectId",
+          "agentId",
+          "sessionId",
+          "gatewayUrl"
         ]
       },
       {
@@ -70,7 +74,11 @@
         "restorableParams": [
           "mode",
           "target",
-          "me"
+          "me",
+          "view",
+          "agentId",
+          "sessionId",
+          "gatewayUrl"
         ]
       },
       {
@@ -81,7 +89,10 @@
         "presentation": "inspector",
         "listed": false,
         "restorableParams": [
-          "target"
+          "target",
+          "agentId",
+          "sessionId",
+          "gatewayUrl"
         ]
       },
       {
@@ -102,7 +113,6 @@
         "surfaceId": "nexus-context",
         "title": "Nexus",
         "description": "Choose a thread or agent",
-        "icon": "MessageSquarePlus",
         "defaultRegion": "right"
       }
     ],
@@ -129,8 +139,6 @@
       }
     ]
   },
-  "dataSpaces": [{ "slug": "sessions", "content": "pact-sessions" }],
-  "uses": ["pact"],
   "capabilities": [
     "storage",
     "network:localhost",
@@ -139,8 +147,8 @@
     "kernel:terminal",
     "events:terminal",
     "events:fleet",
-    "events:pact",
-    "events:session-stream"
+    "events:session-stream",
+    "events:runtime-snapshot"
   ],
   "backend": {
     "kind": "python",

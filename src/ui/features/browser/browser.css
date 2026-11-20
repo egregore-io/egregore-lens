@@ -30,6 +30,7 @@
 }
 
 .browser-webview-stack {
+  grid-area: 1 / 1;
   display: grid;
   min-width: 0;
   min-height: 0;
@@ -46,7 +47,14 @@
   background: #fff;
 }
 
-.browser-webview[aria-hidden="true"] {
+.browser-webview-state {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.browser-webview[aria-hidden="true"],
+.browser-webview-state[aria-hidden="true"] {
   visibility: hidden;
   pointer-events: none;
 }
@@ -57,7 +65,56 @@
 }
 
 .browser-web-tab-shell {
-  max-width: 180px;
+  flex: 0 0 auto;
+  max-width: min(180px, 100%);
+  border-radius: var(--lens-radius-sm);
+}
+
+.browser-surface .file-preview-web-tabs {
+  flex: 0 1 auto;
+  border-bottom: 0;
+  padding: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.browser-website-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  min-width: 0;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.browser-new-tab {
+  flex: 0 0 auto;
+  width: var(--lens-space-6);
+  min-width: var(--lens-space-6);
+  height: var(--lens-space-6);
+  min-height: var(--lens-space-6);
+  color: var(--lens-text-muted);
+}
+
+.browser-web-tab-shell > .file-preview-web-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--lens-space-6);
+  height: var(--lens-space-6);
+  justify-content: flex-start;
+  padding-inline: var(--lens-space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+}
+
+.browser-web-tab-shell > .file-preview-web-tab > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .browser-page-promote {
@@ -71,6 +128,7 @@
 }
 
 .browser-placeholder {
+  grid-area: 1 / 1;
   place-content: center;
   gap: var(--lens-space-2);
   color: var(--lens-text-muted);

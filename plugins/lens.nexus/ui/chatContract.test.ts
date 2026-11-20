@@ -12,6 +12,10 @@ import {
 import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
+import { createRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 
 const ROWS = [
   {
@@ -39,6 +43,121 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it.each([
+    { mine: true, channel: null, body: "  operator input\n\n> original quote\n" },
+    { mine: false, channel: null, body: "# Reply\n\n```sh\nprintf 'hello'\n```" },
+    { mine: false, channel: "reasoning" as const, body: "considering the next step" },
+    { mine: false, channel: null, body: "" },
+  ])("preserves live message content verbatim with provenance outside the body (%j)", input => {
+    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "hugo",
+      operatorName: "me", inFlight: false, onSubmit: async () => {},
+      rows: [{ ...ROWS[0], ...input, projection: "live-aggregate" }] });
+    expect(contract.core.transcript.messages[0]).toMatchObject({ content: input.body,
+      metadata: { source: "nexus", projection: "live-aggregate" } });
+    expect(contract.core.transcript.rows[0]).toMatchObject({ content: input.body });
+  });
+
+  it.each(["running", "done", "error", "unknown"] as const)(
+    "preserves live tool identity, provenance, output and %s outcome", status => {
+      const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "hugo",
+        operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
+          { ...ROWS[0], projection: "live-aggregate", tool: {
+            id: "native-tool", name: "bash", args: '{"command":"false"}', result: "retained output", status,
+          } },
+        ] });
+      expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "tool_call_group", calls: [{
+        name: "bash", params: { command: "false" }, status, result: "retained output",
+        toolCallId: "native-tool", rowSource: "live-aggregate",
+      }] });
+    },
+  );
+
+  it("keeps reasoning separate and never turns an unknown tool outcome into success", () => {
+    const contract = buildNexusChatContract({ chatPlane, mode: "session", target: "hugo",
+      operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [
+        { ...ROWS[0], key: "thought", channel: "reasoning", body: "same" },
+        { ...ROWS[0], key: "reply", body: "same" },
+        { ...ROWS[0], key: "tool", tool: { id: "native", name: "bash", args: '{"command":"true"}', result: "partial", status: "unknown" } },
+      ] });
+    expect(contract.core.transcript.rows[0]).toMatchObject({ content: "same", renderKind: "provider_reasoning" });
+    expect(contract.core.transcript.rows[1]).toMatchObject({ content: "same" });
+    expect(contract.core.transcript.rows[1]).not.toHaveProperty("renderKind", "provider_reasoning");
+    expect(contract.core.transcript.rows[2]).toMatchObject({ kind: "tool_call_group", calls: [{ status: "unknown", result: "partial", toolCallId: "native" }] });
+  });
+  function reportedRuntime(): RuntimeSnapshotState {
+    const report = parseRuntimeModelReport({ ...telemetryFixture.modelReport,
+      configured: { status: "observed", capability: "supported", observation: {
+        modelId: "gpt-6-astra", source: "codex.appserver", observedAt: 20,
+      } },
+    });
+    return { ...createRuntimeSnapshotState({ gatewayUrl: "http://gateway", agentId: telemetryFixture.agentId, runtimeId: telemetryFixture.runtimeId }),
+      phase: "ready", runtime: { ...telemetryFixture, presence: "online", modelReport: report },
+    };
+  }
+
+  it("shows canonical configured model without inventing a selectable catalog or acknowledgement", async () => {
+    const profile = createNexusSessionModelProfile({
+      snapshot: EMPTY_SESSION_MODEL_SNAPSHOT, runtimeSnapshot: reportedRuntime(),
+      refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,
+      readSnapshot: () => EMPTY_SESSION_MODEL_SNAPSHOT, setDesired: vi.fn(),
+    });
+    expect(profile.activeModel?.provider).toBe("gpt-6-astra");
+    expect(profile.activeModelDescription).toBe("configured");
+    expect(profile.desiredModel).toBeNull();
+    await expect(profile.listModelGroups?.()).resolves.toEqual([]);
+    expect(() => profile.setModel({ provider: "other", reasoningEffort: "auto" })).toThrow(/catalog/);
+    expect(EMPTY_SESSION_MODEL_SNAPSHOT.reportedActive).toBeNull();
+  });
+
+  it.each(["openai", undefined])("preserves reported provider branding (%s) without rewriting model identity", providerId => {
+    const state = reportedRuntime();
+    state.runtime!.harness = "claude";
+    const slot = state.runtime!.modelReport!.configured;
+    if (slot.status !== "observed") throw new Error("fixture must have model evidence");
+    slot.observation.providerId = providerId;
+    const profile = createNexusSessionModelProfile({
+      snapshot: EMPTY_SESSION_MODEL_SNAPSHOT, runtimeSnapshot: state,
+      refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,
+      readSnapshot: () => EMPTY_SESSION_MODEL_SNAPSHOT, setDesired: vi.fn(),
+    });
+    expect(profile.activeModel?.provider).toBe("gpt-6-astra");
+    expect(profile.activeModelBrand).toBe(providerId ?? "claude");
+  });
+
+  it.each(["disconnected", "unavailable", "awaitingSnapshot", "stopped", "replaced", "observerClosed"])(
+    "does not revive the reported chip from %s runtime evidence", phase => {
+      const state = reportedRuntime();
+      if (phase === "stopped") state.runtime!.active = false;
+      else if (phase === "replaced") state.runtime!.runtimeId = "different-runtime";
+      else if (phase === "observerClosed") state.runtime!.modelReport!.observerActive = false;
+      else state.phase = phase as RuntimeSnapshotState["phase"];
+      const profile = createNexusSessionModelProfile({ snapshot: EMPTY_SESSION_MODEL_SNAPSHOT,
+        runtimeSnapshot: state, refreshCatalog: async () => EMPTY_SESSION_MODEL_SNAPSHOT,
+        readSnapshot: () => EMPTY_SESSION_MODEL_SNAPSHOT, setDesired: vi.fn(),
+      });
+      expect(profile.activeModel).toBeNull();
+      expect(profile.activeModelBrand).toBeUndefined();
+    },
+  );
+  it("carries status telemetry only on exact session lanes", () => {
+    const telemetry = { context: { state: "Estimated", remainingPercent: 84 }, usage: { state: "Live", windows: [] } };
+    for (const mode of ["session", "thread", "dm"] as const) {
+      const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
+        onSubmit: async () => {}, telemetry });
+      expect(contract.addOns.telemetry).toEqual(mode === "session" ? telemetry : undefined);
+    }
+  });
+  it.each([
+    { path: "/work/actual-folder", status: "reported" as const },
+    { path: null, status: "unavailable" as const },
+  ])("carries working-directory state only on session composers (%j)", workingDirectory => {
+    for (const mode of ["session", "thread", "dm"] as const) {
+      const contract = buildNexusChatContract({ chatPlane, mode, target: "test", operatorName: "me", rows: [], inFlight: false,
+        onSubmit: async () => {}, workingDirectory });
+      if (mode === "session") expect(contract.core.composer).toHaveProperty("workingDirectory", workingDirectory);
+      else expect(contract.core.composer).not.toHaveProperty("workingDirectory");
+    }
+  });
   it("derives one collision-safe exact identity and carries it into the chat contract", () => {
     type ExactIdentity = {
       chatId: string;
@@ -120,6 +239,29 @@ describe("buildNexusChatContract", () => {
       sessionId: "nexus:hugo",
       surfaceId: "nexus-conversation:hugo",
     });
+  });
+
+  it("opts only session conversations into boundary submit without removing explicit steer", async () => {
+    for (const mode of ["session", "thread", "dm"] as const) {
+      const onSubmit = vi.fn();
+      const onSteer = vi.fn();
+      const contract = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode,
+        target: "hugo",
+        operatorName: "earl",
+        rows: [],
+        inFlight: true,
+        onSubmit,
+        onSteer,
+      });
+      expect(contract.core.composer.defaultSubmitMode).toBe(
+        mode === "session" ? "submit" : undefined,
+      );
+      await contract.core.composer.steer!({ text: "explicit steer" });
+      expect(onSteer).toHaveBeenCalledExactlyOnceWith("explicit steer");
+      expect(onSubmit).not.toHaveBeenCalled();
+    }
   });
 
   it("forwards an exact-session profile seam only for session conversations", () => {
@@ -533,6 +675,51 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     });
   });
 
+  it.each([false, true])(
+    "keys marked tool occurrences independently of native tool ids (separated=%s)",
+    (separated) => {
+      const toolRow = (index: number) => ({
+        ...ROWS[0],
+        key: `occurrence:tool:${index}`,
+        occurrenceId: `occurrence:tool:${index}`,
+        body: "",
+        tool: {
+          id: "native-tool-reused",
+          name: "exec",
+          status: "done",
+          args: '{"command":"fixture"}',
+          result: "same result",
+        },
+      });
+      const contract = buildNexusChatContract({
+        chatPlane,
+        mode: "session",
+        target: "hugo",
+        operatorName: "Earl",
+        rows: [
+          toolRow(1),
+          ...(separated ? [{ ...ROWS[0], key: "between-tools" }] : []),
+          toolRow(2),
+        ],
+        inFlight: false,
+        onSubmit: async () => {},
+      });
+      const groups = contract.core.transcript.rows.filter(
+        (row) => row.kind === "tool_call_group",
+      );
+      expect(groups).toHaveLength(separated ? 2 : 1);
+      expect(new Set(groups.map((group) => group.id)).size).toBe(groups.length);
+      const chips = groups.flatMap((group) => group.calls);
+      expect(chips.map((chip) => chip.id)).toEqual([
+        "nexus-tool:occurrence:tool:1",
+        "nexus-tool:occurrence:tool:2",
+      ]);
+      expect(chips.map((chip) => chip.toolCallId)).toEqual([
+        "native-tool-reused", "native-tool-reused",
+      ]);
+    },
+  );
+
   it("consecutive session tool rows collapse into ONE tool_call_group", () => {
     const toolRow = (id: string) => ({
       ...ROWS[0],
@@ -554,6 +741,9 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     const group = contract.core.transcript.rows[0];
     expect(group).toMatchObject({ kind: "tool_call_group" });
     if (group?.kind === "tool_call_group") {
+      expect(group.calls.map((c) => c.id)).toEqual([
+        "nexus-tool:t1", "nexus-tool:t2",
+      ]);
       expect(group.calls.map((c) => c.toolCallId)).toEqual(["t1", "t2"]);
     }
   });

@@ -70,6 +70,7 @@ import type {
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
 import { pluginNamespace } from "./manifest";
+import { bundledPluginLogoAssets, resolvePluginLogo, type PluginLogoAssets } from "./pluginLogo";
 import { pluginStorageLocalStorageKey } from "./storageKeys";
 import {
   bundledManifestSource,
@@ -986,21 +987,9 @@ function makeLazyProjectActionItems(
   };
 }
 
-function PluginGlyph({
-  className,
-  ...rest
-}: { className?: string } & Record<string, unknown>) {
-  // Spread the rest through (lucide icons do the same) — the header tab's
-  // icon⇄close hover swap keys on a data-swap attribute reaching the glyph.
-  return (
-    <span className={className} {...rest}>
-      ⬡
-    </span>
-  );
-}
-
 function registerManifestPanePickerContributions(
   manifest: PluginManifest,
+  Icon: ComponentType<{ className?: string }>,
 ): void {
   const owner = `plugin:${manifest.id}` as const;
   unregisterPanePickerContributionsByOwner(owner);
@@ -1013,6 +1002,7 @@ function registerManifestPanePickerContributions(
         ? { description: contribution.description }
         : {}),
       ...(contribution.icon !== undefined ? { icon: contribution.icon } : {}),
+      ...(manifest.logo !== undefined || contribution.icon === undefined ? { Icon } : {}),
       ...(contribution.category !== undefined
         ? { category: contribution.category }
         : {}),
@@ -1051,10 +1041,12 @@ export type RegisterManifestPluginsResult = {
 export function registerManifestPlugins(options?: {
   manifests?: LoadedPluginManifest[];
   entries?: PluginEntries;
+  logoAssets?: PluginLogoAssets;
 }): RegisterManifestPluginsResult {
   const loaded =
     options?.manifests ?? loadManifests(bundledManifestSource());
   const entries = options?.entries ?? bundledPluginEntries();
+  const logoAssets = options?.logoAssets ?? bundledPluginLogoAssets();
   const result: RegisterManifestPluginsResult = { registered: [], failed: [] };
 
   for (const item of loaded) {
@@ -1066,13 +1058,14 @@ export function registerManifestPlugins(options?: {
     const manifest = item.manifest;
     try {
       validateSettingsSurfaceRefs(manifest);
+      const Icon = resolvePluginLogo(manifest.id, manifest.logo, logoAssets);
       const registeredExtension = registerBundledExtension(
         {
           id: manifest.id,
           name: manifest.name,
           description: manifest.description ?? manifest.name,
           status: "installed",
-          Icon: PluginGlyph,
+          Icon,
         },
         (host) => {
           const surfaces = manifest.contributes?.surfaces ?? [];
@@ -1141,7 +1134,7 @@ export function registerManifestPlugins(options?: {
               makeLazyProjectIntegration(manifest, integration, entries),
             );
           }
-          registerManifestPanePickerContributions(manifest);
+          registerManifestPanePickerContributions(manifest, Icon);
         },
         { source: "manifest" },
       );

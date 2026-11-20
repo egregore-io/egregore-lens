@@ -7,6 +7,38 @@ from lens_nexus import Nexus
 
 
 @pytest.mark.asyncio
+async def test_original_id_lookup_preserves_exact_binding_and_does_not_send():
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"target":"Bob", "sessionId":"s_bob", "seq":5, "revision":5,
+            "commands":[{"commandId":"cmd_original", "clientMessageId":"same", "sessionId":"s_bob", "state":"started", "mode":"queue", "seq":5, "revision":2, "correlationOwned":True}]})
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(handler))
+    original = nexus.sessions.bind(agent_id="a_bob", session_id="s_bob")
+    original.stream.enqueue_input("original", client_message_id="same")
+    await nexus.sessions.queue_snapshot(name="Bob", agent_id="a_bob", session_id="s_bob", gateway="http://127.0.0.1:4551", client_message_id="same")
+    assert len(requests) == 1 and requests[0].method == "GET"
+    assert dict(requests[0].url.params) == {"name":"Bob", "agentId":"a_bob", "expectedSessionId":"s_bob", "clientMessageId":"same"}
+    assert original.stream.prompt_outcome("same").receipt.state == "started"
+    original.stream.requeue_pending()
+    assert original.stream.outbound_size == 0
+
+
+@pytest.mark.asyncio
+async def test_exact_http_terminal_reconciles_only_existing_bound_streams():
+    payload = {"target":"Bob","sessionId":"s_bob","seq":2,"revision":2,"commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_bob","state":"failed","seq":2,"revision":2,"errorCode":-32011,"correlationOwned":True}]}
+    nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token", client_transport=httpx.MockTransport(lambda request: httpx.Response(200,json=payload)))
+    original = nexus.sessions.bind(agent_id="a_bob",session_id="s_bob")
+    other = nexus.sessions.bind(agent_id="a_other",session_id="s_bob")
+    original.stream.enqueue_input("original",client_message_id="same")
+    other.stream.enqueue_input("other",client_message_id="same")
+    await nexus.sessions.queue_snapshot(name="Bob",agent_id="a_bob",session_id="s_bob",gateway="http://127.0.0.1:4551")
+    assert original.stream.pending_ids == ()
+    assert other.stream.pending_ids == ("same",)
+    assert original.stream.queue_snapshot() is None, "HTTP recovery is not WS hydration"
+
+
+@pytest.mark.asyncio
 async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
     requests: list[tuple[str, str, dict[str, str]]] = []
 

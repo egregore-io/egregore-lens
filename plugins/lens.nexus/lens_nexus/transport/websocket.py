@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusProtocolError
-from ..models.sessions import FrozenSessionModelSelection
+from ..models.sessions import FrozenSessionModelSelection, PromptOutcome, QueueCommand, QueueReceipt, QueueSnapshot, TerminalCommandReceipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +27,9 @@ class SessionTarget:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gateway", normalize_gateway_url(self.gateway))
-        if not self.agent_id:
+        if not isinstance(self.agent_id, str) or not self.agent_id.strip():
             raise ValueError("session binding requires a stable agent_id")
-        if not self.session_id:
+        if not isinstance(self.session_id, str) or not self.session_id.strip():
             raise ValueError("session binding requires an expected session_id")
         if self.name is not None and not self.name:
             raise ValueError("session name hint must not be empty")
@@ -59,14 +59,18 @@ class SessionStream:
         self._binding_ready = asyncio.Event()
         self._pending: dict[str, dict[str, Any]] = {}
         self._queued_ids: set[str] = set()
+        self._attempted_inputs: set[str] = set()
         self._input_results: dict[str, dict[str, Any]] = {}
         self._steer_results: dict[str, dict[str, Any]] = {}
         self._interrupt_results: dict[str, dict[str, Any]] = {}
         self._command_receipts: dict[str, dict[str, Any]] = {}
+        self._known_command_ids: dict[str, str] = {}
         self._mutation_results: dict[str, dict[str, Any]] = {}
         self._command_results: dict[str, dict[str, Any]] = {}
+        self._pending_command_ids: set[str] = set()
         self._catalog: dict[str, Any] | None = None
         self._queue_snapshot: dict[str, Any] | None = None
+        self._terminal_snapshot_sequence = 0
         self._events: deque[dict[str, Any]] = deque(maxlen=500)
         self._closed = False
         self._runner: asyncio.Task[None] | None = None
@@ -79,6 +83,7 @@ class SessionStream:
         if self.target.name is not None:
             params["session"] = self.target.name
         params["agentId"] = self.target.agent_id
+        params["expectedSessionId"] = self.target.session_id
         params["historyTurns"] = "0"
         query = urlencode(params)
         return str(
@@ -104,11 +109,17 @@ class SessionStream:
             self._runner = asyncio.create_task(self._run())
 
     async def close(self) -> None:
+        self.invalidate()
+        if self._runner is not None:
+            self._runner.cancel()
+            await asyncio.gather(self._runner, return_exceptions=True)
+
+    def invalidate(self) -> None:
+        """Retain inspectable original facts, but forbid old-auth sends/results."""
         self._closed = True
         self._outbound_event.set()
         if self._runner is not None:
             self._runner.cancel()
-            await asyncio.gather(self._runner, return_exceptions=True)
 
     def enqueue_input(
         self,
@@ -122,6 +133,7 @@ class SessionStream:
             "text": text,
             "clientMessageId": client_message_id,
             "agentId": self.target.agent_id,
+            "expectedSessionId": self.target.session_id,
         }
         if model_selection is not None:
             try:
@@ -152,6 +164,7 @@ class SessionStream:
         return self._enqueue_pending(
             {
                 "t": "steer",
+                **self._identity(),
                 "target": self._target_ref(),
                 "text": text,
                 "clientMessageId": client_message_id,
@@ -163,6 +176,7 @@ class SessionStream:
         return self._enqueue_pending(
             {
                 "t": "interrupt",
+                **self._identity(),
                 "target": self._target_ref(),
                 "clientMessageId": client_message_id,
             },
@@ -176,10 +190,18 @@ class SessionStream:
         client_mutation_id: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        envelope_keys = {
+            "t", "agentId", "expectedSessionId", "target",
+            "clientMutationId", "clientMessageId", "clientCommandId",
+        }
+        if envelope_keys.intersection(payload):
+            raise NexusProtocolError(
+                "queue payload cannot override the bound command envelope"
+            )
         return self._enqueue_pending(
             {
                 "t": frame,
-                "agentId": self.target.agent_id,
+                **self._identity(),
                 "clientMutationId": client_mutation_id,
                 **payload,
             },
@@ -199,8 +221,16 @@ class SessionStream:
         args: dict[str, Any] | None,
         client_command_id: str,
     ) -> None:
+        if (
+            client_command_id in self._pending_command_ids
+            or len(self._pending_command_ids) >= 128
+        ):
+            raise NexusProtocolError(
+                "structured command is already pending or correlation capacity reached"
+            )
         frame: dict[str, Any] = {
             "t": "command",
+            **self._identity(),
             "name": command,
             "clientCommandId": client_command_id,
         }
@@ -208,10 +238,17 @@ class SessionStream:
             frame["target"] = self.target.name
         if args:
             frame["args"] = args
+        self._pending_command_ids.add(client_command_id)
         self._enqueue(frame)
 
+    def _identity(self) -> dict[str, str]:
+        return {
+            "agentId": self.target.agent_id,
+            "expectedSessionId": self.target.session_id,
+        }
+
     def _target_ref(self) -> dict[str, str]:
-        target = {"agentId": self.target.agent_id}
+        target = self._identity()
         if self.target.name is not None:
             target = {"name": self.target.name, **target}
         return target
@@ -219,6 +256,8 @@ class SessionStream:
     def _enqueue_pending(
         self, frame: dict[str, Any], correlation_id: str
     ) -> dict[str, Any]:
+        if self._closed:
+            raise NexusProtocolError("session stream is closed")
         if correlation_id in self._pending:
             raise RuntimeError(
                 f"{correlation_id} is already awaiting acknowledgement"
@@ -247,12 +286,15 @@ class SessionStream:
         )
         if isinstance(correlation_id, str):
             self._queued_ids.discard(correlation_id)
+            if frame.get("t") in ("input", "steer"):
+                self._attempted_inputs.add(correlation_id)
 
     def requeue_pending(self) -> None:
         missing = [
             frame
             for correlation_id, frame in self._pending.items()
             if correlation_id not in self._queued_ids
+            and correlation_id not in self._attempted_inputs
         ]
         for frame in reversed(missing):
             correlation_id = frame.get("clientMessageId") or frame.get(
@@ -265,7 +307,15 @@ class SessionStream:
             self._outbound_event.set()
 
     def feed_frame(self, frame: dict[str, Any]) -> None:
+        if self._closed:
+            return
         frame_type = frame.get("t")
+        if frame_type == "session.bound":
+            self._require_target_session(frame, required=True)
+            if frame.get("agentId") != self.target.agent_id:
+                raise NexusProtocolError("session binding has a foreign stable agent")
+            self._binding_ready.set()
+            return
         if frame_type == "queue.snapshot":
             observed = frame.get("sessionId")
             if observed != self.target.session_id:
@@ -274,6 +324,7 @@ class SessionStream:
                     f"runtime session changed for {target}: expected "
                     f"{self.target.session_id}, received {observed or 'none'}"
                 )
+            self.reconcile_queue_snapshot(frame)
             self._queue_snapshot = frame
             self._binding_ready.set()
             return
@@ -282,11 +333,12 @@ class SessionStream:
                 frame,
                 required=frame_type == "input.ack",
             )
-            self._store_terminal(
-                self._input_results, frame, "clientMessageId"
-            )
+            if frame_type == "input.ack":
+                self._validate_input_ack(frame)
+            self._store_terminal(self._input_results, frame, "clientMessageId", settle=frame_type == "input.ack")
             return
         if frame_type in ("steer.ack", "steer.err"):
+            self._require_target_session(frame, required=frame_type == "steer.ack")
             self._store_terminal(
                 self._steer_results,
                 frame,
@@ -295,19 +347,75 @@ class SessionStream:
             )
             return
         if frame_type in ("interrupt.ack", "interrupt.err"):
+            self._require_target_session(frame, required=frame_type == "interrupt.ack")
             self._store_terminal(
                 self._interrupt_results, frame, "clientMessageId"
             )
             return
         if frame_type == "command.receipt":
             self._require_target_session(frame, required=True)
+            try:
+                TerminalCommandReceipt.model_validate(frame)
+            except (ValueError, TypeError) as error:
+                raise NexusProtocolError("invalid terminal receipt envelope") from error
             client_id = frame.get("clientId")
             if isinstance(client_id, str) and client_id:
+                pending = self._pending.get(client_id)
+                original_operation = pending.get("t") if pending else next(
+                    (
+                        operation for operation, results in (
+                            ("input", self._input_results),
+                            ("steer", self._steer_results),
+                            ("interrupt", self._interrupt_results),
+                        ) if client_id in results
+                    ),
+                    None,
+                )
+                if (
+                    original_operation is not None
+                    and self._receipt_operation(frame) != original_operation
+                    and not (
+                        original_operation == "input"
+                        and self._receipt_operation(frame) == "steer"
+                        and self._known_command_ids.get(client_id) == frame["commandId"]
+                    )
+                ):
+                    raise NexusProtocolError(
+                        "receipt operation does not match the pending operation"
+                    )
+                if (
+                    frame.get("commandKind") in {"harness.prompt", "harness.steer"}
+                    and not self._associate_command(client_id, frame["commandId"], owned=False)
+                ):
+                    return
+                previous = self._command_receipts.get(client_id)
+                if previous is not None:
+                    if previous != frame:
+                        raise NexusProtocolError("conflicting terminal receipt")
+                    return
+                if len(self._command_receipts) >= 128:
+                    self._command_receipts.pop(next(iter(self._command_receipts)))
                 self._command_receipts[client_id] = frame
-                if frame.get("state") == "completed":
-                    self._settle(client_id)
+                self._settle(client_id)
             return
+        if frame_type == "command.transition":
+            self._require_target_session(frame, required=True)
+            try:
+                transition = QueueCommand.model_validate(frame)
+            except (ValueError, TypeError) as error:
+                raise NexusProtocolError("invalid queue transition") from error
+            client_id, command_id = frame.get("clientMessageId"), frame.get("commandId")
+            pending = self._pending.get(client_id) if isinstance(client_id, str) else None
+            if (
+                pending and transition.seq > 0 and transition.revision > 0
+                and pending.get("t") in {"input", "steer"}
+                and frame.get("commandKind") in {"harness.prompt", "harness.steer"}
+            ):
+                self._associate_command(
+                    client_id, command_id, owned=frame.get("correlationOwned") is True
+                )
         if frame_type in ("queue.mutation.ack", "queue.mutation.err"):
+            self._require_target_session(frame, required=frame_type == "queue.mutation.ack")
             self._store_terminal(
                 self._mutation_results, frame, "clientMutationId"
             )
@@ -316,8 +424,10 @@ class SessionStream:
             self._catalog = frame
             return
         if frame_type in ("command.done", "command.err", "commands.err"):
+            self._require_target_session(frame, required=False)
             correlation = frame.get("clientCommandId")
-            if isinstance(correlation, str) and correlation:
+            if isinstance(correlation, str) and correlation in self._pending_command_ids:
+                self._pending_command_ids.remove(correlation)
                 self._command_results[correlation] = frame
             return
         if isinstance(frame, dict):
@@ -332,7 +442,7 @@ class SessionStream:
         observed = frame.get("sessionId")
         if observed == self.target.session_id:
             return
-        if observed is None and not required:
+        if "sessionId" not in frame and not required:
             return
         target = self.target.name or self.target.agent_id
         raise NexusProtocolError(
@@ -351,12 +461,221 @@ class SessionStream:
         correlation = frame.get(key)
         if not isinstance(correlation, str) or not correlation:
             return
+        family = str(frame.get("t", "")).rsplit(".", 1)[0]
+        pending = self._pending.get(correlation)
+        if pending is not None:
+            operation = pending.get("t")
+            matches = (
+                operation in {"queue.cancel", "queue.edit", "queue.reorder", "queue.redirect"}
+                if family == "queue.mutation" else operation == family
+            )
+        else:
+            matches = correlation in destination or self._receipt_operation(
+                self._command_receipts.get(correlation)
+            ) == family
+        if not matches:
+            raise NexusProtocolError(
+                "reply operation does not match the retained command operation"
+            )
+        previous = destination.get(correlation)
+        if correlation in self._command_receipts or (previous and previous.get("queueTerminal")):
+            return
+        if previous and (previous.get("t") == "input.ack" or previous.get("queueReceipt")) and frame.get("t") == "input.err":
+            return
         destination[correlation] = frame
         if settle:
             self._settle(correlation)
 
+    def _associate_command(self, client_id: str, command_id: Any, *, owned: bool) -> bool:
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise NexusProtocolError("invalid command identity")
+        known = self._known_command_ids.get(client_id)
+        if known is not None and known != command_id:
+            raise NexusProtocolError("command identity conflicts with original operation")
+        if any(
+            other != client_id and command == command_id
+            for other, command in self._known_command_ids.items()
+        ):
+            raise NexusProtocolError("client identity conflicts with original command")
+        if known is None and not owned:
+            return False
+        if known is None:
+            if len(self._known_command_ids) >= 128:
+                self._known_command_ids.pop(next(iter(self._known_command_ids)))
+            self._known_command_ids[client_id] = command_id
+        return True
+
+    def _validate_input_ack(self, frame: dict[str, Any]) -> None:
+        original = self._pending.get(frame.get("clientMessageId"))
+        if original is not None and original.get("t") != "input":
+            raise NexusProtocolError("reply operation does not match original input")
+        if original is None and frame.get("clientMessageId") not in self._known_command_ids:
+            raise NexusProtocolError("reply operation has no original input")
+        try:
+            receipt = QueueReceipt.model_validate(frame)
+        except (ValueError, TypeError) as error:
+            raise NexusProtocolError("invalid queue acknowledgement") from error
+        if not receipt.command_id.strip() or any(
+            type(frame.get(key)) is not int or frame[key] < 0
+            for key in ("revision", "seq")
+        ):
+            raise NexusProtocolError("invalid queue acknowledgement identity or sequence")
+        client_id = receipt.client_message_id
+        if not client_id or receipt.session_id != self.target.session_id:
+            raise NexusProtocolError("queue acknowledgement identity mismatch")
+        pending = self._pending.get(client_id)
+        if not pending and client_id not in self._known_command_ids:
+            raise NexusProtocolError("reply operation has no original input")
+        if pending and pending.get("t") != "input":
+            raise NexusProtocolError("reply operation does not match original input")
+        self._associate_command(client_id, receipt.command_id, owned=True)
+
+    def prompt_outcome(self, client_id: str) -> PromptOutcome | None:
+        terminal = self._command_receipts.get(client_id)
+        if terminal and terminal.get("commandKind") in {"harness.prompt", "harness.steer"}:
+            uncertain = (
+                terminal.get("state") == "failed"
+                and terminal.get("error", {}).get("code") == -32011
+            )
+            return PromptOutcome(
+                disposition="terminal_uncertain" if uncertain else "acknowledged",
+                sessionId=self.target.session_id,
+                clientMessageId=client_id,
+                terminal=terminal,
+            )
+        result = self._input_results.get(client_id)
+        if result and (terminal := result.get("queueTerminal")):
+            uncertain = (
+                terminal.get("state") == "failed"
+                and terminal.get("errorCode") == -32011
+            )
+            return PromptOutcome(
+                disposition="terminal_uncertain" if uncertain else "acknowledged",
+                sessionId=self.target.session_id,
+                clientMessageId=client_id,
+                queueTerminal=terminal,
+            )
+        if result and (result.get("t") == "input.ack" or result.get("queueReceipt")):
+            return PromptOutcome(
+                disposition="acknowledged", sessionId=self.target.session_id,
+                clientMessageId=client_id, receipt=result.get("queueReceipt", result),
+            )
+        if result:
+            return PromptOutcome(
+                disposition="ack_pending_uncertain", sessionId=self.target.session_id,
+                clientMessageId=client_id,
+            )
+        return None
+
+    def reconcile_queue_snapshot(self, value: Any) -> None:
+        """Recover original input admission from owned durable facts, never resend.
+
+        A queued/claimed/started row proves daemon acceptance only. Preserve its
+        actual state rather than synthesizing native receipt or completion. An
+        absent row proves nothing; this read does not hydrate the WS stream.
+        """
+        if self._closed:
+            return
+        try:
+            snapshot = QueueSnapshot.model_validate(value)
+            if snapshot.session_id != self.target.session_id:
+                raise ValueError("foreign snapshot session")
+            identities = dict(self._known_command_ids)
+            commands_to_clients = {command_id: cid for cid, command_id in identities.items()}
+            seen_commands: set[str] = set()
+            for command in snapshot.commands:
+                if command.command_id in seen_commands:
+                    raise ValueError("duplicate snapshot command")
+                seen_commands.add(command.command_id)
+                if not command.command_id.strip() or command.session_id != self.target.session_id:
+                    raise ValueError("invalid snapshot command identity")
+                cid = command.client_message_id
+                if cid:
+                    known = self._known_command_ids.get(cid) or identities.get(cid)
+                    if known and known != command.command_id:
+                        raise ValueError("snapshot conflicts with known command identity")
+                    if (
+                        command.command_id in commands_to_clients
+                        and commands_to_clients[command.command_id] != cid
+                    ):
+                        raise ValueError("snapshot conflicts with known client identity")
+                    identities[cid] = command.command_id
+                    commands_to_clients[command.command_id] = cid
+        except (ValueError, TypeError) as error:
+            raise NexusProtocolError("invalid terminal snapshot authority") from error
+        # Validation of the whole batch precedes every mutation. This method has
+        # no await, so retirement and same-loop deque removal are atomic.
+        if (
+            snapshot.seq <= 0 or snapshot.revision <= 0
+            or snapshot.seq < max(
+                self._terminal_snapshot_sequence,
+                (self._queue_snapshot or {}).get("seq", 0),
+            )
+        ):
+            return
+        if any(
+            command.state in {"completed", "failed", "cancelled"}
+            and (command.seq <= 0 or command.revision <= 0)
+            for command in snapshot.commands
+        ):
+            return
+        self._terminal_snapshot_sequence = snapshot.seq
+        for command in snapshot.commands:
+            cid = command.client_message_id
+            pending = self._pending.get(cid) if cid else None
+            if not pending or pending.get("t") not in {"input", "steer"}:
+                continue
+            terminal = command.state in {"completed", "failed", "cancelled"}
+            expected_mode = "queue" if pending["t"] == "input" else "redirect"
+            if self._known_command_ids.get(cid) != command.command_id and (
+                (not terminal and command.mode != expected_mode)
+                or (terminal and command.mode is not None and command.mode != expected_mode)
+            ):
+                continue
+            if not terminal and (
+                pending.get("t") != "input"
+                or command.state not in {"queued", "claimed", "started"}
+                or command.seq <= 0 or command.revision <= 0
+                or command.correlation_owned is not True
+            ):
+                continue
+            if not self._associate_command(
+                cid, command.command_id, owned=command.correlation_owned is True
+            ):
+                continue
+            destination = self._input_results if pending["t"] == "input" else self._steer_results
+            if terminal:
+                destination[cid] = {"queueTerminal": command.model_dump(by_alias=True, exclude_none=True)}
+            else:
+                # Internal result, not a fabricated input.ack wire frame.
+                receipt = QueueReceipt(
+                    commandId=command.command_id, clientMessageId=cid,
+                    sessionId=command.session_id, state=command.state,
+                    revision=command.revision, seq=command.seq,
+                )
+                destination[cid] = {"queueReceipt": receipt.model_dump(by_alias=True)}
+            self._settle(cid)
+
+    def _receipt_operation(self, receipt: dict[str, Any] | None) -> str | None:
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("sessionId") != self.target.session_id
+            or not isinstance(receipt.get("clientId"), str)
+            or not receipt["clientId"].strip()
+            or not isinstance(receipt.get("commandId"), str)
+            or not receipt["commandId"].strip()
+            or receipt.get("state") not in {"completed", "failed"}
+        ):
+            return None
+        return {
+            "harness.prompt": "input",
+            "harness.steer": "steer",
+            "harness.interrupt": "interrupt",
+        }.get(receipt.get("commandKind"))
+
     def _settle(self, correlation_id: str) -> None:
         self._pending.pop(correlation_id, None)
+        self._attempted_inputs.discard(correlation_id)
         self._queued_ids.discard(correlation_id)
         self._outbound = deque(
             frame
@@ -442,6 +761,13 @@ class SessionStream:
         while not self._closed:
             await self._binding_ready.wait()
             frame = await self.next_outbound()
+            correlation = frame.get("clientMessageId") or frame.get("clientMutationId")
+            if isinstance(correlation, str) and correlation not in self._pending:
+                continue
+            # A send can reach the Gateway even if its await raises or is
+            # canceled. Inspect the original ID afterwards; never replay input.
+            if frame.get("t") in ("input", "steer"):
+                self.mark_sent(frame)
             try:
                 await websocket.send_json(frame)
             except BaseException:

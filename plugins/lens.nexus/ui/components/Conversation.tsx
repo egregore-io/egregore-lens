@@ -14,6 +14,7 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays/Tooltip";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
@@ -28,9 +29,13 @@ import {
 } from "../chatContract";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
+import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
+import { buildComposerTelemetry } from "../telemetryBrief";
+import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
 import { Wizard } from "./Wizard";
+import { RecordingGapNotice } from "./RecordingGapNotice";
 
 export function makeConversation(
   ui: NexusUi,
@@ -88,6 +93,15 @@ export function makeConversation(
           ? "dm"
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    const briefGatewayKey = JSON.stringify([mode, target, params.agentId, params.sessionId, params.gatewayUrl]);
+    const capturedBriefGateway = useRef<{ key: string; gatewayUrl?: string }>({ key: briefGatewayKey });
+    if (capturedBriefGateway.current.key !== briefGatewayKey) {
+      capturedBriefGateway.current = { key: briefGatewayKey };
+    }
+    if (!capturedBriefGateway.current.gatewayUrl) {
+      capturedBriefGateway.current.gatewayUrl = typeof params.gatewayUrl === "string" && params.gatewayUrl
+        ? params.gatewayUrl : status?.gatewayUrl ?? undefined;
+    }
     const explicitSessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
@@ -119,6 +133,18 @@ export function makeConversation(
         ui,
       ],
     );
+    const displayTarget = mode === "session"
+      ? ui.memberForAgent(target, sessionAuthority)?.name ?? target : target;
+    const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
+      mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
+        ? { gatewayUrl: status.gatewayUrl, agentId: sessionAuthority.agentId, runtimeId: sessionAuthority.sessionId }
+        : undefined);
+    const composerTelemetry = useMemo(() => mode === "session"
+      ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
+      : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const composerWorkingDirectory = useMemo(() => mode === "session"
+      ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
+      : undefined, [mode, runtimeSnapshot, status?.connected]);
     useEffect(() => {
       if (
         mode === "session" &&
@@ -136,13 +162,48 @@ export function makeConversation(
       () => ui.sessionStream.getSnapshot(sessionLaneKey),
       () => ui.sessionStream.getSnapshot(sessionLaneKey),
     );
+    const subscribeRecording = useCallback(
+      (listener: () => void) =>
+        ui.subscribeSessionRecording(sessionLaneKey, listener),
+      [sessionLaneKey, ui],
+    );
+    const readRecordingWarning = useCallback(
+      () => ui.sessionRecordingWarning(sessionLaneKey),
+      [sessionLaneKey, ui],
+    );
+    const recordingWarning = useSyncExternalStore(
+      subscribeRecording,
+      readRecordingWarning,
+      readRecordingWarning,
+    );
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
     const [loadError, setLoadError] = useState<{
+      laneKey: string;
       message: string;
       detail: string;
     } | null>(null);
+    // History belongs to the request's exact lane, not whichever pane binding
+    // happens to be mounted when an asynchronous read settles.
+    const historyLoadRequest = useRef(0);
+    useEffect(() => {
+      if (mode !== "session" || !sessionAuthority) return;
+      return ui.subscribeSessionHistory(sessionLaneKey, (detail) => {
+        if (ui.sessionLaneKey(target, sessionAuthority) !== sessionLaneKey) {
+          return;
+        }
+        setLoadError(
+          detail === null
+            ? null
+            : {
+                laneKey: sessionLaneKey,
+                message: `Could not load history for ${target}`,
+                detail,
+              },
+        );
+      });
+    }, [mode, sessionAuthority, sessionLaneKey, target, ui]);
     // The active lane is live only while THIS conversation is rendered:
     // restored surfaces claim it on mount (openConversation never ran for
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
@@ -195,6 +256,7 @@ export function makeConversation(
         mode === "session" && target
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
+              runtimeSnapshot: status?.connected ? runtimeSnapshot ?? null : null,
               refreshCatalog: async () => {
                 if (!ui.sessionForAgent(target, sessionAuthority)) {
                   await ui.store.refresh();
@@ -207,7 +269,7 @@ export function makeConversation(
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
             })
           : undefined,
-      [mode, sessionAuthority, sessionModelSnapshot, target, ui],
+      [mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
     );
     const conversationRevision =
       mode === "session"
@@ -301,6 +363,11 @@ export function makeConversation(
 
     const load = useCallback(async () => {
       if (!target) return;
+      const request = ++historyLoadRequest.current;
+      const isCurrent = () =>
+        historyLoadRequest.current === request &&
+        (mode !== "session" ||
+          ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
         if (mode === "session") {
           if (!sessionAuthority) return;
@@ -310,22 +377,28 @@ export function makeConversation(
             true,
             sessionAuthority,
           );
-          setLoadError(null);
+          // Only the generation-guarded durable read outcome clears a session
+          // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
         const nextRows = await ui.conversationRows(mode, target, viewAs);
+        if (!isCurrent()) return;
         setRows(nextRows);
         setLoadError(null);
       } catch (error) {
+        if (!isCurrent()) return;
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
+          laneKey: sessionLaneKey,
           message:
             mode === "thread"
               ? `Could not load #${target}`
-              : `Could not load ${target}`,
+              : mode === "session"
+                ? `Could not load history for ${target}`
+                : `Could not load ${target}`,
           detail: errorMessage(error),
         });
-        setRows([]);
+        if (mode !== "session") setRows([]);
       }
     }, [
       mode,
@@ -361,6 +434,9 @@ export function makeConversation(
     // happened to wake another update path.
     useEffect(() => {
       void load();
+      return () => {
+        historyLoadRequest.current += 1;
+      };
     }, [load]);
 
     // Thread/DM bodies use a bounded read projection invalidated by their
@@ -452,15 +528,14 @@ export function makeConversation(
         buildNexusChatContract({
           chatPlane: ui.ctx.chatPlane!,
           mode,
-          target,
+          target: displayTarget,
           ...(conversationIdentity ? { identity: conversationIdentity } : {}),
           operatorName: operator,
           rows: transcriptRows,
           membersCount: thread?.members.length,
-          // Only the AGENT's pushed live turn selects Queue/Steer. Local
-          // prompt acceptance is already serialized inside ComposerInput;
-          // treating that round-trip as a turn briefly replaced Send with a
-          // false Stop/Steer affordance.
+          // Pushed activity controls the empty composer's Stop affordance,
+          // not ordinary Send delivery. Local prompt acceptance must not
+          // fabricate a running native turn.
           inFlight: streamSnapshot.turnActive,
           replyTarget,
           resolveMessage: (id) => ui.resolvedMessage(id),
@@ -484,8 +559,13 @@ export function makeConversation(
                   revision: queueProjection.revision,
                   sequence: queueProjection.sequence,
                   pendingMessages: queueProjection.messages,
-                  removeQueuedMessage: (commandId: string) =>
-                    ui.dismissQueueMessage(target, commandId, sessionAuthority),
+                  removeQueuedMessage: (commandId: string) => {
+                    void ui
+                      .dismissQueueMessage(target, commandId, sessionAuthority)
+                      .catch((error) =>
+                        ui.ctx.fail(`nexus.queue_dismiss(${target})`, error),
+                      );
+                  },
                   cancelQueuedMessage: (
                     commandId: string,
                     expectedRevision?: number,
@@ -547,6 +627,8 @@ export function makeConversation(
               }
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
+          ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
+          ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(mode === "session"
             ? {
                 prepareSubmit: (input: ChatInput): ChatInput => ({
@@ -670,6 +752,9 @@ export function makeConversation(
         queueProjection,
         sessionAuthority,
         sessionModelProfile,
+        displayTarget,
+        composerTelemetry,
+        composerWorkingDirectory,
         sessionModelSnapshot,
         replyTarget,
         load,
@@ -684,6 +769,8 @@ export function makeConversation(
           <AgentBrief
             ui={ui}
             name={brief}
+            authority={sessionAuthority}
+            gatewayUrl={capturedBriefGateway.current.gatewayUrl}
             {...(briefFromChat
               ? { backLabel: "Chat", onBack: () => setBrief(null) }
               : {})}
@@ -720,13 +807,40 @@ export function makeConversation(
             </button>
           </div>
         ) : null}
-        {loadError ? (
+        {mode === "session" && recordingWarning !== null ? (
+          <div
+            className="nx-banner"
+            role="status"
+            data-testid="recording-warning-banner"
+          >
+            <span>Recording paused — saved history remains available.</span>
+            <span>{recordingWarning}</span>
+          </div>
+        ) : null}
+        {mode === "session" ? (
+          <RecordingGapNotice
+            ctx={ui.ctx}
+            active={active}
+            lane={sessionAuthority && snapshot.status?.gatewayUrl ? {
+              gateway: snapshot.status.gatewayUrl.trim(),
+              agentId: sessionAuthority.agentId,
+              sessionId: sessionAuthority.sessionId,
+            } : null}
+            gaps={ui.sessionStream.recordingGapIdentities(sessionLaneKey)}
+          />
+        ) : null}
+        {loadError?.laneKey === sessionLaneKey ? (
           <div className="nx-conversation-error" role="alert">
             <span>{loadError.message}</span>
             {loadError.detail ? (
               <span className="nx-conversation-error-detail">
                 {loadError.detail}
               </span>
+            ) : null}
+            {mode === "session" ? (
+              <button type="button" onClick={() => void load()}>
+                Retry history
+              </button>
             ) : null}
           </div>
         ) : null}
@@ -777,6 +891,15 @@ export function makeConversation(
           contract={contract}
           surfaceId={conversationIdentity.surfaceId}
           className="nx-chat-plane"
+          header={mode === "session" && transcriptRows.some(row => !row.evidence && row.projection === "live-aggregate") ? (
+            <div className="nx-conversation-provenance">
+              <TooltipProvider>
+                <Tooltip label="Live rows are not saved evidence records. Saved evidence is labeled separately; this view does not confirm complete recording.">
+                  <span className="nx-live-view" tabIndex={0}>Live view</span>
+                </Tooltip>
+              </TooltipProvider>
+            </div>
+          ) : undefined}
           // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
           // view — a composer there would impersonate (Earl, 2026-07-05).
           // The authenticated human DM lane keeps the shared composer: it
@@ -1010,6 +1133,8 @@ export function makeSideChat(ui: NexusUi) {
           <AgentBrief
             ui={ui}
             name={brief}
+            authority={briefAuthority(params)}
+            gatewayUrl={typeof params.gatewayUrl === "string" ? params.gatewayUrl : undefined}
             {...(briefFromChat
               ? { backLabel: "Chat", onBack: () => setBrief(null) }
               : {})}
@@ -1024,6 +1149,12 @@ export function makeSideChat(ui: NexusUi) {
 /** The ⓘ surface: an agent's session brief as a standalone right-rail
  * inspector (presentation:"inspector" — no named tab; the header ⓘ chip
  * represents + highlights it). Retargets live via the params broadcast. */
+function briefAuthority(params: SurfaceRenderProps["params"]): NexusSessionLaneAuthority | undefined {
+  return typeof params.agentId === "string" && params.agentId.trim() &&
+    typeof params.sessionId === "string" && params.sessionId.trim()
+    ? { agentId: params.agentId, sessionId: params.sessionId } : undefined;
+}
+
 export function makeAgentBriefSurface(ui: NexusUi) {
   return function AgentBriefSurface(props: SurfaceRenderProps) {
     const [override, setOverride] = useState<
@@ -1044,7 +1175,7 @@ export function makeAgentBriefSurface(ui: NexusUi) {
     if (!target) return null;
     return (
       <div className="nx-side" data-testid="nexus-agent-brief-surface">
-        <AgentBrief ui={ui} name={target} />
+        <AgentBrief ui={ui} name={target} authority={briefAuthority(params)} gatewayUrl={typeof params.gatewayUrl === "string" ? params.gatewayUrl : undefined} />
       </div>
     );
   };

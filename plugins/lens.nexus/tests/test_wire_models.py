@@ -12,6 +12,36 @@ from lens_nexus.models import (
     Status,
 )
 
+def test_queue_observation_carrier_is_preserved_at_both_python_boundaries():
+    from lens_nexus_plugin.bridge_models import NexusQueueSnapshotResult
+    observation = {"sessionId":"s_otto", "state":"nativeOpen", "owner":"A", "revision":2, "steerCapability":"none"}
+    for model in (QueueSnapshot, NexusQueueSnapshotResult):
+        assert model.model_validate({"target":"otto", "sessionId":"s_otto", "observation":observation}).model_dump(by_alias=True)["observation"] == observation
+        for changed in ({"owner":None}, {"revision":None}, {"revision":True}, {"revision":-1}, {"revision":9007199254740992}, {"state":"idle"}, {"owner":" "}):
+            with pytest.raises(ValidationError):
+                model.model_validate({"target":"otto", "sessionId":"s_otto", "observation":{**observation, **changed}})
+        with pytest.raises(ValidationError):
+            model.model_validate({"target":"otto", "sessionId":"S2", "observation":observation})
+
+
+def test_queue_evidence_fields_are_strict_and_preserved():
+    from lens_nexus.models.sessions import QueueCommand
+    wire = {"commandId":"cmd", "state":"failed", "errorCode":-32602, "correlationOwned":True}
+    assert QueueCommand.model_validate(wire).model_dump(by_alias=True)["errorCode"] == -32602
+    for key, invalid in [("errorCode", "1"), ("errorCode", True), ("errorCode", 2147483648), ("errorCode", -2147483649), ("correlationOwned", "true"), ("correlationOwned", 1)]:
+        with pytest.raises(ValidationError):
+            QueueCommand.model_validate({**wire, key:invalid})
+
+
+def test_queue_cursor_fields_remain_strict_at_both_python_boundaries():
+    from lens_nexus.models.sessions import QueueCommand
+    from lens_nexus_plugin.bridge_models import NexusQueueCommand, NexusQueueSnapshotResult
+    for model, wire in [(QueueSnapshot,{"target":"Bob"}), (NexusQueueSnapshotResult,{"target":"Bob"}), (QueueCommand,{"commandId":"cmd","state":"failed"}), (NexusQueueCommand,{"commandId":"cmd","state":"failed"})]:
+        for field in ("seq", "revision"):
+            for invalid in (True, "1", -1, 2**53):
+                with pytest.raises(ValidationError):
+                    model.model_validate({**wire, field:invalid})
+
 
 def test_portable_models_parse_real_gateway_envelopes_and_dump_wire_aliases() -> None:
     status = Status(

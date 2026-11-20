@@ -25,6 +25,7 @@ import type {
   SessionBriefTaskRow,
 } from "./contract";
 import "./session-brief.css";
+import { TelemetrySummary } from "./TelemetrySummary";
 
 type SessionBriefTab = "drilldown" | "tasks" | "session" | "details";
 
@@ -93,7 +94,8 @@ export function SessionBrief({
       ) : null}
       <div className="lens-brief-body">
         <SessionBriefHero contract={contract} />
-        <ContextStrip context={contract.context} />
+        {contract.telemetry && <TelemetrySummary telemetry={contract.telemetry} />}
+        <ContextStrip context={contract.context} actionsOnly={Boolean(contract.telemetry)} />
         <TabStrip
           className="lens-brief-tabs"
           activeId={tab}
@@ -210,7 +212,7 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
 
 // --- context strip (wire .ctxbar — ONE row) ---------------------------------
 
-function ContextStrip({ context }: { context: SessionBriefContract["context"] }) {
+function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefContract["context"]; actionsOnly?: boolean }) {
   const [compactState, setCompactState] = useState<"idle" | "busy" | "done">(
     "idle",
   );
@@ -261,15 +263,23 @@ function ContextStrip({ context }: { context: SessionBriefContract["context"] })
   const compact = async () => {
     if (!context.compact) return;
     setCompactState("busy");
-    await context.compact();
-    setCompactState("done");
+    try {
+      await context.compact();
+      setCompactState("done");
+    } catch {
+      // The supplying adapter reports the failure through its action channel.
+      setCompactState("idle");
+    }
   };
+
+  if (actionsOnly && !context.compact) return null;
 
   return (
     <div
       className="lens-brief-ctxbar"
-      data-warn={reported && pct >= 80 ? "true" : "false"}
+      data-warn={!actionsOnly && reported && pct >= 80 ? "true" : "false"}
     >
+      {actionsOnly ? <span className="lens-brief-k">Context tools</span> : <>
       <span className="lens-brief-k">Context</span>
       <Meter value={context.used} max={context.max} />
       <span className="lens-brief-nums">
@@ -284,7 +294,8 @@ function ContextStrip({ context }: { context: SessionBriefContract["context"] })
           "not reported"
         )}
       </span>
-      {context.total != null ? (
+      </>}
+      {!actionsOnly && context.total != null ? (
         <>
           <span className="lens-brief-k">Total</span>
           <span className="lens-brief-nums">{formatTokens(context.total)}</span>

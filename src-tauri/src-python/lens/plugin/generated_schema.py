@@ -10,11 +10,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+PLUGIN_LOGO_PATTERN_SOURCE = "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.svg(?![\\s\\S])"
+PLUGIN_LOGO_PATTERN = re.compile(PLUGIN_LOGO_PATTERN_SOURCE)
+PLUGIN_LOGO_MAX_LENGTH = 256
 PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$"
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
 
-KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
@@ -22,7 +25,7 @@ SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -60,6 +63,10 @@ GATE_FIXES = {
   "versionMissing": {
     "violation": "missing version",
     "fix": "Add a semver version"
+  },
+  "logoInvalid": {
+    "violation": "logo must be a safe plugin-relative SVG path of at most 256 characters",
+    "fix": "Use a path such as assets/logo.svg with slash-separated segments starting with a letter, digit, underscore, or hyphen and containing only those characters or dots; omit logo for the placeholder"
   },
   "capabilitiesArray": {
     "violation": "capabilities must be an array",
@@ -487,6 +494,7 @@ class PluginManifest(_Model):
     name: str
     version: str
     description: str | None = None
+    logo: str | None = None
     kernel: str | None = None
     contributes: Contributions = Field(default_factory=Contributions)
     capabilities: list[str] = Field(default_factory=list)
@@ -585,6 +593,14 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
         return _gate(folder, "lens-plugin.json#name", "nameMissing")
     if not _string(raw.get("version")):
         return _gate(folder, "lens-plugin.json#version", "versionMissing")
+    if "logo" in raw:
+        logo = raw["logo"]
+        if (
+            not isinstance(logo, str)
+            or len(logo) > PLUGIN_LOGO_MAX_LENGTH
+            or not PLUGIN_LOGO_PATTERN.fullmatch(logo)
+        ):
+            return _gate(folder, "lens-plugin.json#logo", "logoInvalid")
 
     capabilities = raw.get("capabilities", [])
     if not isinstance(capabilities, list):

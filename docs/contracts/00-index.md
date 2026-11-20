@@ -70,7 +70,7 @@ Reference implementation of the pattern: the **header contract**
 | View slot locks | views protocol | `viewSlotPolicies` + header I4 |
 | ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
-| ChatContract | `buildChatContract` | contract type + adapter tests; shared live-catalog model picker supports generic provider priority |
+| ChatContract | `buildChatContract` | contract type + adapter tests; shared live-catalog model picker supports generic provider priority and runtime model evidence qualifiers independent of selection authority |
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Session lifecycle (reserve/rewind/fork) | `docs/contracts/session-lifecycle.md` (I1–I9) | `session_admin.py` lifecycle records + `test_sessions.py`; FE in-flight guard preservation tests |
@@ -78,14 +78,28 @@ Reference implementation of the pattern: the **header contract**
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
+| Plugin logo | [plugin-logo.md](./plugin-logo.md) | Optional manifest-owned local SVG mark; shared extension/picker component, absent-only placeholder, per-plugin missing-asset gate |
 | Plugin activation cross-check | plugin gate | per-plugin fail-loud, declared↔bound both directions |
 | Sidecar lifecycle state machine | contract §4 | `sidecar.py` supervisor (single-instance adoption: 🟠 see below) |
 | Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
-| PACT viewport stream | `docs/contracts/pact-viewport-stream.md` | indexed strict-cursor pages + bounded per-lane Lens cache; engine/backend/frontend fixtures and real-Electron ocular |
+| PACT viewport stream | `docs/contracts/pact-viewport-stream.md` | indexed strict-cursor pages + bounded per-lane Lens cache; independent recording backpressure; saved-history availability independent of recording failure; current-boot exact-anchor replay and empty user/assistant recording verified by native receipts; engine/backend/frontend fixtures and prior real-Electron ocular |
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 
 ## The pipeline — every contract, owner, stage (interlinked)
+
+Session brief telemetry is [IN BUILD](./session-brief-telemetry.md) (Earl/Bob,
+2026-09-10): canonical runtime observations only, scoped counters, per-value
+provenance, independent freshness and owner/revision-safe projection. Live
+collector-to-brief verification remains required before enforcement is claimed.
+Its implemented consumer seat adds the generic capability-gated `runtime-snapshot`
+event stream and listener-readiness acknowledgement; plugin-owned watch
+lifetimes await listener registration before starting hydration. Focused consumer
+197 TS / 102 Python tests and the Lens build pass; browser smoke and native
+collector-to-display verification remain open.
+The hero uses neutral `unknown` presentation for unavailable/disconnected or
+absent runtime evidence, labeling retained roster presence as historical rather
+than inferring durable offline state.
 
 | Row | Contract | Spec (click) | Spec author | Build owner | Stage | Detail |
 |---|---|---|---|---|---|---|
@@ -114,14 +128,14 @@ Reference implementation of the pattern: the **header contract**
 | C23 | Plugin folder space (dataSpaces) | [plugin-folder-space.md](./plugin-folder-space.md) | enzo | enzo | 🟠 IN BUILD | Manifest-declared named data folders; kernel provisions `<data>/plugins/<id>/spaces/<slug>` behind `BackendHost.space()` (gate: declared slug + storage capability). Replaces the nexus recorder's kernel-root reach-in; python backend API contract recorded as tracked debt. |
 | C24 | Plugin database (naming + lanes) | [plugin-database.md](./plugin-database.md) | enzo | unassigned | ⚪ DRAFT | DB names ride the id-as-namespace law: `lens.plugins.<plugin-id>.<slug>` (files in C23 spaces; mandatory on flat server namespaces); lanes: local file (single-writer + migrations), kernel DBs (never opened by plugins), upstream service DBs (command-API writes, the nexus/sqld pattern written down). |
 | C25 | Kernel internals doors (`kernel:*`) | [kernel-internals-doors.md](./kernel-internals-doors.md) | enzo | enzo | 🟠 IN BUILD | Lens internals reachable ONLY via declared `kernel:*` capabilities backed by typed `host.kernel` doors (KernelReads pattern); adds `kernel:pact:read`; forbidden list recorded (no `lens.*`/`egregore.*` imports in shipped plugin code). |
-| C26 | Durable harness queue | [durable-harness-queue.md](./durable-harness-queue.md) | Earl | lenskeeper | 🟦 DEFINED | Harness-neutral runtime queue plus Lens WebSocket delivery gate: idle prompts, active/tool-loop steers through the advertised adapter, unsupported active lanes queue; no submit-time polling, pre-send chooser, or client-only executable queue. |
+| C26 | Durable harness queue | [durable-harness-queue.md](./durable-harness-queue.md) | Earl | lenskeeper | 🟦 DEFINED | Ordinary Send uses the runtime boundary queue; explicit redirect stays strict. Pending controls preserve next-draft ownership. Queue and adapter activity have independent freshness. Dispatching is not Sent; prompt/direct-redirect uncertainty uses persisted original-ID read-only recovery without native replay. Automatic native admission requires separate exact-daemon support; no client-only executable queue. |
 | C27 | Nexus agent context actions | [nexus-agent-context-actions.md](./nexus-agent-context-actions.md) | Earl | lenskeeper | 🟩 ENFORCED | Shared keyboard-accessible context menu; stable-id Rename/Kill/Delete; destructive confirmation, observer/cache cleanup, and bounded daemon-roster reconciliation are gated. |
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Earl | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits; Git remains visually authoritative. |
 | C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. |
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
-| C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus_plugin -> lens_nexus -> Gateway`; AST boundary, standalone client, parity, exact plugin-host registration, Python/UI/schema/build gates. |
-| C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Automated exact Gateway+agent+session, picker, submit/retry, receipt, and package-boundary gates are present; headed four-harness visible acceptance remains pending before ENFORCED. |
+| C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
+| C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -136,6 +150,199 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-10-10 — C32/C28 add neutral `nexus.recording.hook.v1` reads with exact
+  inline/expanded event preservation and separate destination-free hook health.
+  Pre-append hook observations never prove Core storage, turn/tool success or
+  input acceptance. Existing source/processing schemas remain readable without
+  target adoption, local writer/fallback or control effects. Reader fixtures do
+  not certify live attachment, complete capture or restart recovery.
+
+- 2026-10-10 — C32/C28 pair direct evidence with the frozen producer shapes:
+  plans validate text and/or entries independently with presence-preserving
+  edits; tool source strings are not authority tokens and metadata stays
+  read-only; turn-end metadata remains neutral. Strict identity, boolean,
+  no-handler equality, number/depth and storage/retry gates are unchanged.
+  Hash-pinned fixture parity is not installed-service or live acceptance.
+
+- 2026-10-10 — C32/C28 add explicit direct-processing evidence reads alongside
+  historical source evidence. Gateway owns the optional direct destination;
+  Lens retains full original/resolved/Core provenance and verified chunk
+  reconstruction without source-cursor fiction, local writers or control
+  effects. Reader implementation, installed execution and restart acceptance
+  remain separate gates; no history adoption is implied.
+
+- 2026-10-06 — C32/C28 recording-read auth correction defines a backend-only
+  read-scoped token family, exact selected-Gateway authority/proof, no denied
+  exchange fallback, single-flight bounded rotation and no redirect following.
+  Failed mounted-lane polling pauses with one notice until successful explicit
+  recovery. Source correction/review and live provisioning remain separate gates.
+
+- 2026-10-06 — C32/C28 explicit history retry rechecks backend capability and
+  resumes mounted Gateway polling after recovery while fencing Gateway/auth
+  replacement. Live provenance is consolidated into one accessible session
+  indicator; source message text, tool names and unknown outcomes stay intact.
+
+- 2026-10-06 — C32/C28 Nexus recording is forward-only through Gateway/SDK.
+  The local-mode environment switch, backend recording/read paths, manifest
+  PACT provision and local commit listeners are retired. Missing recording
+  capability fails visibly without blocking live input/control. Existing files
+  remain untouched; source cutover is not host activation or migration.
+
+- 2026-10-03 — C20/C31 link opens append a new content tab or focus an existing
+  target; revealing Files/Browser preserves context bindings and instance state.
+  Explicit Browser address-bar navigation remains separate.
+- 2026-10-02 — C31 native detach transfers bounded instance state and original
+  identity into the isolated engine, outside params/layout persistence, with
+  live patch/reset and explicit failed-open retention. C20 Browser website tabs
+  remain one line; `+` opens an independent blank URL draft without replacing
+  existing tabs or mounting a blank guest.
+
+- 2026-10-02 — C21 first-attachment ordering is explicit: wait for the host
+  partition before mounting a browser webview; missing/rejected access is
+  visible and retryable. Metadata-only renders retain their binding, and
+  delayed resolution after close releases its handle.
+
+- 2026-10-02 — [Composer working-directory display](./composer-working-directory.md)
+  defines a generic read-only folder row with exact-session freshness, path
+  abbreviation and no native-project fallback. L3 reserves the existing status
+  baseline for composer-only adapters without synthesizing status facts.
+
+- 2026-10-05 — C32/C28 define startup-only Gateway recording offload:
+  optional generic SDK exact read-only history/status, no local writer/native
+  reader fallback or automatic migration; neutral committed evidence preserves
+  payload/order/identity and is labelled separately from live aggregates.
+  Mounted lanes poll bounded pages; stale scopes and identity conflicts fail
+  closed. No activation or host-data change is implied.
+  The bounded evidence window keeps real cursor reachability after either-edge
+  eviction, preserves requested backward pages without changing legacy trim
+  policy, and assigns pagination loading cleanup to the owning pending promise.
+
+- 2026-09-18 — C28 historical-gap notices become one-time, eight-second
+  notifications with plugin-scoped persistent acknowledgment per exact-source
+  committed gap. Reopening Lens does not repeat an acknowledged gap; new gaps
+  remain eligible. PACT facts and current Recording paused warnings are
+  unaffected. Gates/activation: the history-gap-notice-once plan.
+
+- 2026-09-18 — C28 recording-restart candidate defines an explicit forward
+  continuation after a proved daemon boot change. Completed old work settles
+  first; partial/uncertain work remains protected. The first real new batch
+  atomically records a bounded gap fact against its exact native predecessor.
+  Historical-gap visibility is separate from recording health. Isolated tests,
+  review and live activation are tracked in the recording-restart plan; no
+  across-restart completeness or history-repair claim.
+
+- 2026-09-16 — C28/C3 OpenCode consumer pairing preserves reasoning channel,
+  proven generated occurrence identity, full tool argument snapshots and
+  honest missing-result presentation. C13 brief parameters retain exact runtime
+  identity across rename. Reconstruction is isolated pending combined validation
+  and controlled activation; no historical alias repair or native-engine change.
+
+- 2026-09-15 — C28 defines paired derived-depth recording with the D-7 native
+  engine and retained indexed artifact search bindings. Sticky branch marking
+  requires compatible fresh readers/writers; exact batch/predecessor and source
+  replay fences remain. Activation and durable recovery require separate live
+  evidence. The local paired upgrade/reload now has new native Bob/Paul commit
+  receipts; exact artifacts, tests, backups and remaining first-batch analysis
+  are in `../superpowers/reports/2026-09-15-nexus-derived-depth-activation.md`.
+  No history repair, deletion, trace-cap increase or child-routing change.
+
+- 2026-09-15 — C28 overlapping saved/live windows use exact shared occurrences
+  to place older observed rows before newer canonical replies. The wider live
+  tail is not necessarily newer than the bounded saved page. Raw observation
+  order survives content reconciliation; cold/warm/page-growth paths share the
+  same ordering policy. Evidence and activation are tracked in the overlapping
+  history windows plan; no recorder, queue, native or history-file change.
+
+- 2026-09-15 — C28 latest-page replacement now distinguishes previously
+  canonical rows from live-only observations. Settled native output remains
+  visible while recording lags or the bounded live-tail read fails; page
+  absence is not deletion proof. Exact canonical occurrence confirmation,
+  root/lane fences and existing viewport bounds remain unchanged. Evidence
+  and activation are tracked in the settled-live-retention plan.
+
+- 2026-09-15 — C28 Nexus saved/live merge preserves canonical page order instead
+  of sorting missing native timestamps with local receive times. Matching live
+  rows keep canonical slots; uncommitted overlays remain a separate ordered
+  tail. Candidate validation and activation are tracked in the transcript-order
+  plan; no recorder, history repair, command or native-engine change.
+
+- 2026-09-15 — C26 queue cleanup persists exact-source dismissal independently
+  of command outcome. Reload restores visibility preferences without cancelling
+  or replaying input. Original Send promoted to Redirect may recover from an
+  immutable owned queued event preceding its current exact command; current
+  mode alone never proves origin. Candidate gates and activation are tracked
+  in the queue-dismissal plan.
+
+- 2026-09-15 — C28 Nexus occurrence repair distinguishes native provenance
+  from immutable recorded source segments. Recording/live/canonical/UI keys
+  carry the same explicit occurrence marker; exact retries stay idempotent,
+  while distinct anchored segments are retained. Text and tool occurrences
+  are activated; exact native Bob/Paul receipts confirm recording resumed.
+  Evidence is tracked in the occurrence plan; no PACT engine,
+  command-delivery or across-boot replay change.
+
+- 2026-09-15 — C32 agent-launch repair defines exact Headless/Initial prompt
+  forwarding through the existing authenticated Gateway and `admin.spawn`.
+  No direct-store fallback or silent mode downgrade; implementation and rollout
+  gates are tracked in the launch-options plan.
+
+- 2026-09-14 — Session brief telemetry adds explicit `lastResponse` usage scope:
+  Last response, replacement snapshots, no invented turn/reset or cumulative
+  fallback. Unknown enums still reject; compatible consumer loading precedes
+  producer enablement. Collector/rollout evidence remains separate.
+
+- 2026-09-14 — C28 retained current-boot recording replay is activated. Bob,
+  Fink and Paul's native receipts advanced with continuous exact-source
+  predecessor chains and no duplicate recorded row IDs. Explicit empty
+  user/assistant messages now retain identity and an empty text leaf instead of
+  halting catch-up; recorder/observer gate 157 passed and the live formerly
+  failing Bob message plus successor committed. No history reset, across-boot
+  recovery claim, engine upgrade or derived-depth activation.
+
+- 2026-09-14 — C28 Task14 isolated candidate defines explicit whole-batch
+  admission: only literal True transfers retention, False preserves FIFO, and
+  ambiguous return/exception stalls without per-row fallback or blind retry.
+  The isolated candidate is now paired with native append/latest-receipt,
+  exact source binding, recording-only replay and confirmed worker retirement;
+  342 focused/combined tests pass. Live activation, legacy continuity and native
+  memory acceptance remain open. Existing ENFORCED viewport behavior is not a
+  Task14 rollout claim.
+
+- 2026-09-14 — Shared composer model branding preserves optional provider/harness
+  display metadata independently of opaque model-selection ids. Nexus reuses the
+  existing model chip and logo registry; no new catalog, routing or Send behavior.
+
+- 2026-09-13 — Composer status presentation reuses the existing ring/popover:
+  context remaining on the ring, native usage-limit/reset windows inside.
+  Generic optional telemetry input preserves exact-lane availability and forbids
+  global-provider fallback for unavailable plugin data. Implementation gates are
+  tracked in `../superpowers/plans/2026-09-13-composer-runtime-status.md`.
+
+- 2026-09-12 — C28 Nexus recording no longer rejects a session by lifetime file
+  size. Existing native transaction writer remains unchanged; bounded handoff
+  and workers are isolated per recording session to prevent head-of-line blocking;
+  real >8 MiB append/reopen/dedup and invalid-file controls pass. Actual Bob
+  writable-open performance/recovery and live acceptance remain unresolved.
+  Linux indexed-read budgets and non-Linux read-only fallback are unchanged.
+
+- 2026-09-07 — C26 session-delivery work remains DEFINED: composer/queue safety
+  slices are reviewed in the working tree, while exact carriers and native
+  evidence remain in progress. Redirect atomicity means same-row durable CAS,
+  not a database transaction spanning native effects. Lost-ack and terminal
+  uncertainty retain the original submission identity without fresh-ID retry.
+
+- 2026-09-07 — C28 artifact queries now use the existing native selector/indexed
+  field APIs through thin Python bindings. Linux reads no longer inherit the
+  writer's session-size guard; process/field/result/cache budgets remain. Latest
+  uses shallow MessageOrder metadata. No writer/recovery or format change.
+
+- 2026-09-07 — C28 Nexus reader repair: indexed PACTBIN2 transcript pages no longer inherit the full-ledger 8 MiB guard on Linux; disposable readers enforce process/response/cache budgets. Initial/retry failures retain cached/live rows with an exact-lane retry alert. Writer, full artifact scan, and missing-native-history recovery remain explicitly unverified/guarded; this is not full transcript isolation or recording certification.
+
+- 2026-09-05 — C26 ordinary Send no longer selects strict steer from cached
+  activity. Nexus session contracts opt into the generic submit-default seat;
+  explicit steer, Stop, configured selection, and exact lane routing retain
+  their existing paths. Native automatic admission and live acceptance are
+  separate gates; this compatibility change does not advertise auto support.
 - 2026-07-23 — C33 automated Lens gates complete while status remains DEFINED.
   Exact restored-pane authority, duplicate-name and multi-session isolation,
   Gateway invalidation, frozen submit/retry, native-proof-only active state,

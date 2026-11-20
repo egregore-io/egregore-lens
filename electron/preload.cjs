@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 ipcRenderer.setMaxListeners(100);
 
 contextBridge.exposeInMainWorld("lensElectron", {
+  nativePaneStateTransferVersion: 1,
   invoke(command, args) {
     return ipcRenderer.invoke("lens:invoke", command, args || {});
   },

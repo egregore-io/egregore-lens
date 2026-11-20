@@ -2,6 +2,32 @@ import { describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "./chat-plane";
 
 describe("plugin chat plane steering and durable queue doors", () => {
+  it("preserves exact-lane unavailable telemetry instead of omitting its ownership", () => {
+    const telemetry = {
+      context: { state: "Unavailable" },
+      usage: { state: "Not reported", windows: [] },
+    };
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "plugin:status", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { submit() {} },
+      addOns: { telemetry },
+    });
+    expect(contract.addOns.telemetry).toEqual(telemetry);
+  });
+  it("carries an ordinary-submit policy separately from explicit steering", async () => {
+    const steer = vi.fn();
+    const submit = vi.fn();
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "plugin:boundary", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { submit, steer, inFlight: true, defaultSubmitMode: "submit" },
+    });
+    expect(contract.core.composer.defaultSubmitMode).toBe("submit");
+    await contract.core.composer.steer!({ text: "explicit" });
+    expect(steer).toHaveBeenCalledExactlyOnceWith({ text: "explicit" });
+    expect(submit).not.toHaveBeenCalled();
+  });
   it("prepares one exact submit envelope before forwarding it", async () => {
     const submit = vi.fn();
     const prepareSubmit = vi.fn((input: { text: string }) => ({

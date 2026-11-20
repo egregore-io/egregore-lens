@@ -16,6 +16,16 @@ import {
 } from "./helpers.mjs";
 import { buildManifest, writeCanonicalCase, invalidateCanonicalCase } from "./evidence.mjs";
 import { connectPage } from "./cdp.mjs";
+import { signInWebui } from "./webui-auth.mjs";
+import { labHumanCredentials } from "./live-drivers.mjs";
+import {
+  WebuiDriver,
+  assertExactlyOneArticle,
+  assertQueueTrace,
+  chooseAgentSurface,
+  chooseThreadSurface,
+  validateSurfaceLinks,
+} from "./webui-drivers.mjs";
 
 const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--release] [--list] [--help]
   --case <id>   run a single WebUI case (e.g. --case W2)
@@ -80,153 +90,171 @@ function execLab(cmd, cmdArgs) {
 // ---- human-path helpers (CDP mouse/keyboard only; evaluate = evidence) ----
 const mark = (id) => `ocular-${id.toLowerCase()}-${Date.now()}`;
 
-async function waitUntil(fn, timeoutMs, label) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const v = await fn();
-    if (v) return v;
-    if (Date.now() > deadline) throw new Error(`timeout: ${label}`);
-    await new Promise((r) => setTimeout(r, 500));
-  }
+const settle = (ms = 2_000) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function context(client) {
+  const driver = new WebuiDriver(client);
+  const links = await driver.waitForSurfaces();
+  return { driver, links, agent: chooseAgentSurface(links) };
 }
 
-// Count leaf elements containing the exact marker text (paint-once evidence).
-const countText = (client, text) => client.evaluate(`(() => {
-  const t = ${JSON.stringify(text)};
-  return [...document.querySelectorAll("*")]
-    .filter((el) => !el.children.length && (el.textContent || "").includes(t)).length;
-})()`);
-
-// Locate a visible list row by text and click it via CDP mouse. The evaluate
-// only reads geometry; the action itself is the dispatched click.
-async function clickRowMatching(client, reSource, label) {
-  const box = await client.evaluate(`(() => {
-    const re = new RegExp(${JSON.stringify(reSource)}, "i");
-    const rows = [...document.querySelectorAll('li, [role="listitem"], a, [class*="row"], [class*="thread"], [class*="roster"], [class*="session"]')];
-    const el = rows.find((r) => re.test(r.textContent || ""));
-    if (!el) return null;
-    el.scrollIntoView({ block: "center" });
-    const b = el.getBoundingClientRect();
-    return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
-  })()`);
-  if (!box) throw new Error(`no clickable row matching /${reSource}/i (${label})`);
-  await client.click(box.x, box.y);
+async function openSession(driver, agent) {
+  await driver.openHref(agent.sessionHref);
+  await driver.waitForPath("/agent/");
+  await driver.waitForStatus("clear");
 }
 
-async function composerSend(client, text) {
-  const box = await client.evaluate(`(() => {
-    const el = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
-    if (!el) return null;
-    el.scrollIntoView({ block: "center" });
-    const b = el.getBoundingClientRect();
-    return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
-  })()`);
-  if (!box) throw new Error("no composer input visible");
-  await client.click(box.x, box.y);
-  await client.typeText(text);
-  await client.pressEnter();
+async function expectOne(driver, marker, isYou) {
+  await driver.waitForArticle(marker, { isYou });
+  await settle();
+  return assertExactlyOneArticle(await driver.articles(marker), marker, { isYou });
 }
-
-const bodyTextLen = (client) => client.evaluate(`(document.body.textContent || "").length`);
 
 const impl = {
   async W1({ client }) {
-    // Human path: open WebUI and read the roster. Evidence-only DOM read.
-    const ok = await client.evaluate(`(() => ({
-      ready: document.readyState,
-      rosterRows: document.querySelectorAll('[class*="roster"] li, [data-role="roster-row"]').length,
-    }))()`);
-    if (ok.ready !== "complete") throw new Error(`readyState=${ok.ready}`);
-    if (!ok.rosterRows) throw new Error("no roster rows rendered");
+    // Hydration is proven through the actual accessible routes, not a generic
+    // class-name count: a channel plus distinct DM and session links must paint.
+    const { links } = await context(client);
+    validateSurfaceLinks(links);
   },
   async W2({ client }) {
-    // Click a thread, type a post, press Enter, watch it paint exactly once.
-    await clickRowMatching(client, "thread|lens-live-blockers|general", "thread row");
-    const m = mark("w2");
-    await composerSend(client, m);
-    await waitUntil(async () => (await countText(client, m)) >= 1, 30_000, "post paints");
-    await new Promise((r) => setTimeout(r, 3000)); // settle window: dupes would land here
-    const n = await countText(client, m);
-    if (n !== 1) throw new Error(`post painted ${n}x (want exactly once)`);
+    // Exact channel route → exact composer → exactly one attributed human row.
+    const { driver, links } = await context(client);
+    const thread = chooseThreadSurface(links);
+    await driver.openHref(thread.href);
+    await driver.waitForPath("/c/");
+    const marker = mark("w2");
+    await driver.send(marker);
+    await expectOne(driver, marker, true);
   },
   async W3({ client }) {
-    // Open a DM, send a message, watch the counterpart reply paint live.
-    await clickRowMatching(client, "agent|paul|bob|claude|codex", "roster/DM row");
-    const m = mark("w3");
-    await composerSend(client, `ping ${m} — reply briefly`);
-    await waitUntil(async () => (await countText(client, m)) >= 1, 30_000, "outbound DM paints");
-    const before = await bodyTextLen(client);
-    await waitUntil(async () => (await bodyTextLen(client)) > before, 120_000, "counterpart reply paints live");
+    // Agent→human is initiated through the direct-session surface; the actual
+    // DM route then proves that committed agent row and a human→agent post.
+    const { driver, agent } = await context(client);
+    const human = labHumanCredentials(cfg.runId).name;
+    const agentMarker = mark("w3-agent");
+    const doneMarker = mark("w3-done");
+    await openSession(driver, agent);
+    await driver.send(
+      `Use the Nexus bus DM command exactly once to send the exact text ${agentMarker} ` +
+      `to human ${human}. Then reply in this session with exactly ${doneMarker}.`,
+    );
+    await driver.waitForArticle(doneMarker, { isYou: false });
+    await driver.waitForStatus("clear");
+
+    await driver.openHref(agent.dmHref);
+    await driver.waitForPath("/dm/");
+    await expectOne(driver, agentMarker, false);
+    const humanMarker = mark("w3-human");
+    await driver.send(humanMarker);
+    await expectOne(driver, humanMarker, true);
   },
   async W4({ client }) {
-    // Open a streaming session view; tokens must arrive without refresh.
-    await clickRowMatching(client, "session|stream|running", "session row");
-    const a = await bodyTextLen(client);
-    await waitUntil(async () => (await bodyTextLen(client)) > a, 120_000, "tokens arrive without refresh");
+    // The assistant article must grow across at least two distinct paint
+    // boundaries. A final-only response cannot satisfy this case.
+    const { driver, agent } = await context(client);
+    await openSession(driver, agent);
+    const marker = mark("w4");
+    await driver.send(
+      `Begin your reply with exactly ${marker}, then write at least 160 words ` +
+      "explaining WebSocket backpressure in short sentences.",
+    );
+    await driver.waitForArticle(marker, { isYou: true });
+    await driver.waitForProgressiveAgentArticle(marker);
+    await driver.waitForStatus("clear");
+    await settle();
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: true });
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: false });
   },
   async W5({ client }) {
-    // Type and Enter while a turn is in flight; watch queued-then-drain.
-    const m1 = mark("w5a"), m2 = mark("w5b");
-    await composerSend(client, `count slowly from 1 to 5 — ${m1}`);
-    await composerSend(client, m2); // immediately, while the first is in flight
-    const queued = await client.evaluate(`!!document.querySelector('[class*="queue"], [class*="pending"]')`);
-    if (!queued) throw new Error("no queued affordance for second send");
-    await waitUntil(async () => (await countText(client, m2)) >= 1, 120_000, "queued send drains");
-    for (const m of [m1, m2]) {
-      const n = await countText(client, m);
-      if (n !== 1) throw new Error(`${m} painted ${n}x (want exactly once)`);
+    // The pushed queue authority must visibly traverse active→pending→clear;
+    // there is no timer/network polling fallback in the renderer.
+    const { driver, agent } = await context(client);
+    await openSession(driver, agent);
+    const first = mark("w5-first");
+    const second = mark("w5-second");
+    await driver.send(
+      `Run a shell command that waits eight seconds, then reply with exactly ${first}.`,
+    );
+    await driver.waitForArticle(first, { isYou: true });
+    await driver.waitForStatus("active");
+    const trace = ["active"];
+    await driver.send(`Reply with exactly ${second}.`);
+    await driver.waitForArticle(second, { isYou: true });
+    await driver.waitForStatus("pending");
+    trace.push("pending");
+    await driver.waitForArticle(first, { isYou: false });
+    await driver.waitForArticle(second, { isYou: false });
+    await driver.waitForStatus("clear");
+    trace.push("clear");
+    assertQueueTrace(trace);
+    await settle();
+    for (const marker of [first, second]) {
+      assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: true });
+      assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: false });
     }
   },
   async W6({ client }) {
-    // Reload the tab and confirm the transcript repaints (no loss). Reload is
-    // sanctioned human-path navigation (Ctrl+R equivalent).
-    const last = await client.evaluate(`(() => {
-      const rows = [...document.querySelectorAll('[class*="chat"], [class*="message"], [class*="post"], li')]
-        .map((el) => (el.textContent || "").trim()).filter((t) => t.length > 8);
-      return rows[rows.length - 1]?.slice(0, 60) ?? null;
-    })()`);
-    if (!last) throw new Error("no transcript rows visible before reload");
-    await client.send("Page.reload", {});
-    await waitUntil(async () => (await client.evaluate("document.readyState")) === "complete", 30_000, "reload completes");
-    await waitUntil(async () => (await countText(client, last)) >= 1
-      || (await client.evaluate(`(document.body.textContent || "").includes(${JSON.stringify(last)})`)),
-    30_000, "transcript repaints after reload");
+    // A fresh marker makes this case independent of W5. Both exact attributed
+    // rows must hydrate once after a real page reload.
+    const { driver, agent } = await context(client);
+    await openSession(driver, agent);
+    const marker = mark("w6");
+    await driver.send(`Reply with exactly ${marker}.`);
+    await driver.waitForArticle(marker, { isYou: true });
+    await driver.waitForArticle(marker, { isYou: false });
+    await driver.waitForStatus("clear");
+    await driver.reload();
+    await driver.waitForArticle(marker, { isYou: true });
+    await driver.waitForArticle(marker, { isYou: false });
+    await settle();
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: true });
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: false });
   },
   async W7({ client }) {
-    // Keep the tab open across a lab gateway restart; rows continue exactly
-    // once — no dup replay, no loss, no reload.
-    const rowsBefore = await client.evaluate(`(() => {
-      const rows = [...document.querySelectorAll('[class*="chat"], [class*="message"], [class*="post"], li')]
-        .map((el) => (el.textContent || "").trim()).filter((t) => t.length > 8);
-      return rows;
-    })()`);
-    if (!rowsBefore.length) throw new Error("no rows visible before gateway restart");
-    await execLab("lab-process", ["restart", "gateway"]);
-    const m = mark("w7");
-    await composerSend(client, m);
-    await waitUntil(async () => (await countText(client, m)) >= 1, 120_000, "rows continue after gateway restart");
-    await new Promise((r) => setTimeout(r, 3000)); // settle: replay dupes would land here
-    const n = await countText(client, m);
-    if (n !== 1) throw new Error(`post-restart row painted ${n}x (want exactly once)`);
-    const last = rowsBefore[rowsBefore.length - 1].slice(0, 60);
-    const lastCount = await countText(client, last);
-    if (!lastCount) throw new Error("pre-restart row lost after reconnect");
-    if (lastCount > 1) throw new Error("pre-restart row duplicated after reconnect");
+    // Watch the painted transport loss concurrently with the typed gateway
+    // restart, then prove cursor-resume without reload, loss, or duplication.
+    const { driver, agent } = await context(client);
+    await openSession(driver, agent);
+    const baseline = mark("w7-before");
+    await driver.send(`Reply with exactly ${baseline}.`);
+    await driver.waitForArticle(baseline, { isYou: false });
+    await driver.waitForStatus("clear");
+
+    const restart = execLab("lab-process", ["restart", "gateway"]).catch((error) => error);
+    await driver.waitForStatus("unavailable", 60_000);
+    const result = await restart;
+    if (result instanceof Error) throw result;
+    await driver.waitForStatus("clear");
+
+    const after = mark("w7-after");
+    await driver.send(`Reply with exactly ${after}.`);
+    await driver.waitForArticle(after, { isYou: false });
+    await driver.waitForStatus("clear");
+    await settle();
+    for (const marker of [baseline, after]) {
+      assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: true });
+      assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: false });
+    }
   },
   async W8({ client }) {
-    // Keep the tab open across a lab daemon restart; the status surface must
-    // degrade visibly during the down window, then recover with live updates.
-    const unhealthy = () => client.evaluate(`/offline|disconnected|unhealthy|reconnect/i.test(document.body.textContent || "")`);
-    // Watch for the down-window concurrently — a restart races past it if we
-    // only start looking afterwards.
-    const restart = execLab("lab-process", ["restart", "daemon"]).catch((err) => err);
-    await waitUntil(unhealthy, 60_000, "status degrades while daemon restarts");
-    const restartResult = await restart;
-    if (restartResult instanceof Error) throw restartResult;
-    await waitUntil(async () => !(await unhealthy()), 120_000, "status recovers after daemon restart");
-    const m = mark("w8");
-    await composerSend(client, m);
-    await waitUntil(async () => (await countText(client, m)) >= 1, 120_000, "live updates resume after recovery");
+    // Same visible contract across the daemon boundary. Recovery is not just
+    // health: a new session turn must complete and paint exactly once.
+    const { driver, agent } = await context(client);
+    await openSession(driver, agent);
+    const restart = execLab("lab-process", ["restart", "daemon"]).catch((error) => error);
+    await driver.waitForStatus("unavailable", 60_000);
+    const result = await restart;
+    if (result instanceof Error) throw result;
+    await driver.waitForStatus("clear");
+    const marker = mark("w8");
+    await driver.send(`Reply with exactly ${marker}.`);
+    await driver.waitForArticle(marker, { isYou: true });
+    await driver.waitForArticle(marker, { isYou: false });
+    await driver.waitForStatus("clear");
+    await settle();
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: true });
+    assertExactlyOneArticle(await driver.articles(marker), marker, { isYou: false });
   },
 };
 
@@ -421,6 +449,10 @@ if (allRefused) {
     if (ready === "complete") break;
     await new Promise((r) => setTimeout(r, 200));
   }
+  // The packed browser profile is intentionally clean, so the Webconsole
+  // opens on its visible login form. Authenticate through that human surface
+  // with the run-bound principal minted by WS acceptance before W1 begins.
+  await signInWebui(client, { runId: cfg.runId });
   const identity = await collectIdentity();
   for (const c of selected) results.push(await runCase(c, client, identity));
   client.close();

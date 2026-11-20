@@ -93,6 +93,11 @@ interface BrowserGuestHost {
   renderer cache may become the source of guest truth.
 - I7: every guest attach, reattach, promotion, and rehydrate goes through
   `resolveGuest`; every last-surface close goes through `dispose`.
+- I8: the renderer mounts the webview only after `resolveGuest` succeeds,
+  with the host-issued partition present before its first navigation. Missing
+  or rejected host access shows an explicit error and retry, never an
+  unbound guest. Page-title updates do not reacquire a binding. A handle that
+  arrives after its surface closes is released without attaching a webview.
 
 ## 4. Silent-violation mode this kills
 

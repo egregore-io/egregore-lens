@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import type { SessionBriefTelemetry } from "./telemetryContract";
 
 export type SessionBriefStatusState =
+  | "unknown"
   | "running"
   | "online"
   | "idle"
@@ -65,6 +67,8 @@ export type SessionBriefContract = {
    * its harness reports nothing and the strip says so — it must never invent
    * plausible numbers (the stub-pool approach is wire-harness only). */
   context: SessionBriefContext;
+  /** Optional canonical harness observations. Adapters supply scope and freshness. */
+  telemetry?: SessionBriefTelemetry;
   drilldown: {
     harnessLink?: { label: string; open(): void };
     live?: { label: string; startedAt?: number };

@@ -190,7 +190,7 @@
         "lens.accent"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -207,7 +207,7 @@
         "lens.accent.faint"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -224,7 +224,7 @@
         "lens.accent.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -251,7 +251,7 @@
         "lens.bg.active"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -268,7 +268,7 @@
         "lens.bg.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -285,7 +285,7 @@
         "lens.bg.primary"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -302,7 +302,7 @@
         "lens.bg.secondary"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -319,7 +319,7 @@
         "lens.bg.tertiary"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -336,7 +336,7 @@
         "lens.border.default"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -353,7 +353,7 @@
         "lens.border.focus"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -370,7 +370,7 @@
         "lens.border.strong"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -387,7 +387,7 @@
         "lens.border.subtle"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -428,7 +428,7 @@
         "lens.chat.max.width"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -712,7 +712,7 @@
         "lens.font.code"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -729,7 +729,7 @@
         "lens.font.code.size"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -758,7 +758,7 @@
         "lens.font.ui"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -775,7 +775,7 @@
         "lens.font.ui.size"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1732,7 +1732,7 @@
         "lens.surface.control"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1749,7 +1749,7 @@
         "lens.surface.control.hover"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -1766,7 +1766,7 @@
         "lens.surface.hover.strong"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2071,7 +2071,7 @@
         "lens.surface.inset"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2088,7 +2088,7 @@
         "lens.surface.muted"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2105,7 +2105,7 @@
         "lens.surface.panel"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2122,7 +2122,7 @@
         "lens.surface.panel.alt"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2139,7 +2139,7 @@
         "lens.surface.raised"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2156,7 +2156,7 @@
         "lens.surface.selected"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2173,7 +2173,7 @@
         "lens.surface.subtle"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2282,7 +2282,7 @@
         "lens.text.faint"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2323,7 +2323,7 @@
         "lens.text.muted"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2350,7 +2350,7 @@
         "lens.text.on.accent"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2367,7 +2367,7 @@
         "lens.text.primary"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2394,7 +2394,7 @@
         "lens.text.secondary"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],
@@ -2791,7 +2791,7 @@
         "lens.font.ui"
       ],
       "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         "function": "applyAppearanceSettings"
       },
       "aliases": [],

@@ -30,6 +30,8 @@ export type SurfaceStateStoreState = {
   ): void;
   patch(surfaceId: string, patch: JsonObject): void;
   reset(surfaceId: string): void;
+  /** Adopt a checked native transfer without changing registered reset defaults. */
+  hydrate(surfaceId: string, snapshot: JsonObject): void;
 };
 
 export type SurfaceStateStore = StoreApi<SurfaceStateStoreState>;
@@ -129,6 +131,14 @@ export function createSurfaceStateStore(): SurfaceStateStore {
           [surfaceId]: { ...record, snapshot: record.initial },
         },
       });
+    },
+
+    hydrate(surfaceId, value) {
+      const current = get().records;
+      const record = current[surfaceId];
+      if (!record) throw new Error(`Missing reconciled surface state: ${surfaceId}`);
+      const snapshot = cloneAndValidateSurfaceState(value);
+      set({ records: { ...current, [surfaceId]: { ...record, snapshot } } });
     },
   }));
 }

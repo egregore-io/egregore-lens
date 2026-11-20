@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import asyncio
 import json
@@ -10,12 +11,16 @@ import queue
 import threading
 import time
 import uuid
+from copy import deepcopy
 from collections import deque
 from typing import Any
 from urllib.parse import urlencode
 
 import aiohttp
 import httpx
+from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
+from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
+from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
 
 from lens_nexus_plugin.pact.payload_bounds import (
     MAX_TURN_ROWS,
@@ -41,9 +46,34 @@ _SETTLED_ID_LIMIT = 2048
 _SEMANTIC_REPLAY_LIMIT = 2048
 _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
+_RECORDING_RETRY_S = 0.05
 _QUEUE_COMMAND_LIMIT = 128
 _QUEUE_RESULT_LIMIT = 128
 _RECEIPT_ID_BYTES = 256
+_CHECKPOINT_UNREAD = object()
+
+
+def _recording_cursor_identity(value: Any) -> tuple[str, int] | None:
+    """Validate the current Gateway cursor envelope without rewriting it."""
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        return None
+    try:
+        raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        decoded = json.loads(raw)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    version = decoded.get("v")
+    epoch = decoded.get("daemonBootId")
+    sequence = decoded.get("id")
+    if (
+        type(version) is not int or version != 1
+        or not isinstance(epoch, str) or not epoch
+        or type(sequence) is not int or not 0 <= sequence <= 2**53 - 1
+    ):
+        return None
+    return epoch, sequence
 
 
 def _receipt_id(value: Any) -> str | None:
@@ -131,6 +161,14 @@ def is_steer_acceptance_timeout(event: dict[str, Any] | None) -> bool:
     return "daemon ipc request timed out" in str(event.get("error") or "").lower()
 
 
+def is_active_turn_required_rejection(event: dict[str, Any] | None) -> bool:
+    """True when Nexus proves the cached busy bit is stale."""
+    if not isinstance(event, dict) or event.get("t") != "steer.err":
+        return False
+    error = str(event.get("error") or "").lower()
+    return "active_turn_required" in error or "no active turn" in error
+
+
 def is_completed_steer_receipt(
     event: dict[str, Any] | None,
     client_message_id: str,
@@ -143,8 +181,15 @@ def is_completed_steer_receipt(
         and event.get("clientId") == client_message_id
         and event.get("state") == "completed"
         and isinstance(result, dict)
-        and set(result).issubset({"accepted", "delivery", "turnId"})
-        and isinstance(result.get("accepted"), bool)
+        and set(result).issubset({"accepted", "delivery", "turnId", "sessionId"})
+        and result.get("accepted") is True
+        and (
+            "sessionId" not in result
+            or (
+                _receipt_id(result.get("sessionId")) is not None
+                and result["sessionId"] == event.get("sessionId")
+            )
+        )
         and result.get("delivery")
         in {"steered", "fallback_started", "interrupted_and_started"}
         and (
@@ -251,20 +296,15 @@ class ObserveReader:
         self.expected_agent_id = expected_agent_id
         self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
-        # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
-        # NEVER deltas. Its durable cursor seeds afterId so the first connect
-        # replays exactly the gap since the last committed turn. (The reader
-        # itself keeps a bounded initial snapshot — the UI transcript is served
-        # from this same socket, so the wire must not go tail-only.)
+        # Recording checkpoints and visible high-water are independent.
+        # Capture the recorder's confirmed opaque checkpoint for each connect;
+        # never seed display dedupe with a legacy, boot-unqualified sidecar ID.
         self._recorder = recorder
-        if recorder is not None:
-            try:
-                cursor = recorder.cursor(name)
-            except Exception:  # noqa: BLE001 — a broken sidecar must not block observing
-                logger.exception("pact recorder cursor read failed for %s", name)
-                cursor = None
-            if cursor:
-                self._last_stream_id = str(cursor)
+        # Production recording has its own read-only intake. Backpressure
+        # must never hold up the socket receiving input/steer acknowledgements.
+        self._separate_recording = recorder is not None
+        self._recording_headers = dict(headers)
+        self._recording_protocols = tuple(protocols)
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
         # Open tool calls by toolCallId — rows are mutated IN PLACE as
         # ARGS/RESULT events land (the deque holds the same dict objects).
@@ -296,6 +336,10 @@ class ObserveReader:
             tuple[list[dict[str, Any]], str | None]
         ] = deque()
         self._recording_stalled = False
+        self._recording_turn = _RecordingTurn()
+        self._recording_bound = None
+        self._recording_restart = None
+        self._recording_reconnect = False
         # Open text messages by messageId — with #72 token streaming, CONTENT
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
@@ -315,6 +359,7 @@ class ObserveReader:
         # clientCommandId (command.done / command.err) for backend waiters.
         self._catalog: dict[str, Any] | None = None
         self._command_results: dict[str, dict[str, Any]] = {}
+        self._pending_command_ids: set[str] = set()
         # Terminal steer replies keyed by clientMessageId. Codex steer rides
         # this session socket, but remains a distinct operation from normal
         # input so Queue and Steer never collapse in the Lens adapter.
@@ -325,6 +370,7 @@ class ObserveReader:
         # the daemon commits — backend waiters need both stores.
         self._interrupt_results: dict[str, dict[str, Any]] = {}
         self._command_receipts: dict[str, dict[str, Any]] = {}
+        self._known_command_ids: dict[str, str] = {}
         # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
@@ -401,6 +447,9 @@ class ObserveReader:
             logger.exception("nexus stream mutation emit failed for %s", self.name)
 
     def stop(self) -> None:
+        active = getattr(self, "_source_active", None)
+        if active is not None:
+            active.clear()
         self._stop.set()
         self._input_queue.put(None)
 
@@ -422,6 +471,20 @@ class ObserveReader:
                     rows.append(snapshot)
             return rows[-limit:]
 
+    def _command_identity(self, agent_id: str | None = None) -> dict[str, str]:
+        agent = self.expected_agent_id
+        session = self.expected_session_id
+        if (
+            not isinstance(agent, str) or not agent.strip()
+            or not isinstance(session, str) or not session.strip()
+        ):
+            raise RuntimeError(
+                "session mutation requires a captured stable agent and runtime session"
+            )
+        if agent_id is not None and agent_id != agent:
+            raise RuntimeError("caller agent does not match the captured session binding")
+        return {"agentId": agent, "expectedSessionId": session}
+
     def send_input(
         self,
         text: str,
@@ -434,11 +497,10 @@ class ObserveReader:
         client_message_id = client_message_id or f"lens:nexus:{uuid.uuid4().hex}"
         payload: dict[str, Any] = {
             "t": "input",
+            **self._command_identity(agent_id),
             "text": text,
             "clientMessageId": client_message_id,
         }
-        if agent_id:
-            payload["agentId"] = agent_id
         with self._lock:
             pending_inputs = getattr(self, "_pending_inputs", None)
             if pending_inputs is None:
@@ -468,11 +530,11 @@ class ObserveReader:
     ) -> None:
         if self._stop.is_set():
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
-        target: str | dict[str, str] = self.name
-        if agent_id:
-            target = {"name": self.name, "agentId": agent_id}
+        identity = self._command_identity(agent_id)
+        target = {"name": self.name, **identity}
         payload = {
             "t": "steer",
+            **identity,
             "target": target,
             "text": text,
             "clientMessageId": client_message_id,
@@ -502,11 +564,11 @@ class ObserveReader:
         unacknowledged frame."""
         if self._stop.is_set():
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
-        target: str | dict[str, str] = self.name
-        if agent_id:
-            target = {"name": self.name, "agentId": agent_id}
+        identity = self._command_identity(agent_id)
+        target = {"name": self.name, **identity}
         payload = {
             "t": "interrupt",
+            **identity,
             "target": target,
             "clientMessageId": client_message_id,
         }
@@ -549,10 +611,9 @@ class ObserveReader:
             raise ValueError(f"unknown queue action: {action}")
         payload: dict[str, Any] = {
             "t": frame,
+            **self._command_identity(agent_id),
             "clientMutationId": client_mutation_id,
         }
-        if agent_id:
-            payload["agentId"] = agent_id
         if command_id:
             payload["commandId"] = command_id
         if expected_revision is not None:
@@ -597,12 +658,22 @@ class ObserveReader:
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
         payload: dict[str, Any] = {
             "t": "command",
+            **self._command_identity(),
             "name": command,
             "target": self.name,
             "clientCommandId": client_command_id,
         }
         if args:
             payload["args"] = args
+        with self._lock:
+            if (
+                client_command_id in self._pending_command_ids
+                or len(self._pending_command_ids) >= 128
+            ):
+                raise RuntimeError(
+                    "structured command is already pending or correlation capacity reached"
+                )
+            self._pending_command_ids.add(client_command_id)
         self._input_queue.put(payload)
 
     def catalog(self) -> dict[str, Any] | None:
@@ -665,10 +736,13 @@ class ObserveReader:
 
     # -- internals -----------------------------------------------------------
     def _run(self) -> None:
+        asyncio.run(self._run_socket_pair())
+
+    async def _run_live_connections(self) -> None:
         backoff = _BACKOFF_BASE_S
         while not self._stop.is_set():
             try:
-                asyncio.run(self._run_ws_once())
+                await self._run_ws_once()
                 backoff = _BACKOFF_BASE_S
             except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
@@ -677,12 +751,36 @@ class ObserveReader:
                     self.name, err, backoff,
                 )
             self.live = False
-            if self._stop.wait(backoff):
-                return
+            deadline = time.monotonic() + backoff
+            while not self._stop.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(min(_RECORDING_RETRY_S, max(0, deadline - time.monotonic())))
             backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
+    async def _wait_until_stopped(self) -> None:
+        while not self._stop.is_set():
+            await asyncio.sleep(_RECORDING_RETRY_S)
+
+    async def _run_socket_pair(self) -> None:
+        """One owner lifecycle, independently reconnecting projection sockets."""
+        live = asyncio.create_task(self._run_live_connections())
+        stopped = asyncio.create_task(self._wait_until_stopped())
+        recording = (
+            asyncio.create_task(self._run_recording_subscription())
+            if self._recorder is not None and not self._recording_stalled else None
+        )
+        tasks = [live, stopped] + ([recording] if recording is not None else [])
+        try:
+            done, _ = await asyncio.wait({live, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                await task
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _run_ws_once(self) -> None:
-        url = self._ws_url()
+        self._live_source_bound = None
+        url = self._display_ws_url()
         async with aiohttp.ClientSession(headers=self._headers) as session:
             async with session.ws_connect(
                 url,
@@ -746,6 +844,350 @@ class ObserveReader:
                 f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
             )
 
+    async def _run_recording_subscription(self) -> None:
+        try:
+            await self._run_recording_subscription_loop()
+        finally:
+            for attribute in ("_recording_receipt_read", "_recording_checkpoint_read"):
+                read = getattr(self, attribute, None)
+                setattr(self, attribute, None)
+                if read is not None:
+                    read.cancel()
+                    await asyncio.gather(read, return_exceptions=True)
+
+    async def _recording_checkpoint_for_connect(self):
+        if getattr(self, "_recording_restart", None) is not None:
+            return None
+        if not self._bind_recording_source():
+            return None
+        read = self._recording_checkpoint_read = asyncio.create_task(
+            asyncio.to_thread(self._recorder.cursor, self.name))
+        try:
+            while not self._stop.is_set() and not self._recording_stalled:
+                done, _ = await asyncio.wait({read}, timeout=_RECORDING_RETRY_S)
+                if done:
+                    return read.result()
+        except Exception:
+            self._stall_recording("PACT recording checkpoint could not be verified")
+        finally:
+            self._recording_checkpoint_read = None
+            if not read.done():
+                read.cancel()
+            await asyncio.gather(read, return_exceptions=True)
+        return None
+
+    async def _run_recording_subscription_loop(self) -> None:
+        """Read-only replay on the existing endpoint, with independent retry."""
+        backoff = _BACKOFF_BASE_S
+        while not self._stop.is_set() and not self._recording_stalled:
+            try:
+                while (getattr(self, "_recording_restart", None) is not None
+                       and self._recording_restart["previous_receipt"] is None
+                       and not self._stop.is_set() and not self._recording_stalled):
+                    self._recording_progress()
+                    await asyncio.sleep(_RECORDING_RETRY_S)
+                if self._stop.is_set() or self._recording_stalled:
+                    return
+                checkpoint = await self._recording_checkpoint_for_connect()
+                if self._stop.is_set() or self._recording_stalled:
+                    return
+                url = self._ws_url(checkpoint=checkpoint)
+                if self._recording_stalled:
+                    return
+                async with aiohttp.ClientSession(headers=self._recording_headers) as session:
+                    async with session.ws_connect(
+                        # Capacity intentionally pauses receive(), which also
+                        # services aiohttp PONGs. No client heartbeat deadline
+                        # on this socket; the live/control heartbeat is unchanged.
+                        url, protocols=self._recording_protocols,
+                    ) as ws:
+                        await self._receive_recording_messages(ws)
+                backoff = _BACKOFF_BASE_S
+            except aiohttp.WSServerHandshakeError as error:
+                if error.status in (401, 403):
+                    self._stall_recording(f"Nexus recording authorization rejected: HTTP {error.status}")
+                    return
+                logger.warning("recording subscription for %s handshake failed: %s", self.name, error.status)
+            except (aiohttp.ClientError, OSError, RuntimeError) as error:
+                if self._recording_stalled or self._stop.is_set():
+                    return
+                logger.warning("recording subscription for %s dropped: %s", self.name, error)
+            except Exception:  # noqa: BLE001 — isolate projection failure from controls
+                self._stall_recording("PACT recording subscription failed; predecessors retained")
+                return
+            deadline = time.monotonic() + backoff
+            while not self._stop.is_set() and not self._recording_stalled and time.monotonic() < deadline:
+                self._recording_progress()
+                await asyncio.sleep(min(_RECORDING_RETRY_S, max(0, deadline - time.monotonic())))
+            backoff = min(backoff * 2, _BACKOFF_MAX_S)
+
+    def _recording_progress(self) -> None:
+        if self._recorder is None or self._recording_stalled:
+            return
+        error = getattr(self._recorder, "error", None)
+        try:
+            failure = error(self.name) if callable(error) else None
+        except Exception:  # noqa: BLE001 — an unverifiable writer cannot accept successors
+            self._stall_recording("PACT recording health could not be verified")
+            return
+        if failure:
+            self._stall_recording(str(failure))
+            return
+        self._drain_record_turns()
+        self._progress_recording_restart()
+
+    def _begin_recording_restart(self, new_boot: Any) -> None:
+        """Stop old intake before any drain; never clear a failed recorder."""
+        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        turn = getattr(self, "_recording_turn", None)
+        previous_boot = getattr(self, "_recording_epoch", None)
+        if (getattr(self, "_recording_restart", None) is not None
+                or not getattr(self, "_retained_recording_requested", False)
+                or getattr(self, "_recording_bound", None) != expected
+                or not isinstance(previous_boot, str) or not previous_boot
+                or not isinstance(new_boot, str) or not new_boot.strip()
+                or len(new_boot.encode()) > 256 or new_boot == previous_boot
+                or self._pending_record_rows
+                or getattr(self, "_recording_partial_witness", None) is not None
+                or (turn is not None and (turn.rows or turn.started))
+                or not callable(getattr(self._recorder, "recording_state", None))):
+            self._stall_recording("Nexus recording continuity unavailable: boot_mismatch; unfinished or unverified predecessor")
+            return
+        self._recording_restart = {"previous_boot": previous_boot, "new_boot": new_boot,
+            "previous_receipt": None, "first_observed_cursor": None, "anchor_key": None,
+            "anchor_required": False, "batch": None, "admitted": False}
+        self._recording_reconnect = True
+        self._recording_source_ready = False
+
+    def _progress_recording_restart(self) -> None:
+        transition = getattr(self, "_recording_restart", None)
+        if transition is None or self._recording_stalled or self._pending_record_turns:
+            return
+        # Once frozen, do not repeatedly scan history while waiting for data.
+        if transition["previous_receipt"] is not None and not transition["admitted"]:
+            return
+        try:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is None:
+                state = self._recorder.recording_state(self.name)
+            else:
+                read = getattr(self, "_recording_receipt_read", None)
+                if read is None:
+                    # Native indexed I/O must not hold the shared control loop.
+                    # Only this owner consumes the result; cancellation discards it.
+                    self._recording_receipt_read = loop.create_task(
+                        asyncio.to_thread(self._recorder.recording_state, self.name))
+                    return
+                if not read.done():
+                    return
+                self._recording_receipt_read = None
+                state = read.result()
+            if not isinstance(state, dict) or type(state.get("ready")) is not bool:
+                raise ValueError("invalid readiness")
+            if not state["ready"]:
+                return
+            native = state["receipt"]
+            identity = receipt_identity(native)
+            encoded = json.dumps([self._base_url.rstrip("/"), self.expected_agent_id,
+                                  self.expected_session_id], separators=(",", ":"))
+            if identity["source"] != "lens:" + hashlib.sha256(encoded.encode()).hexdigest():
+                raise ValueError("foreign native receipt")
+            previous = transition["previous_receipt"]
+            if previous is None:
+                if _recording_cursor_identity(identity["checkpoint"])[0] != transition["previous_boot"]:
+                    raise ValueError("predecessor boot changed")
+                transition["previous_receipt"] = identity
+                return
+            rows, cursor = transition["batch"]
+            if (native["batch_id"] != f"cursor:{cursor}" or native["checkpoint"] != cursor
+                    or native["row_ids"] != [row["id"] for row in rows]
+                    or identity["version"]["file_identity"] != previous["version"]["file_identity"]):
+                raise ValueError("gap batch receipt is not the matching native commit")
+            # A frozen completed batch pauses intake immediately after its
+            # reconnect anchor. That replay-only partial is covered by this
+            # exact native commit, not unfinished work after its checkpoint.
+            # Anything beyond the anchor violates the intake ownership fence:
+            # preserve it and fail rather than discarding a later real turn.
+            turn = getattr(self, "_recording_turn", None)
+            witness = getattr(self, "_recording_partial_witness", None)
+            owned = {transition["anchor_key"]}
+            if (self._pending_record_rows
+                    or (turn is not None and not turn.evidence.issubset(owned))
+                    or (witness is not None and not witness["keys"].issubset(owned))):
+                raise ValueError("gap receipt cannot settle unrelated unfinished evidence")
+            self._recording_turn = _RecordingTurn()
+            self._recording_partial_witness = None
+            self._recording_restart = None
+            # Resume from the now-native checkpoint, not an in-flight replay
+            # of the just-committed marked batch without its marker.
+            self._recording_reconnect = True
+            self._recording_source_ready = False
+        except Exception:
+            self._stall_recording("PACT recording restart predecessor/commit receipt could not be verified")
+
+    def _recording_restart_anchor(self, event: dict[str, Any]) -> bool:
+        transition = getattr(self, "_recording_restart", None)
+        if transition is None or event.get("type") not in {
+            "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
+            "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END",
+            "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT",
+            "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR",
+        }:
+            return True
+        identity = _recording_cursor_identity(event["cursor"])
+        if identity is None or identity[0] != transition["new_boot"]:
+            self._stall_recording("Nexus recording restart replay anchor changed boot")
+            return False
+        key = _recording_frame_key(event)
+        anchor = transition["first_observed_cursor"]
+        if anchor is None:
+            transition["first_observed_cursor"] = event["cursor"]
+            transition["anchor_key"] = key
+        elif transition["anchor_required"]:
+            anchor_id = _recording_cursor_identity(anchor)
+            if identity[1] < anchor_id[1]:
+                return False  # bounded retained replay before the frozen anchor
+            if event["cursor"] != anchor or key != transition["anchor_key"]:
+                self._stall_recording("Nexus recording restart replay anchor unavailable or changed")
+                return False
+            transition["anchor_required"] = False
+        return True
+
+    async def _receive_recording_messages(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        """Bounded intake; one pending receive and no application control routing.
+
+        The timed wait also retries admission when upstream has no new frames.
+        Only this recording socket pauses at capacity; aiohttp/TCP retain their
+        own bounded flow-control buffers, while the live control socket runs.
+        """
+        iterator = ws.__aiter__()
+        receiving = None
+        try:
+            while not self._stop.is_set() and not self._recording_stalled:
+                if getattr(self, "_recording_reconnect", False):
+                    return  # close the old socket before touching its FIFO
+                self._recording_progress()
+                if self._recording_stalled:
+                    return
+                if getattr(self, "_recording_reconnect", False):
+                    return  # context manager closes old intake before reconnect/drain
+                transition = getattr(self, "_recording_restart", None)
+                if (transition is not None and transition["batch"] is not None
+                        and not transition["anchor_required"]):
+                    await asyncio.sleep(_RECORDING_RETRY_S)
+                    continue
+                if len(self._pending_record_turns) >= _PENDING_RECORD_TURN_LIMIT:
+                    await asyncio.sleep(_RECORDING_RETRY_S)
+                    continue
+                if receiving is None:
+                    receiving = asyncio.create_task(anext(iterator))
+                done, _ = await asyncio.wait({receiving}, timeout=_RECORDING_RETRY_S)
+                if not done:
+                    continue
+                received, receiving = receiving, None
+                try:
+                    message = received.result()
+                except StopAsyncIteration:
+                    raise self._recording_socket_closed(ws) from None
+                if self._stop.is_set():
+                    return
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    self._consume_recording_message(message.data)
+                elif message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                    raise self._recording_socket_closed(ws, message)
+        finally:
+            if receiving is not None:
+                receiving.cancel()
+                await asyncio.gather(receiving, return_exceptions=True)
+
+    def _recording_socket_closed(self, ws: Any, message: Any = None) -> RuntimeError:
+        code = getattr(ws, "close_code", None)
+        if code is None and getattr(message, "type", None) == aiohttp.WSMsgType.CLOSE:
+            code = getattr(message, "data", None)
+        detail = f"recording websocket closed (code {code or 'unknown'})"
+        # Gateway maps failed observe authentication before session.bound to
+        # 4401/4403. A policy rejection is not a transient transport outage.
+        if code in (4401, 4403, 1008):
+            self._stall_recording(detail)
+        transition = getattr(self, "_recording_restart", None)
+        if transition is not None and transition["anchor_required"]:
+            self._stall_recording("Nexus recording restart replay ended without its frozen anchor")
+        return RuntimeError(detail)
+
+    def _consume_recording_message(self, payload: str) -> None:
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(event, dict) or self._recording_stalled:
+            return
+        if "t" in event:
+            if event.get("t") == "session.bound":
+                self._capture_recording_cursor(event)
+            return  # Never route receipts, queue snapshots, inputs or commands.
+        if event.get("type") == "CUSTOM" and event.get("name") == "nexus.recording.source":
+            self._confirm_recording_source(event.get("value"))
+            return
+        if event.get("type") == "CUSTOM" and event.get("name") == "nexus.session.resync":
+            value = event.get("value")
+            if any(key in payload and payload[key] != expected
+                   for payload in (event, value if isinstance(value, dict) else {})
+                   for key, expected in (("agentId", self.expected_agent_id),
+                                         ("sessionId", self.expected_session_id))):
+                self._stall_recording("Nexus recording resync has foreign session binding")
+                return
+            reason = value.get("reason") if isinstance(value, dict) else None
+            if reason not in {"malformed_cursor", "boot_mismatch", "empty_ring", "stale_cursor", "ahead_cursor", "source_cursor_missing"}:
+                reason = "unverified_resync"
+            if reason == "boot_mismatch":
+                self._begin_recording_restart(value.get("daemonBootId"))
+                return
+            self._stall_recording(f"Nexus recording continuity unavailable: {reason}")
+            return
+        if getattr(self, "_retained_recording_requested", False) and not getattr(self, "_recording_source_ready", False):
+            self._stall_recording("Nexus Gateway did not confirm retained recording replay")
+            return
+        self._capture_recording_cursor(event)
+        if self._recording_stalled or not self._recording_restart_anchor(event):
+            return
+        self._consume_recording_event(event)
+
+    def _confirm_recording_source(self, value: Any) -> None:
+        """Confirm transport capability, never advance a native checkpoint."""
+        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        if (
+            not getattr(self, "_retained_recording_requested", False)
+            or getattr(self, "_recording_bound", None) != expected
+            or not isinstance(value, dict)
+            or type(value.get("version")) is not int or value["version"] != 1
+            or value.get("mode") != "retained-agent"
+            or value.get("sessionId") != self.expected_session_id
+            or not isinstance(value.get("daemonBootId"), str)
+            or not value["daemonBootId"].strip()
+        ):
+            self._stall_recording("Nexus retained recording source is not verified")
+            return
+        epoch = value["daemonBootId"]
+        transition = getattr(self, "_recording_restart", None)
+        if transition is not None:
+            if epoch != transition["new_boot"] or transition["previous_receipt"] is None:
+                self._stall_recording("Nexus recording continuity unavailable: boot_mismatch during restart")
+                return
+        elif getattr(self, "_recording_epoch", epoch) != epoch:
+            self._begin_recording_restart(epoch)
+            return
+        if getattr(self, "_recording_replay_pending", False):
+            # Capability confirmation precedes discarding replayable partials;
+            # a changed boot above still sees the complete old witness.
+            self._recording_turn = _RecordingTurn()
+            self._pending_record_rows.clear()
+            self._recording_replay_pending = False
+        self._recording_epoch = epoch
+        self._recording_source_ready = True
+
     async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
             try:
@@ -770,7 +1212,16 @@ class ObserveReader:
             )
             if isinstance(cid, str):
                 with self._lock:
+                    if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
+                        continue
                     getattr(self, "_queued_input_ids", set()).discard(cid)
+                    if payload.get("t") == "steer":
+                        attempted = getattr(self, "_attempted_steers", None)
+                        if attempted is None:
+                            attempted = self._attempted_steers = set()
+                        # A failed/canceled send can already have reached the
+                        # daemon. Recover the original ID through reads only.
+                        attempted.add(cid)
             if isinstance(mutation_id, str):
                 with self._lock:
                     getattr(self, "_queued_mutation_ids", set()).discard(
@@ -796,13 +1247,17 @@ class ObserveReader:
         if not isinstance(cid, str) or not cid:
             return
         with self._lock:
+            if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
+                return
+            if cid in getattr(self, "_attempted_steers", set()):
+                return
             queued_ids = getattr(self, "_queued_input_ids", None)
             if queued_ids is None:
                 queued_ids = self._queued_input_ids = set()
             if cid in queued_ids:
                 return
             queued_ids.add(cid)
-        self._input_queue.put_front(payload)
+            self._input_queue.put_front(payload)
 
     def _requeue_pending_inputs(self) -> None:
         with self._lock:
@@ -810,13 +1265,128 @@ class ObserveReader:
             queued_ids = getattr(self, "_queued_input_ids", None)
             if queued_ids is None:
                 queued_ids = self._queued_input_ids = set()
-            missing = [payload for cid, payload in pending if cid not in queued_ids]
+            missing = [
+                payload for cid, payload in pending
+                if cid not in queued_ids
+                and cid not in getattr(self, "_attempted_steers", set())
+            ]
             queued_ids.update(
                 str(payload["clientMessageId"]) for payload in missing
             )
-        if not missing:
+            if missing and not self._stop.is_set():
+                self._input_queue.put_front_many(missing)
+
+    def _associate_command_locked(self, cid: str, command_id: Any, *, owned: bool) -> bool:
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise RuntimeError("invalid original command identity")
+        known_ids = getattr(self, "_known_command_ids", None)
+        if known_ids is None:
+            known_ids = self._known_command_ids = {}
+        known = known_ids.get(cid)
+        if known is not None and known != command_id:
+            raise RuntimeError("command identity conflicts with original operation")
+        if any(
+            other != cid and command == command_id
+            for other, command in known_ids.items()
+        ):
+            raise RuntimeError("client identity conflicts with original command")
+        if known is None and not owned:
+            return False
+        if known is None:
+            if len(known_ids) >= 128:
+                known_ids.pop(next(iter(known_ids)))
+            known_ids[cid] = command_id
+        return True
+
+    def _retire_input_locked(self, cid: str) -> None:
+        getattr(self, "_pending_inputs", {}).pop(cid, None)
+        getattr(self, "_queued_input_ids", set()).discard(cid)
+        getattr(self, "_attempted_steers", set()).discard(cid)
+        input_queue = getattr(self, "_input_queue", None)
+        if input_queue is not None:
+            input_queue.remove_input(cid)
+
+    def reconcile_queue_snapshot(self, value: Any) -> None:
+        """Retire proven terminals or owned steer admission, without native ACKs."""
+        expected = getattr(self, "expected_session_id", None)
+        if not expected or (getattr(self, "_stop", None) and self._stop.is_set()):
             return
-        self._input_queue.put_front_many(missing)
+        try:
+            snapshot = QueueSnapshot.model_validate(value)
+            if snapshot.session_id != expected:
+                raise ValueError("foreign exact snapshot")
+            with self._lock:
+                identities = dict(getattr(self, "_known_command_ids", {}))
+                commands_to_clients = {command_id: cid for cid, command_id in identities.items()}
+                seen_commands: set[str] = set()
+                for command in snapshot.commands:
+                    if command.command_id in seen_commands:
+                        raise ValueError("duplicate snapshot command")
+                    seen_commands.add(command.command_id)
+                    if not command.command_id.strip() or command.session_id != expected:
+                        raise ValueError("invalid snapshot command identity")
+                    cid = command.client_message_id
+                    if cid:
+                        if cid in identities and identities[cid] != command.command_id:
+                            raise ValueError("conflicting snapshot association")
+                        if (
+                            command.command_id in commands_to_clients
+                            and commands_to_clients[command.command_id] != cid
+                        ):
+                            raise ValueError("conflicting snapshot client association")
+                        identities[cid] = command.command_id
+                        commands_to_clients[command.command_id] = cid
+                if (
+                    snapshot.seq <= 0 or snapshot.revision <= 0
+                    or snapshot.seq < max(
+                        getattr(self, "_terminal_snapshot_sequence", 0),
+                        self._queue_snapshot.get("seq", 0),
+                    )
+                ):
+                    return
+                if any(
+                    command.state in {"completed", "failed", "cancelled"}
+                    and (command.seq <= 0 or command.revision <= 0)
+                    for command in snapshot.commands
+                ):
+                    return
+                self._terminal_snapshot_sequence = snapshot.seq
+                for command in snapshot.commands:
+                    cid = command.client_message_id
+                    pending = getattr(self, "_pending_inputs", {}).get(cid)
+                    if (
+                        pending and pending.get("t") == "steer"
+                        and command.state in {"queued", "claimed", "started"}
+                        and command.correlation_owned is True
+                        and command.seq > 0 and command.revision > 0
+                        and (command.mode == "redirect" or
+                             getattr(self, "_known_command_ids", {}).get(cid) == command.command_id)
+                    ):
+                        self._associate_command_locked(cid, command.command_id, owned=True)
+                        self._retire_input_locked(cid)
+                        # Admission does not populate steer_result: native
+                        # receipt/completion must still arrive independently.
+                        continue
+                    if (
+                        not pending or pending.get("t") not in {"input", "steer"}
+                        or command.state not in {"completed", "failed", "cancelled"}
+                    ):
+                        continue
+                    expected_mode = "queue" if pending["t"] == "input" else "redirect"
+                    if (
+                        getattr(self, "_known_command_ids", {}).get(cid) != command.command_id
+                        and command.mode is not None and command.mode != expected_mode
+                    ):
+                        continue
+                    if not self._associate_command_locked(
+                        cid, command.command_id, owned=command.correlation_owned is True
+                    ):
+                        continue
+                    destination = self._input_results if pending["t"] == "input" else self._steer_results
+                    destination[cid] = {"queueTerminal": command.model_dump(by_alias=True, exclude_none=True)}
+                    self._retire_input_locked(cid)
+        except (ValueError, TypeError) as error:
+            raise RuntimeError("invalid terminal snapshot authority") from error
 
     def _requeue_mutation_at_head(self, payload: dict[str, Any]) -> None:
         mutation_id = payload.get("clientMutationId")
@@ -853,15 +1423,96 @@ class ObserveReader:
             await asyncio.sleep(_HEARTBEAT_S)
             await ws.send_json({"t": "ping"})
 
-    def _ws_url(self) -> str:
+    def _display_ws_url(self) -> str:
+        if not getattr(self, "_separate_recording", False):
+            return self._ws_url()
+        base = httpx.URL(self._base_url)
+        params = {"session": self.name}
+        if self.expected_agent_id:
+            params["agentId"] = self.expected_agent_id
+        if self.expected_session_id:
+            params["expectedSessionId"] = self.expected_session_id
+        stream_id = getattr(self, "_last_stream_id", None)
+        if stream_id:
+            params["afterId"] = str(stream_id)
+        else:
+            params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
+        return str(base.copy_with(
+            scheme="wss" if base.scheme == "https" else "ws",
+            path="/api/agui/ws", query=urlencode(params).encode("ascii"),
+        ))
+
+    def _ws_url(self, *, checkpoint: Any = _CHECKPOINT_UNREAD) -> str:
+        """Recording replay URL; only its owner may reset recording projection."""
         base = httpx.URL(self._base_url)
         scheme = "wss" if base.scheme == "https" else "ws"
         params: dict[str, str] = {"session": self.name}
         expected_agent_id = getattr(self, "expected_agent_id", None)
         if expected_agent_id:
             params["agentId"] = expected_agent_id
+        expected_session_id = getattr(self, "expected_session_id", None)
+        if expected_session_id:
+            params["expectedSessionId"] = expected_session_id
+        recorder = getattr(self, "_recorder", None)
+        self._retained_recording_requested = bool(recorder is not None and getattr(self, "_separate_recording", False))
+        self._recording_source_ready = False
+        if self._retained_recording_requested:
+            params["replay"] = "retained"
+        if recorder is not None and not self._recording_stalled:
+            self._bind_recording_source()
+        if recorder is not None and not self._recording_stalled:
+            # Preserve unfinished evidence until fresh capability confirms boot.
+            turn = getattr(self, "_recording_turn", None)
+            witness = getattr(self, "_recording_partial_witness", None)
+            if (self._retained_recording_requested and turn is not None
+                    and (turn.rows or turn.started or self._pending_record_rows)):
+                cursor = _recording_cursor_identity(getattr(self, "_recording_stream_cursor", None))
+                if witness is None:
+                    witness = self._recording_partial_witness = {
+                        "keys": set(turn.evidence), "cursor": cursor,
+                    }
+                elif cursor is not None and witness["cursor"] is not None and (
+                        cursor[0] == witness["cursor"][0] and cursor[1] >= witness["cursor"][1]):
+                    # Replay may extend the same unfinished turn before it
+                    # drops again. Preserve every newly witnessed frame too;
+                    # earlier completed replay turns must not become witnesses.
+                    keys = witness["keys"] | turn.evidence
+                    if len(keys) > _SEEN_EVENT_LIMIT:
+                        self._stall_recording("PACT unfinished recording evidence budget exhausted")
+                    else:
+                        witness["keys"] = keys
+                        witness["cursor"] = cursor
+            if witness is not None:
+                witness["remaining"] = set(witness["keys"])
+            self._recording_replay_pending = True
+            self._recording_bound = None
+            transition = getattr(self, "_recording_restart", None)
+            self._recording_reconnect = False
+            if transition is not None:
+                if transition["previous_receipt"] is None:
+                    raise RuntimeError("recording restart still draining predecessor")
+                transition["anchor_required"] = transition["first_observed_cursor"] is not None
+            try:
+                if transition is not None:
+                    checkpoint = None
+                elif checkpoint is _CHECKPOINT_UNREAD:
+                    checkpoint = recorder.cursor(self.name)
+            except Exception:  # noqa: BLE001 — observing remains independent
+                self._stall_recording("PACT recording checkpoint could not be verified")
+            else:
+                if checkpoint is not None:
+                    identity = _recording_cursor_identity(checkpoint)
+                    if identity is None:
+                        self._stall_recording("PACT recording checkpoint has no verified boot identity")
+                    elif getattr(self, "_recording_epoch", identity[0]) != identity[0]:
+                        self._stall_recording("Nexus recording continuity unavailable: boot_mismatch")
+                    else:
+                        params["after"] = checkpoint
+                        self._recording_epoch = identity[0]
         last_stream_id = getattr(self, "_last_stream_id", None)
-        if last_stream_id:
+        if "after" in params:
+            pass  # Preserve the server-owned opaque value exactly.
+        elif last_stream_id and (recorder is None or self._recording_stalled):
             params["afterId"] = str(last_stream_id)
         else:
             params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
@@ -950,7 +1601,50 @@ class ObserveReader:
         except Exception:  # noqa: BLE001 — evidence must never drive behavior
             pass
 
+    def _receipt_operation(self, receipt: dict[str, Any] | None) -> str | None:
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("sessionId") != self.expected_session_id
+            or not isinstance(receipt.get("clientId"), str)
+            or not receipt["clientId"].strip()
+            or not isinstance(receipt.get("commandId"), str)
+            or not receipt["commandId"].strip()
+            or receipt.get("state") not in {"completed", "failed"}
+        ):
+            return None
+        return {
+            "harness.prompt": "input",
+            "harness.steer": "steer",
+            "harness.interrupt": "interrupt",
+        }.get(receipt.get("commandKind"))
+
+    def _require_reply_operation_locked(self, event: dict, destination: dict) -> None:
+        family = event["t"].rsplit(".", 1)[0]
+        mutation = family == "queue.mutation"
+        cid = event.get("clientMutationId" if mutation else "clientMessageId")
+        inputs = getattr(self, "_pending_inputs", {})
+        mutations = self._pending_mutations
+        pending = (mutations if mutation else inputs).get(cid)
+        if pending is None:
+            pending = (inputs if mutation else mutations).get(cid)
+        if pending is not None:
+            operation = pending.get("t")
+            matches = (
+                operation in {"queue.cancel", "queue.edit", "queue.reorder", "queue.redirect"}
+                if mutation else operation == family
+            )
+        else:
+            matches = cid in destination or self._receipt_operation(
+                getattr(self, "_command_receipts", {}).get(cid)
+            ) == family
+        if not matches:
+            raise RuntimeError(
+                "reply operation does not match the retained command operation"
+            )
+
     def _consume_message(self, payload: str) -> None:
+        if getattr(self, "_stop", None) and self._stop.is_set():
+            return
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
@@ -970,8 +1664,61 @@ class ObserveReader:
             event = receipt
         if isinstance(event, dict):
             self._record_provenance(event)
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "CUSTOM"
+            and event.get("name") == "nexus.session.resync"
+        ):
+            value = event.get("value")
+            reason = value.get("reason") if isinstance(value, dict) else None
+            if reason not in {
+                "malformed_cursor", "boot_mismatch", "empty_ring",
+                "stale_cursor", "ahead_cursor",
+            }:
+                reason = "unverified_resync"
+            if not getattr(self, "_separate_recording", False):
+                self._stall_recording(f"Nexus recording continuity unavailable: {reason}")
+            return  # A suggested resync cursor is never a durable checkpoint.
+        if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
+            self._capture_recording_cursor(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
+            if frame_t == "session.bound":
+                # Read-only observers may have only a name or partial binding.
+                # Check captured constraints without adopting mutation authority.
+                agent_id = event.get("agentId")
+                session_id = event.get("sessionId")
+                if (
+                    not isinstance(agent_id, str)
+                    or not agent_id.strip()
+                    or not isinstance(session_id, str)
+                    or not session_id.strip()
+                    or (
+                        self.expected_agent_id is not None
+                        and agent_id != self.expected_agent_id
+                    )
+                    or (
+                        self.expected_session_id is not None
+                        and session_id != self.expected_session_id
+                    )
+                ):
+                    raise RuntimeError(
+                        "session.bound does not match the captured session binding"
+                    )
+                self._live_source_bound = (
+                    (self._base_url, agent_id, session_id)
+                    if self.expected_agent_id and self.expected_session_id else None
+                )
+                return
+            if frame_t in (
+                "input.ack", "input.err", "steer.ack", "steer.err",
+                "interrupt.ack", "interrupt.err", "queue.mutation.ack",
+                "queue.mutation.err", "command.done", "command.err",
+            ):
+                if frame_t.endswith(".ack") or "sessionId" in event:
+                    expected = self._command_identity()["expectedSessionId"]
+                    if event.get("sessionId") != expected:
+                        raise RuntimeError("acknowledgement does not match the captured runtime session")
             if frame_t == "queue.err":
                 # Gateway wire contract (Paul, thread:lens-live-blockers):
                 #   {t: "queue.err", error, phase:
@@ -1055,6 +1802,7 @@ class ObserveReader:
                         f"{expected_session_id}, received "
                         f"{snapshot['sessionId'] or 'none'}"
                     )
+                self.reconcile_queue_snapshot(event)
                 self.observed_session_id = snapshot["sessionId"]
                 # Any session-matching snapshot proves the subscribe
                 # hydrated on this socket; later queue.err frames are
@@ -1071,12 +1819,23 @@ class ObserveReader:
                         {"op": "queue_authority", "available": True}
                     )
                 with self._lock:
+                    incoming = snapshot.get("observation")
+                    previous = self._queue_snapshot.get("observation")
+                    accepted = _current_observation(previous, incoming)
                     if snapshot["seq"] < _non_negative_int(
                         self._queue_snapshot.get("seq")
                     ):
-                        return
-                    self._queue_snapshot = snapshot
-                    self.turn_active = bool(snapshot["turnActive"])
+                        if accepted is None:
+                            return
+                        self._queue_snapshot = {
+                            **self._queue_snapshot, "observation": accepted
+                        }
+                    else:
+                        self._queue_snapshot = {
+                            **snapshot,
+                            **({"observation": accepted or previous}
+                               if accepted or previous else {}),
+                        }
                 self._emit_mutation(
                     {
                         "op": "queue_snapshot",
@@ -1084,13 +1843,29 @@ class ObserveReader:
                         "queueRevision": snapshot["revision"],
                         "queueSequence": snapshot["seq"],
                         "redirectMode": snapshot["steerCapability"],
-                        "turnActive": snapshot["turnActive"],
                         "runtimeSessionId": snapshot["sessionId"],
+                        **({"observation": accepted} if accepted is not None else {}),
                     }
                 )
                 return
             if frame_t == "command.transition":
+                try:
+                    transition = QueueCommand.model_validate(event)
+                except (ValueError, TypeError):
+                    return
                 with self._lock:
+                    cid = event.get("clientMessageId")
+                    pending = getattr(self, "_pending_inputs", {}).get(cid)
+                    if (
+                        pending and transition.seq > 0 and transition.revision > 0
+                        and pending.get("t") in {"input", "steer"}
+                        and event.get("commandKind") in {"harness.prompt", "harness.steer"}
+                        and event.get("sessionId") == getattr(self, "expected_session_id", None)
+                    ):
+                        self._associate_command_locked(
+                            cid, event.get("commandId"),
+                            owned=event.get("correlationOwned") is True,
+                        )
                     commands = list(self._queue_snapshot.get("commands", []))
                     incoming_sequence = _non_negative_int(event.get("seq"))
                     current_sequence = _non_negative_int(
@@ -1148,6 +1923,7 @@ class ObserveReader:
                 mutation_id = event.get("clientMutationId")
                 if isinstance(mutation_id, str) and mutation_id:
                     with self._lock:
+                        self._require_reply_operation_locked(event, self._queue_mutation_results)
                         if len(self._queue_mutation_results) >= _QUEUE_RESULT_LIMIT:
                             oldest = next(iter(self._queue_mutation_results), None)
                             if oldest is not None:
@@ -1171,6 +1947,9 @@ class ObserveReader:
                 cid = event.get("clientCommandId")
                 if isinstance(cid, str) and cid:
                     with self._lock:
+                        if cid not in self._pending_command_ids:
+                            return
+                        self._pending_command_ids.remove(cid)
                         if len(self._command_results) >= 128:
                             oldest = next(iter(self._command_results), None)
                             if oldest is not None:
@@ -1186,6 +1965,7 @@ class ObserveReader:
                 cid = event.get("clientMessageId")
                 if isinstance(cid, str) and cid:
                     with self._lock:
+                        self._require_reply_operation_locked(event, self._interrupt_results)
                         if len(self._interrupt_results) >= 128:
                             oldest = next(iter(self._interrupt_results), None)
                             if oldest is not None:
@@ -1207,14 +1987,59 @@ class ObserveReader:
                 # harness.interrupt). Correlates by clientId — the gateway's
                 # echo of the inbound clientMessageId (Bob m_f4fe3621).
                 receipt = event
+                try:
+                    TerminalCommandReceipt.model_validate(receipt)
+                except (ValueError, TypeError):
+                    return
                 client_id = receipt["clientId"]
                 settled_steer = False
                 with self._lock:
+                    pending = getattr(self, "_pending_inputs", {}).get(client_id)
+                    if pending is None:
+                        pending = self._pending_mutations.get(client_id)
+                    original_operation = pending.get("t") if pending else next(
+                        (
+                            operation for operation, results in (
+                                ("input", self._input_results),
+                                ("steer", self._steer_results),
+                                ("interrupt", self._interrupt_results),
+                            ) if client_id in results
+                        ),
+                        None,
+                    )
+                    if (
+                        original_operation is not None
+                        and self._receipt_operation(receipt) != original_operation
+                        and not (
+                            original_operation == "input"
+                            and self._receipt_operation(receipt) == "steer"
+                            and self._known_command_ids.get(client_id) == receipt["commandId"]
+                        )
+                    ):
+                        raise RuntimeError(
+                            "receipt operation does not match the pending operation"
+                        )
+                    if (
+                        receipt.get("commandKind") in {"harness.prompt", "harness.steer"}
+                        and not self._associate_command_locked(client_id, receipt["commandId"], owned=False)
+                    ):
+                        return
+                    previous = self._command_receipts.get(client_id)
+                    if previous is not None:
+                        if previous != receipt:
+                            raise RuntimeError("conflicting terminal receipt")
+                        return
                     if len(self._command_receipts) >= 128:
                         oldest = next(iter(self._command_receipts), None)
                         if oldest is not None:
                             self._command_receipts.pop(oldest, None)
                     self._command_receipts[client_id] = receipt
+                    if (
+                        receipt["state"] == "failed"
+                        or receipt.get("commandKind") != "harness.steer"
+                        or is_completed_steer_receipt(receipt, client_id)
+                    ):
+                        self._retire_input_locked(client_id)
                     prior_steer_result = getattr(
                         self, "_steer_results", {}
                     ).get(client_id)
@@ -1268,7 +2093,9 @@ class ObserveReader:
                 cid = event.get("clientMessageId")
                 if isinstance(cid, str) and cid:
                     settle_deferred_timeout = False
+                    settled_inactive_turn = False
                     with self._lock:
+                        self._require_reply_operation_locked(event, self._steer_results)
                         if len(self._steer_results) >= 128:
                             oldest = next(iter(self._steer_results), None)
                             if oldest is not None:
@@ -1280,6 +2107,13 @@ class ObserveReader:
                             receipt, cid
                         )
                         pending_inputs = getattr(self, "_pending_inputs", {})
+                        if is_active_turn_required_rejection(event):
+                            self.turn_active = False
+                            self._queue_snapshot = {
+                                **self._queue_snapshot,
+                                "turnActive": False,
+                            }
+                            settled_inactive_turn = True
                         if frame_t == "steer.ack" or not defer_timeout:
                             pending_inputs.pop(cid, None)
                             getattr(self, "_queued_input_ids", set()).discard(cid)
@@ -1287,6 +2121,10 @@ class ObserveReader:
                             pending_inputs.pop(cid, None)
                             getattr(self, "_queued_input_ids", set()).discard(cid)
                             settle_deferred_timeout = True
+                    if settled_inactive_turn:
+                        self._emit_mutation(
+                            {"op": "turn_active", "turnActive": False}
+                        )
                     if defer_timeout:
                         if settle_deferred_timeout:
                             input_queue = getattr(self, "_input_queue", None)
@@ -1337,6 +2175,13 @@ class ObserveReader:
                     event.get("error"),
                 )
                 with self._lock:
+                    self._require_reply_operation_locked(event, getattr(self, "_input_results", {}))
+                    previous = getattr(self, "_input_results", {}).get(event.get("clientMessageId"), {})
+                    if (
+                        event.get("clientMessageId") in getattr(self, "_command_receipts", {})
+                        or previous.get("queueTerminal") or previous.get("t") == "input.ack"
+                    ):
+                        return
                     self._input_errors.append(event)
                     cid = event.get("clientMessageId")
                     if isinstance(cid, str) and cid:
@@ -1348,15 +2193,10 @@ class ObserveReader:
                             if oldest is not None:
                                 input_results.pop(oldest, None)
                         input_results[cid] = event
-                        getattr(self, "_pending_inputs", {}).pop(cid, None)
-                        getattr(self, "_queued_input_ids", set()).discard(cid)
-                if isinstance(cid, str) and cid:
-                    input_queue = getattr(self, "_input_queue", None)
-                    if input_queue is not None:
-                        input_queue.remove_input(cid)
                 self._emit_mutation(
                     {
-                        "op": "input_error",
+                        "op": "input_uncertain",
+                        "disposition": "ack_pending_uncertain",
                         "clientMessageId": event.get("clientMessageId"),
                         "error": str(event.get("error") or "input rejected"),
                     }
@@ -1367,6 +2207,16 @@ class ObserveReader:
                 pending_payload = None
                 if isinstance(cid, str) and cid:
                     with self._lock:
+                        self._require_reply_operation_locked(event, getattr(self, "_input_results", {}))
+                        try:
+                            QueueReceipt.model_validate(event)
+                            if any(type(event.get(key)) is not int or event[key] < 0 for key in ("seq", "revision")):
+                                raise ValueError("invalid ACK sequence")
+                        except (ValueError, TypeError) as error:
+                            raise RuntimeError("invalid queue acknowledgement") from error
+                        self._associate_command_locked(cid, event.get("commandId"), owned=True)
+                        if cid in getattr(self, "_command_receipts", {}) or getattr(self, "_input_results", {}).get(cid, {}).get("queueTerminal"):
+                            return
                         input_results = getattr(self, "_input_results", None)
                         if input_results is None:
                             input_results = self._input_results = {}
@@ -1391,6 +2241,7 @@ class ObserveReader:
                 command = _normalize_queue_command(
                     {
                         **event,
+                        "correlationOwned": True,
                         "text": (
                             pending_payload.get("text", "")
                             if isinstance(pending_payload, dict)
@@ -1412,13 +2263,22 @@ class ObserveReader:
                     )
                 return
             if frame_t == "pong":
-                self._drain_record_turns()
+                if not getattr(self, "_separate_recording", False):
+                    self._drain_record_turns()
                 return
             if frame_t == "command.ack":
                 return
+        if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
+            self._consume_recording_event(event)
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             event_key = _event_dedupe_key(event)
+            if event_key is None and event.get("type") in {"RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"}:
+                identity = _recording_cursor_identity(event.get("cursor"))
+                if identity is not None and event.get("epoch") == identity[0]:
+                    # Canonical brackets lack legacy stream IDs but are still
+                    # replayable facts, not instructions to reapply live state.
+                    event_key = _event_dedupe_key({**event, "streamEventId": event["cursor"]})
             if event_key is not None:
                 with self._lock:
                     if event_key in self._seen_event_keys:
@@ -1426,13 +2286,14 @@ class ObserveReader:
                     _bounded_add(
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
-                self._last_stream_id = str(stream_id)
+                if stream_id is not None:
+                    self._last_stream_id = str(stream_id)
             # Control/bracket frames such as RUN_FINISHED and
             # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
             # invalidate the last durable cursor; clearing it here made every
             # reconnect request a full-history replay.
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
-            "TEXT_MESSAGE"
+            ("TEXT_MESSAGE", "REASONING_MESSAGE")
         ):
             self._consume_text(event, source_event_id=event_key)
             return
@@ -1448,7 +2309,7 @@ class ObserveReader:
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self.turn_active = False
             self._emit_mutation({"op": "turn_active", "turnActive": False})
-            self._settle_terminal_rows(failed=event_type == "RUN_ERROR")
+            self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)
             if event_type == "RUN_FINISHED":
                 return
         normalized = _normalize(event)
@@ -1464,7 +2325,7 @@ class ObserveReader:
                 }
             )
 
-    def _settle_terminal_rows(self, *, failed: bool) -> None:
+    def _settle_terminal_rows(self, *, failed: bool, event=None) -> None:
         """Finalize the live overlay at a terminal turn boundary.
 
         A harness can terminate without TEXT_MESSAGE_END/TOOL_CALL_RESULT.
@@ -1484,12 +2345,14 @@ class ObserveReader:
             settled = list(self._open_tools.values())
             for open_row in settled:
                 if open_row["tool"]["status"] == "running":
-                    open_row["tool"]["status"] = "error" if failed else "done"
+                    open_row["tool"]["status"] = "unknown"
             _bounded_update(
                 self._settled_tools,
-                self._open_tools,
+                [row.get("occurrenceId") or tool_id for tool_id, row in self._open_tools.items()],
                 _SETTLED_ID_LIMIT,
             )
+            for tool_id, row in self._open_tools.items():
+                self._close_tool_occurrence(tool_id, row, event or {})
             self._open_tools.clear()
             self._open_tool_arg_chunks.clear()
             self._open_tool_arg_chars.clear()
@@ -1503,11 +2366,11 @@ class ObserveReader:
                 self._open_messages,
                 _SETTLED_ID_LIMIT,
             )
+            for row in self._open_messages.values():
+                self._close_text_occurrence(row, event or {})
             self._open_messages.clear()
             self._open_message_chunks.clear()
             self._open_message_chars.clear()
-        self._record_settled(settled)
-        self._flush_record_batch()
         for row in settled:
             snapshot = _snapshot_row(row)
             self._emit_mutation({"op": "upsert", "row": snapshot})
@@ -1532,9 +2395,13 @@ class ObserveReader:
         token deltas stream in. START opens (or CONTENT implicitly opens for
         history replays that skip START); END settles."""
         kind = str(event.get("type", ""))
-        message_id = event.get("messageId") or event.get("message_id")
-        if not isinstance(message_id, str) or not message_id:
+        channel = "reasoning" if kind.startswith("REASONING_MESSAGE") else event.get("channel")
+        channel = channel if isinstance(channel, str) else None
+        kind = kind.replace("REASONING_MESSAGE", "TEXT_MESSAGE")
+        native_id = event.get("messageId") or event.get("message_id")
+        if not isinstance(native_id, str) or not native_id:
             return
+        bracket_key = (native_id, channel)
         when = event.get("timestamp") or event.get("when")
         when_ms = int(when) if isinstance(when, (int, float)) else int(
             time.time() * 1000
@@ -1546,6 +2413,33 @@ class ObserveReader:
         )
         mutations: list[dict[str, Any]] = []
         with self._lock:
+            active = getattr(self, "_open_text_ids", None)
+            if active is None:
+                active = self._open_text_ids = {}
+            identity = _recording_cursor_identity(event.get("cursor"))
+            if identity is not None and event.get("epoch") != identity[0]:
+                identity = None
+            message_id = active.get(bracket_key)
+            if message_id is None:
+                closed = getattr(self, "_closed_text_sources", {}).get(bracket_key)
+                if identity is not None and closed is not None and (
+                    identity[0] == closed[0] and identity[1] <= closed[1]
+                ):
+                    return
+                occurrence = text_occurrence_id(
+                    getattr(self, "_live_source_bound", None), native_id, identity,
+                    channel=channel, origin_channel="user" if role == "operator" else channel,
+                    origin=event.get("nexusMessageOrigin"),
+                )
+                message_id = occurrence or native_id
+            else:
+                occurrence = self._open_messages.get(message_id, {}).get("occurrenceId")
+                if occurrence is not None and (
+                    identity is None or
+                    getattr(self, "_open_occurrence_sources", {}).get(bracket_key) !=
+                    (getattr(self, "_live_source_bound", None), identity[0])
+                ):
+                    return  # A partial row never adopts a different or unproven boot/source.
             if message_id in self._settled_messages:
                 return  # at-least-once redelivery of an already-settled message
             row = self._open_messages.get(message_id)
@@ -1555,6 +2449,7 @@ class ObserveReader:
                 self._open_message_chars.pop(message_id, None)
                 if settled is not None:
                     settled["text"] = "".join(chunks)
+                    self._close_text_occurrence(settled, event)
                 _bounded_add(
                     self._settled_messages,
                     message_id,
@@ -1564,8 +2459,6 @@ class ObserveReader:
                     settled is not None
                     and self._accept_settled_text_locked(settled)
                 )
-                if accepted:
-                    self._record_settled([settled])
                 # END redraws from the authoritative accumulated snapshot.
                 # If a disconnect exposed a partial row, replacement by the
                 # stable message id repairs it before the settle marker.
@@ -1611,20 +2504,36 @@ class ObserveReader:
                     stream_event_id = getattr(self, "_last_stream_id", None)
                     row = {
                         "id": message_id,
-                        "messageId": message_id,
+                        "messageId": native_id,
                         "streamEventId": stream_event_id,
                         "role": role,
                         "from": event.get("from"),
                         "when": when_ms,
                         "text": "",
-                        "mid": message_id,
+                        "mid": native_id,
                         "sid": stream_event_id,
                         "sourceSeq": stream_event_id,
                     }
+                    if occurrence is not None:
+                        row["occurrenceId"] = occurrence
+                        if generated_message_identity(getattr(self, "_live_source_bound", None), identity,
+                                "user" if role == "operator" else channel, event.get("nexusMessageOrigin")):
+                            row["messageId"] = row["mid"] = occurrence
+                    if channel == "reasoning":
+                        row["channel"] = "reasoning"
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
                         self._open_message_chunks.clear()
                         self._open_message_chars.clear()
+                        active.clear()
+                        getattr(self, "_open_occurrence_sources", {}).clear()
+                    active[bracket_key] = message_id
+                    if occurrence is not None:
+                        if not hasattr(self, "_open_occurrence_sources"):
+                            self._open_occurrence_sources = {}
+                        self._open_occurrence_sources[bracket_key] = (
+                            self._live_source_bound, identity[0]
+                        )
                     self._open_messages[message_id] = row
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
@@ -1686,29 +2595,25 @@ class ObserveReader:
         for mutation in mutations:
             self._emit_mutation(mutation)
 
-    def _accept_settled_text_locked(self, row: dict[str, Any]) -> bool:
-        """Return False for a semantic replay of an already-settled row.
+    def _close_text_occurrence(self, row, event) -> None:
+        native_id = next((native for native, key in getattr(self, "_open_text_ids", {}).items()
+                          if key == row.get("id")), row.get("messageId"))
+        getattr(self, "_open_text_ids", {}).pop(native_id, None)
+        getattr(self, "_open_occurrence_sources", {}).pop(native_id, None)
+        identity = _recording_cursor_identity(event.get("cursor"))
+        if not row.get("occurrenceId") or identity is None or event.get("epoch") != identity[0]:
+            return
+        closed = getattr(self, "_closed_text_sources", None)
+        if closed is None:
+            closed = self._closed_text_sources = {}
+        closed.pop(native_id, None)
+        closed[native_id] = identity
+        while len(closed) > _SETTLED_ID_LIMIT:
+            closed.pop(next(iter(closed)))
 
-        Must run under ``self._lock``. A stream anchor plus role and finalized
-        text is the durable identity available when gateway materialization
-        regenerates its fallback messageId.
-        """
-        stream_id = row.get("streamEventId")
-        text = row.get("text")
-        if stream_id is None or not isinstance(text, str) or not text:
-            return True
-        normalized = " ".join(text.split())
-        encoded = f"{row.get('role')}\0{stream_id}\0{normalized}".encode("utf-8")
-        key = hashlib.sha1(encoded).hexdigest()
-        settled_keys = self._settled_message_keys
-        if key not in settled_keys:
-            _bounded_add(settled_keys, key, _SEMANTIC_REPLAY_LIMIT)
-            return True
-        self._events = deque(
-            (event for event in self._events if event is not row),
-            maxlen=self._events.maxlen,
-        )
-        return False
+    def _accept_settled_text_locked(self, row: dict[str, Any]) -> bool:
+        """Settled IDs already provide bounded replay dedupe under the lock."""
+        return True  # Identity, never equal display text, is replay authority.
 
     def _consume_tool(
         self,
@@ -1731,8 +2636,22 @@ class ObserveReader:
         mutations: list[dict[str, Any]] = []
         with self._lock:
             row = self._open_tools.get(tool_id)
+            identity = _recording_cursor_identity(event.get("cursor"))
+            if identity is not None and event.get("epoch") != identity[0]:
+                identity = None
+            source = getattr(self, "_live_source_bound", None)
+            occurrence = row.get("occurrenceId") if row is not None else tool_occurrence_id(source, tool_id, identity)
+            if row is not None and occurrence is not None and (
+                identity is None or getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id) != (source, identity[0])
+            ):
+                return
+            closed = getattr(self, "_closed_tool_sources", {}).get(tool_id)
+            if row is None and identity is not None and closed is not None and (
+                closed[:2] == (source, identity[0]) and identity[1] <= closed[2]
+            ):
+                return
             if kind == "TOOL_CALL_START":
-                if row is None and tool_id in self._settled_tools:
+                if row is None and (occurrence or tool_id) in self._settled_tools:
                     # Placeholder START after RUN_FINISHED already settled this
                     # call — a second row here duplicates the id downstream.
                     return
@@ -1764,7 +2683,7 @@ class ObserveReader:
                 else:
                     stream_event_id = getattr(self, "_last_stream_id", None)
                     row = {
-                        "id": f"tool:{tool_id}",
+                        "id": occurrence or f"tool:{tool_id}",
                         "messageId": None,
                         "streamEventId": stream_event_id,
                         "role": "tool",
@@ -1784,6 +2703,12 @@ class ObserveReader:
                         self._open_tools.clear()
                         self._open_tool_arg_chunks.clear()
                         self._open_tool_arg_chars.clear()
+                        getattr(self, "_open_tool_occurrence_sources", {}).clear()
+                    if occurrence is not None:
+                        row["occurrenceId"] = occurrence
+                        if not hasattr(self, "_open_tool_occurrence_sources"):
+                            self._open_tool_occurrence_sources = {}
+                        self._open_tool_occurrence_sources[tool_id] = (source, identity[0])
                     self._open_tools[tool_id] = row
                     self._open_tool_arg_chunks[tool_id] = []
                     self._open_tool_arg_chars[tool_id] = 0
@@ -1802,6 +2727,10 @@ class ObserveReader:
                 delta = event.get("delta")
                 if isinstance(delta, str):
                     chunks = self._open_tool_arg_chunks.setdefault(tool_id, [])
+                    snapshot_args = event.get("append") is False
+                    if snapshot_args:
+                        chunks.clear()
+                        self._open_tool_arg_chars[tool_id] = 0
                     projected, total, replaced = _bounded_delta(
                         chunks,
                         delta,
@@ -1815,7 +2744,7 @@ class ObserveReader:
                         else:
                             chunks.append(projected)
                     row["sourceSeq"] = getattr(self, "_last_stream_id", None)
-                    if projected and replaced:
+                    if snapshot_args or projected and replaced:
                         snapshot = _snapshot_row(row)
                         tool = snapshot.get("tool")
                         if isinstance(tool, dict):
@@ -1834,7 +2763,7 @@ class ObserveReader:
                         mutations.append(
                             {
                                 "op": "append_tool_args",
-                                "rowId": f"tool:{tool_id}",
+                                "rowId": row["id"],
                                 "delta": projected,
                                 "sourceEventId": source_event_id,
                                 "sourceSeq": getattr(
@@ -1843,14 +2772,11 @@ class ObserveReader:
                             }
                         )
             elif kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
-                status = str(event.get("status", ""))
-                row["tool"]["status"] = (
-                    "error" if status in ("error", "failed") else "done"
-                )
+                row["tool"]["status"] = _tool_outcome(event, row["tool"]["status"])
                 content = event.get("content")
                 if isinstance(content, str):
                     row["tool"]["result"] = bounded_text(
-                        content, TOOL_FIELD_PREVIEW_CHARS
+                        (row["tool"]["result"] if event.get("append") is True else "") + content, TOOL_FIELD_PREVIEW_CHARS
                     )
                 row["tool"]["args"] = "".join(
                     self._open_tool_arg_chunks.get(tool_id, [])
@@ -1860,7 +2786,6 @@ class ObserveReader:
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
                 # second chip.
-                self._record_settled([row])
                 mutations.append(
                     {
                         "op": "upsert",
@@ -1871,6 +2796,21 @@ class ObserveReader:
                 )
         for mutation in mutations:
             self._emit_mutation(mutation)
+
+    def _close_tool_occurrence(self, tool_id, row, event) -> None:
+        bound = getattr(self, "_open_tool_occurrence_sources", {}).pop(tool_id, None)
+        identity = _recording_cursor_identity(event.get("cursor"))
+        source = getattr(self, "_live_source_bound", None)
+        if (not row.get("occurrenceId") or identity is None or event.get("epoch") != identity[0]
+                or bound != (source, identity[0])):
+            return
+        closed = getattr(self, "_closed_tool_sources", None)
+        if closed is None:
+            closed = self._closed_tool_sources = {}
+        closed.pop(tool_id, None)
+        closed[tool_id] = (source, *identity)
+        while len(closed) > _SETTLED_ID_LIMIT:
+            closed.pop(next(iter(closed)))
 
     def _record_settled(self, rows: list[dict[str, Any]]) -> None:
         """Stage FINALIZED rows for the next PACT turn boundary.
@@ -1890,66 +2830,405 @@ class ObserveReader:
             row_id = str(snapshot.get("id") or "")
             if row_id:
                 if row_id not in pending and len(pending) >= MAX_TURN_ROWS:
-                    self._recording_stalled = True
-                    pending.clear()
-                    logger.error(
-                        "pact recorder turn overflow for %s; cursor held for replay",
-                        self.name,
-                    )
+                    self._stall_recording("PACT recording turn overflow; predecessor retained")
                     return
                 pending[row_id] = snapshot
 
     def _flush_record_batch(self) -> None:
         recorder = self._recorder
         pending = getattr(self, "_pending_record_rows", None)
-        if recorder is None:
+        if recorder is None or self._recording_stalled:
             return
         turns = self._pending_record_turns
         if pending:
-            if self._recording_stalled:
-                pending.clear()
-                return
-            if len(turns) >= _PENDING_RECORD_TURN_LIMIT:
-                self._recording_stalled = True
-                pending.clear()
-                turns.clear()
-                logger.error(
-                    "pact recorder retry backlog overflow for %s; "
-                    "durable cursor held for reconnect replay",
-                    self.name,
-                )
-                return
             try:
                 rows = bounded_turn_rows(list(pending.values()))
+                transition = getattr(self, "_recording_restart", None)
+                if transition is not None:
+                    marker = validate_recording_gap({"schema": "lens.recording.gap.v1",
+                        "reason": "boot_mismatch", "previous_boot": transition["previous_boot"],
+                        "new_boot": transition["new_boot"], "previous_receipt": transition["previous_receipt"],
+                        "first_observed_cursor": transition["first_observed_cursor"]})
+                    rows[0]["recording_gap"] = marker
             except ValueError:
-                self._recording_stalled = True
-                pending.clear()
-                logger.exception(
-                    "pact recorder rejected completed turn for %s", self.name
-                )
+                self._stall_recording("PACT recording rejected completed turn; predecessor retained")
                 return
-            turns.append((rows, getattr(self, "_last_stream_id", None)))
+            batch = (rows, getattr(
+                self, "_recording_stream_cursor", getattr(self, "_last_stream_id", None)
+            ))
+            if transition is not None:
+                if transition["batch"] is not None and transition["batch"] != batch:
+                    self._stall_recording("Nexus recording gap batch changed during replay")
+                    return
+                transition["batch"] = deepcopy(batch)
+            admitted = getattr(self, "_recording_admitted_batches", set())
+            if batch not in turns and _recording_batch_key(batch) not in admitted:
+                if len(turns) >= _PENDING_RECORD_TURN_LIMIT:
+                    self._stall_recording("PACT recording backlog overflow; predecessors retained")
+                    return
+                turns.append(batch)
             pending.clear()
         self._drain_record_turns()
+
+    def _consume_recording_event(self, event: dict[str, Any]) -> None:
+        """Data-only reconstruction, deliberately before all display dedupe."""
+        if self._recorder is None or self._recording_stalled or "t" in event:
+            return
+        turn = getattr(self, "_recording_turn", None)
+        if turn is None:
+            turn = self._recording_turn = _RecordingTurn()
+        try:
+            settled, terminal = turn.consume(
+                event, source=getattr(self, "_recording_bound", None)
+            )
+            witness = getattr(self, "_recording_partial_witness", None)
+            if witness is not None:
+                witness["remaining"].discard(_recording_frame_key(event))
+                identity = _recording_cursor_identity(event.get("cursor"))
+                if terminal and identity is not None and witness["cursor"] is not None:
+                    if identity[0] != witness["cursor"][0]:
+                        raise ValueError("partial witness changed boot")
+                    if identity[1] >= witness["cursor"][1]:
+                        if witness["remaining"]:
+                            raise ValueError("terminal replay did not cover the prior partial")
+                        self._recording_partial_witness = None
+            self._record_settled(settled)
+        except (ValueError, TypeError, OverflowError):
+            self._stall_recording("PACT recording projection unavailable; predecessor retained")
+            return
+        if terminal and not self._recording_stalled:
+            # Completion order can differ from source row order (for example,
+            # a tool finishes before the surrounding assistant message).
+            pending = self._pending_record_rows
+            self._pending_record_rows = {
+                row["id"]: pending[row["id"]]
+                for row in turn.rows.values()
+                if row["id"] in pending
+            }
+            self._flush_record_batch()
+            if not self._recording_stalled:
+                self._recording_turn = _RecordingTurn()
+
+    def _capture_recording_cursor(self, event: dict[str, Any]) -> None:
+        if self._recorder is None or self._recording_stalled:
+            return
+        legacy = getattr(self, "_recording_legacy_fixture", False)
+        if event.get("t") == "session.bound":
+            expected = (
+                getattr(self, "expected_agent_id", None),
+                getattr(self, "expected_session_id", None),
+            )
+            if not legacy and (
+                not all(isinstance(value, str) and value.strip() for value in expected)
+                or (event.get("agentId"), event.get("sessionId")) != expected
+            ):
+                self._stall_recording("Nexus recording requires exact captured session binding")
+            else:
+                if self._bind_recording_source():
+                    self._recording_bound = (self._base_url, *expected)
+            return
+        if event.get("type") not in {
+            "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
+            "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END",
+            "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT",
+            "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR",
+        }:
+            return
+        if not legacy and getattr(self, "_recording_bound", None) != (
+            self._base_url,
+            getattr(self, "expected_agent_id", None),
+            getattr(self, "expected_session_id", None),
+        ):
+            self._stall_recording("Nexus recording has no verified socket binding")
+            return
+        if not legacy and any(
+            key in event and event[key] != expected
+            for key, expected in (
+                ("agentId", self.expected_agent_id),
+                ("sessionId", self.expected_session_id),
+            )
+        ):
+            self._stall_recording("Nexus recording frame has foreign session binding")
+            return
+        epoch = event.get("epoch")
+        cursor = event.get("cursor")
+        prior_epoch = getattr(self, "_recording_epoch", None)
+        if legacy and cursor is None and epoch is None and prior_epoch is None:
+            if isinstance(event.get("streamEventId"), (str, int)):
+                self._recording_stream_cursor = str(event["streamEventId"])
+            return  # Legacy fixture/source path; not cross-boot continuity proof.
+        identity = _recording_cursor_identity(cursor)
+        if identity is None or epoch != identity[0]:
+            self._stall_recording("Nexus recording cursor metadata is incomplete")
+            return
+        if prior_epoch is not None and epoch != prior_epoch:
+            self._stall_recording("Nexus recording continuity unavailable: boot_mismatch")
+            return
+        self._recording_epoch = epoch
+        self._recording_stream_cursor = cursor
+
+    def _bind_recording_source(self) -> bool:
+        """Bind recorder storage from captured identity, never a received name."""
+        if getattr(self, "_recording_legacy_fixture", False):
+            return True
+        source = (
+            self._base_url,
+            getattr(self, "expected_agent_id", None),
+            getattr(self, "expected_session_id", None),
+        )
+        if not all(isinstance(value, str) and value.strip() for value in source):
+            self._stall_recording("Nexus recording requires exact captured source identity")
+            return False
+        bind_source = getattr(self._recorder, "bind_source", None)
+        if not callable(bind_source):
+            self._stall_recording("PACT recorder lacks exact source binding")
+            return False
+        try:
+            bind_source(self.name, *source)
+        except Exception:  # noqa: BLE001 — source conflict never rebinds storage
+            self._stall_recording("PACT recorder rejected captured source binding")
+            return False
+        return True
+
+    def _stall_recording(self, detail: str) -> None:
+        if self._recorder is None or self._recording_stalled:
+            return
+        self._recording_stalled = True
+        logger.error("pact recording stopped for %s: %s", self.name, detail)
+        report_failure = getattr(self._recorder, "report_failure", None)
+        if callable(report_failure):
+            try:
+                report_failure(self.name, detail)
+            except Exception:  # noqa: BLE001 — keep the live lane independent
+                logger.error("pact recording failure notification failed for %s", self.name)
 
     def _drain_record_turns(self) -> None:
         recorder = self._recorder
         turns = self._pending_record_turns
         if recorder is None or self._recording_stalled:
             return
+        transition = getattr(self, "_recording_restart", None)
+        if (transition is not None and transition["previous_receipt"] is not None
+                and (transition["anchor_required"] or not getattr(self, "_recording_source_ready", False))):
+            return
         while turns:
             rows, cursor = turns[0]
             try:
                 record_batch = getattr(recorder, "record_batch", None)
-                if callable(record_batch):
-                    record_batch(self.name, rows, cursor=cursor)
-                else:  # Compatibility for older host/fakes during rolling deploys.
-                    for row in rows:
-                        recorder.record(self.name, row, cursor=cursor)
-            except Exception:  # noqa: BLE001 — feed remains live; pong retries
-                logger.exception("pact recorder batch emit failed for %s", self.name)
+                if not callable(record_batch):
+                    self._stall_recording("PACT recorder lacks completed-batch admission")
+                    return
+                admitted = record_batch(self.name, rows, cursor=cursor)
+                if admitted is False:
+                    return  # Unadmitted A stays ahead of every successor.
+                if admitted is not True:
+                    self._stall_recording("PACT recorder returned unknown batch admission")
+                    return  # No blind retry of a possibly accepted handoff.
+            except Exception:  # noqa: BLE001 — admission may have happened
+                self._stall_recording("PACT recorder batch handoff outcome is unknown")
                 return
+            # Admission transfers retention responsibility, not durable truth.
+            # Only a native receipt may advance the recorder's checkpoint.
+            admitted_batches = getattr(self, "_recording_admitted_batches", None)
+            if admitted_batches is None:
+                admitted_batches = self._recording_admitted_batches = set()
+            _bounded_add(admitted_batches, _recording_batch_key((rows, cursor)), _SEMANTIC_REPLAY_LIMIT)
+            transition = getattr(self, "_recording_restart", None)
+            if transition is not None and transition["batch"] == (rows, cursor):
+                transition["admitted"] = True
             turns.popleft()
+
+
+class _RecordingTurn:
+    """Bounded, replayable row projection with no UI or execution authority."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.chunks: dict[str, list[str]] = {}
+        self.chars: dict[str, int] = {}
+        self.settled: set[str] = set()
+        self.semantic: set[str] = set()
+        self.seen: set[str] = set()
+        self.evidence: set[str] = set()
+        self.stream_id: str | None = None
+        self.open_text: dict[str, str] = {}
+        self.closed_text: dict[str, tuple[str, int]] = {}
+        self.tool_rows: dict[str, str] = {}
+        self.started = False
+
+    def _settle(self, row_id: str) -> list[dict[str, Any]]:
+        row = self.rows[row_id]
+        if row.get("role") == "tool":
+            # A partial result settles a snapshot, not the native call. Later
+            # argument snapshots must be reflected in every subsequent handoff.
+            row["tool"]["args"] = "".join(self.chunks[row_id])
+        if row_id in self.settled:
+            return [row] if row.get("role") == "tool" else []
+        self.settled.add(row_id)
+        if row.get("role") != "tool":
+            row["text"] = "".join(self.chunks[row_id])
+        return [row]
+
+    def consume(self, event: dict[str, Any], *, source=None) -> tuple[list[dict[str, Any]], bool]:
+        kind = event.get("type")
+        channel = "reasoning" if str(kind).startswith("REASONING_MESSAGE") else event.get("channel")
+        channel = channel if isinstance(channel, str) else None
+        kind = str(kind).replace("REASONING_MESSAGE", "TEXT_MESSAGE")
+        terminal = kind in ("RUN_FINISHED", "RUN_ERROR")
+        text = kind in ("TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END")
+        tool = kind in ("TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT")
+        if not (text or tool or terminal or kind == "RUN_STARTED"):
+            return [], False
+        evidence = _recording_frame_key(event)
+        if evidence not in self.evidence and len(self.evidence) >= _SEEN_EVENT_LIMIT:
+            raise ValueError("recording evidence budget exhausted")
+        self.evidence.add(evidence)
+        if kind == "RUN_STARTED":
+            self.started = True
+            return [], False
+        event_key = _event_dedupe_key(event)
+        if event_key is not None:
+            if event_key in self.seen:
+                return [], False
+            if len(self.seen) >= _SEEN_EVENT_LIMIT:
+                raise ValueError("recording event budget exhausted")
+            self.seen.add(event_key)
+        stream_id = event.get("streamEventId")
+        if isinstance(stream_id, (int, str)):
+            self.stream_id = str(stream_id)
+        if terminal:
+            settled = []
+            for row_id, row in self.rows.items():
+                if row.get("role") == "tool" and row["tool"]["status"] == "running":
+                    row["tool"]["status"] = "unknown"
+                settled.extend(self._settle(row_id))
+            return settled, True
+        source_id = (
+            event.get("messageId") or event.get("message_id") if text
+            else event.get("toolCallId") or event.get("tool_call_id")
+        )
+        if not isinstance(source_id, str) or not source_id or len(source_id) > 4096:
+            raise ValueError("recording row identity missing or oversized")
+        identity = _recording_cursor_identity(event.get("cursor"))
+        occurrence = None
+        bracket_key = (source_id, channel)
+        if text:
+            row_id = self.open_text.get(bracket_key)
+            if row_id is None:
+                closed = self.closed_text.get(bracket_key)
+                if identity is not None and closed is not None and (
+                    identity[0] == closed[0] and identity[1] <= closed[1]
+                ):
+                    return [], False
+                occurrence = text_occurrence_id(
+                    source, source_id, identity,
+                    channel=channel, origin_channel="user" if event.get("role") == "user" else channel,
+                    origin=event.get("nexusMessageOrigin"),
+                )
+                row_id = occurrence or source_id
+        else:
+            row_id = self.tool_rows.get(source_id)
+            if row_id is None:
+                occurrence = tool_occurrence_id(source, source_id, identity)
+                row_id = occurrence or f"tool:{source_id}"
+        row = self.rows.get(row_id)
+        if row_id in self.settled and text:
+            return [], False
+        if row is None:
+            if kind in ("TEXT_MESSAGE_END", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"):
+                raise ValueError("recording replay starts inside an incomplete row")
+            if len(self.rows) >= MAX_TURN_ROWS:
+                raise ValueError("recording row budget exhausted")
+            when = event.get("timestamp", event.get("when"))
+            # Unknown source time is explicitly unknown, never receive time.
+            when_ms = int(when) if type(when) in (int, float) else 0
+            row = {
+                "id": row_id, "messageId": source_id if text else None,
+                "streamEventId": self.stream_id,
+                "role": ("operator" if event.get("role") == "user" else "agent") if text else "tool",
+                "from": event.get("from") if text else None,
+                "when": when_ms, "text": "", "sourceSeq": self.stream_id,
+            }
+            if occurrence is not None:
+                row["occurrenceId"] = occurrence
+            if channel == "reasoning":
+                row["channel"] = "reasoning"
+            if text:
+                row.update(mid=source_id, sid=self.stream_id)
+                if occurrence and generated_message_identity(source, identity,
+                        "user" if event.get("role") == "user" else channel, event.get("nexusMessageOrigin")):
+                    row["messageId"] = row["mid"] = occurrence
+                self.open_text[bracket_key] = row_id
+            else:
+                self.tool_rows[source_id] = row_id
+                row["tool"] = {
+                    "id": source_id,
+                    "name": event.get("toolCallName") or event.get("tool_call_name") or "tool",
+                    "status": "running", "args": "", "result": "",
+                }
+            self.rows[row_id] = row = bounded_row(row)
+            self.chunks[row_id] = []
+            self.chars[row_id] = 0
+        if kind in ("TEXT_MESSAGE_CONTENT", "TOOL_CALL_ARGS"):
+            delta = event.get("delta", event.get("text") if text else None)
+            if isinstance(delta, str):
+                chunks = self.chunks[row_id]
+                if not text and event.get("append") is False:
+                    chunks.clear()
+                    self.chars[row_id] = 0
+                projected, total, replaced = _bounded_delta(
+                    chunks, delta, self.chars[row_id],
+                    TEXT_PREVIEW_CHARS if text else TOOL_FIELD_PREVIEW_CHARS,
+                )
+                if replaced:
+                    chunks[:] = [projected]
+                elif projected:
+                    chunks.append(projected)
+                self.chars[row_id] = total
+                row["sourceSeq"] = self.stream_id
+        elif kind == "TOOL_CALL_START":
+            name = event.get("toolCallName") or event.get("tool_call_name")
+            if isinstance(name, str) and name and name != "tool" and row["tool"]["name"] in ("tool", ""):
+                row["tool"]["name"] = bounded_text(name, 4096)
+        elif kind in ("TOOL_CALL_RESULT", "TOOL_CALL_END"):
+            row["tool"]["status"] = _tool_outcome(event, row["tool"]["status"])
+            if isinstance(event.get("content"), str):
+                row["tool"]["result"] = bounded_text(
+                    (row["tool"]["result"] if event.get("append") is True else "") + event["content"], TOOL_FIELD_PREVIEW_CHARS)
+            row["sourceSeq"] = self.stream_id
+            return self._settle(row_id), False
+        elif kind == "TEXT_MESSAGE_END":
+            self.open_text.pop(bracket_key, None)
+            if identity is not None:
+                self.closed_text[bracket_key] = identity
+            return self._settle(row_id), False
+        return [], False
+
+
+def _tool_outcome(event: dict[str, Any], previous: str = "running") -> str:
+    status = event.get("status")
+    if status is not None and not isinstance(status, str):
+        return previous if previous in {"done", "error"} else "unknown"
+    if status in {"error", "failed", "cancelled", "canceled"}:
+        return "error"
+    if status in {"in_progress", "running", "pending"}:
+        return "running"
+    if status in {"completed", "done", "success"}:
+        return "done"
+    if status is None and event.get("type") == "TOOL_CALL_RESULT":
+        return "done"  # Legacy result-only contract; END alone is not a result.
+    return previous if previous in {"done", "error"} else "unknown"
+
+
+def _recording_batch_key(batch: tuple[list[dict[str, Any]], str | None]) -> str:
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(sort_keys=True, separators=(",", ":")).iterencode(batch):
+        digest.update(chunk.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _recording_frame_key(event: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _non_negative_int(value: Any, default: int = 0) -> int:
@@ -2017,6 +3296,8 @@ def _normalize_queue_command(
             _non_negative_int(previous.get("revision")),
         ),
         "sequence": sequence,
+        **({"errorCode": value["errorCode"]} if type(value.get("errorCode")) is int and -2147483648 <= value["errorCode"] <= 2147483647 else {}),
+        **({"correlationOwned": value["correlationOwned"]} if type(value.get("correlationOwned")) is bool else {}),
         **(
             {"error": bounded_text(error, TOOL_FIELD_PREVIEW_CHARS)}
             if isinstance(error, str) and error
@@ -2040,7 +3321,16 @@ def _normalize_queue_snapshot(
     capability = value.get("steerCapability")
     if capability not in ("native_steer", "interrupt_and_send", "none"):
         capability = "none"
+    observation = None
+    try:
+        if value.get("observation") is not None:
+            candidate = QueueTurnObservation.model_validate(value["observation"])
+            if candidate.session_id == value.get("sessionId"):
+                observation = candidate.model_dump(by_alias=True)
+    except (ValueError, TypeError):
+        pass
     return {
+        **({"observation": observation} if observation is not None else {}),
         "target": str(value.get("target") or target),
         "sessionId": (
             value.get("sessionId")
@@ -2053,6 +3343,21 @@ def _normalize_queue_snapshot(
         "revision": _non_negative_int(value.get("revision")),
         "commands": commands,
     }
+
+
+def _current_observation(previous: dict | None, incoming: dict | None) -> dict | None:
+    """Socket callbacks are ordered; owner IDs are opaque, revisions are owner-local."""
+    if incoming is None:
+        return None
+    if previous is None:
+        return incoming
+    if previous.get("owner") and not incoming.get("owner"):
+        return None
+    if previous.get("owner") == incoming.get("owner"):
+        old, new = previous.get("revision", 0), incoming.get("revision", 0)
+        if new < old or (new == old and incoming != previous):
+            return None
+    return incoming
 
 
 def _bounded_delta(
@@ -2150,6 +3455,38 @@ class ObserveRegistry:
         self._recorder = recorder
         self._on_mutation = None
         self._lock = threading.Lock()
+        self.source_generation = uuid.uuid4().hex
+
+    def invalidate_source(self, source_generation: str) -> None:
+        with self._lock:
+            self.source_generation = source_generation
+            readers = list(self._readers.values())
+            self._readers.clear()
+            for reader in readers:
+                self._invalidate_reader(reader)
+
+    @staticmethod
+    def _invalidate_reader(reader) -> None:
+        active = getattr(reader, "_source_active", None)
+        if active is not None:
+            active.clear()
+        reader.stop()
+
+    def _source_callback(self, active, generation):
+        def notify(payload):
+            if not active.is_set() or generation != self.source_generation:
+                return
+            callback = self._on_mutation
+            if callback is not None:
+                callback({**payload, "sourceGeneration": generation})
+        return notify
+
+    def lookup(self, base_url: str, agent_id: str, session_id: str):
+        with self._lock:
+            reader = self._readers.get(self._reader_key(base_url, "", session_id, agent_id))
+            if reader is None or (getattr(reader, "_stop", None) and reader._stop.is_set()):
+                return None
+            return reader
 
     @staticmethod
     def _reader_key(
@@ -2212,7 +3549,9 @@ class ObserveRegistry:
             self._on_mutation = callback
             readers = list(self._readers.values())
         for reader in readers:
-            reader.set_on_mutation(callback)
+            active = getattr(reader, "_source_active", None)
+            if active is not None:
+                reader.set_on_mutation(self._source_callback(active, reader.source_generation))
 
     def ensure(
         self,
@@ -2241,7 +3580,7 @@ class ObserveRegistry:
                     match_name=False,
                 ):
                     return reader
-                reader.stop()
+                self._invalidate_reader(reader)
                 self._readers.pop(key, None)
             if not exact:
                 matches = [
@@ -2264,16 +3603,24 @@ class ObserveRegistry:
                         f"ambiguous observed session for {name}; "
                         "stable agentId and sessionId are required"
                     )
+            # Reserve validity before the constructor starts its receiver thread.
+            active = threading.Event()
+            active.set()
+            generation = self.source_generation
             reader = ObserveReader(
                 base_url,
                 headers,
                 name,
-                recorder=self._recorder,
-                on_mutation=self._on_mutation,
+                # Name-only observers remain display/control lanes. They must
+                # not latch a recording failure for a later exact-bound lane.
+                recorder=self._recorder if exact else None,
+                on_mutation=self._source_callback(active, generation),
                 expected_session_id=expected_session_id,
                 expected_agent_id=expected_agent_id,
                 protocols=tuple(protocols),
             )
+            reader._source_active = active
+            reader.source_generation = generation
             self._readers[key] = reader
             return reader
 
@@ -2320,7 +3667,7 @@ class ObserveRegistry:
             key, reader = matches[0]
             self._readers.pop(key, None)
         if reader is not None:
-            reader.stop()
+            self._invalidate_reader(reader)
 
     def rename(
         self,
@@ -2371,7 +3718,7 @@ class ObserveRegistry:
             readers = list(self._readers.values())
             self._readers.clear()
         for reader in readers:
-            reader.stop()
+            self._invalidate_reader(reader)
 
 
 # -- developer-event bus (reserved sys.* topics over the AG-UI socket) --------

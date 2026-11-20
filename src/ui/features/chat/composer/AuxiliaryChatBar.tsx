@@ -37,6 +37,7 @@ import {
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
 import { ProjectScopeBar } from "./ProjectScopeBar";
+import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 
 interface AuxiliaryChatBarProps {
   children?: ReactNode;
@@ -67,6 +68,9 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
       <div className={cn("lens-composer-auxbar", props.className)}>
         {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
         {props.children}
+        {contract.core.composer.workingDirectory ? (
+          <WorkingDirectoryScopeBar directory={contract.core.composer.workingDirectory} />
+        ) : null}
       </div>
     );
   }
@@ -396,16 +400,34 @@ function DurableQueueRow({
   const redirected = state === "queued" && message.mode === "redirect";
   const displayState =
     pendingAction === "redirect" || redirected ? "steering" : state;
-  const displayLabel = durableQueueStateLabel(displayState);
+  const uncertain =
+    message.deliveryEvidence === "reconciling" ||
+    message.deliveryEvidence === "ack_pending_uncertain" ||
+    message.deliveryEvidence === "terminal_uncertain";
+  const displayLabel =
+    message.deliveryEvidence === "reconciling"
+      ? "Reconnecting"
+      : uncertain
+        ? "Unconfirmed"
+        : message.deliveryEvidence === "dispatching"
+          ? "Dispatching"
+          : message.deliveryEvidence === "sent"
+            ? "Sent"
+            : durableQueueStateLabel(displayState);
   const mutable = state === "queued" && !redirected;
+  const canEdit = mutable && Boolean(onEdit);
+  const effectiveEditing = editing && canEdit;
+  useEffect(() => {
+    if (!canEdit) setEditing(false);
+  }, [canEdit]);
   const redirectLabel =
     redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
   useEffect(() => {
     setDismissing(false);
-    if (state !== "failed" || !onDismissRef.current) return;
+    if (state !== "failed" || uncertain || !onDismissRef.current) return;
     const timer = window.setTimeout(() => setDismissing(true), 5_000);
     return () => window.clearTimeout(timer);
-  }, [message.id, state]);
+  }, [message.id, state, uncertain]);
   useEffect(() => {
     if (!dismissing || !onDismissRef.current) return;
     const reducedMotion =
@@ -425,7 +447,10 @@ function DurableQueueRow({
       area: "composer.queue",
       action: name,
       details: { commandId: message.commandId ?? message.id },
-      message: `Could not ${name.replaceAll("_", " ")} queued message.`,
+      message:
+        name === "reorder"
+          ? "Queue reorder needs attention."
+          : `Could not ${name.replaceAll("_", " ")} queued message.`,
     }).finally(() => {
       pendingActionRef.current = false;
       setPendingAction(null);
@@ -439,10 +464,11 @@ function DurableQueueRow({
       data-state={displayState}
     >
       <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
-      {editing ? (
+      {effectiveEditing ? (
         <input
           aria-label="Edit queued message"
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
+          disabled={pendingAction !== null}
           onChange={(event) => setDraft(event.target.value)}
           value={draft}
         />
@@ -461,7 +487,7 @@ function DurableQueueRow({
       >
         {displayLabel}
       </span>
-      {editing ? (
+      {effectiveEditing ? (
         <>
           <Button
             type="button"
@@ -470,9 +496,12 @@ function DurableQueueRow({
             disabled={pendingAction !== null || !draft.trim()}
             onClick={() => {
               const content = draft.trim();
-              if (!content || !onEdit) return;
-              invoke(() => onEdit(content), "edit");
-              setEditing(false);
+              if (!canEdit || pendingActionRef.current || !content || !onEdit)
+                return;
+              invoke(async () => {
+                await onEdit(content);
+                setEditing(false);
+              }, "edit");
             }}
           >
             Save
@@ -520,7 +549,11 @@ function DurableQueueRow({
             <IconButton
               aria-label="Edit queued message"
               disabled={pendingAction !== null}
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                if (!canEdit || pendingActionRef.current) return;
+                setDraft(message.content);
+                setEditing(true);
+              }}
               size="icon-xs"
               type="button"
               variant="ghost"
@@ -571,7 +604,7 @@ function DurableQueueRow({
 
 function durableQueueStateLabel(
   state: NonNullable<PendingMessage["state"]> | "steering",
-): "Queued" | "Sent" | "Steering" | "Failed" | "Cancelled" {
+): "Queued" | "Dispatching" | "Sent" | "Steering" | "Failed" | "Cancelled" {
   if (state === "steering") return "Steering";
   if (state === "started" || state === "completed") return "Sent";
   if (state === "failed") return "Failed";

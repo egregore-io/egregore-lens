@@ -10,12 +10,15 @@ export function Meter({
   max,
   warnAt = 0.8,
   className,
+  label,
 }: {
   value?: number | null;
   max?: number | null;
   /** Fraction of `max` at which the fill flips to the warning tone. */
   warnAt?: number;
   className?: string;
+  /** Accessible name supplied by the feature that owns this measurement. */
+  label?: string;
 }) {
   const reported = value != null && max != null && max > 0;
   const ratio = reported ? Math.min(1, Math.max(0, value / max)) : 0;
@@ -23,6 +26,7 @@ export function Meter({
     <div
       className={cn("lens-meter", className)}
       role="meter"
+      aria-label={label}
       aria-valuenow={reported ? Math.round(value) : undefined}
       aria-valuemin={0}
       aria-valuemax={reported ? Math.round(max) : undefined}

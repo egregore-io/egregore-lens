@@ -3,6 +3,7 @@
 // BEHAVIOR).
 import "./nexus.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
+import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
 import type { LensPlugin } from "./plugin-api";
 import {
   ChannelMessageTurn,
@@ -36,6 +37,7 @@ let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
+let unregisterRecordingEvidence: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
@@ -48,6 +50,8 @@ const plugin: LensPlugin = {
       );
     }
     unregisterChannelMessage?.();
+    unregisterRecordingEvidence?.();
+    unregisterRecordingEvidence = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
@@ -178,7 +182,7 @@ const plugin: LensPlugin = {
       event.preventDefault();
       // ⓘ = the session brief (Earl 2026-07-05): a dedicated inspector
       // surface in the right rail, not a view of the side chat.
-      ui.openAgentBrief(lane.target);
+      ui.openAgentBrief(lane.target, lane.agentId && lane.sessionId ? { agentId: lane.agentId, sessionId: lane.sessionId } : undefined);
     };
     window.addEventListener("lens:session-inspect", onSessionInspect);
     unlistenOpenLane = () => {
@@ -232,6 +236,8 @@ const plugin: LensPlugin = {
     );
   },
   deactivate() {
+    unregisterRecordingEvidence?.();
+    unregisterRecordingEvidence = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();

@@ -36,10 +36,13 @@ NEXUS_COMMANDS = {
     "kill_agent",
     "login",
     "members",
+    "models",
     "observe_stop",
     "observe_tail",
     "post",
     "prompt",
+    "submission_recovery",
+    "queue_dismiss",
     "queue_mutate",
     "queue_snapshot",
     "read_message",
@@ -48,6 +51,8 @@ NEXUS_COMMANDS = {
     "rename_agent",
     "rename_thread",
     "runtimes",
+    "runtime_watch",
+    "runtime_unwatch",
     "search",
     "session_artifacts",
     "session_transcript",
@@ -396,7 +401,11 @@ def test_nexus_compact_uses_the_structured_session_command(monkeypatch, tmp_path
         lambda self, *_args, **_kwargs: Reader(),
     )
     result = asyncio.new_event_loop().run_until_complete(
-        dispatch("nexus.compact", {"name": "ellie"}, object())
+        dispatch(
+            "nexus.compact",
+            {"name": "ellie", "agentId": "a_ellie", "sessionId": "s_ellie"},
+            object(),
+        )
     )
     assert result.model_dump()["ok"] is True
     assert seen["command"] == "compact"

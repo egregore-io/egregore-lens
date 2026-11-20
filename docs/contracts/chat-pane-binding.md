@@ -126,6 +126,20 @@ I9. If `chatBinding.bindingRef` and `paneContextBinding.subject` or
 `paneContextBinding.scope` describe the same role, their durable `kind` and
 `id` must agree. Conflicts fail loud before render.
 
-## 5. Out of scope
+## 5. Exact Nexus briefs
+
+Nexus session briefs retain explicit Gateway, agent and runtime-session identity
+when opened from an exact session pane. A roster rename changes the displayed
+label, not the captured target. Another agent taking the old name cannot become
+the inspected runtime. Persisted brief parameters retain that binding; a
+different Gateway does not supply runtime evidence to the old brief.
+Lifecycle actions recheck the captured binding at invocation and use the
+stable agent ID, not a potentially reused display name. Exact live artifact
+views use the same session lane. The legacy durable-artifact endpoint accepts
+only a name: exact briefs do not read that name-bound endpoint or inherit its
+cache until an exact-source artifact API exists. This limitation does not
+hide tool outputs in the transcript or change recorded history.
+
+## 6. Out of scope
 
 This contract does not define Nexus thread target fields, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.

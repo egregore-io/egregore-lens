@@ -89,6 +89,10 @@ Inputs: `ChatContract`, `stalled`, `tokenMode`, and `emptyDraft`.
   - `emptyDraft === true` ⇒ `"status-dock"` (current draft behavior);
   - otherwise ⇒ `"below-composer"`;
   - `"hidden"` is reserved for surfaces that explicitly opt out.
+- A docked composer with no footer contract reserves the same status-row
+  height as layout spacing, without rendering invented lifecycle/status data.
+  Explicit `below-composer`, `status-dock`, or `hidden` placements do not gain
+  this extra spacing. The measured bottom occlusion includes the reserved area.
 - `lifecycle` follows the existing priority exactly:
   1. `bootError` ⇒ Error/danger/dot;
   2. `stalled` ⇒ Stalled/warn/dot;

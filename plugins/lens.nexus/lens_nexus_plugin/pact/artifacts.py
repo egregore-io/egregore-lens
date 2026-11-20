@@ -6,8 +6,9 @@ PACT is a library capability, not a lens internal (Earl 2026-07-11). Artifact
 facts are ``+artifact`` tool calls tagged with their read/write/edit action;
 the selected component's typed parameters carry the explicit path and an
 ``external_ref`` is authored when the engine preserves that slot. Session
-Brief uses PACTBIN2's indexed message surface; there is no parallel artifact
-index. PACTBIN1 files are retained only as offline legacy artifacts.
+Brief uses PACTBIN2's selector eligibility, indexed metadata and bounded field
+reads; there is no parallel artifact index. PACTBIN1 files are retained only as
+offline legacy artifacts.
 """
 
 from __future__ import annotations
@@ -136,8 +137,8 @@ def artifact_groups_from_component_sources(
     """Project already-resolved PACT components into Session Brief groups.
 
     ``sources`` are ``(tool_call, owning_turn, archived, source_prefix)``.
-    The cursor-stream reader and the legacy selector reader share this pure
-    projection so UI behavior cannot drift while the read strategy changes.
+    The indexed selector reader supplies this pure projection, keeping display
+    grouping separate from PACT's storage/query semantics.
     """
     artifacts: list[dict[str, Any]] = []
     seen_artifact_ids: set[str] = set()

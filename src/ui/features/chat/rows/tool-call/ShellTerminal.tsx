@@ -23,7 +23,9 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
     ? "error"
     : calls.some((call) => call.status === "running")
       ? "running"
-      : "done";
+      : calls.some((call) => call.status === "unknown")
+        ? "unknown"
+        : "done";
   const cwd =
     [...runs].reverse().find(({ run }) => run.cwd)?.run.cwd ?? null;
 
@@ -52,7 +54,7 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
             and muted at that (Earl, 2026-07-05). */}
         {status !== "done" ? (
           <span className="lens-tool-shell-status u-shrink-0" data-status={status}>
-            {status}
+            {status === "unknown" ? "Result unavailable" : status}
           </span>
         ) : null}
         <ChevronDown
@@ -74,6 +76,9 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
               </div>
               {run.output ? (
                 <pre className="lens-tool-shell-output">{run.output}</pre>
+              ) : null}
+              {chip.status === "unknown" ? (
+                <span className="lens-tool-shell-status" data-status="unknown">Result unavailable</span>
               ) : null}
             </div>
           ))}
@@ -110,8 +115,11 @@ export function parseShellRun(chip: ToolCallChip): ShellRun {
   const currentInput = decodeXmlEntities(
     shellBody.match(/<current_input\b[^>]*>([\s\S]*?)<\/current_input>/i)?.[1] ?? "",
   ).trim();
+  const incompleteOutput = chip.status === "unknown" && !/<\/current_output>/i.test(shellBody)
+    ? shellBody.match(/<current_output\b[^>]*>([\s\S]*)$/i)?.[1]
+    : undefined;
   const currentOutput = decodeXmlEntities(
-    shellBody.match(/<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i)?.[1] ?? "",
+    shellBody.match(/<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i)?.[1] ?? incompleteOutput ?? "",
   ).trim();
   const ownsCurrentSlot = commandsMatch(currentInput, command);
   const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;

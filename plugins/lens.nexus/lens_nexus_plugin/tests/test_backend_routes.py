@@ -1,12 +1,15 @@
 import asyncio
 import json
 import threading
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from collections import deque
 
 import httpx
 import pytest
 
-from lens_nexus.models import QueueReceipt, SessionModelCatalog
+from lens_nexus.models import PromptOutcome, QueueReceipt, SessionModelCatalog
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin import bridge_models as bridge_models_module
 from lens_nexus_plugin.projections import observe as observe_module
@@ -44,6 +47,10 @@ class _Storage:
 
 class _Host:
     storage = _Storage()
+
+    def __init__(self):
+        self._temporary_storage = tempfile.TemporaryDirectory(prefix="nexus-backend-test-")
+        self.storage_dir = Path(self._temporary_storage.name)
 
 
 def _run(coro):
@@ -88,6 +95,315 @@ def _backend(monkeypatch):
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: None)
     return backend
+
+
+@pytest.mark.parametrize("terminal_branch", ["terminal_uncertain", "completed_before_ack", "failed_before_ack"])
+@pytest.mark.parametrize("ordering", ["lost_ack", "terminal_before_ack", "ack_before_terminal"])
+def test_real_backend_bound_stream_lost_ack_retains_original_disposition(monkeypatch, terminal_branch, ordering):
+    import aiohttp
+    from lens_nexus.resources.sessions import BoundSession, SessionsResource
+    from lens_nexus.transport.websocket import SessionStream
+    backend = _backend(monkeypatch)
+    bound_sessions = []
+    bind = SessionsResource.bind
+    def capture_bind(self, **kwargs):
+        bound = bind(self, **kwargs)
+        bound_sessions.append(bound)
+        return bound
+    monkeypatch.setattr(SessionsResource, "bind", capture_bind)
+    wait = BoundSession._wait
+    async def short_wait(getter, key, _timeout):
+        return await wait(getter, key, 0.03 if ordering == "lost_ack" else 1)
+    monkeypatch.setattr(BoundSession, "_wait", staticmethod(short_wait))
+    class _ScriptedSocket:
+        def __init__(self):
+            self.sent = []
+            self.sent_event = asyncio.Event()
+            self.connected_event = asyncio.Event()
+            self.incoming = asyncio.Queue()
+        async def send_json(self, frame):
+            self.sent.append(frame)
+            self.sent_event.set()
+        def __aiter__(self): return self
+        async def __anext__(self):
+            value = await self.incoming.get()
+            if isinstance(value, Exception): raise value
+            return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(value))
+        async def __aenter__(self):
+            self.connected_event.set()
+            return self
+        async def __aexit__(self, *_args): return None
+    async def exercise():
+        socket = _ScriptedSocket()
+        replacement = _ScriptedSocket()
+        after_terminal = _ScriptedSocket()
+        sockets = [socket, replacement, after_terminal]
+        opened = []
+        class _FakeClientSession:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_args): return None
+            def ws_connect(self, *args, **kwargs):
+                next_socket = sockets.pop(0)
+                opened.append(next_socket)
+                return next_socket
+        monkeypatch.setattr("lens_nexus.transport.websocket.aiohttp.ClientSession", lambda **kwargs: _FakeClientSession())
+        socket.incoming.put_nowait({"t":"session.bound","agentId":"a_otto","sessionId":"s_otto"})
+        pending = asyncio.create_task(backend.prompt(NexusPromptArgs(name="otto", agentId="a_otto", sessionId="s_otto", expectedGatewayUrl="http://localhost:19999", message="original", clientMessageId="cm_original"), SimpleNamespace(emit=lambda *_args: None)))
+        try:
+            await asyncio.wait_for(socket.sent_event.wait(), 1)
+            assert isinstance(bound_sessions[0].stream, SessionStream)
+            from pathlib import Path
+            fixtures = json.loads((Path(__file__).parents[2] / "tests/fixtures/prompt_dispositions.json").read_text())
+            expected = fixtures[terminal_branch]
+            terminal = expected["terminal"]
+            if ordering != "lost_ack":
+                ack = {"t":"input.ack", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_otto", "state":"queued", "revision":1, "seq":1}
+                if ordering == "ack_before_terminal":
+                    socket.incoming.put_nowait(ack)
+                    admitted = await pending
+                    assert admitted.disposition == "acknowledged"
+                    assert admitted.receipt.command_id == terminal["commandId"]
+                socket.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_otto", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
+                socket.incoming.put_nowait(terminal)
+                stream = bound_sessions[0].stream
+                for _ in range(100):
+                    if stream.command_receipt("cm_original"): break
+                    await asyncio.sleep(0.001)
+                if ordering == "terminal_before_ack":
+                    outcome = await pending
+                    assert outcome.model_dump(by_alias=True, exclude_none=True) == {**expected, "sourceGeneration":backend._session_source_generation}
+                    stream.feed_frame(ack)
+                stream.feed_frame({"t":"input.err", "sessionId":"s_otto", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
+                assert stream.prompt_outcome("cm_original").model_dump(by_alias=True, exclude_none=True) == expected
+                stream.requeue_pending()
+                assert stream.pending_ids == ()
+                assert stream.outbound_size == 0
+                assert len(socket.sent) == 1
+                return
+            outcome = await pending
+            assert outcome.model_dump(by_alias=True, exclude_none=True) == {"disposition":"ack_pending_uncertain","sessionId":"s_otto","clientMessageId":"cm_original", "sourceGeneration": backend._session_source_generation}
+            assert bound_sessions[0].stream.pending_ids == ("cm_original",)
+            assert len(socket.sent) == 1
+            replacement.incoming.put_nowait({"t":"session.bound","agentId":"a_otto","sessionId":"s_otto"})
+            socket.incoming.put_nowait(OSError("lost ACK connection"))
+            await asyncio.wait_for(replacement.connected_event.wait(), 2)
+            assert replacement.sent == []
+            # Real Gateway ordering: owned exact transition, then full receipt.
+            replacement.incoming.put_nowait({"t":"command.transition", "commandKind":"harness.prompt", "commandId":terminal["commandId"], "clientMessageId":"cm_original", "sessionId":"s_otto", "state":terminal["state"], "seq":2, "revision":2, "correlationOwned":True})
+            replacement.incoming.put_nowait(terminal)
+            stream = bound_sessions[0].stream
+            for _ in range(100):
+                if not stream.pending_ids: break
+                await asyncio.sleep(0.001)
+            assert stream.pending_ids == ()
+            assert stream.prompt_outcome("cm_original").model_dump(by_alias=True, exclude_none=True) == expected
+            replacement.incoming.put_nowait({"t":"input.err", "sessionId":"s_otto", "clientMessageId":"cm_original", "status":400, "error":"late weaker response"})
+            after_terminal.incoming.put_nowait({"t":"session.bound","agentId":"a_otto","sessionId":"s_otto"})
+            replacement.incoming.put_nowait(OSError("reconnect after terminal"))
+            await asyncio.wait_for(after_terminal.connected_event.wait(), 3)
+            assert after_terminal in opened
+            unrelated = stream.enqueue_input("deliberate unrelated work", client_message_id="unrelated")
+            await asyncio.wait_for(after_terminal.sent_event.wait(), 1)
+            assert after_terminal.sent == [unrelated]
+            assert stream.pending_ids == ("unrelated",)
+            assert stream.prompt_outcome("cm_original").disposition == expected["disposition"]
+        finally:
+            for bound in bound_sessions: await bound.close()
+            if not pending.done(): pending.cancel()
+    _run(exercise())
+
+
+def test_auth_rotation_invalidates_existing_streams_and_captured_http_read(monkeypatch):
+    backend = _backend(monkeypatch)
+    bearer = ["A"]
+    monkeypatch.setattr(backend,"_scoped_bearer",lambda _url: bearer[0])
+    async def exercise():
+        old = await backend._nexus()
+        bound = old.sessions.bind(agent_id="a_otto",session_id="s_otto")
+        bound.stream.enqueue_input("original",client_message_id="same")
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def read(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return {"target":"otto","sessionId":"s_otto","commands":[{"commandId":"cmd","clientMessageId":"same","sessionId":"s_otto","state":"failed","errorCode":-32011,"correlationOwned":True}]}
+        monkeypatch.setattr(backend,"_get",read)
+        pending = asyncio.create_task(backend.queue_snapshot(NexusObserveArgs(name="otto",agentId="a_otto",sessionId="s_otto",gateway="http://localhost:19999"),object()))
+        await entered.wait()
+        bearer[0] = "B"
+        current = await backend._nexus()
+        release.set()
+        with pytest.raises(backend_module.PluginCommandError, match="source"):
+            await pending
+        assert bound.stream._closed
+        assert bound.stream.pending_ids == ("same",)
+        assert current is not old
+    _run(exercise())
+
+
+@pytest.mark.parametrize("operation", ["steer", "interrupt", "command", "compact"])
+def test_session_control_uses_captured_pair_without_first_match_roster_lookup(monkeypatch, operation):
+    backend = _backend(monkeypatch)
+    captured = []
+    async def forbidden_roster(_name):
+        raise AssertionError("display-name roster lookup must not authorize a control")
+    class Reader:
+        def send_steer(self, *args, **kwargs): pass
+        def send_interrupt(self, *args, **kwargs): pass
+        def send_command(self, *args, **kwargs): pass
+        def steer_result(self, cid):
+            return {"t": "steer.ack", "clientMessageId": cid, "sessionId": "s_captured", "accepted": True, "delivery": "steered"}
+        def interrupt_result(self, cid):
+            return {"t": "interrupt.ack", "clientMessageId": cid, "sessionId": "s_captured", "interrupted": True}
+        def command_receipt(self, cid):
+            return {**_terminal_receipt("harness.interrupt", cid), "sessionId": "s_captured"}
+        def command_result(self, cid):
+            return {"t": "command.done", "clientCommandId": cid, "ok": True}
+    async def reader(name, session_id=None, agent_id=None):
+        captured.append((name, session_id, agent_id))
+        return Reader()
+    monkeypatch.setattr(backend, "_member_for_agent", forbidden_roster)
+    monkeypatch.setattr(backend, "_session_reader", reader)
+    body = SimpleNamespace(name="duplicate", agent_id="a_captured", session_id="s_captured", expected_gateway_url=None, message="draft", command="compact", args=None, client_message_id="stable", client_command_id="stable")
+    if operation == "steer":
+        body = NexusSteerArgs(name="duplicate", agentId="a_captured", sessionId="s_captured", message="draft", clientMessageId="stable")
+    _run(getattr(backend, operation)(body, object()))
+    assert captured == [("duplicate", "s_captured", "a_captured")]
+
+
+@pytest.mark.parametrize("model,fields", [
+    (NexusSteerArgs, {"message": "draft"}), (NexusInterruptArgs, {}),
+    (NexusCommandArgs, {"command": "compact"}), (NexusCompactArgs, {}),
+    (NexusQueueMutationArgs, {"action": "cancel", "clientMutationId": "stable"}),
+])
+def test_mutation_bridge_args_require_complete_exact_authority(model, fields):
+    for identity in ({}, {"agentId": "a"}, {"sessionId": "s"}, {"agentId": "a", "sessionId": None}, {"agentId": "a", "sessionId": " "}):
+        with pytest.raises(ValueError):
+            model.model_validate({"name": "duplicate", **fields, **identity})
+
+
+@pytest.mark.parametrize("selector", [None, "", 3, " "])
+def test_explicit_gateway_selector_must_not_degrade_to_omission(selector):
+    with pytest.raises(ValueError):
+        NexusPromptArgs.model_validate({"agentId": "a", "sessionId": "s", "message": "draft", "expectedGatewayUrl": selector})
+
+
+def test_reader_rejects_old_gateway_against_single_resolved_destination(monkeypatch):
+    backend = _backend(monkeypatch)
+    ensured = []
+    monkeypatch.setattr(backend._observers, "ensure", lambda *args, **kwargs: ensured.append((args, kwargs)))
+    with pytest.raises(Exception, match="gateway"):
+        _run(backend._session_reader("otto", "s_otto", "a_otto", expected_gateway_url="http://old"))
+    assert ensured == []
+
+
+def test_reader_accepts_matching_captured_gateway_and_pair(monkeypatch):
+    backend = _backend(monkeypatch)
+    reader = object()
+    ensured = []
+
+    def ensure(*args, **kwargs):
+        ensured.append((args, kwargs))
+        return reader
+
+    monkeypatch.setattr(backend._observers, "ensure", ensure)
+    assert _run(backend._session_reader(
+        "otto", "s_otto", "a_otto",
+        expected_gateway_url="http://localhost:19999",
+    )) is reader
+    assert len(ensured) == 1
+    args, kwargs = ensured[0]
+    assert args == ("http://localhost:19999", {"Authorization": "Bearer tok_routes"}, "otto", "s_otto")
+    assert kwargs["expected_agent_id"] == "a_otto"
+
+
+@pytest.mark.asyncio
+async def test_delayed_gateway_resolution_checks_captured_selector_before_ensure(monkeypatch):
+    backend = _backend(monkeypatch)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    configured = "http://old"
+    resolves = 0
+    ensured = []
+    async def resolve():
+        nonlocal resolves
+        resolves += 1
+        entered.set()
+        await release.wait()
+        return configured, "test"
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    monkeypatch.setattr(backend._observers, "ensure", lambda *args, **kwargs: ensured.append((args, kwargs)))
+    task = asyncio.create_task(backend._session_reader("otto", "s_otto", "a_otto", expected_gateway_url="http://old"))
+    await entered.wait()
+    configured = "http://new"
+    release.set()
+    with pytest.raises(Exception, match="gateway"):
+        await task
+    assert resolves == 1
+    assert ensured == []
+
+
+@pytest.mark.parametrize("operation", ["steer", "interrupt", "queue_mutate"])
+@pytest.mark.parametrize("session_id", [None, "s_foreign"])
+def test_backend_refuses_foreign_or_missing_actual_control_ack(monkeypatch, operation, session_id):
+    backend = _backend(monkeypatch)
+    class Reader:
+        def send_steer(self, *args, **kwargs): pass
+        def send_interrupt(self, *args, **kwargs): pass
+        def send_queue_mutation(self, *args, **kwargs): pass
+        def steer_result(self, cid):
+            return {"t": "steer.ack", "clientMessageId": cid, "sessionId": session_id, "accepted": True, "delivery": "steered"}
+        def interrupt_result(self, cid):
+            return {"t": "interrupt.ack", "clientMessageId": cid, "sessionId": session_id, "interrupted": True}
+        def queue_mutation_result(self, cid):
+            return {"t": "queue.mutation.ack", "clientMutationId": cid, "sessionId": session_id, "state": "queued", "steerCapability": "none", "seq": 1}
+        def command_receipt(self, cid):
+            return _terminal_receipt("harness.interrupt", cid)
+    async def reader(*args, **kwargs): return Reader()
+    monkeypatch.setattr(backend, "_session_reader", reader)
+    model = {"steer": NexusSteerArgs, "interrupt": NexusInterruptArgs, "queue_mutate": NexusQueueMutationArgs}[operation]
+    body = model.model_validate({"name": "otto", "agentId": "a_otto", "sessionId": "s_otto", "message": "draft", "clientMessageId": "stable", "action": "cancel", "clientMutationId": "stable"})
+    if operation == "steer":
+        result = _run(backend.steer(body, object()))
+        assert result.disposition == "ack_pending_uncertain"
+        assert result.client_message_id == "stable"
+    else:
+        with pytest.raises(Exception, match="acknowledgement|session"):
+            _run(getattr(backend, operation)(body, object()))
+
+
+def test_prompt_gateway_check_occurs_after_client_capture_before_enqueue(monkeypatch):
+    backend = _backend(monkeypatch)
+    bindings = []
+    class Sessions:
+        def bind(self, **kwargs):
+            bindings.append(kwargs)
+            raise AssertionError("foreign gateway must not bind")
+    async def portable():
+        await asyncio.sleep(0)
+        return SimpleNamespace(configured_gateway="http://new", sessions=Sessions())
+    monkeypatch.setattr(backend, "_nexus", portable)
+    body = NexusPromptArgs(agentId="a_otto", sessionId="s_otto", expectedGatewayUrl="http://old", message="draft")
+    result = _run(backend.prompt(body, object()))
+    assert result.disposition == "rejected_before_submission"
+    assert "gateway" in result.error
+    assert bindings == []
+
+
+@pytest.mark.parametrize("receipt_identity", [{"sessionId": "s_other", "clientMessageId": "stable"}, {"sessionId": "s_otto", "clientMessageId": "other"}])
+def test_backend_prompt_requires_actual_captured_session_and_client_receipt(monkeypatch, receipt_identity):
+    backend = _backend(monkeypatch)
+    class Bound:
+        async def prompt(self, *args, **kwargs):
+            return {"commandId": "cmd", "state": "queued", "revision": 1, "seq": 1, **receipt_identity}
+    async def portable():
+        return SimpleNamespace(configured_gateway="http://localhost:19999", sessions=SimpleNamespace(source_generation=backend._session_source_generation, bind=lambda **kwargs: Bound()))
+    monkeypatch.setattr(backend, "_nexus", portable)
+    body = NexusPromptArgs(agentId="a_otto", sessionId="s_otto", message="draft", clientMessageId="stable")
+    outcome = _run(backend.prompt(body, object()))
+    assert outcome.disposition == "ack_pending_uncertain"
+    assert outcome.session_id == "s_otto"
+    assert outcome.client_message_id == "stable"
+    assert outcome.receipt is None
 
 
 def _mock_async_client(monkeypatch, handler):
@@ -272,7 +588,7 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 return "http://localhost:19999"
             return default
 
-    class _PromptHost:
+    class _PromptHost(_Host):
         storage = _PromptStorage()
 
     backend = NexusBackend(_PromptHost())
@@ -302,16 +618,17 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                     ),
                 )
             )
-            return QueueReceipt(
+            return PromptOutcome(disposition="acknowledged", sessionId="s_otto", clientMessageId=client_message_id, receipt=QueueReceipt(
                 commandId="cmd_1",
                 clientMessageId=client_message_id,
                 sessionId="s_otto",
                 state="queued",
                 revision=1,
                 seq=7,
-            )
+            ))
 
     class _Sessions:
+        source_generation = backend._session_source_generation
         def bind(self, *, agent_id, session_id, name=None):
             calls.append(("bind", agent_id, session_id, name))
             return _BoundSession()
@@ -350,12 +667,14 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
     )
 
     assert result.model_dump(by_alias=True) == {
-        "commandId": "cmd_1",
+        "disposition": "acknowledged",
+        "sourceGeneration": backend._session_source_generation,
         "clientMessageId": "lens:otto:m1",
         "sessionId": "s_otto",
+        "receipt": {"commandId": "cmd_1", "clientMessageId": "lens:otto:m1", "sessionId": "s_otto",
         "state": "queued",
         "revision": 1,
-        "seq": 7,
+        "seq": 7},
     }
     assert "appliedModel" not in result.model_dump(by_alias=True)
     assert calls == [
@@ -478,8 +797,7 @@ def test_configured_prompt_rejects_foreign_selection_before_portable_call(
     monkeypatch.setattr(
         backend, "_bind_session_stream_emitter", lambda *_args: None
     )
-    with pytest.raises(Exception, match="different runtime session"):
-        _run(
+    result = _run(
             backend.prompt(
                 NexusPromptArgs(
                     name="otto",
@@ -498,7 +816,8 @@ def test_configured_prompt_rejects_foreign_selection_before_portable_call(
                 object(),
             )
         )
-
+    assert result.disposition == "rejected_before_submission"
+    assert "different runtime session" in result.error
     assert calls == []
 
 
@@ -567,7 +886,7 @@ def test_register_exposes_catalog_and_prompt_without_separate_apply():
 
 
 def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
-    backend = NexusBackend(_CookieHost())
+    backend = _backend(monkeypatch)
     sent = {}
 
     class _Reader:
@@ -581,6 +900,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         def steer_result(self, client_message_id):
             return {
                 "t": "steer.ack",
+                "sessionId": "s_otto",
                 "clientMessageId": client_message_id,
                 "accepted": True,
                 "delivery": "interrupt_and_send",
@@ -606,7 +926,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
     result = _run(
         backend.steer(
             NexusSteerArgs(
-                name="otto",
+                name="otto", agentId="a_otto",
                 sessionId="s_otto",
                 message="redirect now",
                 clientMessageId="redirect-stable",
@@ -617,6 +937,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
 
     assert result.model_dump() == {
         "accepted": True,
+        "sessionId": "s_otto",
         "delivery": "interrupt_and_send",
         "turnId": "turn_9",
     }
@@ -629,14 +950,17 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
     }
 
 
-def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
+@pytest.mark.parametrize("include_result_session", [False, True])
+def test_steer_timeout_defers_to_exact_completed_durable_receipt(
+    monkeypatch, include_result_session,
+):
     """A route deadline is not a durable command failure.
 
     The host Gateway can time out its daemon IPC wait while the already
     accepted steer continues and later publishes its caller-bound receipt.
     Lens must not show a false failure for that completed command.
     """
-    backend = NexusBackend(_CookieHost())
+    backend = _backend(monkeypatch)
     sent = {"frames": 0}
 
     class _Reader:
@@ -656,7 +980,11 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
             receipt = _terminal_receipt(
                 "harness.steer",
                 client_id,
-                result={"accepted": True, "delivery": "steered"},
+                result={
+                    "accepted": True,
+                    "delivery": "steered",
+                    **({"sessionId": "s_otto"} if include_result_session else {}),
+                },
             )
             receipt["commandId"] = "cmd_steer_1"
             return receipt
@@ -675,7 +1003,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
     result = _run(
         backend.steer(
             NexusSteerArgs(
-                name="otto",
+                name="otto", agentId="a_otto", sessionId="s_otto",
                 message="redirect now",
                 clientMessageId="redirect-timeout",
             ),
@@ -685,6 +1013,7 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
 
     assert result.model_dump() == {
         "accepted": True,
+        "sessionId": "s_otto",
         "delivery": "durable_receipt",
         "turnId": None,
     }
@@ -694,8 +1023,8 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
     }
 
 
-def test_steer_typed_rejection_remains_terminal(monkeypatch):
-    backend = NexusBackend(_CookieHost())
+def test_steer_post_attempt_error_requires_durable_inspection(monkeypatch):
+    backend = _backend(monkeypatch)
 
     class _Reader:
         def send_steer(self, text, *, client_message_id, agent_id=None):
@@ -723,13 +1052,13 @@ def test_steer_typed_rejection_remains_terminal(monkeypatch):
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
-    with pytest.raises(backend_module.PluginCommandError, match="no active turn"):
-        _run(
+    result = _run(
             backend.steer(
-                NexusSteerArgs(name="otto", message="redirect now"),
+                NexusSteerArgs(name="otto", agentId="a_otto", sessionId="s_otto", message="redirect now"),
                 object(),
             )
         )
+    assert result.disposition == "ack_pending_uncertain"
 
 
 def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch):
@@ -755,6 +1084,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
                 return None
             return {
                 "t": "interrupt.ack",
+                "sessionId": "s_otto",
                 "clientMessageId": client_message_id,
                 "interrupted": True,
             }
@@ -779,7 +1109,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
     result = _run(
         backend.interrupt(
             NexusInterruptArgs(
-                name="otto",
+                name="otto", agentId="a_otto",
                 sessionId="s_otto",
                 clientMessageId="int-stable",
             ),
@@ -789,6 +1119,7 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
 
     assert result.model_dump() == {
         "interrupted": True,
+        "sessionId": "s_otto",
         "commandId": "cmd_9",
         "state": "completed",
     }
@@ -813,6 +1144,7 @@ def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
         def interrupt_result(self, client_message_id):
             return {
                 "t": "interrupt.ack",
+                "sessionId": "s_otto",
                 "clientMessageId": client_message_id,
                 "interrupted": True,
             }
@@ -840,7 +1172,7 @@ def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     result = _run(
-        backend.interrupt(NexusInterruptArgs(name="otto"), object())
+        backend.interrupt(NexusInterruptArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object())
     )
 
     assert result.state == "completed"
@@ -877,7 +1209,7 @@ def test_interrupt_err_raises_typed(monkeypatch):
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     with pytest.raises(backend_module.PluginCommandError) as excinfo:
-        _run(backend.interrupt(NexusInterruptArgs(name="otto"), object()))
+        _run(backend.interrupt(NexusInterruptArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
     assert excinfo.value.kind == "unsupported"
     assert "no active turn" in str(excinfo.value)
 
@@ -913,7 +1245,7 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     result = _run(
         backend.queue_mutate(
             NexusQueueMutationArgs(
-                name="otto",
+                name="otto", agentId="a_otto",
                 sessionId="s_otto",
                 action="edit",
                 clientMutationId="mutation-stable",
@@ -937,7 +1269,7 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     assert sent == {
         "action": "edit",
         "client_mutation_id": "mutation-stable",
-        "agent_id": None,
+        "agent_id": "a_otto",
         "command_id": "cmd_1",
         "expected_revision": 2,
         "text": "revised",
@@ -947,7 +1279,8 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     }
 
 
-def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch):
+@pytest.mark.parametrize("original_id", [None, "cm_original"])
+def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch, original_id):
     backend = NexusBackend(_CookieHost())
 
     async def resolve_gateway():
@@ -959,11 +1292,13 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch)
         assert request.url.path == "/api/conversation/prompt"
         assert request.url.params.get("name") == "otto"
         assert request.url.params.get("agentId") == "a_otto"
+        assert request.url.params.get("expectedSessionId") == "s_previous"
+        assert request.url.params.get("clientMessageId") == original_id
         return httpx.Response(
             200,
             json={
                 "target": "otto",
-                "sessionId": "s_current",
+                "sessionId": "s_previous",
                 "turnActive": False,
                 "steerCapability": "native_steer",
                 "seq": 12,
@@ -976,7 +1311,8 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch)
     result = _run(
         backend.queue_snapshot(
             NexusObserveArgs(
-                name="otto", agentId="a_otto", sessionId="s_previous"
+                name="otto", agentId="a_otto", sessionId="s_previous",
+                **({"clientMessageId": original_id} if original_id else {}),
             ),
             object(),
         )
@@ -984,7 +1320,8 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch)
 
     assert result.model_dump() == {
         "target": "otto",
-        "sessionId": "s_current",
+        "sessionId": "s_previous",
+        "sourceGeneration": backend._session_source_generation,
         "turnActive": False,
         "steerCapability": "native_steer",
         "seq": 12,
@@ -992,10 +1329,72 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch)
         "commands": [],
     }
 
+@pytest.mark.parametrize("changed", ["url", "auth"])
+def test_queue_read_checks_actual_httpx_scope_after_client_construction(monkeypatch, changed):
+    backend = _backend(monkeypatch)
+    requests = []
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"target":"otto", "sessionId":"s_otto", "commands":[]})
+    async def swapped_client():
+        # Ambient configuration can already be A again while the constructed client is B.
+        return httpx.AsyncClient(
+            base_url="http://localhost:29999" if changed == "url" else "http://localhost:19999",
+            headers={"Authorization": "Bearer other-user" if changed == "auth" else "Bearer tok_routes"},
+            transport=httpx.MockTransport(handler),
+        ), "http://localhost:19999"
+    monkeypatch.setattr(backend, "_client", swapped_client)
+    with pytest.raises(Exception, match="scope"):
+        _run(backend.queue_snapshot(NexusObserveArgs(name="otto",agentId="a_otto",sessionId="s_otto",gateway="http://localhost:19999"), object()))
+    assert requests == []
+
+
+@pytest.mark.parametrize("cookie,csrf,bearer", [
+    ("human", "csrf", None),
+    ("stale-human", None, "operator"),
+])
+def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cookie, csrf, bearer):
+    """Opening history must not replace the recorder/command reader's buffer."""
+    backend = _backend(monkeypatch)
+    registry = observe_module.ObserveRegistry()
+    backend._observers = registry
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend, "_scoped_pair", lambda _url: (cookie, csrf))
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda _url: bearer)
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway="http://localhost:19999",
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def scenario():
+        original = await backend._session_reader("otto", "s_otto", "a_otto")
+        original._events.append({
+            "id": "current-output", "role": "agent", "when": 1,
+            "text": "new output after the durable checkpoint",
+        })
+        original.live = True
+        result = await backend.observe_tail(
+            NexusObserveArgs(name="otto", agentId="a_otto", sessionId="s_otto"),
+            SimpleNamespace(emit=lambda *_args: None),
+        )
+        assert registry.lookup("http://localhost:19999", "a_otto", "s_otto") is original
+        assert not original._stop.is_set()
+        assert [row.text for row in result.events] == ["new output after the durable checkpoint"]
+        assert result.live is True
+        assert await backend._session_reader("otto", "s_otto", "a_otto") is original
+
+    try:
+        _run(scenario())
+    finally:
+        registry.stop_all()
+
 
 def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
     backend = _backend(monkeypatch)
-    monkeypatch.setattr(backend, "_bind_recorder_emitter", lambda _app: None)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
 
     class _Reader:
@@ -1176,7 +1575,7 @@ def _command_backend(monkeypatch, reader):
     monkeypatch.setattr(
         backend._observers,
         "ensure",
-        lambda base_url, headers, name, expected_session_id=None, protocols=(): (
+        lambda base_url, headers, name, expected_session_id=None, protocols=(), expected_agent_id=None: (
             reader
         ),
     )
@@ -1190,7 +1589,7 @@ def test_command_sends_envelope_and_returns_on_done(monkeypatch):
     result = _run(
         backend.command(
             NexusCommandArgs(
-                name="otto",
+                name="otto", agentId="a_otto", sessionId="s_otto",
                 command="model",
                 args={"model": "opus-4-8"},
                 clientCommandId="cc_test",
@@ -1219,7 +1618,7 @@ def test_command_maps_err_frames_to_plugin_errors(monkeypatch):
     try:
         _run(
             backend.command(
-                NexusCommandArgs(name="otto", command="warp"), object()
+                NexusCommandArgs(name="otto", agentId="a_otto", sessionId="s_otto", command="warp"), object()
             )
         )
     except backend_module.PluginCommandError as err:
@@ -1232,7 +1631,7 @@ def test_compact_rides_the_command_envelope(monkeypatch):
     reader = _CommandReader(result={"t": "command.done", "ok": True})
     backend = _command_backend(monkeypatch, reader)
 
-    result = _run(backend.compact(NexusCompactArgs(name="otto"), object()))
+    result = _run(backend.compact(NexusCompactArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
 
     assert result.model_dump()["ok"] is True
     assert len(reader.sent) == 1
@@ -1278,6 +1677,7 @@ def test_observe_reader_captures_command_frames_off_the_row_pipeline():
     reader = _bare_observe_reader()
     reader._catalog = None
     reader._command_results = {}
+    reader._pending_command_ids = {"cc_1", "cc_2"}
 
     reader._consume_message(json.dumps({
         "t": "commands.catalog", "target": "otto", "harness": "claude",
@@ -1665,10 +2065,6 @@ class _FakeObservers:
 
 
 def _cookie_backend(monkeypatch, tmp_path):
-    import pactree
-    import pactree.components
-    import pactree.context.base
-
     class _AttachStorage:
         def get(self, key, default=None):
             if key == "humanCookie":
@@ -1681,12 +2077,12 @@ def _cookie_backend(monkeypatch, tmp_path):
 
     class _AttachHost:
         storage = _AttachStorage()
-        pact = pactree
-
         def space(self, slug):
-            path = tmp_path / "spaces" / slug
-            path.mkdir(parents=True, exist_ok=True)
-            return path
+            raise AssertionError("Nexus must not access a local recording space")
+
+        @property
+        def pact(self):
+            raise AssertionError("Nexus must not acquire a local PACT engine")
 
     backend = NexusBackend(_AttachHost())
 
@@ -1699,10 +2095,8 @@ def _cookie_backend(monkeypatch, tmp_path):
     return backend
 
 
-def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypatch, tmp_path):
-    """Recording must not depend on someone clicking into a session: the
-    roster read itself attaches an observe reader (recorder included) for
-    every agent — online or not (offline agents reconnect via backoff)."""
+def test_members_does_not_autoattach_local_recording_observers(monkeypatch, tmp_path):
+    """Gateway owns recording independently of Lens roster reads."""
     backend = _cookie_backend(monkeypatch, tmp_path)
 
     def handler(request):
@@ -1727,7 +2121,7 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
 
     async def scenario():
         result = await backend.members(NexusEmptyArgs(), app_handle=object())
-        await asyncio.sleep(0.05)  # attach rides a background task now
+        await asyncio.sleep(0.05)  # expose any unintended background attachment
         return result
 
     result = _run(scenario())
@@ -1737,12 +2131,7 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
     assert result.members[0].role == "reviewer"
     assert result.members[1].project is None
     assert result.members[1].role is None
-    ensured = backend._observers.ensured
-    assert [name for name, _ in ensured] == ["aesop", "cody"]
-    assert all(
-        cookie == "nexus_human=h_cookie; nexus_csrf=c_token"
-        for _, cookie in ensured
-    )
+    assert backend._observers.ensured == []
 
 
 def test_members_treats_dotted_local_agent_as_an_agent(monkeypatch, tmp_path):
@@ -1782,9 +2171,7 @@ def test_members_treats_dotted_local_agent_as_an_agent(monkeypatch, tmp_path):
     assert result.members[0].agent == "other"
     assert result.members[0].project == "runtime"
     assert result.members[0].role == "reviewer"
-    assert backend._observers.ensured == [
-        ("bob", "nexus_human=h_cookie; nexus_csrf=c_token")
-    ]
+    assert backend._observers.ensured == []
 
 
 def test_members_skips_auto_attach_without_cookie(monkeypatch):
@@ -1810,15 +2197,14 @@ def test_members_skips_auto_attach_without_cookie(monkeypatch):
     assert backend._observers.ensured == []
 
 
-def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path):
-    """C23 space + `uses: pact` provision end to end: a REAL recorded .pact
-    projects to artifact groups with no kernel involvement."""
+def test_standalone_archived_artifact_reader_reads_an_explicit_fixture(tmp_path):
+    """Archived helper coverage, not a Lens backend recording path."""
     import pactree
     import pactree.components
     import pactree.context.base
 
     from lens_nexus_plugin.pact.pact_recorder import PactRecorder
-    from lens_nexus_plugin.bridge_models import NexusSessionArtifactsArgs
+    from lens_nexus_plugin.pact.artifact_reader import session_artifact_groups_streamed
 
     space = tmp_path / "spaces" / "sessions"
     space.mkdir(parents=True)
@@ -1845,20 +2231,7 @@ def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path)
     finally:
         recorder.stop()
 
-    class _SpaceHost:
-        storage = _Storage()
-        pact = pactree
-
-        def space(self, slug):
-            assert slug == "sessions"
-            return space
-
-    backend = NexusBackend(_SpaceHost())
-    result = _run(
-        backend.session_artifacts(
-            NexusSessionArtifactsArgs(name="cody"), app_handle=object()
-        )
-    )
+    result = _run(session_artifact_groups_streamed(space, "cody"))
     assert result["session_id"] == "cody"
     assert result["total"] == 1
     group = result["groups"][0]
@@ -1867,7 +2240,55 @@ def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path)
     assert group["artifacts"][0]["created_at_ms"] == 1_700_000_111_000
 
 
-def test_session_transcript_reads_canonical_pact_in_an_isolated_child(tmp_path):
+@pytest.mark.parametrize("failure", ["Nexus recording continuity unavailable: stale_cursor", None])
+def test_session_transcript_returns_gateway_page_with_independent_recording_warning(monkeypatch, tmp_path, failure):
+    from lens_nexus_plugin import gateway_recording
+
+    backend = _backend(monkeypatch)
+    async def recording_credentials(_scope, is_current):
+        assert await is_current()
+        return SimpleNamespace(access_token="isolated-read-token")
+    monkeypatch.setattr(backend._recording_auth, "acquire", recording_credentials)
+    page = {"events": [{"id": "saved-1", "text": "already committed"}],
+            "total": 1, "has_before": True,
+            "cursors": {"before": {"row_id": "saved-1", "seq": 7}}}
+    reads = []
+
+    async def read(binding, bearer, **options):
+        reads.append((binding, bearer, options))
+        return {**page, "recording_warning": failure}
+
+    monkeypatch.setattr(gateway_recording, "read_history", read)
+    result = _run(backend.session_transcript(NexusSessionTranscriptArgs(
+        name="Bob", direction="after", anchor_row_id="previous", anchor_seq=6, limit=2,
+        agentId="a_bob", sessionId="s_bob", expectedGatewayUrl="http://localhost:19999",
+    ), object()))
+    assert result == {**page, "recording_warning": failure}
+    assert "recording_warning" not in page
+    assert reads == [({"gateway": "http://localhost:19999", "agentId": "a_bob", "sessionId": "s_bob"}, "isolated-read-token", {
+        "direction": "after", "cursor": "previous", "limit": 2,
+    })]
+
+
+def test_session_transcript_gateway_read_failure_is_not_hidden(monkeypatch, tmp_path):
+    from lens_nexus_plugin import gateway_recording
+
+    backend = _backend(monkeypatch)
+    async def recording_credentials(_scope, is_current):
+        assert await is_current()
+        return SimpleNamespace(access_token="isolated-read-token")
+    monkeypatch.setattr(backend._recording_auth, "acquire", recording_credentials)
+
+    async def read(*args, **kwargs):
+        raise RuntimeError("canonical PACT page is corrupt")
+
+    monkeypatch.setattr(gateway_recording, "read_history", read)
+    with pytest.raises(Exception, match="canonical PACT page is corrupt"):
+        _run(backend.session_transcript(NexusSessionTranscriptArgs(name="Bob",
+            agentId="a_bob", sessionId="s_bob", expectedGatewayUrl="http://localhost:19999"), object()))
+
+
+def test_standalone_archived_transcript_reader_uses_an_isolated_child(tmp_path):
     import os
 
     from lens_nexus_plugin.pact.artifact_reader import (
@@ -1904,21 +2325,8 @@ def test_session_transcript_reads_canonical_pact_in_an_isolated_child(tmp_path):
     assert child_pid != os.getpid()
     assert direct["events"][0]["messageId"] == "message-1"
 
-    class _SpaceHost:
-        storage = _Storage()
-
-        def space(self, slug):
-            assert slug == "sessions"
-            return space
-
-    backend = NexusBackend(_SpaceHost())
-    result = _run(
-        backend.session_transcript(
-            NexusSessionTranscriptArgs(name="cody"), app_handle=object()
-        )
-    )
-    assert result["total"] == 1
-    assert result["events"][0]["text"] == "persisted answer"
+    assert direct["total"] == 1
+    assert direct["events"][0]["text"] == "persisted answer"
 
 
 def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
@@ -1932,7 +2340,7 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
     space = tmp_path / "spaces" / "sessions"
     pact = space / "cody" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
-    pact.write_bytes(b"PACTBIN1fixture")
+    pact.write_bytes(b"PACTBIN2fixture")
     artifact_executor = ThreadPoolExecutor(max_workers=1)
     transcript_executor = ThreadPoolExecutor(max_workers=1)
     monkeypatch.setattr(reader, "_artifact_process_executor", artifact_executor)
@@ -1969,7 +2377,7 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
     transcript_executor.shutdown()
 
 
-def test_oversized_pact_transcript_fails_before_spawning_native_reader(
+def test_oversized_invalid_transcript_fails_before_spawning_native_reader(
     tmp_path, monkeypatch
 ):
     from concurrent.futures import ThreadPoolExecutor
@@ -1993,14 +2401,14 @@ def test_oversized_pact_transcript_fails_before_spawning_native_reader(
 
     monkeypatch.setattr(reader, "_read_transcript_worker", transcript)
 
-    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+    with pytest.raises(RuntimeError, match="requires PACTBIN2"):
         _run(reader.session_transcript_rows_streamed(space, "Bob"))
 
     assert calls == 0
     executor.shutdown()
 
 
-def test_oversized_pact_artifacts_fail_before_spawning_native_reader(
+def test_oversized_invalid_pact_artifacts_fail_before_spawning_native_reader(
     tmp_path, monkeypatch
 ):
     from concurrent.futures import ThreadPoolExecutor
@@ -2024,7 +2432,7 @@ def test_oversized_pact_artifacts_fail_before_spawning_native_reader(
 
     monkeypatch.setattr(reader, "_read_artifacts_worker", artifacts)
 
-    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+    with pytest.raises(RuntimeError, match="unsupported or invalid header"):
         _run(reader.session_artifact_groups_streamed(space, "Bob"))
 
     assert calls == 0
@@ -2041,7 +2449,7 @@ def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
     space = tmp_path / "spaces" / "sessions"
     pact = space / "cody" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
-    pact.write_bytes(b"PACTBIN1fixture")
+    pact.write_bytes(b"PACTBIN2fixture")
     executor = ThreadPoolExecutor(max_workers=1)
     monkeypatch.setattr(reader, "_artifact_process_executor", executor)
     calls = 0

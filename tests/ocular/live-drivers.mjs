@@ -143,6 +143,94 @@ export async function gatewayGet(cfg, apiPath) {
   return response.json();
 }
 
+/** REST provenance rows written by the plugin's OWN authenticated reads
+ * ($NEXUS_LAB_ROOT/lab/rest-provenance.jsonl). Evidence-only: the driver
+ * consumes these instead of fetching protected gateway paths itself. */
+export function restProvenanceRows() {
+  const file = path.join(process.env.NEXUS_LAB_ROOT ?? "", "lab", "rest-provenance.jsonl");
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** Snapshot-then-wait (Paul m_9e074404): accept ONLY rows appended after
+ * index0 that are authenticated:true and carry this run's binding.
+ * Anonymous/view-as and foreign-run rows are refused (never accepted), and
+ * the bounded timeout names the missing product refresh — the driver never
+ * picks a newest stale row. */
+export async function waitForRestProvenance({
+  path: apiPath,
+  index0 = 0,
+  runId,
+  readinessSha256,
+  timeoutMs = 30000,
+  accept,
+}) {
+  if (typeof readinessSha256 !== "string" || readinessSha256.length === 0) {
+    throw new Error("waitForRestProvenance requires the run readinessSha256 binding");
+  }
+  const deadline = Date.now() + timeoutMs;
+  let refused = 0;
+  for (;;) {
+    const fresh = restProvenanceRows().slice(index0);
+    for (const row of fresh) {
+      if (row.path !== apiPath) continue;
+      if (row.authenticated !== true) { refused += 1; continue; } // anonymous/view-as
+      if (row.runId !== runId) { refused += 1; continue; } // foreign run
+      if (row.readinessSha256 !== readinessSha256) {
+        refused += 1; // missing OR foreign readiness binding — strict equality
+        continue;
+      }
+      if (accept && !accept(row)) continue;
+      return row;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `no product refresh wrote an accepted authenticated ${apiPath} ` +
+          `rest-provenance row within ${timeoutMs}ms` +
+          (refused ? ` (${refused} anonymous/foreign row(s) refused)` : ""),
+      );
+    }
+    await sleep(250);
+  }
+}
+
+/** Roster (revised m_9e074404): the human principal comes ONLY from the
+ * canonical authenticated whoami; /members holds agents — a zero-human
+ * members payload is valid and never an error. */
+export function combineRoster(whoami, members) {
+  if (!whoami || whoami.kind !== "human" || !whoami.name) {
+    throw new Error("canonical whoami did not identify a human principal");
+  }
+  const list = Array.isArray(members) ? members : (members?.members ?? []);
+  return {
+    human: { ...whoami, sessionId: whoami.sessionId ?? whoami.session_id },
+    members: list.filter((m) => m?.kind === "agent"), // exact kind only — unknown/missing kinds are never agents
+  };
+}
+
+/** Durable sender resolution (Paul m_757a65ac): /members holds agents ONLY,
+ * so the human principal can NEVER be resolved from the member roster. A
+ * history row from the human resolves via the canonical identities.human;
+ * anything else resolves via exact-kind agent member lookup. */
+export function resolveDurableSender(row, identities) {
+  const from = row?.from;
+  if (!from) throw new Error("durable row carries no sender name");
+  if (identities?.human?.name === from) return identities.human;
+  const agent = (identities?.members ?? []).find(
+    (m) => m?.kind === "agent" && m.name === from,
+  );
+  if (!agent) {
+    throw new Error(
+      `durable sender "${from}" is neither the canonical human nor an exact-kind agent member`,
+    );
+  }
+  return agent;
+}
+
 /** Streamed reply proof (Bob m_555cc1d2 #3): a single final paint or a
  * flat repaint is NOT a progressive stream — require >= 2 strict growths. */
 export function assertProgressiveGrowth(samples) {
@@ -190,13 +278,20 @@ export function readProvenance(session) {
  * completion REJECTS (painted-only can never pass), and any foreign-run row
  * REJECTS the whole correlate. */
 export function provenanceDelta(before, after, { runId, readinessSha256 }) {
+  // Paul m_4f5f9c89: correlation without a valid expected readiness — or
+  // against a fresh row missing its readiness binding — is unbound evidence
+  // (exactly the preserved-lab process shape). Require a valid 64-hex
+  // expected sha up front and EXACT row equality; missing/mismatch reject.
+  if (typeof readinessSha256 !== "string" || !/^[0-9a-f]{64}$/.test(readinessSha256)) {
+    throw new Error("provenanceDelta requires a valid 64-hex expected readinessSha256");
+  }
   const added = after.length - before.length;
   if (added <= 0) {
     throw new Error("no new persisted observe frames — zero backend completion");
   }
   const fresh = after.slice(before.length);
   for (const row of fresh) {
-    if (row.runId !== runId || (row.readinessSha256 && readinessSha256 && row.readinessSha256 !== readinessSha256)) {
+    if (row.runId !== runId || row.readinessSha256 !== readinessSha256) {
       throw new Error(`foreign run binding in persisted frame (runId=${row.runId})`);
     }
   }
@@ -258,17 +353,25 @@ export function chooseTargetAgent(members, boundEntries) {
  * Never invent identity (Paul m_2715439a): the run's human must already
  * exist (ws-acceptance created it) and its name must match the derivation.
  * The target agent must be healthy AND bound in the lab agents.json. */
-export async function discoverIdentities(cfg, runId) {
-  const payload = await gatewayGet(cfg, "/api/v1/members");
-  const members = Array.isArray(payload) ? payload : (payload.members ?? []);
-  const humans = members.filter((m) => m.kind === "human");
-  if (humans.length !== 1) {
-    throw new Error(`candidate bus must hold exactly one human (got ${humans.length})`);
-  }
-  const expected = labHumanCredentials(runId).name;
-  if (humans[0].name !== expected) {
+export async function discoverIdentities(cfg, runId, index0) {
+  if (!Number.isInteger(index0) || index0 < 0) {
     throw new Error(
-      `sole human "${humans[0].name}" is not the ws-acceptance principal "${expected}"`,
+      "discoverIdentities requires the identity snapshot index captured BEFORE visible sign-in",
+    );
+  }
+  // Revised (Paul m_9e074404): never an anonymous driver fetch. The plugin's
+  // OWN visible reads (whoami on sign-in, members rail refresh) write the
+  // lab-gated rows; the driver only consumes them. Human identity comes from
+  // canonical whoami — authenticated /members holds agents ONLY.
+  const binding = { runId: cfg.runId ?? runId, readinessSha256: cfg.readinessSha256 };
+  const whoamiRow = await waitForRestProvenance({ path: "/api/v1/whoami", index0, ...binding });
+  const membersRow = await waitForRestProvenance({ path: "/api/v1/members", index0, ...binding });
+  const roster = combineRoster(whoamiRow.payload, membersRow.payload);
+  const members = roster.members;
+  const expected = labHumanCredentials(runId).name;
+  if (roster.human.name !== expected) {
+    throw new Error(
+      `canonical whoami "${roster.human.name}" is not the ws-acceptance principal "${expected}"`,
     );
   }
   const { labAgentsManifestPath } = await import("./helpers.mjs");
@@ -277,7 +380,7 @@ export async function discoverIdentities(cfg, runId) {
   assertManifestBinding(doc, cfg);
   const entries = agentsManifestEntries(doc);
   return {
-    human: humans[0],
+    human: roster.human,
     agent: chooseTargetAgent(members, entries),
     members,
   };
@@ -383,13 +486,46 @@ function execLab(cmd, cmdArgs) {
 
 const marker = (tag) => `${tag}_${Date.now()}`;
 
-/** Open the Nexus context pane via the visible header "Nexus" control. */
+/** Open the Nexus chooser through the visible Context Explorer pane picker. */
 async function openContextPane(driver) {
-  const already = await driver.rect(".nx-chat-choice-list");
+  const already = await driver.rect('[data-testid="nexus-chat-chooser"]');
   if (already) return;
-  await driver.clickText("button", "Nexus", { contains: true });
+
+  let picker = await driver.rect("button.lens-new-pane-card");
+  if (!picker) {
+    let addPane = await driver.rect('button[aria-label="New pane"]');
+    if (!addPane) {
+      await driver.click('button[title="Open Context Explorer"]');
+      await driver.waitFor(
+        `!!document.querySelector('button[aria-label="New pane"]')`,
+        8000,
+        "Context Explorer New pane control",
+      );
+      addPane = await driver.rect('button[aria-label="New pane"]');
+    }
+    await driver.page.click(addPane.x, addPane.y);
+    await driver.waitFor(
+      `!!document.querySelector("button.lens-new-pane-card")`,
+      8000,
+      "New pane picker",
+    );
+    picker = await driver.rect("button.lens-new-pane-card");
+  }
+
+  const nexusCard = await driver.page.evaluate(`(() => {
+    const el = [...document.querySelectorAll("button.lens-new-pane-card")]
+      .find((button) =>
+        button.querySelector(".lens-new-pane-card-label")?.textContent.trim() === "Nexus"
+        && button.getBoundingClientRect().width > 0
+      );
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  if (!nexusCard) throw new Error("Nexus card not visible in New pane picker");
+  await driver.page.click(nexusCard.x, nexusCard.y);
   await driver.waitFor(
-    `!!document.querySelector(".nx-chat-choice-list") || !!document.querySelector(".nx-chat-choice")`,
+    `!!document.querySelector('[data-testid="nexus-chat-chooser"]')`,
     8000,
     "nexus context pane",
   );
@@ -424,19 +560,37 @@ async function composerQueue(driver, text) {
   await driver.page.pressEnter({ ctrl: true, shift: true });
 }
 
-/** Durable attribution (Paul m_ee44da61 gap 2): thread/DM rows are read
- * back from the GATEWAY history by unique marker and the REAL sender stable
- * id is asserted + stored — never synthesized from the intended actor. */
-async function durableRow(cfg, lane, target, markerText, identities, expect) {
+/** Durable attribution (Paul m_ee44da61 gap 2, revised m_9e074404): thread/DM
+ * rows are consumed from the plugin's OWN history refresh (rest-provenance
+ * rows — never an anonymous driver fetch) by unique marker, and the REAL
+ * sender stable id is asserted + stored — never synthesized from the
+ * intended actor. Paths use the raw name exactly as the plugin records. */
+async function durableRow(cfg, lane, target, markerText, identities, expect, index0) {
+  if (!Number.isInteger(index0) || index0 < 0) {
+    throw new Error(
+      "durableRow requires the per-op snapshot index captured BEFORE the visible send",
+    );
+  }
   const apiPath = lane === "thread"
-    ? `/api/v1/threads/${encodeURIComponent(target)}/history`
-    : `/api/v1/dms/${encodeURIComponent(target)}/history`;
-  const payload = await gatewayGet(cfg, apiPath);
+    ? `/api/v1/threads/${target}/history`
+    : `/api/v1/dms/${target}/history`;
+  const provRow = await waitForRestProvenance({
+    path: apiPath,
+    index0,
+    runId: cfg.runId,
+    readinessSha256: cfg.readinessSha256,
+    timeoutMs: 30000,
+    accept: (r) => {
+      const rowEntries = r.payload?.entries ?? r.payload;
+      return Array.isArray(rowEntries) &&
+        rowEntries.some((e) => (e.body ?? "").includes(markerText));
+    },
+  });
+  const payload = provRow.payload;
   const entries = payload.entries ?? payload;
   const row = [...entries].reverse().find((e) => (e.body ?? "").includes(markerText));
   if (!row) throw new Error(`durable ${lane} row for marker not found in gateway history`);
-  const sender = identities.members.find((m) => m.name === row.from);
-  if (!sender) throw new Error(`durable sender "${row.from}" is not on the member roster`);
+  const sender = resolveDurableSender(row, identities);
   const senderId = stableMemberId(sender);
   const expectedId = stableMemberId(expect === "human" ? identities.human : identities.agent);
   if (senderId !== expectedId) {
@@ -623,6 +777,10 @@ export const SURFACE_DRIVERS = Object.freeze({
   async LP3(driver, { identities }) {
     // Create a thread through the visible new-channel affordance, with the
     // target agent as member so the lane binds human<->agent.
+    // Per-op snapshot BEFORE the visible create action: the LP3 waits accept
+    // ONLY rows the product appends after this point — a preserved same-run
+    // retry can never consume older authenticated rows.
+    const index0 = restProvenanceRows().length;
     const name = `lp3-${Date.now().toString(36)}`;
     await openContextPane(driver);
     // The rail's add control: "+" with aria-label="New channel". The modal's
@@ -643,8 +801,20 @@ export const SURFACE_DRIVERS = Object.freeze({
     await driver.page.click(memberBox.x, memberBox.y);
     await driver.clickText("button", "Create", { contains: true });
     await driver.waitForText(name, 10000, "created thread visible");
-    // Durable evidence: the gateway lists the thread with the target agent.
-    const threads = await gatewayGet(driver.cfg, "/api/v1/threads");
+    // Durable evidence (m_9e074404): the plugin's OWN threads refresh lists
+    // the thread with the target agent — consumed, never fetched.
+    const threadsRow = await waitForRestProvenance({
+      path: "/api/v1/threads",
+      index0,
+      runId: driver.cfg.runId,
+      readinessSha256: driver.cfg.readinessSha256,
+      timeoutMs: 30000,
+      accept: (r) => {
+        const list = r.payload?.threads ?? r.payload;
+        return Array.isArray(list) && list.some((t) => t.name === name);
+      },
+    });
+    const threads = threadsRow.payload;
     const row = (threads.threads ?? threads).find((t) => t.name === name);
     if (!row) throw new Error("created thread absent from gateway thread list");
     if (!(row.members ?? []).includes(identities.agent.name)) {
@@ -654,7 +824,22 @@ export const SURFACE_DRIVERS = Object.freeze({
     driver.lp3Thread = name;
     // Canonical durable attribution: EXACTLY ONE action=thread.create row
     // carrying from=human + session_id (human caller has no agent id).
-    const history = await gatewayGet(driver.cfg, `/api/v1/threads/${encodeURIComponent(name)}/history`);
+    const historyRow = await waitForRestProvenance({
+      path: `/api/v1/threads/${name}/history`,
+      index0,
+      runId: driver.cfg.runId,
+      readinessSha256: driver.cfg.readinessSha256,
+      timeoutMs: 30000,
+      accept: (r) => {
+        const rowEntries = r.payload?.entries ?? r.payload;
+        return Array.isArray(rowEntries) && rowEntries.some((e) => {
+          if ((e.action ?? "") === "thread.create") return true;
+          try { return JSON.parse(e.body ?? "").action === "thread.create"; }
+          catch { return false; }
+        });
+      },
+    });
+    const history = historyRow.payload;
     const creatorSession = threadCreateAttribution(history.entries ?? history, identities);
     driver.recordAttribution(humanRow(identities, "thread-create", creatorSession));
     return { thread: name };
@@ -669,11 +854,12 @@ export const SURFACE_DRIVERS = Object.freeze({
     });
     const text = marker("LP4_POST");
     await driver.waitFor(`!!document.querySelector("textarea")`, 8000, "thread composer");
+    const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
     await composerSend(driver, text);
     await driver.waitForText(text, 15000, "thread post painted");
     await driver.shot("lp4-thread-post");
     driver.lp4Marker = text;
-    const senderId = await durableRow(driver.cfg, "thread", thread, text, identities, "human");
+    const senderId = await durableRow(driver.cfg, "thread", thread, text, identities, "human", index0);
     driver.recordAttribution(humanRow(identities, "thread-post", senderId));
     return { marker: text };
   },
@@ -697,10 +883,11 @@ export const SURFACE_DRIVERS = Object.freeze({
     );
     await driver.click('button[aria-label="Reply in thread"]');
     const text = marker("LP5_REPLY");
+    const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
     await composerSend(driver, text);
     await driver.waitForText(text, 15000, "thread reply painted");
     await driver.shot("lp5-thread-reply");
-    const senderId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "human");
+    const senderId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "human", index0);
     driver.recordAttribution(humanRow(identities, "thread-reply", senderId));
     return { marker: text };
   },
@@ -708,6 +895,7 @@ export const SURFACE_DRIVERS = Object.freeze({
   async LP6(driver, { identities }) {
     // The TARGET AGENT replies in-thread: ask it, by thread post, to echo.
     const text = marker("LP6_AGENT");
+    const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
     await composerSend(driver, `${identities.agent.name}: reply in this thread with exactly ${text}`);
     // The echo must arrive as a SECOND occurrence, from the agent.
     await driver.waitFor(
@@ -716,7 +904,7 @@ export const SURFACE_DRIVERS = Object.freeze({
       "agent in-thread reply painted",
     );
     await driver.shot("lp6-agent-thread-reply");
-    const authorId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "agent");
+    const authorId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "agent", index0);
     driver.recordAttribution(agentRow(identities, "thread-agent-reply", authorId));
     return { marker: text };
   },
@@ -731,6 +919,7 @@ export const SURFACE_DRIVERS = Object.freeze({
       "dm composer",
     );
     const text = marker("LP7_DM");
+    const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
     await composerSend(driver, `Reply to this DM with exactly ${text}`);
     await driver.waitForText(text, 15000, "dm send painted");
     await driver.waitFor(
@@ -739,8 +928,8 @@ export const SURFACE_DRIVERS = Object.freeze({
       "agent dm reply painted",
     );
     await driver.shot("lp7-dm-two-way");
-    const callerId = await durableRow(driver.cfg, "dm", identities.agent.name, `Reply to this DM with exactly ${text}`, identities, "human");
-    const authorId = await durableRow(driver.cfg, "dm", identities.agent.name, text, identities, "agent");
+    const callerId = await durableRow(driver.cfg, "dm", identities.agent.name, `Reply to this DM with exactly ${text}`, identities, "human", index0);
+    const authorId = await durableRow(driver.cfg, "dm", identities.agent.name, text, identities, "agent", index0);
     driver.recordAttribution(humanRow(identities, "dm-two-way", callerId));
     driver.recordAttribution(agentRow(identities, "dm-two-way", authorId));
     return { marker: text };

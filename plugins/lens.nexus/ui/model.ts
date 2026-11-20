@@ -55,9 +55,12 @@ export type NexusRuntime = {
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".
   model?: string | null;
+  /** Canonical optional report; decode before using IPC data as display evidence. */
+  modelReport?: unknown;
 };
 
 export type NexusStatus = {
+  recordingMode?: string;
   configured: boolean;
   connected: boolean;
   gatewayUrl?: string | null;

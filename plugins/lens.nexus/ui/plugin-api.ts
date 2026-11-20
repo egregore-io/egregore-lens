@@ -23,7 +23,7 @@ export type {
 } from "@/plugin/chat-plane";
 
 export type Params = Record<string, unknown>;
-export type Unsubscribe = () => void;
+export type Unsubscribe = (() => void) & { ready?: Promise<void> };
 
 export type Capability =
   | "storage"
@@ -34,6 +34,7 @@ export type Capability =
   | "events:terminal"
   | "events:pact"
   | "events:session-stream"
+  | "events:runtime-snapshot"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -95,7 +96,7 @@ export type ProjectIntegrationBinding = {
 };
 
 export type EventStream =
-  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream";
+  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot";
 
 export interface PluginStorage {
   has(key: string): boolean;

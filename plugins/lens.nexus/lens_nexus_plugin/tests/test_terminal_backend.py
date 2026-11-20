@@ -2,10 +2,12 @@
 
 import asyncio
 import base64
+from types import SimpleNamespace
 
 import pytest
 
 from lens.plugin import PluginCommandError
+from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import (
     NexusTerminalAttachArgs,
@@ -13,6 +15,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusTerminalInputArgs,
     NexusTerminalResizeArgs,
 )
+from lens_nexus_plugin.submission_recovery import SubmissionJournal
 
 
 class _Storage:
@@ -173,11 +176,41 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     assert result.attach_id in backend._terminals
 
 
-def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
-    """Lens never guesses harness transport or writes directly to its PTY."""
-    from lens_nexus_plugin.bridge_models import NexusMember, NexusSteerArgs
+_STEER_GATEWAY = "http://localhost:19999"
 
-    backend = NexusBackend(_Host())
+
+def _steer_backend(monkeypatch, tmp_path, *, authenticated=True):
+    values = (
+        {"bearer": "test-steer-token", "bearerGatewayUrl": _STEER_GATEWAY}
+        if authenticated else {}
+    )
+    host = _Host()
+    host.storage = SimpleNamespace(get=values.get)
+    host.storage_dir = tmp_path
+    backend = NexusBackend(host)
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.setattr(
+        backend_module, "_legacy_config_path", lambda: tmp_path / "absent-config.json"
+    )
+
+    async def resolve_gateway():
+        return _STEER_GATEWAY, "test"
+
+    async def forbidden_fallback(*args, **kwargs):
+        pytest.fail("steer must use its exact daemon adapter, without prompt/PTY/HTTP fallback")
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    for method in ("prompt", "terminal_input", "_member_for_agent", "_get", "_post_json"):
+        monkeypatch.setattr(backend, method, forbidden_fallback)
+    return backend
+
+
+def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch, tmp_path):
+    """Lens never guesses harness transport or writes directly to its PTY."""
+    from lens_nexus_plugin.bridge_models import NexusSteerArgs
+
+    backend = _steer_backend(monkeypatch, tmp_path)
+    bindings = []
 
     class _FakeWebStream:
         def __init__(self, delivery=None, error=None):
@@ -198,6 +231,7 @@ def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
                 }
             return {
                 "t": "steer.ack",
+                "sessionId": self.session_id,
                 "clientMessageId": client_message_id,
                 "accepted": True,
                 "delivery": self.delivery,
@@ -218,64 +252,65 @@ def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
         for name, (_harness, delivery) in harnesses.items()
     }
 
-    async def fake_member(name):
-        harness, _delivery = harnesses[name]
-        return NexusMember(
-            name=name,
-            sessionId=f"s_{name}",
-            agentId=f"a_{name}",
-            agent=harness,
-            role=None,
-            presence="online",
-            currentWork=None,
-        )
-
     async def fake_session_reader(
-        name, _expected_session_id=None, _expected_agent_id=None
+        name, _expected_session_id=None, _expected_agent_id=None, *, expected_gateway_url=None
     ):
+        bindings.append((name, _expected_session_id, _expected_agent_id, expected_gateway_url))
+        readers[name].session_id = _expected_session_id
         return readers[name]
 
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
     monkeypatch.setattr(backend, "_session_reader", fake_session_reader)
 
     for name in ("codey3", "peter", "open"):
         result = _run(
             backend.steer(
-                NexusSteerArgs(name=name, message="change course"),
+                NexusSteerArgs(
+                    name=name, agentId=f"a_{name}", sessionId=f"s_{name}",
+                    expectedGatewayUrl=_STEER_GATEWAY,
+                    message="change course", clientMessageId=f"redirect-{name}",
+                ),
                 _AppHandle(),
             )
         )
-        assert result.delivery == harnesses[name][1]
-        assert readers[name].sent[0][0] == "change course"
-        assert readers[name].sent[0][2] == f"a_{name}"
+        assert result.model_dump() == {
+            "accepted": True, "sessionId": f"s_{name}",
+            "delivery": harnesses[name][1], "turnId": "turn-1",
+        }
+        assert readers[name].sent == [("change course", f"redirect-{name}", f"a_{name}")]
 
-    with pytest.raises(PluginCommandError, match="redirect is not supported"):
-        _run(
-            backend.steer(
-                NexusSteerArgs(name="hermes", message="x"), _AppHandle()
-            )
+    result = _run(
+        backend.steer(
+            NexusSteerArgs(
+                name="hermes", agentId="a_hermes", sessionId="s_hermes",
+                expectedGatewayUrl=_STEER_GATEWAY, message="x", clientMessageId="redirect-hermes",
+            ), _AppHandle(),
         )
+    )
+    assert result.model_dump() == {
+        "disposition": "ack_pending_uncertain", "sessionId": "s_hermes",
+        "clientMessageId": "redirect-hermes", "sourceGeneration": backend._session_source_generation,
+    }
+    assert readers["hermes"].sent == [("x", "redirect-hermes", "a_hermes")]
+    assert bindings == [
+        (name, f"s_{name}", f"a_{name}", _STEER_GATEWAY) for name in harnesses
+    ]
 
 
-def test_codex_webstream_steer_error_stays_loud(monkeypatch):
-    from lens_nexus_plugin.bridge_models import NexusMember, NexusSteerArgs
+def test_codex_webstream_steer_error_retains_original_for_inspection(monkeypatch, tmp_path):
+    from lens_nexus_plugin.bridge_models import NexusSteerArgs
 
-    backend = NexusBackend(_Host())
-
-    async def fake_member(name):
-        return NexusMember(
-            name="codey3", sessionId="s_c", agent="codex", role=None,
-            presence="online", currentWork=None,
-        )
+    backend = _steer_backend(monkeypatch, tmp_path)
+    bindings = []
 
     class _RejectingWebStream:
-        client_message_id = None
+        def __init__(self):
+            self.sent = []
 
         def send_steer(self, text, *, client_message_id, agent_id=None):
-            self.client_message_id = client_message_id
+            self.sent.append((text, client_message_id, agent_id))
 
         def steer_result(self, client_message_id):
-            if client_message_id != self.client_message_id:
+            if not self.sent or client_message_id != self.sent[-1][1]:
                 return None
             return {
                 "t": "steer.err",
@@ -287,11 +322,52 @@ def test_codex_webstream_steer_error_stays_loud(monkeypatch):
     reader = _RejectingWebStream()
 
     async def fake_reader(
-        name, _expected_session_id=None, _expected_agent_id=None
+        name, _expected_session_id=None, _expected_agent_id=None, *, expected_gateway_url=None
     ):
+        bindings.append((name, _expected_session_id, _expected_agent_id, expected_gateway_url))
         return reader
 
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
     monkeypatch.setattr(backend, "_session_reader", fake_reader)
-    with pytest.raises(PluginCommandError, match="active turn changed"):
-        _run(backend.steer(NexusSteerArgs(name="codey3", message="x"), _AppHandle()))
+    args = NexusSteerArgs(
+        name="codey3", agentId="a_codey3", sessionId="s_c",
+        expectedGatewayUrl=_STEER_GATEWAY, message="x", clientMessageId="redirect-original",
+    )
+    expected = {
+        "disposition": "ack_pending_uncertain", "sessionId": "s_c",
+        "clientMessageId": "redirect-original", "sourceGeneration": backend._session_source_generation,
+    }
+    assert _run(backend.steer(args, _AppHandle())).model_dump() == expected
+    journal = SubmissionJournal(tmp_path)
+    records = journal.pending(backend._submission_scope(_STEER_GATEWAY), "a_codey3", "s_c")
+    assert len(records) == 1
+    assert records[0] == {
+        "clientMessageId": "redirect-original", "commandId": None,
+        "gateway": _STEER_GATEWAY, "agentId": "a_codey3", "sessionId": "s_c",
+        "name": "codey3", "operation": "steer", "text": "x", "createdAt": records[0]["createdAt"],
+    }
+    assert records[0]["createdAt"] > 0
+    assert _run(backend.steer(args, _AppHandle())).model_dump() == expected
+    assert reader.sent == [("x", "redirect-original", "a_codey3")]
+    assert bindings == [("codey3", "s_c", "a_codey3", _STEER_GATEWAY)]
+    assert journal.pending(backend._submission_scope(_STEER_GATEWAY), "a_codey3", "s_c") == records
+
+
+def test_unauthenticated_steer_rejects_before_reader_or_journal(monkeypatch, tmp_path):
+    from lens_nexus_plugin.bridge_models import NexusSteerArgs
+
+    backend = _steer_backend(monkeypatch, tmp_path, authenticated=False)
+
+    async def forbidden_reader(*args, **kwargs):
+        pytest.fail("unauthenticated steer must not acquire a reader")
+
+    monkeypatch.setattr(backend, "_session_reader", forbidden_reader)
+    result = _run(backend.steer(NexusSteerArgs(
+        name="codey3", agentId="a_codey3", sessionId="s_c",
+        expectedGatewayUrl=_STEER_GATEWAY, message="x", clientMessageId="rejected-original",
+    ), _AppHandle()))
+    assert result.model_dump() == {
+        "disposition": "rejected_before_submission", "sessionId": "s_c",
+        "clientMessageId": "rejected-original",
+        "error": "Sign in to message agents — no human identity is stored. Complete the Nexus sign-in, then try again.",
+    }
+    assert not (tmp_path / "submission-inspection.sqlite3").exists()

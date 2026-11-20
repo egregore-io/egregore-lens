@@ -50,6 +50,22 @@ type BrowserContentTab = Readonly<{
   tab container. Plus one **web** main tab hosting browsing.
 - **Sub-tab strip (bottom):** ONLY the web main tab has sub-tabs — one per open
   website/page. Document main tabs have NO sub-tab strip.
+- Browser website titles stay on one line, truncate with an ellipsis, and
+  expose the full title and URL on hover. The `+` button stays visible beside
+  the scrolling website strip and opens a blank URL draft without replacing
+  the current website. A blank draft creates no guest until a valid HTTP(S)
+  URL is submitted. Existing guests remain mounted while the draft is active;
+  their background title/navigation updates do not change the selected tab.
+- Website tabs, selection and the blank-draft flag belong to the surface's
+  C31 instance-state record. The draft is UI state, not a content category or
+  a synthetic `about:blank` guest binding.
+- An external “Open in app” request selects the tab for an already-open target
+  or appends and selects a new tab. It never navigates the currently selected
+  tab away from its target. Browser targets use normalized URLs; Files targets
+  use resolved paths. Explicit address-bar navigation still navigates the
+  current website tab.
+- Revealing Files or Browser for a link preserves the existing surface's
+  context binding and instance state; it does not reopen it with a new context.
 
 Earlier "top = capability selector" wording is dead — Earl corrected it: the
 top strip is the open documents themselves; websites are the only nested level.

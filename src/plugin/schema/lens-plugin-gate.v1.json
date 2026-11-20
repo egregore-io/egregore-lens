@@ -23,6 +23,10 @@
       "violation": "missing version",
       "fix": "Add a semver version"
     },
+    "logoInvalid": {
+      "violation": "logo must be a safe plugin-relative SVG path of at most 256 characters",
+      "fix": "Use a path such as assets/logo.svg with slash-separated segments starting with a letter, digit, underscore, or hyphen and containing only those characters or dots; omit logo for the placeholder"
+    },
     "capabilitiesArray": {
       "violation": "capabilities must be an array",
       "fix": "Use a JSON array of capability strings"

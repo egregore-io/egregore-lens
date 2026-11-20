@@ -330,6 +330,38 @@ describe("Bob's consolidated LP correction (m_555cc1d2)", () => {
     expect(out.inputReceipts).toBe(1);
   });
 
+  it("provenance delta: missing/invalid expected readiness and missing/mismatched row readiness all reject", async () => {
+    // Paul m_4f5f9c89: a fresh observe row with a missing readinessSha256 —
+    // exactly the preserved-lab process shape — must never correlate, and a
+    // caller without a valid expected readiness must be refused up front.
+    const { provenanceDelta } = await import("./live-drivers.mjs");
+    const binding = { runId: "burn-1", readinessSha256: "a".repeat(64) };
+    const mk = (over = {}) => ({
+      t: "input", session: "hugo", seq: 5,
+      clientMessageId: "lens:nexus:hugo:x1",
+      runId: binding.runId, readinessSha256: binding.readinessSha256,
+      ...over,
+    });
+    // Expected readiness absent / malformed: reject before any row logic.
+    expect(() => provenanceDelta([], [mk()], { runId: "burn-1" })).toThrow(/readiness/);
+    expect(() =>
+      provenanceDelta([], [mk()], { runId: "burn-1", readinessSha256: "a".repeat(63) }),
+    ).toThrow(/readiness/);
+    expect(() =>
+      provenanceDelta([], [mk()], { runId: "burn-1", readinessSha256: "g".repeat(64) }),
+    ).toThrow(/readiness/);
+    // Fresh row missing its readiness binding: reject (was silently accepted).
+    expect(() =>
+      provenanceDelta([], [mk({ readinessSha256: undefined })], binding),
+    ).toThrow(/foreign run/);
+    // Fresh row bound to a different readiness: reject.
+    expect(() =>
+      provenanceDelta([], [mk({ readinessSha256: "b".repeat(64) })], binding),
+    ).toThrow(/foreign run/);
+    // Exact equality still passes.
+    expect(provenanceDelta([], [mk()], binding).added).toBe(1);
+  });
+
   it("attribution rows require an explicit durable caller — no fallback synthesis", async () => {
     const { humanRow, agentRow } = await import("./live-drivers.mjs");
     const identities = {
@@ -405,6 +437,31 @@ describe("selector contract vs the real UI affordances (Paul m_fe1f6dee)", () =>
     expect(src).not.toContain('placeholder*="channel"');
     expect(src).toContain("#nx-new-channel-name");
     expect(src).toContain('button[aria-label="New channel"]');
+  });
+
+  it("opens the Nexus chooser through Context Explorer and the visible New pane picker", async () => {
+    const src = await read("./live-drivers.mjs");
+    // Once the dashboard is active, the first button whose text contains
+    // "Nexus" is the Context Explorer chip (for example, "⌥ Nexus").  A
+    // broad text click therefore opens core Context, not nexus-context.
+    expect(src).not.toContain('clickText("button", "Nexus", { contains: true })');
+    expect(src).toContain('button[title="Open Context Explorer"]');
+    expect(src).toContain('button[aria-label="New pane"]');
+    expect(src).toContain("button.lens-new-pane-card");
+    expect(src).toContain(".lens-new-pane-card-label");
+    expect(src).toContain('[data-testid="nexus-chat-chooser"]');
+  });
+
+  it("pins and activates the exact Nexus extension rail before using rail controls", async () => {
+    const src = await read("./live-drivers.mjs");
+    // Opening the main Nexus surface from Extensions does not activate the
+    // extension-owned rail.  The human path must pin the Nexus row itself,
+    // activate its newly visible spine button, and wait for the real rail.
+    expect(src).toContain(".lens-rail-nav-item-row");
+    expect(src).toContain(".lens-rail-item-mid");
+    expect(src).toContain('button[aria-label="Pin extension"]');
+    expect(src).toContain('button[aria-label="Nexus"]');
+    expect(src).toContain('[data-testid="nexus-rail"]');
   });
 
   it("LP5 hovers the row to reveal the actions bar, then clicks Reply in thread by aria-label", async () => {

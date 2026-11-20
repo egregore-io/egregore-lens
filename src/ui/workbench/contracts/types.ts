@@ -547,7 +547,18 @@ export type ChatComposerContract = {
   placeholder?: string;
   readonly: boolean;
   disabledReason?: string | null;
+  /** Read-only, adapter-reported session folder. Omitted means no folder seat.
+   * Unavailable must not expose a retained path as current. This is display
+   * evidence only, never execution scope or permission to change directory. */
+  workingDirectory?: {
+    path: string | null;
+    status: "reported" | "unavailable";
+  };
   submit(input: ChatInput): Promise<void> | void;
+  /** Ordinary Send while active. Omission retains legacy steer-if-available;
+   * "submit" delegates to submit regardless of the displayed activity bit.
+   * This is a UI action policy, not proof of native delivery capability. */
+  defaultSubmitMode?: "submit" | "steer";
   /** Mid-turn injection: redirect the backend WHILE a turn runs, without
    * waiting for the boundary (submit while inFlight = queue). Optional and
    * per-backend — absent means the backend can't steer and the UI must not
@@ -584,6 +595,12 @@ export type ChatCoreContract = {
 export type ChatProfileAddOnCapability = {
   /** Runtime/native-reported model truth. Never infer from a desired choice. */
   activeModel: ModelSelection | null;
+  /** Human-readable evidence qualifier, such as configured or response-reported.
+   * Display only; never grants model-selection authority. */
+  activeModelDescription?: string;
+  /** Existing provider/harness artwork key. Display only: model ids and
+   * selection authority remain unchanged. Omitted preserves qualified-id logos. */
+  activeModelBrand?: string;
   /** Optional future-submit choice. Undefined preserves legacy/global
    * behavior; null means this chat has no desired next-turn choice. */
   desiredModel?: ModelSelection | null;
@@ -692,7 +709,33 @@ export type ChatReasoningAddOnCapability = {
   setReasoningEffort?(effort: ReasoningEffort): Promise<void> | void;
 };
 
+/** Read-only, exact-chat display data. Presence forbids global provider fallback.
+ * Percentages are source-supplied display values, not inferred token budgets. */
+export type ChatTelemetryAddOnCapability = {
+  context: {
+    state: string;
+    remainingPercent?: number;
+    summary?: string;
+    note?: string;
+  };
+  usage: {
+    state: string;
+    scopeLabel?: string;
+    scope?: string;
+    note?: string;
+    windows: readonly {
+      id: string;
+      label: string;
+      remainingPercent?: number;
+      usedPercent?: number;
+      resetsAt?: string;
+      summary?: string;
+    }[];
+  };
+};
+
 export type ChatAddOnsContract = {
+  telemetry?: ChatTelemetryAddOnCapability;
   profile: Capability<ChatProfileAddOnCapability>;
   context: Capability<ChatContextAddOnCapability>;
   scaffolds: Capability<ChatScaffoldAddOnCapability>;

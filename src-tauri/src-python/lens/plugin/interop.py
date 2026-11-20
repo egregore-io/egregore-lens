@@ -169,13 +169,15 @@ class InteropBroker:
         return item
 
     def _lease(self, token: str, role: str) -> str:
+        if type(token) is not str or not token.isascii():
+            raise InteropError("invalid_lease")
         for plugin, item in self.installed.items():
             if secrets.compare_digest(getattr(item, role + "_lease"), token):
                 return plugin
         raise InteropError("invalid_lease")
 
     def require_management(self, token: str) -> None:
-        if not secrets.compare_digest(self.management_lease, token):
+        if type(token) is not str or not token.isascii() or not secrets.compare_digest(self.management_lease, token):
             raise InteropError("invalid_lease")
 
     def bootstrap(self) -> dict:
@@ -441,7 +443,7 @@ class InteropBroker:
     def _owner(self, owner_lease: str, invocation: _Invocation) -> None:
         # Retired owner may settle/status only its existing work. Dispatch still
         # rechecks live activation/grants; no lease enables a fresh invocation.
-        if not secrets.compare_digest(owner_lease, invocation.owner_lease):
+        if type(owner_lease) is not str or not owner_lease.isascii() or not secrets.compare_digest(owner_lease, invocation.owner_lease):
             raise InteropError("wrong_owner")
 
     def dispatch_frontend(self, owner_lease: str, invocation_id: str) -> dict:

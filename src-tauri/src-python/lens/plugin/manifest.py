@@ -65,7 +65,9 @@ def load_manifest(plugin_dir: Path) -> PluginManifest:
             f"Create {MANIFEST_FILENAME} at the plugin root",
         )
     try:
-        raw = json.loads(path.read_text())
+        # Preserve signed integer zero until the interop gate can reject it;
+        # Python's default parse_int would silently turn JSON -0 into +0.
+        raw = json.loads(path.read_text(), parse_int=lambda value: -0.0 if value == "-0" else int(value))
     except json.JSONDecodeError as err:
         raise PluginGateError(
             plugin_id,

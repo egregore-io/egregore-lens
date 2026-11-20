@@ -65,6 +65,15 @@ cannot exceed upper bounds. String length counts Unicode scalar characters.
 `enum` contains 1–64 unique scalar values matching the declared type and its
 bounds; object/array enum values are not supported. Booleans are not numbers.
 
+Numbers use the portable binary64 subset: finite non-integral binary64 values
+are allowed; every integral value must be within `[-9007199254740991,
+9007199254740991]`. This applies to schemas, enums, bounds, and all request/result
+values, including undeclared additional properties. Negative zero is rejected,
+not silently normalized; the Python manifest parser preserves lexical `-0`
+until validation. Positive zero and finite subnormal fractions remain valid.
+Object keys `constructor`, `prototype`, and `__proto__` are reserved everywhere
+in interop schemas, descriptors, and data, including schema property maps.
+
 Every schema is limited to 64 KiB compact UTF-8 JSON, 256 schema nodes, and
 depth 8 (root depth zero). All other keywords are rejected, including `$ref`,
 `$defs`, `$id`, `$schema`, `format`, `pattern`, combinators, and annotations.

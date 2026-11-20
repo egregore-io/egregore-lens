@@ -7,7 +7,9 @@ const TYPE_KEYS: Record<string, string[]> = {
   number: ["minimum", "maximum"], integer: ["minimum", "maximum"], boolean: [], null: [],
 };
 const record = (v: unknown): v is RecordValue => typeof v === "object" && v !== null && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
-const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
+  && !Object.is(v, -0) && (!Number.isInteger(v) || Number.isSafeInteger(v));
+const RESERVED_KEYS = new Set(["constructor", "prototype", "__proto__"]);
 function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -31,6 +33,7 @@ function plain(value: unknown, maxBytes = 262144): void {
     if (record(v)) {
       requireValue(Reflect.ownKeys(v).every(key => typeof key === "string"), "JSON keys must be strings");
       for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(v))) {
+        requireValue(!RESERVED_KEYS.has(key), "reserved JSON object key");
         requireValue(descriptor.enumerable && own(descriptor, "value"), "JSON needs enumerable data properties");
         walk(key, depth + 1); walk(descriptor.value, depth + 1);
       }

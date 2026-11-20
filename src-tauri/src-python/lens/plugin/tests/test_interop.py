@@ -583,3 +583,22 @@ def test_sync_handler_rechecks_abort_when_executor_queue_starts(broker):
             await asyncio.sleep(0)
         assert calls == []
     asyncio.run(run())
+
+
+def test_non_ascii_leases_are_sanitized(broker):
+    from lens.plugin.interop import InteropError
+    from lens.plugin.interop_commands import InteropService, Discovery, ListPlugins
+    service = InteropService(broker)
+    async def run():
+        assert (await service.interop_list(ListPlugins(callerLease="é")))["error"]["code"] == "invalid_lease"
+        body = Discovery(managementLease="é", callerPluginId="test.caller", decision="allow")
+        assert (await service.interop_set_discovery(body))["error"]["code"] == "invalid_lease"
+    asyncio.run(run())
+    tokens = ready(broker)
+    grant(broker)
+    async def owner():
+        invocation = broker.begin(tokens["test.caller"]["callerLease"], request())
+        with pytest.raises(InteropError, match="wrong_owner"):
+            broker.status("é", invocation)
+        broker.cancel(tokens["test.caller"]["callerLease"], invocation)
+    asyncio.run(owner())

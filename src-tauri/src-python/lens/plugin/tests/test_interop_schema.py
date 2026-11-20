@@ -4,6 +4,45 @@ from lens.plugin.interop_schema import validate_schema, validate_value
 from lens.plugin.generated_schema import PluginManifest
 
 
+@pytest.mark.parametrize("value", [9007199254740992, 9007199254740993, -9007199254740992, 1e100, -0.0])
+def test_rejects_nonportable_json_numbers(value):
+    with pytest.raises(ValueError):
+        validate_schema({"type": "number", "enum": [value]})
+    with pytest.raises(ValueError):
+        validate_value({"type": "number"}, value)
+    with pytest.raises(ValueError):
+        validate_value({"type": "object"}, {"nested": [value]})
+
+
+@pytest.mark.parametrize("value", [9007199254740991, -9007199254740991, 0, .125, 5e-324])
+def test_preserves_portable_json_numbers(value):
+    import json
+    validate_value({"type": "number", "enum": [value]}, value)
+    assert json.loads(json.dumps(value)) == value
+
+
+@pytest.mark.parametrize("key", ["constructor", "prototype", "__proto__"])
+def test_rejects_reserved_object_keys(key):
+    with pytest.raises(ValueError):
+        validate_schema({"type": "object", "properties": {key: {"type": "string"}}})
+    with pytest.raises(ValueError):
+        validate_value({"type": "object"}, {"nested": {key: "value"}})
+
+
+def test_raw_manifest_negative_zero_does_not_lose_sign(tmp_path):
+    import json
+    from pathlib import Path
+    from lens.plugin.manifest import load_manifest
+    from lens.plugin.gate import PluginGateError
+    folder = tmp_path / "lens.interop"
+    folder.mkdir()
+    fixture = Path(__file__).resolve().parents[5] / "src/plugin/schema/fixtures/invalid-interop-negative-zero.json"
+    raw = json.loads(fixture.read_text())["raw"]
+    (folder / "lens-plugin.json").write_text(json.dumps(raw).replace("-0.0", "-0"))
+    with pytest.raises(PluginGateError):
+        load_manifest(folder)
+
+
 @pytest.mark.parametrize("key", ["properties", "required", "additionalProperties"])
 def test_rejects_explicit_null(key):
     with pytest.raises(ValueError):

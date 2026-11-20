@@ -18,6 +18,8 @@ _KEYS = {
     "integer": {"minimum", "maximum"},
     "boolean": set(), "null": set(),
 }
+_MAX_SAFE_INTEGER = 9007199254740991
+_RESERVED_KEYS = frozenset({"constructor", "prototype", "__proto__"})
 
 
 def _require(condition: bool, message: str) -> None:
@@ -26,10 +28,13 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _number(value: Any) -> bool:
-    try:
-        return type(value) in (int, float) and math.isfinite(value)
-    except OverflowError:
+    if type(value) is int:
+        return abs(value) <= _MAX_SAFE_INTEGER
+    if type(value) is not float or not math.isfinite(value):
         return False
+    if value == 0 and math.copysign(1, value) < 0:
+        return False
+    return not value.is_integer() or abs(value) <= _MAX_SAFE_INTEGER
 
 
 def _matches(kind: str, value: Any) -> bool:
@@ -57,6 +62,7 @@ def _plain(value: Any, *, max_bytes: int = 262144) -> None:
         _require(depth <= 32 and nodes <= 10000, "JSON structure exceeds limits")
         if type(item) is dict:
             _require(all(type(k) is str for k in item), "JSON keys must be strings")
+            _require(not (_RESERVED_KEYS & item.keys()), "reserved JSON object key")
             for key, v in item.items():
                 walk(key, depth + 1)
                 walk(v, depth + 1)

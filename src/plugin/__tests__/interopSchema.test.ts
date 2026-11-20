@@ -3,6 +3,19 @@ import { validateInteropSchema, validateInteropValue } from "../schema/interop";
 import { validateRawPluginManifest } from "../schema/generated";
 
 describe("interop schema boundary", () => {
+  it.each([Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1, 1e100, -0])("rejects nonportable JSON number %s", (value) => {
+    expect(() => validateInteropSchema({ type: "number", enum: [value] })).toThrow();
+    expect(() => validateInteropValue({ type: "number" }, value)).toThrow();
+    expect(() => validateInteropValue({ type: "object" }, { nested: [value] })).toThrow();
+  });
+  it.each([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0, 0.125, Number.MIN_VALUE])("preserves portable JSON number %s", (value) => {
+    expect(() => validateInteropValue({ type: "number", enum: [value] }, value)).not.toThrow();
+    expect(JSON.parse(JSON.stringify(value))).toBe(value);
+  });
+  it.each(["constructor", "prototype", "__proto__"])("rejects reserved object key %s in schemas and values", (key) => {
+    expect(() => validateInteropSchema({ type: "object", properties: { [key]: { type: "string" } } })).toThrow();
+    expect(() => validateInteropValue({ type: "object" }, { nested: { [key]: "value" } })).toThrow();
+  });
   it.each(["properties", "required", "additionalProperties"])("rejects explicit null %s", (key) => {
     expect(() => validateInteropSchema({ type: "object", [key]: null })).toThrow();
   });

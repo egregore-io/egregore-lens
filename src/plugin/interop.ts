@@ -55,8 +55,9 @@ function portable(value: unknown, code: string): asserts value is InteropJson {
 export type InteropTransport = (wire: WireCommandId, args: Record<string, unknown>) => Promise<unknown>;
 export interface PluginInteropHandle {
   readonly api: PluginInteropAPI;
+  validateBindings(): void;
   activate(): Promise<void>;
-  retire(): Promise<void>;
+  retire(options?: { failed?: boolean }): Promise<void>;
 }
 const key = (contract: string, version: number, operation: string) => JSON.stringify([contract, version, operation]);
 
@@ -229,10 +230,13 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
     } satisfies PluginInteropAPI);
     const handle: PluginInteropHandle = {
       api,
+      validateBindings() {
+        if (bindingError || handlers.size !== declaredKeys.size) throw new Error("Missing or invalid plugin interface binding");
+      },
       async activate() {
         live();
         if (active) return;
-        if (bindingError || handlers.size !== declaredKeys.size) throw new Error("Missing or invalid plugin interface binding");
+        handle.validateBindings();
         return activationPromise ??= sequence(manifest.id, async () => {
           live();
           const { ownerLease } = await leases();
@@ -245,7 +249,7 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
           providers.set(manifest.id, { handle, dispatch });
         });
       },
-      async retire() {
+      async retire(options = {}) {
         if (retired) return retirementPromise;
         retired = true;
         active = false;
@@ -256,7 +260,7 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
           try {
             if (leasesPromise || manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
               const { ownerLease } = await leases();
-              await call("deactivate", { ownerLease });
+              await call("deactivate", { ownerLease, ...(options.failed ? { failed: true } : {}) });
             }
           } finally {
             // Reinstall may rotate host leases. Existing handles keep their captured identity;

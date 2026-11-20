@@ -167,6 +167,7 @@ type Activation =
 const activations = new Map<string, Activation>();
 const interopHandles = new Map<string, PluginInteropHandle>();
 const activationGenerations = new Map<string, object>();
+const activationCleanups = new Map<string, () => Promise<void>>();
 const listeners = new Set<() => void>();
 
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
@@ -622,6 +623,18 @@ async function ensureActivated(
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
+  let plugin: LensPlugin | undefined;
+  let moduleSettled = false;
+  let cleanupRequested = false;
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = (): Promise<void> => {
+    cleanupRequested = true;
+    if (!moduleSettled || !plugin) return Promise.resolve();
+    return cleanupPromise ??= Promise.resolve().then(() => plugin!.deactivate?.()).catch(error => {
+      surfaceUserActionError(error, { area: "plugins", action: `${manifest.id}:deactivate`, message: "Plugin cleanup failed", toast: false });
+    });
+  };
+  activationCleanups.set(manifest.id, cleanup);
   setActivation(manifest.id, { status: "loading" });
   const binds: Binds = {
     surfaces: new Map(),
@@ -639,9 +652,15 @@ async function ensureActivated(
     }
     const module = await loader();
     if (!isCurrent()) return;
+    plugin = module.default;
     const ctx = buildCtx(manifest, binds, interop);
-    await module.default.activate(ctx);
-    if (!isCurrent()) return;
+    try {
+      await plugin.activate(ctx);
+    } finally {
+      moduleSettled = true;
+      if (cleanupRequested) await cleanup();
+    }
+    if (!isCurrent()) { await cleanup(); return; }
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -682,14 +701,17 @@ async function ensureActivated(
       }
     }
     if (errors.length > 0) throw new Error(errors.join("\n"));
+    // Local declaration gates apply even when no interop host is needed.
+    interop.validateBindings();
     // Ordinary plugins do not require an interop host merely to render.
     if (manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
       await interop.activate();
     }
-    if (!isCurrent()) return;
+    if (!isCurrent()) { await cleanup(); return; }
     setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
-    await interop.retire().catch(() => undefined);
+    await cleanup();
+    await interop.retire({ failed: isCurrent() }).catch(() => undefined);
     if (!isCurrent()) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
@@ -698,23 +720,24 @@ async function ensureActivated(
 }
 
 async function deactivateManifestPlugin(pluginId: string): Promise<void> {
-  const activation = getActivation(pluginId);
   activationGenerations.delete(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
+  const cleanup = activationCleanups.get(pluginId);
+  activationCleanups.delete(pluginId);
   try {
+    await cleanup?.();
     await interop?.retire().catch(error => {
       // The scoped handle is already retired locally. A lost/replaced host lease
       // must not prevent plugin resources and contribution seats from unloading.
       surfaceUserActionError(error, { area: "plugins", action: `${pluginId}:interop-retire`, message: "Plugin interface retirement could not be confirmed", toast: false });
     });
-    if (activation.status === "ready") {
-      await activation.plugin.deactivate?.();
-    }
   } finally {
-    activations.delete(pluginId);
-    publishPluginActivation(pluginId, { status: "idle" });
-    for (const listener of listeners) listener();
+    if (!activationGenerations.has(pluginId)) {
+      activations.delete(pluginId);
+      publishPluginActivation(pluginId, { status: "idle" });
+      for (const listener of listeners) listener();
+    }
   }
 }
 
@@ -1218,6 +1241,8 @@ export function registerManifestPlugins(options?: {
 
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
+  for (const cleanup of activationCleanups.values()) void cleanup();
+  activationCleanups.clear();
   for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);
   interopHandles.clear();
   activationGenerations.clear();

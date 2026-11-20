@@ -37,7 +37,7 @@ it("unawaited duplicate binds fail real activation without an unhandled rejectio
   await activate();
   await waitFor(() => expect(getPluginActivationSnapshot(raw.id).status).toBe("error"));
   expect(invokeBackend).not.toHaveBeenCalledWith("plugins.interop_activate", expect.anything());
-  expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_deactivate", { ownerLease: "owner" });
+  expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_deactivate", { ownerLease: "owner", failed: true });
   log.mockRestore();
 });
 it("unloading a pending activation prevents its late callback from publishing ready", async () => {
@@ -62,4 +62,73 @@ it("host retirement failure cannot skip plugin cleanup or leave its registration
   await unregisterExtension(raw.id);
   expect(deactivate).toHaveBeenCalledOnce();
   expect(listRegisteredExtensions().some(item => item.id === raw.id)).toBe(false);
+});
+it("validates undeclared bindings without an interop manifest or host calls", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const ordinary = { id: raw.id, name: raw.name, version: raw.version, contributes: raw.contributes, capabilities: [] };
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, ordinary)], entries: { [raw.id]: async () => ({ default: { async activate(context) { await context.plugins.bind("undeclared", 1, "read", () => ({})).catch(() => undefined); } } }) } });
+  await activate();
+  expect(getPluginActivationSnapshot(raw.id).status).toBe("error");
+  expect(invokeBackend).not.toHaveBeenCalled();
+  log.mockRestore();
+});
+it("cleans up exactly once when unloading while host activation acknowledgement is pending", async () => {
+  let acknowledge!: () => void;
+  const cleanup = vi.fn();
+  vi.mocked(invokeBackend).mockImplementation(async (wire) => {
+    if (wire === "plugins.interop_activate") return new Promise(resolve => { acknowledge = () => resolve({ ok: true, value: null }); });
+    return { ok: true, value: wire.endsWith("bootstrap") ? { managementLease: "management", plugins: { "test.registration": { callerLease: "caller", ownerLease: "owner" } } } : null };
+  });
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { activate(context) { void context.plugins.bind("docs", 1, "read", () => ({})); }, deactivate: cleanup } }) } });
+  const activation = activate();
+  await waitFor(() => expect(acknowledge).toBeDefined());
+  const unload = unregisterExtension(raw.id);
+  acknowledge();
+  await Promise.all([activation, unload]);
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(getPluginActivationSnapshot(raw.id).status).toBe("idle");
+});
+it("cleans up a late-settling module after unload without publishing ready", async () => {
+  let finish!: () => void;
+  const cleanup = vi.fn();
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { async activate(context) { await context.plugins.bind("docs", 1, "read", () => ({})); await new Promise<void>(resolve => { finish = resolve; }); }, deactivate: cleanup } }) } });
+  const activation = activate();
+  await waitFor(() => expect(finish).toBeDefined());
+  await unregisterExtension(raw.id);
+  expect(cleanup).not.toHaveBeenCalled();
+  finish();
+  await activation;
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(getPluginActivationSnapshot(raw.id).status).toBe("idle");
+});
+it("marks actual frontend activation failures failed in the host and cleans up once", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const cleanup = vi.fn();
+  vi.mocked(invokeBackend).mockImplementation(async (wire) => ({ ok: true, value: wire.endsWith("bootstrap") ? { managementLease: "management", plugins: { "test.registration": { callerLease: "caller", ownerLease: "owner" } } } : null }));
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { activate() { throw new Error("activation failed"); }, deactivate: cleanup } }) } });
+  await activate();
+  expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_deactivate", { ownerLease: "owner", failed: true });
+  expect(cleanup).toHaveBeenCalledOnce();
+  await unregisterExtension(raw.id);
+  expect(cleanup).toHaveBeenCalledOnce();
+  log.mockRestore();
+});
+it("a late old module cleans up without retiring or clearing its ready replacement", async () => {
+  let finishOld!: () => void;
+  const oldCleanup = vi.fn();
+  const newCleanup = vi.fn();
+  vi.mocked(invokeBackend).mockImplementation(async (wire) => ({ ok: true, value: wire.endsWith("bootstrap") ? { managementLease: "management", plugins: { "test.registration": { callerLease: "caller", ownerLease: "owner" } } } : null }));
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { async activate(context) { await context.plugins.bind("docs", 1, "read", () => ({})); await new Promise<void>(resolve => { finishOld = resolve; }); }, deactivate: oldCleanup } }) } });
+  const oldActivation = activate();
+  await waitFor(() => expect(finishOld).toBeDefined());
+  await unregisterExtension(raw.id);
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { activate(context) { void context.plugins.bind("docs", 1, "read", () => ({})); }, deactivate: newCleanup } }) } });
+  await activate();
+  vi.mocked(invokeBackend).mockClear();
+  finishOld();
+  await oldActivation;
+  expect(oldCleanup).toHaveBeenCalledOnce();
+  expect(newCleanup).not.toHaveBeenCalled();
+  expect(getPluginActivationSnapshot(raw.id).status).toBe("ready");
+  expect(invokeBackend).not.toHaveBeenCalled();
 });

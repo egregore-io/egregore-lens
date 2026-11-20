@@ -462,4 +462,3 @@ def test_disconnected_status_does_not_project_local_identity(setup):
     status = asyncio.run(setup.backend.status(NexusEmptyArgs(), None))
     assert not status.connected
     assert status.local_operator_name is None and status.local_operator_project is None
-

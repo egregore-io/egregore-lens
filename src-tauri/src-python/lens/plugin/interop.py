@@ -81,6 +81,8 @@ class _Installed:
     owner_lease: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     backend: dict = field(default_factory=dict)
     frontend: set = field(default_factory=set)
+    frontend_failed: bool = False
+    frontend_bound: bool = False
 
 
 @dataclass
@@ -189,7 +191,8 @@ class InteropBroker:
 
     def catalog(self) -> list[dict]:
         return [{"pluginId": plugin, "name": item.manifest["name"][:1024], "version": item.manifest["version"][:128],
-                 "installationId": item.identity, "status": item.status,
+                 "installationId": item.identity,
+                 "status": "failed" if item.status == "inactive" and item.frontend_failed else item.status,
                  "discoveryDecision": self.store.discovery(item.identity),
                  "exports": item.manifest.get("interop", {}).get("exports", []),
                  "dependencies": item.manifest.get("interop", {}).get("dependencies", [])}
@@ -317,17 +320,21 @@ class InteropBroker:
         if len(operations) != len(set(operations)) or set(operations) != expected:
             raise InteropError("registration_gap")
         item.frontend = set(operations)
+        item.frontend_bound = True
 
     def activate(self, provider: str) -> None:
         item = self._installed(provider)
         if item.status in ("failed", "disabled", "replaced", "retired"):
             raise InteropError("unavailable")
+        if item.frontend_failed and not item.frontend_bound:
+            raise InteropError("registration_gap")
         for ex in item.manifest.get("interop", {}).get("exports", []):
             for op in ex["operations"]:
                 key = (ex["contractId"], ex["majorVersion"], op["id"])
                 if key not in (item.backend if op["handler"] == "backend" else item.frontend):
                     raise InteropError("registration_gap")
         item.status = "active"
+        item.frontend_failed = False
 
     def check_backend_bindings(self, provider: str) -> None:
         item = self._installed(provider)
@@ -337,10 +344,22 @@ class InteropBroker:
                     raise InteropError("registration_gap")
 
     def set_unavailable(self, plugin: str, status: str = "inactive") -> None:
-        self._installed(plugin).status = status
+        item = self._installed(plugin)
+        # A renderer closing its frontend must not erase host registration or
+        # installation failure/disablement and thereby reopen activation.
+        if status != "inactive" or item.status not in ("failed", "disabled", "replaced", "retired"):
+            item.status = status
         for invocation in list(self.invocations.values()):
             if plugin in (invocation.caller, invocation.provider):
                 self._fail(invocation, "retired")
+
+    def deactivate_frontend(self, plugin: str, *, failed: bool = False) -> None:
+        item = self._installed(plugin)
+        if failed:
+            item.frontend_failed = True
+            item.frontend_bound = False
+            item.frontend.clear()
+        self.set_unavailable(plugin)
 
     def retire(self, plugin: str) -> None:
         if plugin in self.installed:

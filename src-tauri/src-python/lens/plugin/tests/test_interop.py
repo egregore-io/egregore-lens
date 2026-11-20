@@ -606,3 +606,86 @@ def test_non_ascii_leases_are_sanitized(broker):
             broker.status("é", invocation)
         broker.cancel(tokens["test.caller"]["callerLease"], invocation)
     asyncio.run(owner())
+
+
+def test_frontend_failure_wire_projects_failed_and_recovers_after_fresh_bind(broker, monkeypatch):
+    from lens.plugin.interop import InteropError
+    from lens.plugin.interop_commands import InteropService
+    from lens.runtime.command import _REGISTRY, _ipc_wrap, dispatch
+    service = InteropService(broker)
+    for name, declaration in vars(type(service)).items():
+        if getattr(declaration, "_command", False):
+            wire = f"plugins.{name}"
+            monkeypatch.setitem(_REGISTRY, wire, _ipc_wrap(wire, getattr(service, name)))
+    broker.install(manifest("test.provider", provider=True, handler="frontend"), "provider-install")
+    broker.bind_frontend("test.provider", [("test.values", 1, "read")])
+    broker.activate("test.provider")
+    broker.activate("test.caller")
+    tokens = broker.bootstrap()["plugins"]
+    owner = tokens["test.provider"]["ownerLease"]
+    caller = tokens["test.caller"]["callerLease"]
+    grant(broker)
+    async def run():
+        invocation = broker.begin(caller, request())
+        broker.dispatch_frontend(owner, invocation)
+        reply = await dispatch("plugins.interop_deactivate", {"ownerLease": owner, "failed": True}, None)
+        assert reply["ok"]
+        assert broker.catalog()[1]["status"] == "failed"
+        assert broker.status(owner, invocation)["cancelled"]
+        with pytest.raises(InteropError, match="retired"):
+            broker.poll_result(caller, invocation)
+        with pytest.raises(InteropError, match="retired"):
+            broker.complete_frontend(owner, invocation, "late")
+        assert invocation not in broker.invocations
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["error"]["code"] == "registration_gap"
+        assert (await dispatch("plugins.interop_deactivate", {"ownerLease": owner}, None))["ok"]
+        assert broker.catalog()[1]["status"] == "failed"
+        assert (await dispatch("plugins.interop_bind_frontend", {"ownerLease": owner, "operations": [{"contract": "test.values", "version": 1, "operation": "read"}]}, None))["ok"]
+        assert broker.catalog()[1]["status"] == "failed"
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["ok"]
+        assert broker.catalog()[1]["status"] == "active"
+    asyncio.run(run())
+
+
+def test_frontend_failure_without_exports_requires_fresh_empty_bind(broker, monkeypatch):
+    from lens.plugin.interop_commands import InteropService
+    from lens.runtime.command import _REGISTRY, _ipc_wrap, dispatch
+    service = InteropService(broker)
+    for name in ("interop_deactivate", "interop_bind_frontend", "interop_activate"):
+        monkeypatch.setitem(_REGISTRY, f"plugins.{name}", _ipc_wrap(f"plugins.{name}", getattr(service, name)))
+    broker.activate("test.caller")
+    owner = broker.bootstrap()["plugins"]["test.caller"]["ownerLease"]
+    async def run():
+        assert (await dispatch("plugins.interop_deactivate", {"ownerLease": owner, "failed": True}, None))["ok"]
+        assert broker.catalog()[0]["status"] == "failed"
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["error"]["code"] == "registration_gap"
+        assert (await dispatch("plugins.interop_bind_frontend", {"ownerLease": owner, "operations": []}, None))["ok"]
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["ok"]
+        assert broker.catalog()[0]["status"] == "active"
+    asyncio.run(run())
+
+
+def test_owner_deactivation_never_reactivates_backend_failure_and_failed_is_strict(broker, monkeypatch):
+    from pydantic import ValidationError
+    from lens.plugin.interop_commands import InteropService
+    from lens.runtime.command import _REGISTRY, _ipc_wrap, dispatch
+    service = InteropService(broker)
+    for name in ("interop_deactivate", "interop_bind_frontend", "interop_activate"):
+        monkeypatch.setitem(_REGISTRY, f"plugins.{name}", _ipc_wrap(f"plugins.{name}", getattr(service, name)))
+    tokens = ready(broker)
+    owner = tokens["test.provider"]["ownerLease"]
+    async def run():
+        for invalid in ("true", 1, None):
+            with pytest.raises(ValidationError):
+                await dispatch("plugins.interop_deactivate", {"ownerLease": owner, "failed": invalid}, None)
+        assert broker.catalog()[1]["status"] == "active"
+        bad = await dispatch("plugins.interop_deactivate", {"ownerLease": tokens["test.caller"]["callerLease"]}, None)
+        assert bad["error"]["code"] == "invalid_lease"
+        broker.set_unavailable("test.provider", "failed")
+        assert (await dispatch("plugins.interop_deactivate", {"ownerLease": owner}, None))["ok"]
+        assert broker.catalog()[1]["status"] == "failed"
+        assert (await dispatch("plugins.interop_bind_frontend", {"ownerLease": owner, "operations": []}, None))["ok"]
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["error"]["code"] == "unavailable"
+        assert (await dispatch("plugins.interop_deactivate", {"ownerLease": owner, "failed": True}, None))["ok"]
+        assert (await dispatch("plugins.interop_activate", {"ownerLease": owner}, None))["error"]["code"] == "unavailable"
+    asyncio.run(run())

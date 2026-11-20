@@ -55,6 +55,10 @@ class Owner(Wire):
     ownerLease: str = Field(max_length=128)
 
 
+class Deactivate(Owner):
+    failed: bool = False
+
+
 class Binding(Wire):
     contract: str = Field(max_length=128)
     version: int = Field(ge=1)
@@ -182,9 +186,9 @@ class InteropService(CommandService):
             return _error(err)
 
     @register_command
-    async def interop_deactivate(self, body: Owner) -> dict:
+    async def interop_deactivate(self, body: Deactivate) -> dict:
         try:
-            self.broker.set_unavailable(self.broker._lease(body.ownerLease, "owner"))
+            self.broker.deactivate_frontend(self.broker._lease(body.ownerLease, "owner"), failed=body.failed)
             return _ok()
         except InteropError as err:
             return _error(err)

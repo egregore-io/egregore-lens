@@ -7,7 +7,7 @@ import pytest
 
 from lens import electron_bridge as bridge
 from lens.plugin.interop import InteropBroker, InteropError
-from lens.plugin.interop_commands import Catalog, InteropService
+from lens.plugin.interop_commands import Begin, Catalog, InteropService, InvokeRequest, OwnerInvocation
 from lens.plugin.tests.test_interop import grant, manifest, ready, request
 from lens.runtime.command import _REGISTRY, _ipc_wrap
 
@@ -134,3 +134,75 @@ def test_management_envelope_never_succeeds_after_compaction(broker, monkeypatch
     envelope = {"type": "response", "id": "catalog", "ok": True, "result": reply}
     assert bridge.compact_for_bridge(envelope) == envelope
     assert reply["error"]["code"] == "transport_limit"
+
+
+@pytest.mark.parametrize("handler", ["backend", "frontend"])
+def test_begin_reply_preflight_rejects_before_admission_or_effect(broker, monkeypatch, handler):
+    calls = []
+    if handler == "backend":
+        async def run_handler(args, ctx):
+            calls.append(args)
+            return "done"
+        tokens = ready(broker, run_handler)
+    else:
+        broker.install(manifest("test.provider", provider=True, handler="frontend"), "provider-install")
+        broker.bind_frontend("test.provider", [("test.values", 1, "read")])
+        broker.activate("test.provider")
+        broker.activate("test.caller")
+        tokens = broker.bootstrap()["plugins"]
+    grant(broker)
+    service = service_for(broker, monkeypatch)
+    monkeypatch.setattr(bridge, "MAX_BRIDGE_STRING_CHARS", 32)
+    async def run():
+        reply = await service.interop_begin(Begin(callerLease=tokens["test.caller"]["callerLease"], request=InvokeRequest(**request())))
+        await asyncio.sleep(0)
+        assert calls == []
+        assert broker.invocations == {}
+        assert reply == {"ok": False, "error": {"code": "transport_limit", "outcomeUnknown": False}}
+    asyncio.run(run())
+
+
+def test_frontend_dispatch_preflight_rejects_before_claiming_execution(broker, monkeypatch):
+    operation = "r" * 120
+    caller = manifest("test.caller")
+    caller["interop"]["dependencies"][0]["operations"] = [operation]
+    provider = manifest("test.provider", provider=True, handler="frontend")
+    provider["interop"]["exports"][0]["operations"][0]["id"] = operation
+    broker.install(caller, "caller-install")
+    broker.install(provider, "provider-install")
+    broker.bind_frontend("test.provider", [("test.values", 1, operation)])
+    broker.activate("test.provider")
+    broker.activate("test.caller")
+    broker.set_decision("test.caller", "test.provider", "test.values", 1, operation, "allow")
+    tokens = broker.bootstrap()["plugins"]
+    service = service_for(broker, monkeypatch)
+    monkeypatch.setattr(bridge, "MAX_BRIDGE_STRING_CHARS", 100)
+    async def run():
+        caller_lease = tokens["test.caller"]["callerLease"]
+        invocation = broker.begin(caller_lease, request(operation=operation))
+        reply = await service.interop_dispatch(OwnerInvocation(ownerLease=tokens["test.provider"]["ownerLease"], invocationId=invocation))
+        assert reply == {"ok": False, "error": {"code": "transport_limit", "outcomeUnknown": False}}
+        assert not broker.invocations[invocation].dispatched
+        assert not broker.invocations[invocation].frontend_running
+        with pytest.raises(InteropError, match="transport_limit"):
+            broker.poll_result(caller_lease, invocation)
+        assert invocation not in broker.invocations
+    asyncio.run(run())
+
+
+def test_post_effect_response_failure_reports_outcome_unknown(broker, monkeypatch):
+    # A host-configuration change during an already-dispatched handler must
+    # never turn a post-effect failure into an apparent safe-to-retry denial.
+    async def handler(args, ctx):
+        monkeypatch.setattr(bridge, "MAX_BRIDGE_STRING_CHARS", 4)
+        return "too-long-now"
+    caller = ready(broker, handler)["test.caller"]["callerLease"]
+    grant(broker)
+    async def run():
+        invocation = broker.begin(caller, request())
+        await asyncio.sleep(0)
+        with pytest.raises(InteropError) as err:
+            broker.poll_result(caller, invocation)
+        assert err.value.code == "transport_limit"
+        assert err.value.outcome_unknown
+    asyncio.run(run())

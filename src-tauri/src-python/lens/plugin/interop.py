@@ -21,7 +21,7 @@ from typing import Any, Callable
 from lens.plugin.generated_schema import PluginManifest, schema_violation_for_raw
 from lens.plugin.interop_schema import validate_value
 from lens.plugin.interop_store import InteropStore
-from lens.plugin.interop_transport import is_exact_operation_value
+from lens.plugin.interop_transport import is_exact_host_reply, is_exact_operation_value
 
 
 class InteropError(RuntimeError):
@@ -391,8 +391,12 @@ class InteropBroker:
                 or sum(v.caller == caller for v in self.invocations.values()) >= self.per_caller_limit
                 or sum(v.reserved_bytes for v in self.invocations.values()) + reserved > self.aggregate_byte_limit):
             raise InteropError("capacity")
-        loop = asyncio.get_running_loop()
         invocation_id = secrets.token_urlsafe(32)
+        # Admission must not schedule work whose handle cannot be delivered.
+        # Use the actual token and handler, not only the operation payload.
+        if not is_exact_host_reply({"ok": True, "value": {"invocationId": invocation_id, "handler": op["handler"]}}):
+            raise InteropError("transport_limit")
+        loop = asyncio.get_running_loop()
         ctx = OperationContext(invocation_id, caller, time.monotonic() + self.deadline_seconds)
         invocation = _Invocation(invocation_id, caller, request["pluginId"], self._installed(caller).identity,
             self._installed(request["pluginId"]).identity, {**request, "args": args}, op, fingerprint,
@@ -455,10 +459,16 @@ class InteropBroker:
         self._recheck(invocation)
         if invocation.operation["handler"] != "frontend" or invocation.dispatched:
             raise InteropError("already_dispatched")
+        payload = json.loads(json.dumps({**invocation.request, "callerPluginId": invocation.caller,
+            "deadlineMs": max(0, int((invocation.context.deadline - time.monotonic()) * 1000))}))
+        if not is_exact_host_reply({"ok": True, "value": payload}):
+            self._fail(invocation, "transport_limit")
+            raise invocation.error
+        # Ownership/capacity changes only after the complete dispatch envelope
+        # can be delivered. Otherwise no frontend handler could settle the slot.
         invocation.dispatched = True
         invocation.frontend_running = True
-        return json.loads(json.dumps({**invocation.request, "callerPluginId": invocation.caller,
-            "deadlineMs": max(0, int((invocation.context.deadline - time.monotonic()) * 1000))}))
+        return payload
 
     def complete_frontend(self, owner_lease: str, invocation_id: str, value: Any, failed: bool = False) -> None:
         invocation = self._get(invocation_id)

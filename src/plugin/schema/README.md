@@ -173,3 +173,8 @@ management projections—is preflighted against the existing host's depth,
 string, list, and line limits. Nonrepresentable payloads return a sanitized
 `transport_limit` error, never a successful truncated or stringified value.
 Configured host limits can be stricter; no global transport limit is increased.
+Admission preflights the actual invocation-handle/handler reply before reserving
+capacity or scheduling backend work. Frontend dispatch preflights its complete
+metadata/args reply before claiming execution ownership. A failed preflight has
+no operation effect and reports `outcomeUnknown: false`; failure after actual
+dispatch retains the conservative `outcomeUnknown: true` signal.

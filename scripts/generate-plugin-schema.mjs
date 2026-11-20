@@ -35,6 +35,7 @@ function fieldNames(defOrSchema) {
 }
 
 const context = {
+  interopDefinitions: Object.fromEntries(Object.entries(defs).filter(([name]) => name.startsWith("interop") || name === "pluginId")),
   capabilities: enumValues("fixedCapability"),
   pluginIdPattern: defs.pluginId.pattern,
   pluginLogoPattern: defs.pluginLogo.pattern,
@@ -74,6 +75,10 @@ import type {
   PaneContextOpenSpec,
   PaneContextRequirement,
 } from "@/ui/workbench/protocol/paneContextBinding";
+import type { PluginInteropDeclaration } from "../interopTypes";
+import { validateInterop } from "./interop";
+
+const INTEROP_DEFINITIONS = ${json(c.interopDefinitions)};
 
 export const PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)};
 export const PLUGIN_LOGO_PATTERN_SOURCE = ${q(c.pluginLogoPattern)};
@@ -242,6 +247,7 @@ export type PluginBackendDeclaration =
   | { kind: "process"; command: readonly string[] };
 
 export interface RawPluginManifest {
+  interop?: PluginInteropDeclaration;
   id: string;
   name: string;
   version: string;
@@ -286,6 +292,7 @@ export interface RawPluginManifest {
 }
 
 export interface PluginManifest {
+  readonly interop?: PluginInteropDeclaration;
   readonly id: PluginId;
   readonly name: string;
   readonly version: string;
@@ -444,6 +451,10 @@ export function validateRawPluginManifest(
   }
 
   const capabilities = raw.capabilities ?? [];
+  if (Object.prototype.hasOwnProperty.call(raw, "interop")) {
+    const problem = validateInterop(raw.interop, INTEROP_DEFINITIONS);
+    if (problem) return fail(folder, "lens-plugin.json#interop", "interopInvalid", problem);
+  }
   if (!Array.isArray(capabilities)) {
     return fail(folder, "lens-plugin.json#capabilities", "capabilitiesArray");
   }
@@ -899,10 +910,14 @@ function renderPy(c) {
 from __future__ import annotations
 
 import re
+import json
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from lens.plugin.interop_schema import validate_interop
+
+INTEROP_DEFINITIONS = json.loads(${q(JSON.stringify(c.interopDefinitions))})
 
 PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)}
 PLUGIN_LOGO_PATTERN_SOURCE = ${q(c.pluginLogoPattern)}
@@ -1078,6 +1093,16 @@ class DataSpaceDecl(_Model):
 
 
 class PluginManifest(_Model):
+    interop: dict | None = None
+
+    @field_validator("interop", mode="before")
+    @classmethod
+    def _validate_interop(cls, value):
+        problem = validate_interop(value, INTEROP_DEFINITIONS)
+        if problem is not None:
+            raise ValueError(problem)
+        return value
+
     id: str
     name: str
     version: str
@@ -1191,6 +1216,10 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             return _gate(folder, "lens-plugin.json#logo", "logoInvalid")
 
     capabilities = raw.get("capabilities", [])
+    if "interop" in raw:
+        problem = validate_interop(raw["interop"], INTEROP_DEFINITIONS)
+        if problem is not None:
+            return _gate(folder, "lens-plugin.json#interop", "interopInvalid", problem)
     if not isinstance(capabilities, list):
         return _gate(folder, "lens-plugin.json#capabilities", "capabilitiesArray")
     for capability in capabilities:

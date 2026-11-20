@@ -26,6 +26,7 @@ from lens.plugin.gate import PluginGateError
 from lens.runtime.command import _REGISTRY, _ipc_wrap
 
 if TYPE_CHECKING:
+    from lens.plugin.interop import InteropBroker
     from lens.plugin.manifest import PluginManifest
     from lens.plugin.sidecar import SidecarHandle, SidecarSupervisor
 
@@ -129,6 +130,7 @@ class BackendHost:
         self,
         manifest: "PluginManifest",
         supervisor: "SidecarSupervisor | None" = None,
+        interop: "InteropBroker | None" = None,
     ):
         self.manifest = manifest
         self.plugin_id = manifest.id
@@ -136,8 +138,19 @@ class BackendHost:
         self.namespace = manifest.namespace
         self.capabilities: frozenset[str] = frozenset(manifest.capabilities)
         self._supervisor = supervisor
+        self._interop = interop
         self._subscriptions: list[tuple[str, Callable]] = []
         self.kernel = KernelReads(self)
+
+    def export_operation(self, contract: str, version: int, operation: str, fn: Callable) -> None:
+        """Bind a declared backend export. Handler receives (JSON args, context).
+
+        context.cancelled is cooperative; work must observe it when practical.
+        This does not register a foreign backend namespace command.
+        """
+        if self._interop is None:
+            raise PluginGateError(self.plugin_id, "interop", "interop host is not attached", "Load the plugin through the manifest loader")
+        self._interop.bind_backend(self.plugin_id, contract, version, operation, fn)
 
     # -- capabilities ------------------------------------------------------
     def require_capability(self, capability: str) -> None:

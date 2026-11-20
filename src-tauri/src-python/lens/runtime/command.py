@@ -39,7 +39,7 @@ _WIRE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 KERNEL_DOMAINS: frozenset[str] = frozenset({
     "agents", "bus", "context", "display_shape", "health", "logs",
     "profile", "projects", "scaffolds", "sessions", "themes", "usage",
-    "workspace",
+    "workspace", "plugins",
 })
 
 #: domains admitted beyond the kernel set (plugin namespaces, test fixtures).

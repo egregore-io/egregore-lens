@@ -1,6 +1,10 @@
 {
   "version": 1,
   "fixes": {
+    "interopInvalid": {
+      "violation": "invalid interop declaration",
+      "fix": "Use the bounded interop contract in src/plugin/schema/README.md"
+    },
     "manifestObject": {
       "violation": "is not a JSON object",
       "fix": "Fix the manifest file"

@@ -19,3 +19,128 @@ node scripts/generate-plugin-schema.mjs
 ```
 
 Use `--check` in CI to fail if generated files drift from the schema.
+
+## Plugin interop v1
+
+`interop` is optional. `exports` declares versioned contracts and their named
+operations; `dependencies` declares the exact operations a caller intends to
+use. A dependency selects exactly one of `pluginId` or `provider: "select"`.
+The latter is a host-managed provider choice, never an implicit first match.
+Dependencies carry `feature`, `reason`, and the boolean `required`; exports
+carry operation titles, descriptions, permission copy, effect, handler location,
+and input/output schemas. The host gates `plugins:discover` and `plugins:invoke`
+separately from user consent. Declaring a dependency is not a grant.
+
+Wire names are camelCase only. Private Python aliases are not accepted. IDs
+use ASCII lowercase `[a-z][a-z0-9._-]*` (1–128 characters); plugin IDs retain
+the existing reverse-DNS pattern. Versions are integers 1–2147483647.
+There are at most 32 exports, 32 dependencies, and 64 operations per entry.
+Contract/version pairs and operation IDs within a contract are unique.
+Dependencies are unique by provider selector/contract/version; requested
+operation IDs are unique. Titles/feature labels are 1–200 Unicode scalar
+characters; descriptions/reasons are 1–2048. Entire interop declarations are
+limited to 64 KiB of compact UTF-8 JSON.
+
+### Exact input/output schema subset
+
+Each schema is an object with one mandatory `type`: `object`, `array`,
+`string`, `number`, `integer`, `boolean`, or `null`. Type unions and boolean
+schemas are not supported. Apart from `type` and scalar `enum`, the only
+permitted keywords are:
+
+| Type | Keywords |
+| --- | --- |
+| object | `properties`, `required`, `additionalProperties` |
+| array | mandatory `items`, `minItems`, `maxItems` |
+| string | `minLength`, `maxLength` |
+| number / integer | `minimum`, `maximum` |
+| boolean / null | none |
+
+`properties` has at most 64 nonempty names (1–128 Unicode scalar characters),
+each mapping to another subset schema. `required` contains unique declared
+property names. `additionalProperties` is boolean only and defaults to true.
+Array `items` is a single subset schema, not a tuple. Length/count bounds are
+integers 0–1000000; numerical bounds are finite JSON numbers. Lower bounds
+cannot exceed upper bounds. String length counts Unicode scalar characters.
+`enum` contains 1–64 unique scalar values matching the declared type and its
+bounds; object/array enum values are not supported. Booleans are not numbers.
+
+Every schema is limited to 64 KiB compact UTF-8 JSON, 256 schema nodes, and
+depth 8 (root depth zero). All other keywords are rejected, including `$ref`,
+`$defs`, `$id`, `$schema`, `format`, `pattern`, combinators, and annotations.
+There is no reference resolution, network access, coercion, or default-value
+injection. Plain JSON validation additionally bounds depth to 32, structural
+nodes to 10000 (keys included), and data to 256 KiB; the broker may enforce
+smaller per-request/aggregate limits. Nonfinite numbers, non-JSON objects,
+cycles, non-string keys, and unpaired Unicode surrogates are rejected.
+
+The neutral JSON Schema defines descriptor structure. The generated gates call
+`schema/interop.ts` and `lens.plugin.interop_schema` for the bounded schema
+subset and cross-field uniqueness checks; both consume identical descriptor
+definitions emitted by the generator and run the same fixture corpus.
+
+### Host authority and wire lifecycle
+
+The Python manifest loader installs every admitted manifest into the host
+catalog, including frontend-only and failed registrations. Invalid or over-limit
+installations fail individually; no sibling is taken down. Backend exports bind
+with `host.export_operation(contract, version, operation, fn)`. A handler accepts
+`(args, context)`; `context.cancelled` is a cooperative `threading.Event`, and
+`context.deadline` is a monotonic deadline. Async functions are supported; sync
+functions run in the executor and recheck cancellation before entering the
+handler. Missing or undeclared bindings fail activation.
+
+`plugins.interop_bootstrap` is kernel-private. The kernel retains its management
+lease and each plugin's caller/owner leases; plugin contexts receive only scoped
+`list`, `invoke`, and `bind` closures. This is the existing trusted in-process
+extension model, not isolation from arbitrary hostile code with raw transport or
+Python access. Never give plugins bootstrap or management records.
+
+Public invoke requests are exactly `{pluginId, contract, version, operation,
+args}`. `plugins.interop_begin` accepts that request with the captured caller
+lease and returns `{invocationId, handler}`. Backend execution is host-run.
+Frontend execution requires `interop_dispatch` with the provider owner lease;
+the response adds trusted `callerPluginId` and remaining `deadlineMs`. The
+provider reports actual settlement with `interop_complete` (`value` or
+`failed: true`). Only `interop_result`, scoped to the original caller lease,
+discloses the result. Grants and activation are checked at dispatch, completion,
+and disclosure. A result supports one waiter and one consumption, not replay.
+
+Public binding is `bind(contract, version, operation, handler)`. Kernel
+registration collects individual bindings and sends the full declared frontend operation set through
+`interop_bind_frontend`; `interop_activate` follows only after all handlers are
+bound. `interop_deactivate` signals outstanding work. An unchanged bootstrap is
+stable; reinstall rotates leases, so a stale kernel must refresh bootstrap and
+rebind, never retry a dispatched invocation automatically.
+
+Human management uses separate `interop_catalog`, `interop_decisions`,
+`interop_set_discovery`, and `interop_set_decision` commands guarded by the
+management lease. Discovery and operation access independently start `pending`;
+only `allow` authorizes. `deny` and `revoke` remain distinguishable. Omitting
+`operation` from a management decision expands to currently consumed operations,
+never a wildcard. Pair decisions show only operations the caller declares.
+Catalog/decision pages are `{items, nextCursor}`; public catalog pages omit
+discovery decisions and all leases.
+
+Identities and decisions persist in the Lens-owned SQLite database
+`<Lens data root>/plugin-interop/authority.sqlite3`, never plugin storage.
+The root honors `LENS_DATA_HOME`, then `XDG_DATA_HOME`, then the home default.
+Same-install restart reuses identity and unchanged operation grants; removal or
+replacement retires identity. Changed consumed access/schema invalidates its
+grant. Unrelated plugin version/display changes do not invalidate a grant.
+New operations cannot inherit interface-wide approval.
+
+Host limits: 256 admitted installations, 128-character IDs, 256 KiB raw
+manifests, 192 KiB metadata pages, 64 KiB request/result JSON, depth 24 and
+10000 request/result structural nodes, 16 global and 4 per-caller invocations,
+2 MiB reserved aggregate payload (each call reserves a full result budget),
+and a fixed 15-second deadline. Display-only catalog name/version strings are
+bounded to 1024/128 characters. No pending execution queue is accepted beyond
+these slots. Timeout/cancel/revoke after dispatch can mean outcome unknown;
+there is no automatic retry or claim of forcibly joining in-process work.
+Running backend and frontend work retains its slot until actual settlement,
+even after the caller has cancelled or timed out. Frontend adapters must report
+settlement in `finally`; an abandoned/hung handler intentionally consumes its
+bounded slot until settlement or host restart. `interop_status` gives the owner
+its cancellation signal. A retired owner lease may settle/status only its old
+invocations, not start new work or disclose results.

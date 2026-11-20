@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import re
+import json
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from lens.plugin.interop_schema import validate_interop
+
+INTEROP_DEFINITIONS = json.loads("{\"interop\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"exports\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"$ref\":\"#/$defs/interopExport\"}},\"dependencies\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"$ref\":\"#/$defs/interopDependency\"}}}},\"interopIdentifier\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128,\"pattern\":\"^[a-z][a-z0-9._-]*$\"},\"interopTitle\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200},\"interopDescription\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2048},\"interopExport\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"contractId\",\"majorVersion\",\"title\",\"operations\"],\"properties\":{\"contractId\":{\"$ref\":\"#/$defs/interopIdentifier\"},\"majorVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"title\":{\"$ref\":\"#/$defs/interopTitle\"},\"operations\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":64,\"items\":{\"$ref\":\"#/$defs/interopOperation\"}}}},\"interopOperation\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"id\",\"title\",\"description\",\"effect\",\"permission\",\"inputSchema\",\"outputSchema\",\"handler\"],\"properties\":{\"id\":{\"$ref\":\"#/$defs/interopIdentifier\"},\"title\":{\"$ref\":\"#/$defs/interopTitle\"},\"description\":{\"$ref\":\"#/$defs/interopDescription\"},\"effect\":{\"type\":\"string\",\"enum\":[\"read\",\"change\",\"open\",\"execute\"]},\"permission\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"title\",\"description\"],\"properties\":{\"title\":{\"$ref\":\"#/$defs/interopTitle\"},\"description\":{\"$ref\":\"#/$defs/interopDescription\"}}},\"inputSchema\":{\"$ref\":\"#/$defs/interopValueSchema\"},\"outputSchema\":{\"$ref\":\"#/$defs/interopValueSchema\"},\"handler\":{\"type\":\"string\",\"enum\":[\"frontend\",\"backend\"]}}},\"interopDependency\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"contractId\",\"majorVersion\",\"feature\",\"reason\",\"required\",\"operations\"],\"oneOf\":[{\"required\":[\"pluginId\"],\"not\":{\"required\":[\"provider\"]}},{\"required\":[\"provider\"],\"not\":{\"required\":[\"pluginId\"]}}],\"properties\":{\"pluginId\":{\"$ref\":\"#/$defs/pluginId\"},\"provider\":{\"type\":\"string\",\"enum\":[\"select\"]},\"contractId\":{\"$ref\":\"#/$defs/interopIdentifier\"},\"majorVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"feature\":{\"$ref\":\"#/$defs/interopTitle\"},\"reason\":{\"$ref\":\"#/$defs/interopDescription\"},\"required\":{\"type\":\"boolean\"},\"operations\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"$ref\":\"#/$defs/interopIdentifier\"}}}},\"interopValueSchema\":{\"description\":\"Bounded schema subset: see README.md; the gate additionally enforces type-specific keys, finite numbers, depth, nodes, bytes, and duplicate identifiers.\",\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"type\"],\"properties\":{\"type\":{\"enum\":[\"object\",\"array\",\"string\",\"integer\",\"number\",\"boolean\",\"null\"]},\"properties\":{\"type\":\"object\",\"maxProperties\":64,\"additionalProperties\":{\"$ref\":\"#/$defs/interopValueSchema\"}},\"required\":{\"type\":\"array\",\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"boolean\"},\"items\":{\"$ref\":\"#/$defs/interopValueSchema\"},\"minItems\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000},\"maxItems\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000},\"minLength\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000},\"maxLength\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000},\"minimum\":{\"type\":\"number\"},\"maximum\":{\"type\":\"number\"},\"enum\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":64,\"uniqueItems\":true,\"items\":{\"type\":[\"string\",\"number\",\"boolean\",\"null\"]}}}},\"pluginId\":{\"type\":\"string\",\"pattern\":\"^[a-z][a-z0-9-]*(\\\\.[a-z][a-z0-9-]*)+$\"}}")
 
 PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
 PLUGIN_LOGO_PATTERN_SOURCE = "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.svg(?![\\s\\S])"
@@ -17,7 +21,7 @@ PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:o
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
 
-KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "plugins:discover", "plugins:invoke", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
@@ -25,7 +29,7 @@ SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -42,6 +46,10 @@ HEALTH_FIELDS = frozenset(("kind", "url"))
 FRONTEND_FIELDS = frozenset(("entry",))
 
 GATE_FIXES = {
+  "interopInvalid": {
+    "violation": "invalid interop declaration",
+    "fix": "Use the bounded interop contract in src/plugin/schema/README.md"
+  },
   "manifestObject": {
     "violation": "is not a JSON object",
     "fix": "Fix the manifest file"
@@ -490,6 +498,16 @@ class DataSpaceDecl(_Model):
 
 
 class PluginManifest(_Model):
+    interop: dict | None = None
+
+    @field_validator("interop", mode="before")
+    @classmethod
+    def _validate_interop(cls, value):
+        problem = validate_interop(value, INTEROP_DEFINITIONS)
+        if problem is not None:
+            raise ValueError(problem)
+        return value
+
     id: str
     name: str
     version: str
@@ -603,6 +621,10 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             return _gate(folder, "lens-plugin.json#logo", "logoInvalid")
 
     capabilities = raw.get("capabilities", [])
+    if "interop" in raw:
+        problem = validate_interop(raw["interop"], INTEROP_DEFINITIONS)
+        if problem is not None:
+            return _gate(folder, "lens-plugin.json#interop", "interopInvalid", problem)
     if not isinstance(capabilities, list):
         return _gate(folder, "lens-plugin.json#capabilities", "capabilitiesArray")
     for capability in capabilities:

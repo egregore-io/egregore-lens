@@ -7,7 +7,7 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { SettingsProvider, useSettings } from "@/stores/workbench/appChrome";
-import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing/viewActivation";
 import { registerDefaultWorkbenchViews } from "@/ui/workbench/views/register";
 import { SettingsPage, SettingsContentPane, SettingsRailPane } from "@/ui/features/app-pages/SettingsPage";
@@ -29,6 +29,7 @@ const catalog = [
   { pluginId: "test.provider", name: "Documents", version: "1", installationId: "provider", status: "inactive", dependencies: [], exports: [{ contractId: "docs", majorVersion: 1, title: "Documents", operations: [{ id: "read", title: "Read document", description: "Read", effect: "read", permission: { title: "Read", description: "Read" }, inputSchema: { type: "object" }, outputSchema: { type: "object" }, handler: "frontend" }] }], discoveryDecision: "pending" },
 ];
 let caller: PluginInteropHandle;
+let latestNavigation: ReturnType<typeof useNavigation>;
 beforeEach(() => {
   localStorage.clear();
   registerDefaultWorkbenchViews();
@@ -48,10 +49,13 @@ function Content({ standalone = false }: { standalone?: boolean }) {
   useWorkbenchViewActivationEvents();
   const layout = useLayoutPort();
   const settings = useSettings();
+  const navigation = useNavigation();
+  latestNavigation = navigation;
   const active = layout.state.surfaces[layout.state.regions.main.activeSurfaceId ?? ""];
   return <>
     <output data-testid="main-kind">{active?.kind}</output>
     <button onClick={() => settings.setSection("plugins")}>Manual plugins</button>
+    <button onClick={() => navigation.to({ kind: "takeover", viewDefId: "settings", params: {} })}>Open settings</button>
     {standalone ? <SettingsPage /> : <><SettingsRailPane /><SettingsContentPane /></>}
   </>;
 }
@@ -96,4 +100,37 @@ it("invoke failure never opens Settings, and the mounted bridge unregisters/rebi
   await act(async () => { await caller.api.reviewAccess({ pluginId: "test.provider" }); });
   await waitFor(() => expect(screen.getByTestId("main-kind").textContent).toBe("settings"));
   await screen.findByRole("region", { name: "Reviewer uses Documents" });
+});
+
+it("keeps a pending access review attached to its mounted bridge across ordinary navigation updates", async () => {
+  render(<Shell />);
+  const transport = vi.mocked(invokeBackend);
+  const original = transport.getMockImplementation()!;
+  let release!: () => void;
+  let held = false;
+  transport.mockImplementation((wire, args) => {
+    if (wire.endsWith("catalog") && !held) {
+      held = true;
+      return new Promise(resolve => { release = () => resolve({ ok: true, value: { items: catalog, nextCursor: null } }); });
+    }
+    return original(wire, args);
+  });
+  const pending = caller.api.reviewAccess({ pluginId: "test.provider" }).then(
+    () => ({ status: "fulfilled" }), error => ({ status: "rejected", error }),
+  );
+  await waitFor(() => expect(release).toBeDefined());
+  const previousNavigation = latestNavigation;
+  // This changes the real NavigationProvider value without unmounting the bridge.
+  fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
+  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
+  expect(latestNavigation).not.toBe(previousNavigation);
+  expect(latestNavigation.to).not.toBe(previousNavigation.to);
+  const navigate = vi.spyOn(latestNavigation, "to");
+  await act(async () => {
+    release();
+    expect(await pending).toEqual({ status: "fulfilled" });
+  });
+  await screen.findByRole("region", { name: "Reviewer uses Documents" });
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "takeover", viewDefId: "settings", params: {} });
+  expect(screen.getByTestId("main-kind").textContent).toBe("settings");
 });

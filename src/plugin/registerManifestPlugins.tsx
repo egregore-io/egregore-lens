@@ -17,7 +17,7 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
-import { useEffect, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -293,10 +293,15 @@ export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
   const { openPluginAccessReview } = useSettings();
+  const reviewTarget = useRef({ navigation, openPluginAccessReview });
+  useLayoutEffect(() => {
+    reviewTarget.current = { navigation, openPluginAccessReview };
+  }, [navigation, openPluginAccessReview]);
+  // Binding identity belongs to this mounted shell, not its reactive nav value.
   useEffect(() => bindPluginAccessReviewNavigation((pair) => {
-    openPluginAccessReview(pair);
-    navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
-  }), [navigation, openPluginAccessReview]);
+    reviewTarget.current.openPluginAccessReview(pair);
+    reviewTarget.current.navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+  }), []);
   useEffect(() => {
     const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
       const title = primitiveTitle(placement?.title);

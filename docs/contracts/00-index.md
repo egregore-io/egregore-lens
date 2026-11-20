@@ -153,8 +153,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-11-20 — C34 adds explicit `ctx.plugins.reviewAccess({pluginId})`:
   navigation-only, captured caller, declared fixed/selectable provider checks,
-  retired/shell-lifetime fences, and bounded Settings pair state. Public
-  `PluginInteropError` retains unknown codes and outcome uncertainty without
+  retired/shell-lifetime fences, and bounded Settings pair state.
+  Same-shell navigation/session updates retain pending review ownership and
+  dispatch through current callbacks, while real bridge teardown still fences.
+  Public `PluginInteropError` retains unknown codes and outcome uncertainty without
   exporting the broker. Linked-plugin dev serving stays strict and
   matching-manifest/realpath-scoped; source tests are not live acceptance.
 

@@ -83,6 +83,8 @@ This private metadata check does not require `plugins:discover` or discovery
 approval and exposes no catalog to the caller. Invalid, undeclared, retired, or
 unavailable caller/shell targets reject; retirement or shell replacement during
 metadata lookup prevents late navigation.
+Ordinary navigation/session updates within the same mounted shell retain that
+binding and use its latest callbacks; they are not shell retirement.
 
 This is navigation only: no grant, decision mutation, provider activation,
 operation execution, automatic approval dialog, or retry. Call it from an

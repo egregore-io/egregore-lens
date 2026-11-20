@@ -710,8 +710,9 @@ async function ensureActivated(
     if (!isCurrent()) { await cleanup(); return; }
     setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
+    const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
-    await interop.retire({ failed: isCurrent() }).catch(() => undefined);
+    await retirement;
     if (!isCurrent()) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
@@ -726,12 +727,13 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   const cleanup = activationCleanups.get(pluginId);
   activationCleanups.delete(pluginId);
   try {
-    await cleanup?.();
-    await interop?.retire().catch(error => {
+    const retirement = interop?.retire().catch(error => {
       // The scoped handle is already retired locally. A lost/replaced host lease
       // must not prevent plugin resources and contribution seats from unloading.
       surfaceUserActionError(error, { area: "plugins", action: `${pluginId}:interop-retire`, message: "Plugin interface retirement could not be confirmed", toast: false });
     });
+    await cleanup?.();
+    await retirement;
   } finally {
     if (!activationGenerations.has(pluginId)) {
       activations.delete(pluginId);

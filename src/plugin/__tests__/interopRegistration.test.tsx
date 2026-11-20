@@ -7,6 +7,7 @@ import { registerManifestPlugins, __resetPluginActivations } from "../registerMa
 import { promoteManifest } from "../loadManifests";
 import type { PluginContext } from "../context";
 import { getPluginActivationSnapshot } from "../activationState";
+import { createPluginInteropHandle } from "../interop";
 vi.mock("@/runtime/transports/nativeBackend", () => ({ invokeBackend: vi.fn(), hasBackendBridge: () => false }));
 const raw = { id: "test.registration", name: "Registration", version: "1.0.0", contributes: { commands: [{ id: "activate", title: "Activate" }] }, capabilities: ["plugins:invoke"], interop: { exports: [{ contractId: "docs", majorVersion: 1, title: "Documents", operations: [{ id: "read", title: "Read", description: "Read", effect: "read", permission: { title: "Read", description: "Read" }, handler: "frontend", inputSchema: { type: "object" }, outputSchema: { type: "object" } }] }] } };
 const activate = () => listRegisteredExtensions().find(item => item.id === raw.id)!.commands[0].run({});
@@ -14,6 +15,49 @@ afterEach(async () => {
   for (const item of listRegisteredExtensions()) await unregisterExtension(item.id);
   __resetPluginActivations();
   vi.clearAllMocks();
+  vi.useRealTimers();
+});
+it("retires and aborts a held handler before plugin cleanup joins that handler", async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  let handlerSignal: AbortSignal | undefined;
+  let running: Promise<Record<string, never>> | undefined;
+  let completed = false;
+  const request = { pluginId: raw.id, contract: "docs", version: 1, operation: "read", args: {} };
+  vi.mocked(invokeBackend).mockImplementation(async (wire) => {
+    if (wire.endsWith("bootstrap")) return { ok: true, value: { managementLease: "management", plugins: { [raw.id]: { callerLease: "caller", ownerLease: "owner" }, "test.caller": { callerLease: "consumer", ownerLease: "consumer-owner" } } } };
+    if (wire.endsWith("begin")) return { ok: true, value: { invocationId: "held", handler: "frontend" } };
+    if (wire.endsWith("dispatch")) return { ok: true, value: { ...request, callerPluginId: "test.caller", deadlineMs: 15000 } };
+    if (wire.endsWith("complete")) completed = true;
+    if (wire.endsWith("result")) return { ok: true, value: completed ? { state: "completed", value: {} } : { state: "pending", retryAfterMs: 50 } };
+    return { ok: true, value: null };
+  });
+  const cleanup = vi.fn(async () => { await running; });
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: {
+    activate(context) { void context.plugins.bind("docs", 1, "read", (_args, { signal }) => {
+      handlerSignal = signal;
+      running = new Promise(resolve => { release = () => resolve({}); signal.addEventListener("abort", release, { once: true }); });
+      return running;
+    }); }, deactivate: cleanup,
+  } }) } });
+  await activate();
+  const callerManifest = promoteManifest("test.caller", { ...raw, id: "test.caller", interop: { dependencies: [{ pluginId: raw.id, contractId: "docs", majorVersion: 1, feature: "Read", reason: "Read", required: false, operations: ["read"] }] } }).manifest!;
+  const caller = createPluginInteropHandle(callerManifest);
+  const invocation = caller.api.invoke(request);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(handlerSignal).toBeDefined();
+  const unloading = unregisterExtension(raw.id);
+  await vi.advanceTimersByTimeAsync(0);
+  const abortedBeforeManualRelease = handlerSignal!.aborted;
+  // Rescue a broken implementation immediately, rather than waiting for its 15s deadline.
+  release();
+  await unloading;
+  await vi.advanceTimersByTimeAsync(50);
+  await invocation;
+  await caller.retire();
+  expect(abortedBeforeManualRelease).toBe(true);
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
 });
 it("real command registration supplies scoped ctx.plugins, activates after binding, retires on unload", async () => {
   vi.mocked(invokeBackend).mockImplementation(async (wire) => ({ ok: true, value: wire.endsWith("bootstrap") ? { managementLease: "management", plugins: { "test.registration": { callerLease: "caller", ownerLease: "owner" } } } : null }));
@@ -103,12 +147,15 @@ it("cleans up a late-settling module after unload without publishing ready", asy
 });
 it("marks actual frontend activation failures failed in the host and cleans up once", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  const cleanup = vi.fn();
+  let context!: PluginContext;
+  let cleanupAccessError: unknown;
+  const cleanup = vi.fn(async () => { await context.plugins.list().catch(error => { cleanupAccessError = error; }); });
   vi.mocked(invokeBackend).mockImplementation(async (wire) => ({ ok: true, value: wire.endsWith("bootstrap") ? { managementLease: "management", plugins: { "test.registration": { callerLease: "caller", ownerLease: "owner" } } } : null }));
-  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { activate() { throw new Error("activation failed"); }, deactivate: cleanup } }) } });
+  registerManifestPlugins({ manifests: [promoteManifest(raw.id, raw)], entries: { [raw.id]: async () => ({ default: { activate(ctx) { context = ctx; throw new Error("activation failed"); }, deactivate: cleanup } }) } });
   await activate();
   expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_deactivate", { ownerLease: "owner", failed: true });
   expect(cleanup).toHaveBeenCalledOnce();
+  expect(cleanupAccessError).toMatchObject({ code: "retired" });
   await unregisterExtension(raw.id);
   expect(cleanup).toHaveBeenCalledOnce();
   log.mockRestore();

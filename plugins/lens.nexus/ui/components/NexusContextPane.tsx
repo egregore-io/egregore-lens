@@ -18,7 +18,9 @@ import { HarnessBadge, Presence } from "../shared";
 import { makeSideChat } from "./Conversation";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 
-function selectedChat(params: SurfaceRenderProps["params"]): {
+const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+
+function selectedChat(params: SurfaceRenderProps["params"], gatewayUrl: string | null | undefined): {
   mode: ConversationMode;
   target: string;
 } | null {
@@ -30,6 +32,10 @@ function selectedChat(params: SurfaceRenderProps["params"]): {
       : null;
   const target = typeof params.target === "string" ? params.target : "";
   if (!mode || !target) return null;
+  // Names are labels, not execution authority. Restored sessions must retain
+  // the exact selected tuple and source; never fall back to a same-name row.
+  if (mode === "session" && (!nonempty(params.agentId) || !nonempty(params.sessionId)
+    || !nonempty(params.gatewayUrl) || params.gatewayUrl !== gatewayUrl)) return null;
   return { mode, target };
 }
 
@@ -37,8 +43,10 @@ export function makeNexusContextPane(ui: NexusUi) {
   return function NexusContextPane(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const SideChat = useMemo(() => makeSideChat(ui), [ui]);
-    const selected = selectedChat(props.params);
+    const gatewayUrl = snapshot.status?.gatewayUrl;
+    const selected = selectedChat(props.params, gatewayUrl);
     const [showLaunch, setShowLaunch] = useState(false);
+    const [launched, setLaunched] = useState(false);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, [snapshot.status]);
@@ -75,10 +83,16 @@ export function makeNexusContextPane(ui: NexusUi) {
           <div className="nx-chat-chooser-title">
             <h2>Nexus</h2>
             <p>Select a thread or agent</p>
+            {typeof props.params.suggestedName === "string" && props.params.suggestedName ? (
+              <p>Suggested: {props.params.suggestedName}</p>
+            ) : null}
           </div>
         </header>
 
         <div className="nx-chat-chooser-body">
+          {props.params.mode === "session" || launched ? (
+            <p role="status">Select the agent from the current Gateway to open its exact session.</p>
+          ) : null}
           <section
             className="nx-chat-chooser-section"
             aria-labelledby="nexus-threads-heading"
@@ -96,7 +110,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                   aria-label={`Open thread #${thread.name}`}
                   onClick={() =>
                     props.updateParams(
-                      { mode: "thread", target: thread.name },
+                      { mode: "thread", target: thread.name, agentId: null, sessionId: null, gatewayUrl: null, me: null, suggestedName: null },
                       { title: conversationTitle("thread", thread.name) },
                     )
                   }
@@ -141,12 +155,12 @@ export function makeNexusContextPane(ui: NexusUi) {
               <LaunchAgentForm
                 ui={ui}
                 submitLabel="Launch"
-                onLaunched={(result) => {
+                onLaunched={() => {
                   setShowLaunch(false);
-                  props.updateParams(
-                    { mode: "session", target: result.name },
-                    { title: conversationTitle("session", result.name) },
-                  );
+                  // Launch replies carry only name/session, not verified agent
+                  // and Gateway authority. The refreshed roster is for humans
+                  // to select; never infer the new lane from its name.
+                  setLaunched(true);
                 }}
               />
             ) : null}
@@ -160,9 +174,10 @@ export function makeNexusContextPane(ui: NexusUi) {
                     type="button"
                     className="nx-chat-choice nx-chat-choice-agent"
                     aria-label={`Open agent ${member.name}`}
+                    disabled={!nonempty(member.agentId) || !nonempty(member.sessionId) || !nonempty(gatewayUrl)}
                     onClick={() =>
                       props.updateParams(
-                        { mode: "session", target: member.name },
+                        { mode: "session", target: member.name, agentId: member.agentId, sessionId: member.sessionId, gatewayUrl, me: null, suggestedName: null },
                         { title: conversationTitle("session", member.name) },
                       )
                     }

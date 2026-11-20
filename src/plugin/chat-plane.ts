@@ -38,10 +38,12 @@ export type ChatPlaneBuildConversationInput = {
   };
   composer: {
     placeholder?: string;
+    workingDirectory?: ChatContract["core"]["composer"]["workingDirectory"];
     readonly?: boolean;
     inFlight?: boolean;
     prepareSubmit?(input: ChatInput): ChatInput;
     submit(input: ChatInput): Promise<void> | void;
+    defaultSubmitMode?: "submit" | "steer";
     steer?(input: ChatInput): Promise<void> | void;
     stop?(): Promise<void> | void;
     redirectMode?: "native_steer" | "interrupt_and_send" | "none";
@@ -56,6 +58,7 @@ export type ChatPlaneBuildConversationInput = {
     attachments?: ChatAddOnsContract["attachments"];
     custom?: ChatPlaneCustomAddOn[];
     profile?: ChatProfileAddOnCapability;
+    telemetry?: ChatAddOnsContract["telemetry"];
     queue?: ChatQueueAddOnCapability;
   };
 };
@@ -132,7 +135,13 @@ export function createChatPlaneContract(): ChatPlaneContract {
             mode: "stream",
             readonly: input.composer.readonly ?? false,
             placeholder: input.composer.placeholder,
+            ...(input.composer.workingDirectory
+              ? { workingDirectory: input.composer.workingDirectory }
+              : {}),
             submit,
+            ...(input.composer.defaultSubmitMode
+              ? { defaultSubmitMode: input.composer.defaultSubmitMode }
+              : {}),
             ...(steer ? { steer } : {}),
             ...(input.composer.redirectMode
               ? { redirectMode: input.composer.redirectMode }
@@ -154,6 +163,7 @@ export function createChatPlaneContract(): ChatPlaneContract {
           ...fallbackAddOns,
           attachments: attachmentCapability,
           custom: input.addOns?.custom ?? [],
+          ...(input.addOns?.telemetry ? { telemetry: input.addOns.telemetry } : {}),
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }
             : {}),

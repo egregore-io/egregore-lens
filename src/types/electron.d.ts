@@ -3,12 +3,14 @@ import type {
   SurfaceAssociation,
 } from "@/ui/workbench/protocol";
 import type * as React from "react";
+import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 
 export {};
 
 declare global {
   interface Window {
     lensElectron?: {
+      nativePaneStateTransferVersion?: 1;
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       on<T>(event: string, handler: (payload: T) => void): () => void;
       /** Open an http(s) URL in the OS default browser (the explicit
@@ -16,12 +18,13 @@ declare global {
       openExternal(url: string): Promise<{ ok: boolean }>;
       openPaneWindow(args: {
         paneId: string;
+        surfaceState?: NativeSurfaceStateTransfer;
         title?: string;
         sessionId?: string;
         chatBinding?: ChatPaneBinding;
         params?: Record<string, unknown>;
         associations?: readonly SurfaceAssociation[];
-      }): Promise<void>;
+      }): Promise<void | { stateTransferVersion: 1 }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
       pickImageFilePath(): Promise<string | null>;

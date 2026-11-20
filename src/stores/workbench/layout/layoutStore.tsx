@@ -56,6 +56,7 @@ import {
 import { enforceViewSlotLocks } from "./viewSlotLocks";
 import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
+import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 
 const PERSIST_DEBOUNCE_MS = 250;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
@@ -118,6 +119,8 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
 export function LayoutStoreProvider({
   children,
   ephemeral = false,
+  initialLayout,
+  initialSurfaceState,
 }: {
   children: ReactNode;
   /**
@@ -127,20 +130,34 @@ export function LayoutStoreProvider({
    * the main window and could clobber the user's saved dock.
    */
   ephemeral?: boolean;
+  /** Native-window-only initialization; never read from layout persistence. */
+  initialLayout?: WorkbenchLayoutState;
+  initialSurfaceState?: NativeSurfaceStateTransfer;
 }) {
   const runtime = useLensRuntime();
   const engine = useWorkbenchEngine();
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
-    const initialLayout = enforceLayoutInvariants(
-      ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout(),
+    if (!ephemeral && (initialLayout || initialSurfaceState)) {
+      throw new Error("Native surface transfer requires an ephemeral layout.");
+    }
+    const checkedTransfer = initialSurfaceState && validateNativeSurfaceState(initialSurfaceState);
+    const layout = enforceLayoutInvariants(
+      initialLayout ?? (ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout()),
       layoutIds,
     );
+    if (checkedTransfer && !layout.surfaces[checkedTransfer.surfaceId]) {
+      throw new Error("Native surface transfer has no matching layout identity.");
+    }
     engine.stores.surfaceState
       .getState()
-      .reconcile(initialLayout, resolveSurfaceInstanceStateDefinition);
-    return initialLayout;
+      .reconcile(layout, resolveSurfaceInstanceStateDefinition);
+    if (checkedTransfer) {
+      engine.stores.surfaceState.getState().hydrate(checkedTransfer.surfaceId, checkedTransfer.snapshot);
+    }
+    return layout;
   });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingNativeWindows = useRef(new Set<string>());
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
   const stateRef = useRef(state);
@@ -417,16 +434,26 @@ export function LayoutStoreProvider({
 
   const openNativeSurfaceWindow = useCallback(
     async (input: NativeSurfaceWindowInput) => {
-      if (!runtime.capabilities.supportsNativePaneWindows) return;
+      if (pendingNativeWindows.current.has(input.surfaceId)) {
+        throw new Error("This surface is already being detached.");
+      }
+      if (!runtime.capabilities.supportsNativePaneWindows) throw new Error("Native windows are unavailable.");
       const surface = stateRef.current.surfaces[input.surfaceId];
-      if (!surface) return;
+      if (!surface) throw new Error("The surface is no longer open.");
       // The native window reconstructs from `?pane=<contributionId>`; a surface
       // whose identity no contribution id can capture would open the wrong
       // pane, so we refuse instead of round-tripping a lie. Extension surfaces
       // round-trip through their own `extension:<ext>:<surface>` contribution.
-      if (!surface.detachable) return;
-      await runtime.windows.openNativePaneWindow({
+      if (!surface.detachable) throw new Error("This surface cannot be detached.");
+      const record = engine.stores.surfaceState.getState().records[surface.id];
+      if (!record) throw new Error(`Missing reconciled surface state: ${surface.id}`);
+      const surfaceBeforeOpen = JSON.stringify(surface);
+      const snapshotBeforeOpen = JSON.stringify(record.snapshot);
+      pendingNativeWindows.current.add(surface.id);
+      try {
+        await runtime.windows.openNativePaneWindow({
         paneId: paneContributionIdForSurface(surface),
+        surfaceState: validateNativeSurfaceState({ surfaceId: surface.id, snapshot: record.snapshot }),
         title: input.title ?? surface.title,
         ...(input.bounds?.width && input.bounds?.height
           ? {
@@ -446,9 +473,21 @@ export function LayoutStoreProvider({
         ...(surface.associations !== undefined
           ? { associations: surface.associations }
           : {}),
-      });
+        });
+        const currentSurface = stateRef.current.surfaces[surface.id];
+        const currentRecord = engine.stores.surfaceState.getState().records[surface.id];
+        if (!currentSurface || !currentRecord) {
+          throw new Error("The source was closed while opening the detached copy; the copy may be out of date.");
+        }
+        if (JSON.stringify(currentSurface) !== surfaceBeforeOpen ||
+            JSON.stringify(currentRecord.snapshot) !== snapshotBeforeOpen) {
+          throw new Error("The surface changed while opening the detached copy. The original remains open; the copy may be out of date.");
+        }
+      } finally {
+        pendingNativeWindows.current.delete(surface.id);
+      }
     },
-    [runtime],
+    [runtime, engine],
   );
 
   const value = useMemo<LayoutPort>(

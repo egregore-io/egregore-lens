@@ -11,6 +11,7 @@
  * and both the titlebar and the probe sentinel disappear.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { StrictMode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -52,8 +53,11 @@ function ProviderProbe(props: PaneContributionRenderProps) {
     <div
       data-chat-binding={props.pane.chatBinding?.resolverId ?? "missing"}
       data-testid="probe-rendered"
+      data-surface-id={props.contract?.identity.surfaceId}
     >
-      ok
+      <output data-testid="instance-state">{JSON.stringify(props.contract?.instanceState.snapshot)}</output>
+      <button onClick={() => props.contract?.instanceState.patch({ activeTabId: "second" })}>Select second</button>
+      <button onClick={() => props.contract?.instanceState.reset()}>Reset state</button>
     </div>
   );
 }
@@ -62,6 +66,7 @@ registerPaneContribution({
   id: "test-detached-probe",
   kind: "native",
   title: "Probe",
+  instanceState: { create: () => ({ tabs: [], activeTabId: null }) },
   Render: ProviderProbe,
 });
 
@@ -131,6 +136,30 @@ describe("NativePaneWindow isolated provider stack", () => {
 
     expect(screen.getByTestId("probe-rendered").getAttribute("data-chat-binding"))
       .toBe("lens.example.conversation");
+  });
+
+  it("hydrates the transferred identity and state into a mutable isolated engine record", () => {
+    const snapshot = { tabs: ["first", "second"], activeTabId: "first" };
+    const transfer = encodeURIComponent(JSON.stringify({ surfaceId: "browser-original", snapshot }));
+    window.history.replaceState({}, "", "/?window=pane&pane=test-detached-probe#surfaceState=" + transfer);
+    render(<StrictMode><PaneAppProviders><NativePaneWindow /></PaneAppProviders></StrictMode>);
+
+    expect(screen.getByTestId("probe-rendered").getAttribute("data-surface-id")).toBe("browser-original");
+    expect(JSON.parse(screen.getByTestId("instance-state").textContent!)).toEqual(snapshot);
+    expect(window.location.hash).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Select second" }));
+    expect(JSON.parse(screen.getByTestId("instance-state").textContent!)).toEqual({ ...snapshot, activeTabId: "second" });
+    fireEvent.click(screen.getByRole("button", { name: "Reset state" }));
+    expect(JSON.parse(screen.getByTestId("instance-state").textContent!)).toEqual({ tabs: [], activeTabId: null });
+  });
+
+  it("fails visibly rather than rendering empty state for an invalid transfer", async () => {
+    window.history.replaceState({}, "", "/?window=pane&pane=test-detached-probe#surfaceState=broken-json");
+    render(<PaneAppProviders><NativePaneWindow /></PaneAppProviders>);
+    expect(screen.getByRole("alert").textContent).toContain("Could not restore detached window state");
+    expect(screen.queryByTestId("probe-rendered")).toBeNull();
+    expect(window.location.hash).toBe("");
+    await waitFor(() => expect(toastMock).toHaveBeenCalled());
   });
 
   it("surfaces rejected native pane window commands", async () => {

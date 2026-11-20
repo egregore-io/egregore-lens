@@ -124,6 +124,7 @@ const encoder = new TextEncoder();
 export class NexusSessionModelState {
   private records = new Map<string, SessionModelSnapshot>();
   private pending = new Map<string, FrozenSessionModelPrompt>();
+  private pendingCallerScope = "";
   private retryPending = new Set<string>();
   private rejectedCatalogGenerations = new Map<string, string>();
   private listeners = new Set<() => void>();
@@ -137,6 +138,17 @@ export class NexusSessionModelState {
     return (
       this.records.get(bindingKey(binding)) ?? EMPTY_SESSION_MODEL_SNAPSHOT
     );
+  }
+
+  /** Keep bounded frozen originals, but never reuse another caller's claim. */
+  invalidateCallerCorrelations(): void {
+    this.pendingCallerScope = crypto.randomUUID();
+    this.retryPending.clear();
+    for (const [key, snapshot] of this.records) {
+      if (snapshot.retryDraft)
+        this.records.set(key, deepFreeze({ ...snapshot, retryDraft: null }));
+    }
+    this.notify();
   }
 
   isSelectable(binding: SessionModelBinding): boolean {
@@ -253,7 +265,11 @@ export class NexusSessionModelState {
         expectedAdapterGeneration: catalog.adapterGeneration,
       },
     });
-    const key = pendingKey(binding, input.clientMessageId);
+    const key = pendingKey(
+      binding,
+      input.clientMessageId,
+      this.pendingCallerScope,
+    );
     if (this.pending.size >= MAX_PENDING_PROMPTS && !this.pending.has(key)) {
       const oldest = [...this.pending.keys()].find(
         (candidate) => !this.retryPending.has(candidate),
@@ -272,7 +288,7 @@ export class NexusSessionModelState {
     const current = this.getSnapshot(binding);
     const retryDraft = current.retryDraft;
     const catalog = current.catalog;
-    const key = pendingKey(binding, clientMessageId);
+    const key = pendingKey(binding, clientMessageId, this.pendingCallerScope);
     if (
       !retryDraft ||
       !catalog ||
@@ -311,7 +327,9 @@ export class NexusSessionModelState {
     frozen: FrozenSessionModelPrompt,
   ): boolean {
     return (
-      this.pending.get(pendingKey(binding, frozen.clientMessageId)) === frozen
+      this.pending.get(
+        pendingKey(binding, frozen.clientMessageId, this.pendingCallerScope),
+      ) === frozen
     );
   }
 
@@ -319,7 +337,11 @@ export class NexusSessionModelState {
     binding: SessionModelBinding,
     frozen: FrozenSessionModelPrompt,
   ): boolean {
-    const key = pendingKey(binding, frozen.clientMessageId);
+    const key = pendingKey(
+      binding,
+      frozen.clientMessageId,
+      this.pendingCallerScope,
+    );
     if (this.pending.get(key) !== frozen) return false;
     this.pending.delete(key);
     this.retryPending.delete(key);
@@ -330,7 +352,7 @@ export class NexusSessionModelState {
     binding: SessionModelBinding,
     clientMessageId: string,
   ): boolean {
-    const key = pendingKey(binding, clientMessageId);
+    const key = pendingKey(binding, clientMessageId, this.pendingCallerScope);
     if (!this.retryPending.delete(key)) return false;
     this.pending.delete(key);
     return true;
@@ -340,7 +362,7 @@ export class NexusSessionModelState {
     binding: SessionModelBinding,
     clientMessageId: string,
   ): boolean {
-    const key = pendingKey(binding, clientMessageId);
+    const key = pendingKey(binding, clientMessageId, this.pendingCallerScope);
     const retryDraft = this.getSnapshot(binding).retryDraft;
     const frozen = this.pending.get(key);
     if (
@@ -370,7 +392,11 @@ export class NexusSessionModelState {
       return false;
     }
     const current = this.getSnapshot(binding);
-    const pendingKeyValue = pendingKey(binding, receipt.clientId);
+    const pendingKeyValue = pendingKey(
+      binding,
+      receipt.clientId,
+      this.pendingCallerScope,
+    );
     const frozen = this.pending.get(pendingKeyValue) ?? null;
     const wasRetry = this.retryPending.has(pendingKeyValue);
     if (receipt.state === "failed") {
@@ -379,15 +405,17 @@ export class NexusSessionModelState {
       this.retryPending.delete(pendingKeyValue);
       this.commit(binding, {
         ...current,
-        retryDraft: deepFreeze({
-          ...frozen,
-          error: { ...receipt.error },
-        }),
+        // A durable failure is not proof that native execution had no effect.
+        // Keep desired selection, but never manufacture fresh-ID retry authority.
+        retryDraft:
+          wasRetry || current.retryDraft?.clientMessageId === receipt.clientId
+            ? null
+            : current.retryDraft,
       });
       return true;
     }
     const applied = receipt.result?.appliedModel;
-    if (!applied) return false;
+    if (!applied) return this.retireTerminal(binding, receipt.clientId);
     const catalog = current.catalog;
     if (frozen) {
       if (!appliedMatchesSelection(applied, frozen.selection)) return false;
@@ -414,6 +442,24 @@ export class NexusSessionModelState {
       reportedActive: applied,
       retryDraft:
         wasRetry || current.retryDraft?.clientMessageId === receipt.clientId
+          ? null
+          : current.retryDraft,
+    });
+    return true;
+  }
+
+  retireTerminal(
+    binding: SessionModelBinding,
+    clientMessageId: string,
+  ): boolean {
+    const key = pendingKey(binding, clientMessageId, this.pendingCallerScope);
+    if (!this.pending.delete(key)) return false;
+    const wasRetry = this.retryPending.delete(key);
+    const current = this.getSnapshot(binding);
+    this.commit(binding, {
+      ...current,
+      retryDraft:
+        wasRetry || current.retryDraft?.clientMessageId === clientMessageId
           ? null
           : current.retryDraft,
     });
@@ -473,7 +519,7 @@ export class NexusSessionModelState {
   }
 
   private hasRetryClaim(binding: SessionModelBinding): boolean {
-    const prefix = `${bindingKey(binding)}\u0000`;
+    const prefix = `${bindingKey(binding)}\u0000${this.pendingCallerScope}\u0000`;
     for (const key of this.retryPending) {
       if (key.startsWith(prefix)) return true;
     }
@@ -1040,8 +1086,9 @@ function bindingKey(binding: SessionModelBinding): string {
 function pendingKey(
   binding: SessionModelBinding,
   clientMessageId: string,
+  callerScope: string,
 ): string {
-  return `${bindingKey(binding)}\u0000${clientMessageId}`;
+  return `${bindingKey(binding)}\u0000${callerScope}\u0000${clientMessageId}`;
 }
 
 const INVALID_JSON = Symbol("invalid-json");

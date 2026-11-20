@@ -183,14 +183,7 @@ describe("C33 Nexus session model selection acceptance", () => {
     ).toBe(true);
 
     expect(state.getSnapshot(target).reportedActive?.modelId).toBe("model-two");
-    expect(state.getSnapshot(target).retryDraft).toMatchObject({
-      clientMessageId: "client-one",
-      text: "same text",
-      selection: {
-        modelId: "model-one",
-        options: { effort: "high" },
-      },
-    });
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
   });
 
   it("updates active truth only from exact completed native proof", () => {
@@ -240,7 +233,7 @@ describe("C33 Nexus session model selection acceptance", () => {
     );
   });
 
-  it("preserves the failed frozen draft and rejects retry after catalog drift", () => {
+  it("rejects generic failed-prompt retry before and after catalog drift", () => {
     const state = new NexusSessionModelState();
     const target = binding("http://gateway-a", "agent-one", "session-one");
     state.replaceCatalog(target, catalog(target));
@@ -254,14 +247,7 @@ describe("C33 Nexus session model selection acceptance", () => {
 
     state.setDesired(target, desired("model-two"));
     const retry = state.freezeRetry(target, "client-retry");
-    expect(retry).toMatchObject({
-      clientMessageId: "client-retry",
-      text: "retry this exact prompt",
-      selection: {
-        modelId: "model-one",
-        options: { effort: "high" },
-      },
-    });
+    expect(retry).toBeNull();
     state.rollbackRetry(target, "client-retry");
 
     state.replaceCatalog(

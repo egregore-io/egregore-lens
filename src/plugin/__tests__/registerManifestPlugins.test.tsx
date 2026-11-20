@@ -103,7 +103,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me", "projectId"],
+    restorableParams: ["mode", "target", "me", "projectId", "agentId", "sessionId", "gatewayUrl"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -116,18 +116,18 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "right",
     chrome: "inspector",
     listed: false,
-    restorableParams: ["mode", "target", "me"],
+    restorableParams: ["mode", "target", "me", "view", "agentId", "sessionId", "gatewayUrl"],
   });
   expect(byId.get("nexus-agent-brief")).toMatchObject({
     slot: "right",
     chrome: "inspector",
     presentation: "inspector",
     listed: false,
-    restorableParams: ["target"],
+    restorableParams: ["target", "agentId", "sessionId", "gatewayUrl"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "events:fleet",
-    "events:pact",
+    "events:runtime-snapshot",
     "events:session-stream",
     "events:terminal",
     "kernel:chat-plane",
@@ -226,6 +226,61 @@ beforeEach(() => {
       unregisterExtension(registered.id);
     }
   }
+});
+
+describe("manifest-owned branding", () => {
+  it("shares the declared logo with picker and extension before activation", () => {
+    const raw = {
+      ...NEXUS_LIKE,
+      logo: "assets/mark.svg",
+      contributes: {
+        ...NEXUS_LIKE.contributes,
+        panePicker: [{ id: "branded", title: "Branded", surfaceId: "pane", icon: "MessageSquarePlus" }],
+      },
+    };
+    const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: raw.id, raw }]),
+      entries: { [raw.id]: loader },
+      logoAssets: { "../../plugins/lens.testnexus/assets/mark.svg": "/assets/mark.svg" },
+    });
+    expect(result.failed).toEqual([]);
+    const extension = listRegisteredExtensions().find((item) => item.id === raw.id)!;
+    const picker = listPanePickerContributions()[0]!;
+    expect(picker.Icon).toBe(extension.Icon);
+    const { container } = render(<extension.Icon className="brand" />);
+    expect((container.firstElementChild as HTMLElement).style.maskImage).toContain("/assets/mark.svg");
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it("fails only the plugin declaring a missing logo", () => {
+    const raw = { ...NEXUS_LIKE, logo: "missing.svg" };
+    const sibling = { id: "lens.testother", name: "Other", version: "1.0.0" };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: raw.id, raw }, { folder: sibling.id, raw: sibling }]),
+      entries: {},
+      logoAssets: {},
+    });
+    expect(result.registered).toEqual([sibling.id]);
+    expect(result.failed).toEqual([{ pluginId: raw.id, error: expect.stringContaining("#logo asset not found") }]);
+    expect(listRegisteredExtensions().some((item) => item.id === raw.id)).toBe(false);
+  });
+
+  it("loads the official Nexus asset through the generic bundled path", async () => {
+    const raw = await realNexusManifestRaw();
+    expect(raw.logo).toBe("assets/logo.svg");
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.nexus", raw }]),
+      entries: {},
+    });
+    expect(result.failed).toEqual([]);
+    const extension = listRegisteredExtensions().find((item) => item.id === "lens.nexus")!;
+    const picker = listPanePickerContributions().find((item) => item.owner === "plugin:lens.nexus")!;
+    expect(picker.Icon).toBe(extension.Icon);
+    const { container } = render(<extension.Icon />);
+    const logoUrl = (await import("../../../plugins/lens.nexus/assets/logo.svg?url")).default;
+    expect((container.firstElementChild as HTMLElement).style.maskImage).toBe(`url(${JSON.stringify(logoUrl)})`);
+  });
 });
 
 describe("promoteManifest", () => {

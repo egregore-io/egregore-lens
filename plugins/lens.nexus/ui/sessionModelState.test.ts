@@ -64,6 +64,84 @@ const receiptAuthority = {
 } as const;
 
 describe("NexusSessionModelState", () => {
+  it("revokes caller claims without clearing desired, native proof, or bounded frozen originals", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "native-command",
+      clientId: "native-client",
+      sessionId: "s_one",
+      state: "completed",
+      seq: 1,
+      revision: 1,
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "target-model",
+          options: { effort: "high" },
+          runtimeId: "runtime:s_one",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-proof",
+        },
+      },
+    });
+    const before = state.getSnapshot(target);
+    expect(before.reportedActive?.nativeAckId).toBe("native-proof");
+    const original = state.freezePrompt(target, {
+      clientMessageId: "same",
+      text: "OLD original",
+    })!;
+    state.invalidateCallerCorrelations();
+    expect(state.getSnapshot(target)).toEqual(before);
+    expect(state.isFrozenPromptPending(target, original)).toBe(false);
+    const current = state.freezePrompt(target, {
+      clientMessageId: "same",
+      text: "NEW original",
+    })!;
+    expect(state.cancelFrozenPrompt(target, original)).toBe(false);
+    expect(state.isFrozenPromptPending(target, current)).toBe(true);
+    expect(original.text).toBe("OLD original");
+    expect(original.selection).toEqual(selection(target));
+    expect([...(state as any).pending.values()]).toEqual(
+      expect.arrayContaining([original, current]),
+    );
+  });
+  it.each([-32011, -32001, -32002, 400])(
+    "durable failure %s retires the original without authorizing a fresh model retry",
+    (code) => {
+      const state = new NexusSessionModelState();
+      const target = binding("http://gateway-a", "a_one", "s_one");
+      state.replaceCatalog(target, catalog(target));
+      state.setDesired(target, desired());
+      const frozen = state.freezePrompt(target, {
+        clientMessageId: "original",
+        text: "original text",
+      })!;
+      expect(
+        state.acceptReceipt(target, {
+          ...receiptAuthority,
+          commandKind: "harness.prompt",
+          commandId: "cmd",
+          clientId: "original",
+          sessionId: "s_one",
+          state: "failed",
+          revision: 1,
+          seq: 2,
+          error: { code, message: "not proof of zero effects" },
+        }),
+      ).toBe(true);
+      expect(state.getSnapshot(target).retryDraft).toBeNull();
+      expect(state.getSnapshot(target).reportedActive).toBeNull();
+      expect(state.getSnapshot(target).desired).toEqual(desired());
+      expect(state.isFrozenPromptPending(target, frozen)).toBe(false);
+      expect(state.freezeRetry(target, "fresh")).toBeNull();
+    },
+  );
   it("isolates equal display names by gateway, stable agent, and runtime session", () => {
     const state = new NexusSessionModelState();
     const targets = [
@@ -275,7 +353,7 @@ describe("NexusSessionModelState", () => {
     expect(state.getSnapshot(target).reportedActive).toBeNull();
   });
 
-  it("retains the exact failed frozen draft for retry without changing desired", () => {
+  it("retires a failed frozen prompt without offering retry or changing desired", () => {
     const state = new NexusSessionModelState();
     const target = binding("http://gateway-a", "a_one", "s_one");
     state.replaceCatalog(target, catalog(target));
@@ -297,12 +375,7 @@ describe("NexusSessionModelState", () => {
       error: { code: -32001, message: "model apply failed" },
     });
 
-    expect(state.getSnapshot(target).retryDraft).toEqual({
-      clientMessageId: "client-1",
-      text: "retry exactly",
-      selection: selection(target),
-      error: { code: -32001, message: "model apply failed" },
-    });
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
     expect(state.getSnapshot(target).desired).toEqual(desired());
     expect(state.getSnapshot(target).reportedActive).toBeNull();
   });
@@ -337,18 +410,13 @@ describe("NexusSessionModelState", () => {
       error: { code: -32001, message: "high failed" },
     });
 
-    expect(state.getSnapshot(target).retryDraft).toEqual({
-      clientMessageId: "client-high",
-      text: "same text",
-      selection: selection(target),
-      error: { code: -32001, message: "high failed" },
-    });
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
     expect(state.getSnapshot(target).desired?.options).toEqual({
       effort: "low",
     });
   });
 
-  it("freezes retry from the failed draft under a fresh id without reading current desired", () => {
+  it("does not freeze a fresh-ID retry from a durable failed draft", () => {
     const state = new NexusSessionModelState();
     const target = binding("http://gateway-a", "a_one", "s_one");
     state.replaceCatalog(target, catalog(target));
@@ -376,12 +444,7 @@ describe("NexusSessionModelState", () => {
     const before = state.getSnapshot(target);
     const frozen = state.freezeRetry(target, "client-retry");
 
-    expect(frozen).toEqual({
-      clientMessageId: "client-retry",
-      text: "retry the same text",
-      selection: selection(target),
-    });
-    expect(frozen?.selection).not.toBe(before.retryDraft?.selection);
+    expect(frozen).toBeNull();
     expect(state.getSnapshot(target)).toBe(before);
     expect(state.getSnapshot(target).desired?.options).toEqual({
       effort: "low",
@@ -414,13 +477,13 @@ describe("NexusSessionModelState", () => {
     expect(state.freezeRetry(target, "client-failed")).toBeNull();
     expect(state.getSnapshot(target)).toBe(before);
 
-    expect(state.freezeRetry(target, "client-pending")).not.toBeNull();
+    expect(state.freezeRetry(target, "client-pending")).toBeNull();
     expect(state.freezeRetry(target, "client-pending")).toBeNull();
     expect(state.freezeRetry(target, "client-second-claim")).toBeNull();
     expect(state.getSnapshot(target)).toBe(before);
-    expect(state.rollbackRetry(target, "client-pending")).toBe(true);
-    expect(state.freezeRetry(target, "client-second-claim")).not.toBeNull();
-    expect(state.rollbackRetry(target, "client-second-claim")).toBe(true);
+    expect(state.rollbackRetry(target, "client-pending")).toBe(false);
+    expect(state.freezeRetry(target, "client-second-claim")).toBeNull();
+    expect(state.rollbackRetry(target, "client-second-claim")).toBe(false);
 
     state.replaceCatalog(target, catalog(target, "catalog-2"));
     const stale = state.getSnapshot(target);
@@ -429,7 +492,7 @@ describe("NexusSessionModelState", () => {
     expect(state.getSnapshot(target).retryDraft).toEqual(before.retryDraft);
   });
 
-  it("rolls back a pre-queue retry and settles queued retry only from its new terminal id", () => {
+  it("cannot claim or roll back an invented retry after generic durable failure", () => {
     const state = new NexusSessionModelState();
     const target = binding("http://gateway-a", "a_one", "s_one");
     state.replaceCatalog(target, catalog(target));
@@ -451,12 +514,12 @@ describe("NexusSessionModelState", () => {
     });
     const failedDraft = state.getSnapshot(target).retryDraft;
 
-    expect(state.freezeRetry(target, "client-rejected")).not.toBeNull();
-    expect(state.rollbackRetry(target, "client-rejected")).toBe(true);
+    expect(state.freezeRetry(target, "client-rejected")).toBeNull();
+    expect(state.rollbackRetry(target, "client-rejected")).toBe(false);
     expect(state.getSnapshot(target).retryDraft).toBe(failedDraft);
 
-    expect(state.freezeRetry(target, "client-retry")).not.toBeNull();
-    expect(state.markRetryQueued(target, "client-retry")).toBe(true);
+    expect(state.freezeRetry(target, "client-retry")).toBeNull();
+    expect(state.markRetryQueued(target, "client-retry")).toBe(false);
     expect(state.getSnapshot(target).retryDraft).toBeNull();
     expect(
       state.acceptReceipt(target, {
@@ -470,16 +533,11 @@ describe("NexusSessionModelState", () => {
         seq: 3,
         error: { code: -32002, message: "retry failed" },
       }),
-    ).toBe(true);
-    expect(state.getSnapshot(target).retryDraft).toEqual({
-      clientMessageId: "client-retry",
-      text: "retry exactly",
-      selection: selection(target),
-      error: { code: -32002, message: "retry failed" },
-    });
+    ).toBe(false);
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
 
-    expect(state.freezeRetry(target, "client-complete")).not.toBeNull();
-    expect(state.markRetryQueued(target, "client-complete")).toBe(true);
+    expect(state.freezeRetry(target, "client-complete")).toBeNull();
+    expect(state.markRetryQueued(target, "client-complete")).toBe(false);
     expect(
       state.acceptReceipt(target, {
         ...receiptAuthority,
@@ -680,12 +738,7 @@ describe("NexusSessionModelState", () => {
       error: { code: -32001, message: "revision one apply failed" },
     });
 
-    expect(state.getSnapshot(target).retryDraft).toEqual({
-      clientMessageId: "client-1",
-      text: "frozen under revision one",
-      selection: selection(target),
-      error: { code: -32001, message: "revision one apply failed" },
-    });
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
     expect(state.getSnapshot(target).catalog?.catalogRevision).toBe(
       "catalog-2",
     );

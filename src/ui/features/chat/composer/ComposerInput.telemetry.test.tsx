@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import postcss from "postcss";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ChatContractProvider } from "../chatContractContext";
+import { ComposerInput } from "./ComposerInput";
+import { ProviderLogo } from "@/ui/components/ProviderLogo";
+
+const { providerPort } = vi.hoisted(() => ({
+  providerPort: {
+    listProviders: vi.fn().mockResolvedValue({ groups: [] }),
+    getSubscriptionUsage: vi.fn().mockResolvedValue({
+      available: true,
+      provider: "codex",
+      buckets: [{ label: "Weekly", utilization_pct: 40, resets_at: null }],
+    }),
+  },
+}));
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => providerPort,
+}));
+vi.mock("@/stores/userActions", () => ({
+  fireUserAction: (action: () => unknown) => action(),
+  surfaceUserActionError: vi.fn(),
+}));
+
+function contract(
+  telemetry?: {
+    context: {
+      state: string;
+      remainingPercent?: number;
+      summary?: string;
+      note?: string;
+    };
+    usage: {
+      state: string;
+      scope?: string;
+      windows: {
+        id: string;
+        label: string;
+        remainingPercent?: number;
+        usedPercent?: number;
+        resetsAt?: string;
+        summary?: string;
+      }[];
+    };
+  },
+  profile = false,
+) {
+  const base = createChatPlaneContract().buildConversation({
+    identity: { chatId: "telemetry-test", scope: "primary" },
+    transcript: { messages: [], rows: [] },
+    composer: { inFlight: false, submit: vi.fn(), stop: vi.fn() },
+  });
+  return {
+    ...base,
+    addOns: {
+      ...base.addOns,
+      telemetry,
+      ...(profile
+        ? {
+            profile: {
+              available: true as const,
+              activeProfile: { bundle: { provider: "codex:model" } } as never,
+              activeModel: null,
+              apiMode: "stream" as const,
+              refreshProfiles() {},
+              setApiMode() {},
+              setModel() {},
+              switchProfile() {},
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+describe("ComposerInput context and usage affordance", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+  afterEach(cleanup);
+
+  it("places supplied context in the same trailing control group as native usage", () => {
+    const view = render(<ChatContractProvider contract={contract({
+      context: { state: "Estimated", remainingPercent: 84 },
+      usage: { state: "Live", windows: [] },
+    })}><ComposerInput /></ChatContractProvider>);
+    const ring = screen.getByRole("button", { name: "Context remaining · 84% · Estimated" });
+    const spacer = view.container.querySelector(".lens-composer-chrome > .u-flex-1")!;
+    expect(spacer.compareDocumentPosition(ring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const send = view.container.querySelector(".lens-composer-send-slot")!;
+    expect(ring.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each(["openai", "claude"])("reuses the native composer %s logo for an opaque reported model", brand => {
+    const base = contract(undefined, true);
+    const profile = {
+      available: true as const,
+      activeModel: { provider: "opaque-native-model", reasoningEffort: "auto" as const },
+      activeModelBrand: brand, activeModelDescription: "configured",
+      desiredModel: null, activeProfile: null, apiMode: "stream" as const,
+      listModelGroups: async () => [],
+      refreshProfiles() {}, setApiMode() {}, setModel() {}, switchProfile() {},
+    };
+    const view = render(<>
+      <div data-testid="reference-logo"><ProviderLogo providerKey={`${brand}:opaque-native-model`} size={14} /></div>
+      <ChatContractProvider contract={{ ...base, addOns: { ...base.addOns, profile } }}><ComposerInput /></ChatContractProvider>
+    </>);
+    const chip = screen.getByRole("button", { name: "opaque-native-model" });
+    expect(chip.querySelector("svg[width='14']")?.outerHTML).toBe(
+      screen.getByTestId("reference-logo").firstElementChild!.outerHTML,
+    );
+    expect(chip.className).toContain("lens-composer-chip");
+    expect(providerPort.listProviders).not.toHaveBeenCalled();
+    view.rerender(<ChatContractProvider contract={{ ...base, addOns: { ...base.addOns,
+      profile: { ...profile, activeModel: null, activeModelBrand: undefined },
+    } }}><ComposerInput /></ChatContractProvider>);
+    expect(screen.queryByRole("button", { name: "opaque-native-model" })).toBeNull();
+  });
+
+  it("does not copy active branding onto an unknown next-turn model", () => {
+    const base = contract(undefined, true);
+    render(<ChatContractProvider contract={{ ...base, addOns: { ...base.addOns,
+      profile: { available: true, activeModel: { provider: "current-model", reasoningEffort: "auto" },
+        activeModelBrand: "claude", desiredModel: { provider: "next-model", reasoningEffort: "auto" },
+        activeProfile: null, apiMode: "stream", listModelGroups: async () => [],
+        refreshProfiles() {}, setApiMode() {}, setModel() {}, switchProfile() {},
+      },
+    } }}><ComposerInput /></ChatContractProvider>);
+    expect(screen.getByRole("button", { name: "next-model" }).querySelector("svg[width='14']")).toBeNull();
+  });
+
+  it("shows the reported model in the dropdown trigger independently of catalog availability", async () => {
+    const base = contract(undefined, true);
+    render(<ChatContractProvider contract={{ ...base, addOns: { ...base.addOns,
+      profile: { available: true, activeModel: { provider: "gpt-6-astra", reasoningEffort: "auto" },
+        activeModelDescription: "configured", desiredModel: null, activeProfile: null, apiMode: "stream",
+        listModelGroups: async () => { throw new Error("catalog offline"); },
+        refreshProfiles() {}, setApiMode() {}, setModel() {}, switchProfile() {},
+      },
+    } }}><ComposerInput /></ChatContractProvider>);
+    const chip = screen.getByRole("button", { name: /gpt-6-astra/ });
+    expect(chip.title).toContain("configured");
+    expect(chip.title).not.toContain("Running");
+    fireEvent.pointerDown(chip, { button: 0, ctrlKey: false });
+    fireEvent.click(chip);
+    expect(await screen.findByText("Could not load model choices")).toBeTruthy();
+    expect(screen.queryByText("No models available")).toBeNull();
+    expect(providerPort.listProviders).not.toHaveBeenCalled();
+  });
+
+  it.each([[100, "ok"], [31, "ok"], [30, "warn"], [11, "warn"], [10, "danger"], [0, "danger"]] as const)(
+    "signals context pressure with %s percent remaining",
+    (remainingPercent, level) => {
+      render(<ChatContractProvider contract={contract({
+        context: { state: "Estimated", remainingPercent },
+        usage: { state: "Live", windows: [] },
+      })}><ComposerInput /></ChatContractProvider>);
+      expect(screen.getByRole("button", { name: `Context remaining · ${remainingPercent}% · Estimated` }).getAttribute("data-level")).toBe(level);
+    },
+  );
+
+  it("keeps semantic ring colors while hovered, with neutral unknown context", () => {
+    const css = postcss.parse(readFileSync(join(process.cwd(), "src/ui/features/chat/composer/composer.css"), "utf8"));
+    const color = (selector: string) => {
+      let value: string | undefined;
+      css.walkRules(selector, rule => { rule.walkDecls("color", declaration => { value = declaration.value; }); });
+      return value;
+    };
+    expect(color('.lens-composer-usage-ring[data-level="ok"]')).toBe("var(--lens-good)");
+    expect(color('.lens-composer-usage-ring[data-level="warn"]')).toBe("var(--lens-warning)");
+    expect(color('.lens-composer-usage-ring[data-level="danger"]')).toBe("var(--lens-danger)");
+    expect(color(".lens-composer-usage-ring")).toBe("var(--lens-text-muted)");
+    expect(color(".lens-composer-usage-ring:hover")).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "uses supplied context percentage and opens account usage without a profile (slim=%s)",
+    async (slim) => {
+      render(
+        <ChatContractProvider
+          contract={contract({
+            context: {
+              state: "Estimated",
+              remainingPercent: 84,
+              summary: "42,000 of 200,000 tokens",
+              note: "Last reported estimate",
+            },
+            usage: {
+              state: "Live",
+              scope: "Account · Codex",
+              windows: [
+                {
+                  id: "weekly",
+                  label: "Weekly",
+                  remainingPercent: 57,
+                  usedPercent: 43,
+                  resetsAt: "2026-09-20T12:00:00Z",
+                },
+              ],
+            },
+          })}
+        >
+          <ComposerInput slim={slim} />
+        </ChatContractProvider>,
+      );
+      const ring = screen.getByRole("button", {
+        name: "Context remaining · 84% · Estimated",
+      });
+      expect(ring.querySelectorAll("circle")).toHaveLength(2);
+      fireEvent.click(ring);
+      expect(await screen.findByText("Usage limits")).toBeTruthy();
+      expect(screen.getByText("Account · Codex")).toBeTruthy();
+      expect(screen.getByText("57%")).toBeTruthy();
+      expect(screen.getByText("≈84%")).toBeTruthy();
+      const details = screen.getByText("Details").closest("details")!;
+      expect(details.open).toBe(false);
+      expect(screen.getByText("Last reported estimate").closest("details")).toBe(details);
+      expect(screen.getByText("Account · Codex").closest("details")).toBe(details);
+      expect(screen.getByText("42,000 of 200,000 tokens")).toBeTruthy();
+      expect(screen.getByText(/resets /i)).toBeTruthy();
+      expect(providerPort.getSubscriptionUsage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "Not reported",
+    "Stale",
+    "Disconnected",
+    "Unavailable",
+    "Awaiting snapshot",
+  ])(
+    "keeps %s explicit, with no filled ring or global fallback",
+    async (state) => {
+      render(
+        <ChatContractProvider
+          contract={contract(
+            { context: { state }, usage: { state, windows: [] } },
+            true,
+          )}
+        >
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      const ring = screen.getByRole("button", {
+        name: `Context remaining · ${state}`,
+      });
+      expect(ring.querySelectorAll("circle")).toHaveLength(1);
+      fireEvent.click(ring);
+      await screen.findByText("Usage limits");
+      expect(screen.getAllByText(state).length).toBeGreaterThan(0);
+      expect(screen.queryByText("0% remaining")).toBeNull();
+      expect(providerPort.getSubscriptionUsage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { id: "quantity", label: "Requests", summary: "42 requests remaining" },
+    { id: "overage", label: "Weekly", usedPercent: 150, summary: "150% used" },
+    {
+      id: "zero",
+      label: "Daily",
+      remainingPercent: 0,
+      summary: "0% remaining",
+    },
+    {
+      id: "fraction",
+      label: "Hourly",
+      remainingPercent: 89.5,
+      summary: "89.5% remaining",
+    },
+  ])(
+    "renders one accurate value for $id without invented quantity percentages",
+    async (window) => {
+      render(
+        <ChatContractProvider
+          contract={contract({
+            context: { state: "Estimated", remainingPercent: 89.5 },
+            usage: {
+              state: "Live",
+              windows: [{ ...window, resetsAt: "9007199254740991 ms" }],
+            },
+          })}
+        >
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Context remaining · 89.5% · Estimated",
+        }),
+      );
+      await screen.findByText("Usage limits");
+      const bar = screen
+        .getByText(window.label)
+        .closest(".lens-composer-usage-bar")!;
+      expect(bar.textContent).toContain(window.summary.replace(" remaining", ""));
+      expect(bar.textContent).not.toContain("Not reported");
+      expect(bar.querySelectorAll(".lens-composer-usage-track")).toHaveLength(
+        window.id === "quantity" ? 0 : 1,
+      );
+      expect(screen.getByText("resets 9007199254740991 ms")).toBeTruthy();
+      expect(bar.textContent).not.toContain("remaining remaining");
+    },
+  );
+
+  it("retains provider subscription polling when telemetry is omitted", async () => {
+    render(
+      <ChatContractProvider contract={contract(undefined, true)}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    await waitFor(() =>
+      expect(providerPort.getSubscriptionUsage).toHaveBeenCalledWith(
+        "codex:model",
+      ),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "Subscription utilization · 40%",
+      }),
+    ).toBeTruthy();
+  });
+});

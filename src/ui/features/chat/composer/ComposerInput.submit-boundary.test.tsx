@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/runtime", () => ({
   useLensRuntimeOptional: () => null,
+}));
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: vi.fn().mockResolvedValue({ groups: [] }),
+  }),
 }));
 
 vi.mock("@/stores/userActions", () => ({
@@ -23,9 +30,238 @@ import {
 } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { surfaceUserActionError } from "@/stores/userActions";
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((accept, decline) => {
+    resolve = accept;
+    reject = decline;
+  });
+  return { promise, resolve, reject };
+}
 
 describe("ComposerInput submit boundary", () => {
   afterEach(cleanup);
+
+  it.each([false, true])(
+    "keeps the busy Send slot locked until acceptance (slim=%s)",
+    async (slim) => {
+      const pending = deferred();
+      const submit = vi.fn(() => pending.promise);
+      const stop = vi.fn();
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "pending-send", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: { inFlight: true, defaultSubmitMode: "submit", submit, stop },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput slim={slim} />
+        </ChatContractProvider>,
+      );
+      const textbox = screen.getByRole("textbox");
+      fireEvent.change(textbox, { target: { value: "send once" } });
+      const firstButton = screen.getByRole("button", { name: "Send" });
+      fireEvent.click(firstButton, { detail: 1 });
+      expect(textbox).toHaveProperty("value", "");
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      fireEvent.click(firstButton, { detail: 2 });
+      fireEvent.change(textbox, { target: { value: "next draft" } });
+      fireEvent.keyDown(textbox, { key: "Enter" });
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ text: "send once" });
+      expect(stop).not.toHaveBeenCalled();
+      await act(async () => pending.resolve());
+      expect(textbox).toHaveProperty("value", "next draft");
+      expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    },
+  );
+
+  it("deduplicates pending Stop, reports rejection, and permits retry", async () => {
+    const pending = deferred();
+    const stop = vi
+      .fn()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValue(undefined);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "pending-stop", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { inFlight: true, submit: vi.fn(), stop },
+    });
+    render(
+      <ChatContractProvider contract={contract}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    const button = screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(button).toHaveProperty("disabled", true);
+    const error = new Error("stop rejected");
+    await act(async () => pending.reject(error));
+    expect(surfaceUserActionError).toHaveBeenCalledWith(
+      error,
+      expect.objectContaining({ action: "message.stop", area: "composer" }),
+    );
+    expect(button).toHaveProperty("disabled", false);
+    await act(async () => fireEvent.click(button));
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { ready: false, readonly: false, disabled: false },
+    { ready: true, readonly: true, disabled: false },
+    { ready: true, readonly: false, disabled: true },
+  ])(
+    "blocks button and both keyboard submit paths for %j",
+    ({ ready, readonly, disabled }) => {
+      const submit = vi.fn();
+      const steer = vi.fn();
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "blocked-send", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: {
+          inFlight: true,
+          defaultSubmitMode: "submit",
+          readonly,
+          submit,
+          steer,
+        },
+        lifecycle: { ready },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput value="keep draft" disabled={disabled} />
+        </ChatContractProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      fireEvent.keyDown(screen.getByRole("textbox"), {
+        key: "Enter",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      expect(screen.getByRole("textbox")).toHaveProperty("value", "keep draft");
+    },
+  );
+
+  it.each(["Enter", "button"])(
+    "preserves house custom onSubmit readiness ownership for %s",
+    async (gesture) => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const submit = vi.fn();
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "custom-send", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: { readonly: true, submit },
+        lifecycle: { ready: false },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput onSubmit={onSubmit} />
+        </ChatContractProvider>,
+      );
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "house draft" },
+      });
+      await act(async () => {
+        if (gesture === "Enter")
+          fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+        else fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith("house draft", []);
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["newer draft", "   ", ""])(
+    "does not overwrite a newer edited draft on rejection (%j)",
+    async (newerDraft) => {
+      const pending = deferred();
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "rejected-newer-draft", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: { submit: () => pending.promise },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      const textbox = screen.getByRole("textbox");
+      fireEvent.change(textbox, { target: { value: "original draft" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.change(textbox, { target: { value: "intermediate edit" } });
+      fireEvent.change(textbox, { target: { value: newerDraft } });
+      await act(async () => pending.reject(new Error("rejected")));
+      expect(textbox).toHaveProperty("value", newerDraft);
+    },
+  );
+
+  it.each(["Enter", "button"])(
+    "uses the opted-in submit path for %s when the displayed active turn has ended",
+    async (gesture) => {
+      let nativeActive = true;
+      const submit = vi.fn(async () => undefined);
+      const steer = vi.fn(async () => {
+        if (!nativeActive) throw new Error("no active turn to steer");
+      });
+      const contract = createChatPlaneContract().buildConversation({
+        identity: { chatId: "boundary-fallback", scope: "primary" },
+        transcript: { messages: [], rows: [] },
+        composer: {
+          inFlight: true,
+          defaultSubmitMode: "submit",
+          submit,
+          steer,
+          redirectMode: "native_steer",
+        },
+      });
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+      const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(textbox, { target: { value: "deliver this once" } });
+      nativeActive = false; // No newer activity projection reaches the UI.
+      if (gesture === "Enter") {
+        fireEvent.keyDown(textbox, { key: "Enter" });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      }
+      await waitFor(() =>
+        expect(submit).toHaveBeenCalledExactlyOnceWith({
+          text: "deliver this once",
+        }),
+      );
+      expect(steer).not.toHaveBeenCalled();
+      expect(textbox.value).toBe("");
+
+      await expect(
+        contract.core.composer.steer!({ text: "explicit steer" }),
+      ).rejects.toThrow("no active turn to steer");
+      expect(steer).toHaveBeenCalledOnce();
+      expect(submit).toHaveBeenCalledOnce(); // Explicit rejection never falls back.
+    },
+  );
 
   it("keeps ordinary typing local, then submits the complete draft once on Enter", async () => {
     const transport = vi.fn(async (_input: { text: string }) => undefined);
@@ -171,54 +407,62 @@ describe("ComposerInput submit boundary", () => {
     expect(queue).not.toHaveBeenCalled();
   });
 
-  it("restores the exact submitted draft after an immediate queue rejection", async () => {
-    const submit = vi.fn(async () => {
-      throw new Error("queue rejected");
-    });
-    const unavailable = createUnavailableChatAddOns("submit boundary test");
-    const contract = buildChatContract({
-      core: {
-        identity: { chatId: "rejected-submit", scope: "primary" },
-        transcript: {
-          hydrationStatus: "idle",
-          projectionMode: "activity_surface",
-          viewport: null,
-          messages: [],
-          rows: [],
-          toolCalls: [],
-          snapshot: null,
+  it.each([false, true])(
+    "restores the exact submitted draft after an immediate queue rejection (active=%s)",
+    async (inFlight) => {
+      const submit = vi.fn(async () => {
+        throw new Error("queue rejected");
+      });
+      const steer = vi.fn();
+      const unavailable = createUnavailableChatAddOns("submit boundary test");
+      const contract = buildChatContract({
+        core: {
+          identity: { chatId: "rejected-submit", scope: "primary" },
+          transcript: {
+            hydrationStatus: "idle",
+            projectionMode: "activity_surface",
+            viewport: null,
+            messages: [],
+            rows: [],
+            toolCalls: [],
+            snapshot: null,
+          },
+          composer: {
+            mode: "stream",
+            readonly: false,
+            submit,
+            steer,
+            defaultSubmitMode: "submit",
+          },
+          lifecycle: {
+            status: "ready",
+            ready: true,
+            inFlight,
+            bootError: null,
+            activeSessionMeta: null,
+          },
         },
-        composer: {
-          mode: "stream",
-          readonly: false,
-          submit,
-        },
-        lifecycle: {
-          status: "ready",
-          ready: true,
-          inFlight: false,
-          bootError: null,
-          activeSessionMeta: null,
-        },
-      },
-      addOns: unavailable,
-    });
+        addOns: unavailable,
+      });
 
-    render(
-      <ChatContractProvider contract={contract}>
-        <ComposerInput />
-      </ChatContractProvider>,
-    );
+      render(
+        <ChatContractProvider contract={contract}>
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
 
-    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(textbox, {
-      target: { value: "preserve this exact draft" },
-    });
-    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+      const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(textbox, {
+        target: { value: "  preserve this exact draft\n" },
+      });
+      fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
 
-    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
-    await waitFor(() =>
-      expect(textbox.value).toBe("preserve this exact draft"),
-    );
-  });
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      await waitFor(() =>
+        expect(textbox.value).toBe("  preserve this exact draft\n"),
+      );
+      expect(steer).not.toHaveBeenCalled();
+      expect(submit).toHaveBeenCalledOnce();
+    },
+  );
 });

@@ -281,11 +281,15 @@ async def test_prompt_forwards_one_frozen_selection_with_exact_prompt() -> None:
         model_selection=selection,
     )
 
-    assert receipt.command_id == "cmd-1"
+    assert receipt.disposition == "acknowledged"
+    assert receipt.session_id == "s_target"
+    assert receipt.client_message_id == "cm-1"
+    assert receipt.receipt.command_id == "cmd-1"
     assert captured == [{
         "t": "input",
         "text": "exact prompt",
         "clientMessageId": "cm-1",
         "agentId": "a_target",
+        "expectedSessionId": "s_target",
         "modelSelection": SELECTION_FIXTURE,
     }]

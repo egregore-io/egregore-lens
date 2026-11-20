@@ -73,6 +73,63 @@ function InitialRecordProbe() {
 }
 
 describe("layout-owned surface state lifecycle", () => {
+  it("exports the current Browser state separately from structural params for native handoff", async () => {
+    const runtime = createTestRuntime({ capabilities: { ...createTestRuntime().capabilities, supportsNativePaneWindows: true } });
+    let finishOpen!: () => void;
+    const open = vi.spyOn(runtime.windows, "openNativePaneWindow").mockImplementation(() => new Promise<void>((resolve) => { finishOpen = resolve; }));
+    let engine!: ReturnType<typeof useWorkbenchEngine>;
+    let layout!: ReturnType<typeof useLayoutPort>;
+    function Controller() {
+      engine = useWorkbenchEngine();
+      layout = useLayoutPort();
+      return null;
+    }
+    render(<LensRuntimeProvider runtime={runtime}><WorkbenchEngineProvider><LayoutStoreProvider ephemeral><Controller /></LayoutStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>);
+    let surfaceId = "";
+    const snapshot = {
+      tabs: [browserTabFromSource("https://first.example/"), browserTabFromSource("https://second.example/")],
+      activeTabId: "url:https://second.example/",
+      draftOpen: true,
+    };
+    act(() => {
+      surfaceId = layout.openSurface({ kind: "browser", regionAffinity: "right" });
+      engine.stores.surfaceState.getState().patch(surfaceId, snapshot);
+    });
+    const pending = layout.openNativeSurfaceWindow({ surfaceId });
+    await expect(layout.openNativeSurfaceWindow({ surfaceId })).rejects.toThrow("already being detached");
+    expect(open).toHaveBeenCalledTimes(1);
+    finishOpen();
+    await pending;
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ paneId: "browser", surfaceState: { surfaceId, snapshot } }));
+    expect(open.mock.calls[0]![0].params ?? {}).not.toHaveProperty("tabs");
+    expect(serializeLayout(layout.state)).not.toContain('"draftOpen"');
+    expect(engine.stores.surfaceState.getState().records[surfaceId]?.snapshot).toEqual(snapshot);
+  });
+
+  it("rejects unsupported native windows without pretending opening succeeded", async () => {
+    let layout!: ReturnType<typeof useLayoutPort>;
+    function Controller() { layout = useLayoutPort(); return null; }
+    render(<Controller />, { wrapper: Wrapper });
+    await expect(layout.openNativeSurfaceWindow({ surfaceId: layout.state.activeSurfaceId })).rejects.toThrow("unavailable");
+  });
+
+  it("keeps newer source state if it changes while the detached document is loading", async () => {
+    const runtime = createTestRuntime({ capabilities: { ...createTestRuntime().capabilities, supportsNativePaneWindows: true } });
+    let finishOpen!: () => void;
+    vi.spyOn(runtime.windows, "openNativePaneWindow").mockImplementation(() => new Promise<void>((resolve) => { finishOpen = resolve; }));
+    let engine!: ReturnType<typeof useWorkbenchEngine>;
+    let layout!: ReturnType<typeof useLayoutPort>;
+    function Controller() { engine = useWorkbenchEngine(); layout = useLayoutPort(); return null; }
+    render(<LensRuntimeProvider runtime={runtime}><WorkbenchEngineProvider><LayoutStoreProvider ephemeral><Controller /></LayoutStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>);
+    let surfaceId = "";
+    act(() => { surfaceId = layout.openSurface({ kind: "browser", regionAffinity: "right" }); });
+    const pending = layout.openNativeSurfaceWindow({ surfaceId });
+    act(() => engine.stores.surfaceState.getState().patch(surfaceId, { draftOpen: true }));
+    finishOpen();
+    await expect(pending).rejects.toThrow("original remains open");
+    expect(layout.state.surfaces[surfaceId]).toBeDefined();
+    expect(engine.stores.surfaceState.getState().records[surfaceId]?.snapshot.draftOpen).toBe(true);
+  });
   it("reconciles initial surface state before the first renderer observes layout", () => {
     render(<InitialRecordProbe />, { wrapper: Wrapper });
 

@@ -25,7 +25,7 @@ export function WireApp() {
         const module = await import("@/testing/fixtures/wire/nexus-snapshot.json");
         const snapshot = validateWireSnapshot(
           module.default,
-          "/home/developer/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json",
+          "src/testing/fixtures/wire/nexus-snapshot.json",
         );
         seedWirePluginIdentity(snapshot);
         const nextRuntime = createWireSnapshotRuntime(snapshot);

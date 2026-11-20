@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
@@ -61,6 +61,7 @@ vi.mock("@/stores/session/sessions", () => ({
 }));
 
 import { useExplorerSurfaceState } from "./useExplorerSurfaceState";
+import { requestExplorerFileOpen } from "./explorerOpenRequests";
 
 let filesSurfaceSequence = 0;
 
@@ -114,6 +115,8 @@ function createFilesStateHarness(surfaceId: string): {
 }
 
 describe("useExplorerSurfaceState", () => {
+  afterEach(cleanup);
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockExplorerPort.readFile = mockReadFile;
@@ -229,6 +232,96 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalledWith("read", {
       path: "/repo/src/example.ts",
     });
+  });
+
+  it("opens a requested file beside existing tabs without syncing context", async () => {
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: "fixed",
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+    });
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/original.md");
+      await result.current.selectOpenFile("/repo/another.md");
+    });
+
+    act(() => requestExplorerFileOpen("/repo/linked.md"));
+
+    await waitFor(() => {
+      expect(result.current.activeFile?.path).toBe("/repo/linked.md");
+    });
+    expect(result.current.activePath).toBe("/repo/linked.md");
+    expect(result.current.openPaths).toEqual([
+      "/repo/original.md",
+      "/repo/another.md",
+      "/repo/linked.md",
+    ]);
+    expect(result.current.sessionId).toBe("session-1");
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("focuses an already-open requested file without duplicating or rereading it", async () => {
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const { result } = renderExplorerHook();
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/linked.md");
+      await result.current.selectOpenFile("/repo/original.md");
+    });
+    mockReadFile.mockClear();
+
+    act(() => requestExplorerFileOpen("/repo/linked.md"));
+
+    await waitFor(() => {
+      expect(result.current.activeFile?.path).toBe("/repo/linked.md");
+    });
+    expect(result.current.activePath).toBe("/repo/linked.md");
+    expect(result.current.openPaths).toEqual([
+      "/repo/linked.md",
+      "/repo/original.md",
+    ]);
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("consumes a pre-mount file request without replaying it after remount", async () => {
+    const { contract } = createFilesStateHarness("files-request-remount");
+    contract.patch({
+      activePath: "/repo/original.md",
+      openPaths: ["/repo/original.md"],
+    });
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    requestExplorerFileOpen("/repo/linked.md");
+    const first = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: contract }),
+    );
+    await waitFor(() => {
+      expect(first.result.current.activeFile?.path).toBe("/repo/linked.md");
+    });
+    await act(async () => {
+      await first.result.current.selectOpenFile("/repo/original.md");
+    });
+    first.unmount();
+    mockReadFile.mockClear();
+
+    const second = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: contract }),
+    );
+
+    await waitFor(() => {
+      expect(second.result.current.activeFile?.path).toBe("/repo/original.md");
+    });
+    expect(second.result.current.openPaths).toEqual([
+      "/repo/original.md",
+      "/repo/linked.md",
+    ]);
+    expect(second.result.current.activePath).toBe("/repo/original.md");
+    expect(mockReadFile).not.toHaveBeenCalledWith(
+      "/repo/linked.md",
+      expect.anything(),
+    );
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
   });
 
   it("starts a path draft without discarding real tabs and materializes the selected file", async () => {

@@ -17,10 +17,14 @@ export type EventStreamName =
   | "fleet"
   | "terminal"
   | "pact"
-  | "session-stream";
+  | "session-stream"
+  | "runtime-snapshot";
 
 /** A typed handle returned by `ctx.events.on`; call to stop listening. */
-export type Unsubscribe = () => void;
+export type Unsubscribe = (() => void) & {
+  /** Resolves after the native listener is registered; new initial-snapshot consumers await it. */
+  ready?: Promise<void>;
+};
 
 /** Subscription surface exposed on `ctx.events`. Capability-gated per stream. */
 export interface PluginEvents {

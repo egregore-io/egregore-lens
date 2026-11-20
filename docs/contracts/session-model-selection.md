@@ -82,18 +82,34 @@ boundaries:
 - immediate queue acceptance may clear the composer according to existing
   chat behavior;
 - it does not update `reportedActive` and is not native success;
-- a later typed configured-turn failure must restore/preserve the exact frozen
-  draft or present a one-click retry that resubmits the same text and selection
-  with valid correlation semantics;
-- apply failure means zero native prompt submission;
+- a proven rejection before native admission may restore/preserve the exact
+  frozen draft or present a retry with valid correlation semantics;
+- a generic failed durable command is not proof of that rejection. A lost ACK,
+  timeout, or uncertain terminal preserves the original text, selection, and
+  client identity for inspection; it cannot create a fresh-ID `retryDraft`;
+- a claimed pre-admission apply rejection must prove zero native prompt
+  submission. Error text or a synthetic fixture's error code does not establish
+  that proof;
 - a completed receipt updates `reportedActive` only from Nexus's
   `appliedModel` result, which itself comes from native acknowledgement;
 - Lens observes the exact terminal receipt as a session-stream mutation bound
-  by `clientId + sessionId`; completed carries `result`, failed carries typed
+  by exact session and command identity, with caller-scoped client correlation;
+  completed carries `result`, failed carries typed
   `error`, and neither may be reconstructed from the request;
 - the requested selection is never treated as proof;
 - `desired` remains until the user changes it, even when reported active is
   older or a queued prompt fails.
+
+Handled acknowledgement uncertainty may consume only the captured submission,
+never a newer draft or its attachments. It does not update `reportedActive` or
+claim native acceptance. Reconnect may replay the existing pending identity;
+validated terminal evidence retires that operation without enabling an automatic
+new-ID retry. An already claimed model retry cannot roll back into another
+actionable retry merely because its acknowledgement was lost. These are the
+same delivery-evidence rules as C26, not a second model-delivery mechanism.
+Authentication replacement revokes old actionable client claims while retaining
+frozen selections for inspection. It does not clear desired/catalog/native model
+state or let an old same-client-ID result settle the new caller's submission.
 
 ## Ownership boundary
 
@@ -131,7 +147,8 @@ Promotion to ENFORCED requires:
 4. selection during an active turn applies only to later frozen prompts;
 5. two same-text concurrent prompts cannot cross selection or receipt;
 6. stale catalog/rebind fails before native mutation;
-7. apply failure submits zero native prompt and provides exact retry UX;
+7. proven pre-admission apply rejection submits zero native prompt and preserves
+   exact retry UX; generic failure/uncertainty cannot manufacture retry safety;
 8. completed receipt, not queue acceptance/request echo, updates active state;
 9. global provider picker behavior remains unchanged outside Nexus sessions;
 10. portable client contains no hardcoded model ids or harness imports;

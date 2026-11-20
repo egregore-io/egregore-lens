@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,61 @@ class _ReadHandle:
         self.path = path
         self.closed = False
         self.stream_calls: list[dict] = []
+        self.selector_calls: list[str] = []
+        self.field_calls: list[tuple[str, str]] = []
+        self.metadata = []
+        self.nodes = {}
+        for turn in engine.pages[path.name]:
+            for node in [turn, *turn.get("children", [])]:
+                self.nodes[node["id"]] = node
+                self.metadata.append({
+                    "ordinal": len(self.metadata) + 1,
+                    "component_id": node["id"],
+                    "component_type": node["componentType"],
+                    "parent_id": None if node is turn else turn["id"],
+                    "tool_name": node.get("tool_name"),
+                    "tool_call_id": node.get("tool_call_id"),
+                    "success": node.get("success"),
+                    "fields": [{"field": name, "is_json": name != "content"}
+                               for name in ("parameters", "content") if name in node],
+                })
+
+    def search_selector_eligibility(self, selector, allow_expensive_selector=False):
+        self.selector_calls.append(selector)
+        assert allow_expensive_selector is False
+        def matches(row):
+            node = self.nodes[row["component_id"]]
+            if selector == ".tool_result[success=false]":
+                return node["componentType"] == "tool_result" and node.get("success") is False
+            if selector == ".tool_call":
+                return node["componentType"] == "tool_call"
+            assert selector == ".tool_call+artifact"
+            return node["componentType"] == "tool_call" and any(
+                tag == "artifact" or tag.startswith("artifact:") for tag in node.get("tags", [])
+            )
+        ordinals = [row["ordinal"] for row in self.metadata if matches(row)]
+        return {"eligible_ordinals": ordinals, "eligible_components": len(ordinals),
+                "total_components": len(self.metadata) + 1, "execution_plan": "indexed_bitmap"}
+
+    def search_source_page(self, after_ordinal=None, max_components=256, max_metadata_bytes=1048576):
+        start = after_ordinal or 0
+        rows = self.metadata[start:start + max_components]
+        return {"components": rows, "total_components": len(self.metadata),
+                "next_ordinal": start + len(rows) if start + len(rows) < len(self.metadata) else None}
+
+    def read_search_field(self, locator, max_bytes):
+        from pactree import PactNotFound
+        key, field = locator["component_id"], locator["field"]
+        self.field_calls.append((key, field))
+        node = self.nodes[key]
+        if field not in node:
+            raise PactNotFound(f"component {key} has no field {field}")
+        value = node[field]
+        data = (value if isinstance(value, str) else json.dumps(value)).encode()
+        offset = locator["offset"]
+        end = min(offset + max_bytes, len(data))
+        return {"locator": locator, "data": list(data[offset:end]),
+                "next_offset": end if end < len(data) else None}
 
     def stream(self, **kwargs):
         self.stream_calls.append(kwargs)
@@ -84,6 +140,9 @@ class _ReadHandle:
                 self.engine.components[child_id] = child
                 child_ids.append(child_id)
             payload = dict(turn)
+            if kwargs.get("mode") == "current_surface":
+                payload.pop("children", None)
+                payload["child_ids"] = child_ids
             rows.append(
                 {
                     "row_id": f"row-{index}",
@@ -147,7 +206,11 @@ def _pact_file(root: Path, session: str, name: str = "session.pact") -> Path:
 
 def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    # message_surface supplies complete subtrees. Never require a separate
+    # component reader, which can trigger full replay on older index layouts.
+    monkeypatch.setattr(_ReadHandle, "component", None)
     _pact_file(tmp_path, "cody")
     engine = _Engine(
         {
@@ -171,7 +234,7 @@ def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
     assert engine.handles[0].stream_calls[0]["mode"] == "message_surface"
 
 
-def test_artifact_paging_reuses_one_snapshot_handle_per_pact(tmp_path: Path) -> None:
+def test_artifact_selection_reuses_one_snapshot_and_does_not_scan_messages(tmp_path: Path) -> None:
     _pact_file(tmp_path, "cody")
     engine = _Engine(
         {
@@ -187,12 +250,100 @@ def test_artifact_paging_reuses_one_snapshot_handle_per_pact(tmp_path: Path) -> 
     assert result["total"] == 2
     assert result["groups"][0]["artifacts"][0]["name"] == "two.ts"
     assert len(engine.handles) == 1
-    assert len(engine.handles[0].stream_calls) == 2
-    assert all(
-        call["mode"] == "message_surface"
-        for call in engine.handles[0].stream_calls
-    )
+    assert engine.handles[0].selector_calls == [".tool_call+artifact", ".tool_result[success=false]"]
+    # Only canonical latest-turn identity needs one native tail metadata page.
+    assert len(engine.handles[0].stream_calls) == 1
+    assert engine.handles[0].stream_calls[0]["limit"] == 2
+    assert engine.handles[0].stream_calls[0]["mode"] == "current_surface"
+    assert engine.handles[0].stream_calls[0]["direction"] == "before"
+    assert not engine.component_calls
     assert engine.handles[0].closed is True
+
+
+def test_indexed_artifacts_skip_unrelated_payloads_and_failed_pairs(tmp_path: Path) -> None:
+    _pact_file(tmp_path, "cody")
+    good = _artifact_turn("one", "same-id", "/work/needle.ts", 1000)
+    failed = _artifact_turn("two", "same-id", "/work/failed.ts", 2000)
+    # Distinct component identities but reused native tool ID: failure is scoped to its parent.
+    failed["children"][0]["id"] = "failed-call"
+    failed["children"][1]["id"] = "failed-result"
+    failed["children"][1]["success"] = False
+    engine = _Engine({"session.pact": [
+        _text_turn("old", "unrelated", "huge historical prose", 1), good, failed,
+        _text_turn("last", "latest", "no new artifact", 3000),
+    ]})
+    result = session_artifact_groups_paged(engine, tmp_path, "cody", query="NEEDLE")
+    assert result["total"] == 1
+    assert result["groups"][0]["artifacts"] == []
+    assert result["groups"][1]["artifacts"][0]["path"] == "/work/needle.ts"
+    reads = engine.handles[0].field_calls
+    assert ("call-same-id", "parameters") in reads
+    assert not any(field in ("content", "result") for _, field in reads)
+    assert not any(key in ("failed-call", "text-unrelated") for key, _ in reads)
+
+
+def test_missing_indexed_api_fails_without_message_scan(tmp_path: Path, monkeypatch) -> None:
+    _pact_file(tmp_path, "cody")
+    engine = _Engine({"session.pact": [_artifact_turn("one", "x", "/x", 1)]})
+    monkeypatch.setattr(_ReadHandle, "search_selector_eligibility", None)
+    with pytest.raises(RuntimeError, match="indexed.*search|search.*binding"):
+        session_artifact_groups_paged(engine, tmp_path, "cody")
+    assert not engine.handles[0].stream_calls
+    assert engine.handles[0].closed
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_indexed_artifact_field_budget_is_not_silent_truncation(tmp_path: Path, archived: bool) -> None:
+    _pact_file(tmp_path, "cody")
+    turn = _artifact_turn("one", "large", "/work/large.ts", 1000)
+    turn["children"][0]["parameters"]["new_string"] = "x" * (1024 * 1024)
+    if archived:
+        _pact_file(tmp_path, "cody", "session.archive.pact")
+    engine = _Engine({"session.pact": [] if archived else [turn],
+                      "session.archive.pact": [turn]})
+    with pytest.raises(RuntimeError, match="field parameters exceeds its read budget"):
+        session_artifact_groups_paged(engine, tmp_path, "cody")
+    assert all(handle.closed for handle in engine.handles)
+
+
+def test_indexed_artifact_external_refs_do_not_load_large_parameters(tmp_path: Path) -> None:
+    _pact_file(tmp_path, "cody")
+    turn = _artifact_turn("one", "large", "/work/wrong.ts", 1000)
+    turn["children"][0]["parameters"]["new_string"] = "x" * (1024 * 1024)
+    turn["children"][0]["external_refs"] = [{"path": "/work/right.ts", "role": "edited_file"}]
+    engine = _Engine({"session.pact": [turn]})
+    result = session_artifact_groups_paged(engine, tmp_path, "cody")
+    assert result["groups"][0]["artifacts"][0]["path"] == "/work/right.ts"
+    assert not any(field == "parameters" for _, field in engine.handles[0].field_calls)
+
+
+def test_indexed_archived_untagged_tools_and_limit_preserve_total(tmp_path: Path) -> None:
+    _pact_file(tmp_path, "cody")
+    _pact_file(tmp_path, "cody", "session.archive.pact")
+    old = _artifact_turn("old", "archived", "/work/old.ts", 1000)
+    old["children"][0].pop("tags")
+    untagged_current = _artifact_turn("skip", "not-tagged", "/work/skip.ts", 3000)
+    untagged_current["children"][0].pop("tags")
+    engine = _Engine({
+        "session.pact": [_artifact_turn("new", "current", "/work/new.ts", 2000), untagged_current],
+        "session.archive.pact": [old],
+    })
+    result = session_artifact_groups_paged(engine, tmp_path, "cody", limit=1)
+    assert result["total"] == 2
+    assert result["groups"][0]["artifacts"] == []
+    assert result["groups"][1]["artifacts"][0]["path"] == "/work/new.ts"
+    assert all(handle.closed for handle in engine.handles)
+
+
+def test_unsupported_selector_is_not_reported_as_empty(tmp_path: Path, monkeypatch) -> None:
+    _pact_file(tmp_path, "cody")
+    engine = _Engine({"session.pact": [_artifact_turn("one", "x", "/x", 1)]})
+    monkeypatch.setattr(_ReadHandle, "search_selector_eligibility", lambda *args, **kwargs: {
+        "execution_plan": "unsupported_for_snapshot", "eligible_ordinals": []
+    })
+    with pytest.raises(RuntimeError, match="unsupported for this snapshot"):
+        session_artifact_groups_paged(engine, tmp_path, "cody")
+    assert engine.handles[0].closed
 
 
 def test_message_stream_failure_closes_handle_and_fails_loud(

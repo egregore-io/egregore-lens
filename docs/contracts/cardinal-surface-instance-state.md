@@ -32,6 +32,11 @@ session selector, and `SurfaceInstance.params` are not state authority.
    `snapshot`, `patch`, and `reset`.
 10. State is deeply immutable at the read boundary, JSON-only, rejects
     prototype-pollution keys, and is at most 65,536 UTF-8 bytes after a patch.
+11. Native detach transfers the original surface id and bounded snapshot out
+    of band, never through surface params or persisted layout. The destination
+    reconciles its isolated engine record before rendering, adopts the snapshot,
+    and keeps registered initial state for `reset`. Detached edits use the same
+    engine-backed `patch`/`reset` contract as tiled surfaces.
 
 ## Cardinality semantics
 
@@ -48,12 +53,32 @@ The initial implementation supports only cardinality `1`:
 Cardinality is identified by registered surface definition, not tab title,
 component mount, active session, or feature-specific reducer branches.
 
+A link's reveal request focuses and reveals an existing instance in the target
+region without reapplying open-time context bindings or resetting instance
+state. If no instance exists there, normal surface opening applies. This is
+distinct from a normal reopen, which still applies the caller's open inputs.
+
 ## Instance-state lifecycle
 
 The workbench engine owns the heterogeneous state registry. A record is
 created during successful materialization before React can render the instance.
 It remains while the `SurfaceInstance.id` remains in structural layout truth.
 Only explicit structural removal runs optional disposal and deletes the record.
+
+Native detach uses a startup-only URL fragment, validated before opening and
+again in the destination and removed from the destination URL immediately after
+initialization. It survives React StrictMode initialization; it is not a restart
+restore mechanism. Unsupported or outdated hosts fail explicitly. The source
+is retained until Electron's document load or Tauri's window-creation event
+succeeds; creation/load failure keeps the original source and surfaces an error.
+Only one native-open attempt per source surface may be in flight. The transferred
+snapshot is captured when that attempt begins, not a live cross-window mirror.
+If the source's structure or snapshot changes before opening completes, detach
+reports a conflict and leaves the newer source intact. The already opened copy
+may remain stale; this protocol does not supply a target-window rollback handle.
+That success boundary is not a renderer-ready acknowledgment. Browser tabs and
+selection transfer, but guest DOM, in-page forms and Chromium navigation history
+are not serialized by this handoff and may reload in the new window.
 
 The renderer receives a scoped contract for its own id. Native and extension
 surfaces use the same door. Manifest-defined initial state is inert JSON; it

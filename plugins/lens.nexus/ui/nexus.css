@@ -697,6 +697,18 @@
   font-size: calc(var(--lens-font-ui-size) * 0.85);
   color: #e8926f;
 }
+.nx-conversation-provenance {
+  padding: var(--lens-space-1) var(--lens-space-4);
+  font-size: var(--font-size-sm);
+  color: var(--lens-text-secondary);
+}
+.nx-live-view {
+  cursor: help;
+}
+.nx-live-view:focus-visible {
+  outline: var(--lens-border-width) solid var(--lens-text-secondary);
+  outline-offset: var(--lens-space-1);
+}
 .nx-conversation-error-detail {
   color: var(--lens-text-secondary);
   font-family: var(--lens-font-mono, ui-monospace, monospace);

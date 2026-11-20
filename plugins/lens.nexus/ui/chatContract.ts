@@ -28,10 +28,18 @@ import type {
 } from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
+import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
 
 export type NexusConversationRow = {
+  evidence?: RecordingEvidence;
+  projection?: "live-aggregate";
   key: string;
+  channel?: "reasoning" | null;
+  /** Presentation identity for a marked source occurrence, never native provenance. */
+  occurrenceId?: string | null;
   /** Stable upstream message identity, separate from the render key's stream
    * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
   messageId?: string | null;
@@ -67,6 +75,9 @@ export type NexusSessionModelProfile = NonNullable<
     Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
   >["profile"]
 >;
+export type NexusComposerTelemetry = NonNullable<NonNullable<
+  Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
+>["telemetry"]>;
 
 const NEXUS_ATTACHMENT_HEADER = "Attachments:";
 
@@ -118,12 +129,13 @@ function toToolChip(
     }
   }
   return {
-    id: `nexus-tool:${tool.id}`,
+    id: `nexus-tool:${row.occurrenceId || tool.id}`,
     kind: "tool_call",
     name,
+    ...(row.projection ? { rowSource: row.projection } : {}),
     params,
     status:
-      tool.status === "running" || tool.status === "error"
+      tool.status === "running" || tool.status === "error" || tool.status === "unknown"
         ? tool.status
         : "done",
     result: tool.result || undefined,
@@ -195,6 +207,15 @@ export function toChatMessage(
   laneOwner?: string,
   surfaceRole: NexusSurfaceRole = "main",
 ): ChatPlaneMessage {
+  if (row.evidence) return {
+    id: row.key,
+    // Layout envelope only, never a source/provider/PACT role.
+    role: "system",
+    content: row.body,
+    renderKind: NEXUS_RECORDING_EVIDENCE_KIND,
+    timestamp: row.when,
+    metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence },
+  };
   const summary = row.summary ?? summarizeBody(row.body);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
   const harness = row.authorKind === "human" ? "human" : row.authorKind;
@@ -210,10 +231,12 @@ export function toChatMessage(
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
+    ...(row.channel === "reasoning" && !row.mine ? { renderKind: "provider_reasoning" } : {}),
     timestamp: row.when,
     metadata:
       mode === "session"
-        ? { source: "nexus", laneOwner: laneOwner ?? null }
+        ? { source: "nexus", laneOwner: laneOwner ?? null,
+            ...(row.projection ? { projection: row.projection } : {}) }
         : {
             author: {
               id: row.sessionId ?? row.author,
@@ -238,6 +261,7 @@ export function toChatMessage(
                     .join(" · "),
             },
             source: "nexus",
+            ...(row.projection ? { projection: row.projection } : {}),
             nexus: {
               mode,
               target: laneOwner ?? null,
@@ -262,8 +286,8 @@ export function buildNexusChatContract(options: {
   replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
   onSubmit: (text: string, clientMessageId?: string) => Promise<void>;
-  /** Mid-turn injection (core Queue/Steer fork). Present only when the
-   * target harness supports it — absence hides the Steer control. */
+  /** Explicit mid-turn injection when supported by the target harness.
+   * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
   /** Stop the active turn without replacement input (visible session Stop).
    * Agent-session mode only — thread/DM never wire it. */
@@ -271,6 +295,8 @@ export function buildNexusChatContract(options: {
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
   profile?: NexusSessionModelProfile;
+  telemetry?: NexusComposerTelemetry;
+  workingDirectory?: NexusComposerWorkingDirectory;
   pagination?: {
     hasBefore: boolean;
     loadingBefore: boolean;
@@ -285,7 +311,7 @@ export function buildNexusChatContract(options: {
   const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
   for (const row of options.rows) {
-    if (row.tool) {
+    if (row.tool && !row.evidence) {
       const chip = toToolChip(row, row.tool, options.resolveMessage);
       if (openGroup) {
         openGroup.calls.push(chip);
@@ -310,7 +336,9 @@ export function buildNexusChatContract(options: {
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
     // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
     const renderKind =
-      options.mode === "thread" || options.mode === "dm"
+      row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
+        ? "provider_reasoning"
+        : options.mode === "thread" || options.mode === "dm"
         ? NEXUS_CHANNEL_MESSAGE_KIND
         : hasNexusTag(row.body)
           ? NEXUS_SIGNAL_KIND
@@ -366,6 +394,14 @@ export function buildNexusChatContract(options: {
         options.replyTarget,
       ),
       inFlight: options.inFlight,
+      // Until exact daemon auto admission is supported, Send always uses the
+      // existing boundary prompt. Redirect capability is explicit-only.
+      ...(options.mode === "session"
+        ? { defaultSubmitMode: "submit" as const }
+        : {}),
+      ...(options.mode === "session" && options.workingDirectory
+        ? { workingDirectory: options.workingDirectory }
+        : {}),
       ...(options.prepareSubmit
         ? { prepareSubmit: options.prepareSubmit }
         : {}),
@@ -413,17 +449,23 @@ export function buildNexusChatContract(options: {
             ]
           : [],
       profile: options.mode === "session" ? options.profile : undefined,
+      ...(options.mode === "session" && options.telemetry ? { telemetry: options.telemetry } : {}),
     },
   });
 }
 
 export function createNexusSessionModelProfile(options: {
   snapshot: SessionModelSnapshot;
+  runtimeSnapshot?: RuntimeSnapshotState | null;
   refreshCatalog(): Promise<SessionModelSnapshot>;
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
 }): NexusSessionModelProfile {
-  const reportedActive = options.snapshot.reportedActive;
+  // The model report is display evidence, not a catalog or native apply ack.
+  // Omitted preserves the legacy applied-ack path; null means no live report.
+  const reported = composerReportedModel(options.runtimeSnapshot);
+  const reportedActive = options.runtimeSnapshot === undefined
+    ? options.snapshot.reportedActive : reported;
   const desired = options.snapshot.desired;
   const refresh = async () => {
     await options.refreshCatalog();
@@ -432,6 +474,10 @@ export function createNexusSessionModelProfile(options: {
     activeModel: reportedActive
       ? { provider: reportedActive.modelId, reasoningEffort: "auto" }
       : null,
+    ...(reported ? {
+      activeModelDescription: reported.description,
+      activeModelBrand: reported.brand,
+    } : {}),
     desiredModel: desired
       ? { provider: desired.modelId, reasoningEffort: "auto" }
       : null,
@@ -467,6 +513,23 @@ export function createNexusSessionModelProfile(options: {
       throw new Error("Nexus session model routing has no profile authority");
     },
   };
+}
+
+function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined) {
+  if (!snapshot || snapshot.phase !== "ready" || snapshot.report.invalid) return null;
+  const runtime = snapshot.runtime;
+  const binding = snapshot.report.binding;
+  const report = runtime?.modelReport;
+  if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
+    || !runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || !report?.observerActive) return null;
+  for (const [slot, description] of [[report.responseReported, "response"], [report.turnSelected, "turn selection"], [report.configured, "configured"]] as const) {
+    if (slot.status === "observed") return {
+      modelId: slot.observation.modelId,
+      description,
+      brand: slot.observation.providerId ?? runtime.harness,
+    };
+  }
+  return null;
 }
 
 function sessionModelGroups(

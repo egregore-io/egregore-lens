@@ -1,6 +1,6 @@
-import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { IconButton } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import { AddressBar } from "@/ui/features/explorer/AddressBar";
 import {
@@ -41,13 +41,16 @@ export const browserPaneContribution: PaneContribution = {
   Render: BrowserSurface,
 };
 
+const NEW_TAB_ID = "browser:new-tab";
+
 export function BrowserSurface({
   contract,
   pane,
 }: Partial<PaneContributionRenderProps>) {
   const surfaceContract = requireBrowserContract(contract);
-  const { tabs, activeTabId } = readBrowserSurfaceState(surfaceContract.instanceState);
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
+  const sectionRef = useRef<HTMLElement>(null);
+  const { tabs, activeTabId, draftOpen } = readBrowserSurfaceState(surfaceContract.instanceState);
+  const activeTab = draftOpen ? null : tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
 
   function setActiveBrowserTab(
     id: string,
@@ -56,6 +59,7 @@ export function BrowserSurface({
     surfaceContract.instanceState.patch({
       tabs: nextTabs,
       activeTabId: id,
+      draftOpen: false,
     });
   }
 
@@ -63,14 +67,23 @@ export function BrowserSurface({
     replaceBrowserTab(previousId, nextTab);
   }
 
-  function replaceBrowserTab(previousId: string, nextTab: BrowserTab) {
-    const withoutPrevious = tabs.filter((tab) => tab.id !== previousId);
-    const existingIndex = withoutPrevious.findIndex((tab) => tab.id === nextTab.id);
-    const nextTabs =
-      existingIndex >= 0
-        ? withoutPrevious.map((tab, index) => (index === existingIndex ? nextTab : tab))
-        : [...withoutPrevious, nextTab];
-    setActiveBrowserTab(nextTab.id, nextTabs);
+  function replaceBrowserTab(previousId: string, nextTab: BrowserTab, activate = false) {
+    const current = readBrowserSurfaceState(surfaceContract.instanceState);
+    if (!current.tabs.some((tab) => tab.id === previousId)) return;
+    const nextTabs = current.tabs
+      .filter((tab) => tab.id === previousId || tab.id !== nextTab.id)
+      .map((tab) => tab.id === previousId ? nextTab : tab);
+    surfaceContract.instanceState.patch({
+      tabs: nextTabs,
+      activeTabId: activate || current.activeTabId === previousId
+        ? nextTab.id : current.activeTabId,
+      draftOpen: activate ? false : current.draftOpen,
+    });
+  }
+
+  function openNewTab() {
+    surfaceContract.instanceState.patch({ draftOpen: true });
+    if (draftOpen) sectionRef.current?.querySelector<HTMLInputElement>("input")?.focus();
   }
 
   // Markdown links (and other surfaces) open URLs here via the request
@@ -79,7 +92,12 @@ export function BrowserSurface({
   useEffect(() => {
     if (!urlOpenRequest) return;
     if (!consumeBrowserUrlOpenRequest(urlOpenRequest.nonce)) return;
-    openUrl(urlOpenRequest.url);
+    const normalized = normalizeUrl(urlOpenRequest.url);
+    if (!normalized) return;
+    const current = readBrowserSurfaceState(surfaceContract.instanceState);
+    const existing = current.tabs.find((tab) => tab.source.url === normalized);
+    const tab = existing ?? browserTabFromSource(normalized);
+    setActiveBrowserTab(tab.id, existing ? current.tabs : [...current.tabs, tab]);
   });
 
   const openUrl = (value: string) => {
@@ -87,7 +105,7 @@ export function BrowserSurface({
     if (!normalized) return;
     const tab = browserTabFromSource(normalized);
     if (activeTab) {
-      replaceBrowserTab(activeTab.id, tab);
+      replaceBrowserTab(activeTab.id, tab, true);
       return;
     }
     const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
@@ -95,9 +113,11 @@ export function BrowserSurface({
   };
 
   return (
-    <section className="browser-surface">
+    <section className="browser-surface" ref={sectionRef}>
       <AddressBar
+        key={draftOpen ? "new-tab" : "website"}
         ariaLabel="Web URL"
+        autoFocus={draftOpen}
         errorMessage="Enter a valid URL."
         initialValue={activeTab?.source.url ?? ""}
         leading={<BrowserNavigationControls activeTabId={activeTab?.id ?? null} />}
@@ -106,17 +126,17 @@ export function BrowserSurface({
         submitLabel="Open web URL"
         validate={isValidUrlInput}
       />
-      <BrowserMainTabs hasWebTabs={tabs.length > 0} onSelect={() => {
+      <BrowserMainTabs hasWebTabs={tabs.length > 0 || draftOpen} onSelect={() => {
         if (activeTab) setActiveBrowserTab(activeTab.id);
       }} />
-      {tabs.length > 0 ? (
-        <BrowserWebsiteTabs
-          activeId={activeTab?.id ?? null}
-          contract={surfaceContract}
-          onSelect={(id) => setActiveBrowserTab(id)}
-          tabs={tabs}
-        />
-      ) : null}
+      <BrowserWebsiteTabs
+        activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
+        contract={surfaceContract}
+        draftOpen={draftOpen}
+        onNewTab={openNewTab}
+        onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
+        tabs={tabs}
+      />
       <div className="browser-content" data-testid="browser-content">
         {tabs.length > 0 ? (
           <BrowserTabContent
@@ -125,9 +145,8 @@ export function BrowserSurface({
             paneId={pane?.id ?? surfaceContract.identity.surfaceId}
             tabs={tabs}
           />
-        ) : (
-          <BrowserEmptyState />
-        )}
+        ) : null}
+        {!activeTab ? <BrowserEmptyState /> : null}
       </div>
     </section>
   );
@@ -230,11 +249,15 @@ function BrowserMainTabs({
 
 function BrowserWebsiteTabs({
   contract,
+  draftOpen,
+  onNewTab,
   onSelect,
   activeId,
   tabs,
 }: {
   contract?: Partial<PaneContributionRenderProps>["contract"];
+  draftOpen: boolean;
+  onNewTab: () => void;
   onSelect: (id: string) => void;
   activeId: string | null;
   tabs: readonly BrowserTab[];
@@ -259,16 +282,31 @@ function BrowserWebsiteTabs({
     id: tab.id,
     label: <span>{tab.title}</span>,
     shellClassName: "file-preview-tab-shell browser-web-tab-shell",
-    title: tab.source.url,
+    title: `${tab.title}\n${tab.source.url}`,
   }));
+  if (draftOpen) {
+    items.push({
+      id: NEW_TAB_ID,
+      label: <span>New tab</span>,
+      title: "New tab",
+      className: "file-preview-web-tab lens-button",
+      shellClassName: "file-preview-tab-shell browser-web-tab-shell",
+    });
+  }
   return (
-    <TabStrip
-      activeId={activeId}
-      ariaLabel="Open websites"
-      className="file-preview-web-tabs"
-      items={items}
-      onSelect={onSelect}
-    />
+    <div className="browser-website-tabs">
+      <TabStrip
+        activeId={activeId}
+        ariaLabel="Open websites"
+        className="file-preview-web-tabs"
+        items={items}
+        onSelect={onSelect}
+      />
+      <IconButton aria-label="New tab" className="browser-new-tab" onClick={onNewTab}
+        title="New tab" type="button" variant="ghost">
+        <Plus size={13} />
+      </IconButton>
+    </div>
   );
 }
 
@@ -314,34 +352,61 @@ function BrowserWebView({
     identity: string;
     partition: string;
   } | null>(null);
+  const [guestError, setGuestError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const surfaceId = `${paneId ?? "browser"}:${tab.id}`;
+  const sourceUrl = tab.source.url;
+  const allowlistScope = tab.contentType === "live" ? "browser:live" : "browser:url";
+  const agentDrivable = tab.capabilities.agentDrivable;
 
   useEffect(() => {
     let cancelled = false;
-    const binding = browserGuestBindingForTab(tab);
+    let resolved: { identity: string; partition: string } | null = null;
     const resolveGuest = window.lensElectron?.browserResolveGuest;
+    const disposeGuest = window.lensElectron?.browserDisposeGuest;
+    const release = (handle: { identity: string }) => {
+      void disposeGuest?.({ identity: handle.identity, surfaceId }).catch((error) => {
+        console.error("Could not release browser guest", error);
+      });
+    };
+    setGuestHandle(null);
+    setGuestError(null);
     if (!resolveGuest) {
-      setGuestHandle(null);
+      setGuestError("The desktop browser connection is unavailable. Open this page in Lens desktop.");
       return;
     }
-    void resolveGuest({ surfaceId, binding }).then((handle) => {
-      if (cancelled) {
-        void window.lensElectron?.browserDisposeGuest?.({
-          identity: handle.identity,
+    async function resolve() {
+      try {
+        const handle = await resolveGuest!({
           surfaceId,
+          binding: { guest: {
+            source: { kind: "url", url: sourceUrl },
+            allowlistScope,
+            agentDrivable,
+          } },
         });
-        return;
+        if (cancelled) {
+          release(handle);
+          return;
+        }
+        resolved = handle;
+        setGuestHandle(handle);
+      } catch (error) {
+        if (!cancelled) {
+          setGuestError(error instanceof Error ? error.message : "Could not open the browser connection.");
+        }
       }
-      setGuestHandle(handle);
-    });
+    }
+    void resolve();
     return () => {
       cancelled = true;
+      if (resolved) release(resolved);
     };
-  }, [surfaceId, tab]);
+  }, [surfaceId, sourceUrl, allowlistScope, agentDrivable, attempt]);
 
   useEffect(() => {
     const webview = ref.current;
-    if (!webview) return;
+    if (!guestHandle || !webview) return;
     registerBrowserWebview(tab.id, webview);
     const commitNavigation = () => {
       const nextUrl = webview.getURL?.();
@@ -359,17 +424,28 @@ function BrowserWebView({
       webview.removeEventListener("did-navigate-in-page", commitNavigation);
       webview.removeEventListener("page-title-updated", commitNavigation);
     };
-  }, [onTabChange, tab]);
+  }, [guestHandle, onTabChange, tab]);
 
-  useEffect(() => {
-    if (!guestHandle) return;
-    return () => {
-      void window.lensElectron?.browserDisposeGuest?.({
-        identity: guestHandle.identity,
-        surfaceId,
-      });
-    };
-  }, [guestHandle, surfaceId]);
+  // Electron fixes a webview's partition at first navigation. Mounting it
+  // before host authorization creates a rejected guest that cannot recover
+  // when the asynchronous partition arrives.
+  if (!guestHandle) {
+    return (
+      <div
+        aria-hidden={!active}
+        className="browser-webview-state routed-preview-stub browser-placeholder"
+        role={guestError ? "alert" : "status"}
+      >
+        <strong>{guestError ? "Browser could not open" : "Opening browser…"}</strong>
+        {guestError ? <>
+          <span>{guestError}</span>
+          <Button onClick={() => setAttempt((value) => value + 1)} type="button" variant="ghost">
+            Retry browser
+          </Button>
+        </> : null}
+      </div>
+    );
+  }
 
   return (
     <webview
@@ -377,22 +453,12 @@ function BrowserWebView({
       aria-hidden={!active}
       className="browser-webview"
       data-testid="browser-webview"
-      partition={guestHandle?.partition}
+      partition={guestHandle.partition}
       ref={ref}
       src={tab.source.url}
       tabIndex={active ? 0 : -1}
     />
   );
-}
-
-function browserGuestBindingForTab(tab: BrowserTab) {
-  return {
-    guest: {
-      source: tab.source,
-      allowlistScope: tab.contentType === "live" ? "browser:live" : "browser:url",
-      agentDrivable: tab.capabilities.agentDrivable,
-    },
-  };
 }
 
 function BrowserEmptyState() {

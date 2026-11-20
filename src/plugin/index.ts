@@ -79,3 +79,11 @@ export type {
 } from "./context";
 
 export type { LensPlugin } from "./plugin";
+export { PluginInteropError } from "./interopError";
+export type { PluginInteropErrorCode } from "./interopError";
+export type {
+  InteropJson, InteropValueSchema, PluginInteropAPI, PluginInteropRequest,
+  PluginInteropHandler, PluginInteropDeclaration, PluginInteropExport,
+  PluginInteropOperation, PluginInteropDependency, PluginInteropCatalogEntry,
+  PluginInteropCatalogPage,
+} from "./interopTypes";

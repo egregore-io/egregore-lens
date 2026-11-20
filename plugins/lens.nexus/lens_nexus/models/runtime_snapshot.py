@@ -1,0 +1,55 @@
+"""Canonical runtime snapshot server frames, not a durable replay cursor."""
+from typing import Annotated, Any, Literal
+
+from pydantic import ConfigDict, Field, StrictBool, StrictStr, TypeAdapter, model_validator
+
+from .runtime_telemetry import Identity, MAX_SAFE, RuntimeModelReport, Source, TelemetryWire
+
+LifecycleTime = Annotated[int, Field(strict=True)] | Annotated[float, Field(strict=True, allow_inf_nan=False)]
+Sequence = Annotated[int, Field(strict=True, ge=1, le=MAX_SAFE)]
+
+
+class RuntimeSnapshotRow(TelemetryWire):
+    runtime_id: Identity
+    agent_id: Identity
+    harness: Identity
+    presence: Literal["online", "busy", "offline"]
+    active: StrictBool
+    started_at: LifecycleTime
+    stopped_at: LifecycleTime | None = None
+    last_heartbeat: LifecycleTime | None = None
+    cwd: StrictStr | None = None
+    transport: StrictStr | None = None
+    model_report: RuntimeModelReport | None = None
+
+
+class _Envelope(TelemetryWire):
+    model_config = ConfigDict(extra="forbid")
+    subscription_id: Source
+    agent_id: Identity
+    sequence: Sequence
+
+
+class RuntimeSnapshotFrame(_Envelope):
+    t: Literal["runtime.snapshot"]
+    runtimes: list[RuntimeSnapshotRow]
+
+    @model_validator(mode="after")
+    def check_owners(self):
+        ids = [row.runtime_id for row in self.runtimes]
+        if len(set(ids)) != len(ids) or any(row.agent_id != self.agent_id for row in self.runtimes):
+            raise ValueError("runtime snapshot ownership mismatch")
+        return self
+
+
+class RuntimeUnavailableFrame(_Envelope):
+    t: Literal["runtime.unavailable"]
+    reason: Literal["unauthorized", "notFound", "unavailable", "invalidSnapshot"]
+
+
+_FRAME = TypeAdapter(Annotated[RuntimeSnapshotFrame | RuntimeUnavailableFrame, Field(discriminator="t")])
+
+
+def parse_runtime_snapshot(value: Any) -> dict[str, Any]:
+    """Validate an entire frame before handing any row to a subscriber."""
+    return _FRAME.validate_python(value).model_dump(by_alias=True, exclude_none=True)

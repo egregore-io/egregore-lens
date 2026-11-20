@@ -1,0 +1,38 @@
+@layer lens-features {
+  .lens-brief-telemetry {
+    flex: none;
+    min-width: 0;
+    border-block: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-telemetry-heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1) var(--lens-space-2);
+    min-width: 0;
+  }
+  .lens-brief-telemetry-value {
+    color: var(--lens-text-secondary);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .lens-brief-telemetry .lens-disclosure summary {
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+  }
+  .lens-brief-telemetry .lens-disclosure-label { min-width: 0; }
+  .lens-brief-telemetry .lens-disclosure-body {
+    max-height: min(18rem, 35vh);
+    overflow-y: auto;
+  }
+  .lens-brief-telemetry-details { margin: 0; }
+  .lens-brief-telemetry-meter { margin-block: 0 var(--lens-space-2); }
+  .lens-brief-telemetry-details > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--lens-space-2);
+    padding-block: var(--lens-space-1);
+  }
+  .lens-brief-telemetry-details dt { color: var(--lens-text-muted); }
+  .lens-brief-telemetry-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .lens-brief-telemetry-details :is(dt, dd) { overflow-wrap: anywhere; }
+}

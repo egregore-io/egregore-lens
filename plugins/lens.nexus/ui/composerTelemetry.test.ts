@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import fixture from "../tests/fixtures/runtime.telemetry.json";
+import { createRuntimeSnapshotState, reduceRuntimeSnapshotState } from "./runtimeSnapshotState";
+import { buildComposerTelemetry } from "./telemetryBrief";
+
+function ready(row = structuredClone(fixture)) {
+  let state = createRuntimeSnapshotState({ gatewayUrl: "http://gateway", agentId: row.agentId, runtimeId: row.runtimeId });
+  const base = { gatewayUrl: "http://gateway", agentId: row.agentId, connectionGeneration: 1, subscriptionId: "watch" };
+  state = reduceRuntimeSnapshotState(state, { ...base, kind: "connecting" });
+  return reduceRuntimeSnapshotState(state, { ...base, kind: "frame", frame: {
+    t: "runtime.snapshot", subscriptionId: "watch", agentId: row.agentId, sequence: 1, runtimes: [row],
+  } });
+}
+
+describe("composer context and usage-limit projection", () => {
+  it("preserves native display percentage, and maps quota not cumulative usage", () => {
+    const row = structuredClone(fixture);
+    row.modelReport.telemetry.context.observation.remainingPercent.value = 84;
+    row.modelReport.telemetry.context.observation.remainingPercent.provenance = "estimated";
+    Object.assign(row.modelReport.telemetry.context.observation.remainingPercent, { basis: "native/display" });
+    const display = buildComposerTelemetry(ready(row), true);
+    expect(display.context.remainingPercent).toBe(84);
+    expect(display.context.state).toBe("Estimated");
+    expect(display.context.note).toContain("native/display");
+    expect(display.usage.scope).toContain("Account");
+    expect(display.usage.scope).toContain("non-secret/account");
+    expect(display.usage.windows[0]).toMatchObject({ remainingPercent: 89.5, resetsAt: "1970-01-01T05:00:00.000Z" });
+    expect(display.usage.windows[1]?.summary).toBe("42 of 100 requests remaining");
+    expect(JSON.stringify(display)).not.toContain("120 tokens");
+  });
+  it("does not infer remaining context from cumulative usage or missing context percentage", () => {
+    const state = ready();
+    const slot = state.runtime!.modelReport!.telemetry!.context;
+    if (slot.status !== "observed") throw new Error("fixture");
+    delete slot.observation.remainingPercent;
+    expect(buildComposerTelemetry(state, true).context.remainingPercent).toBeUndefined();
+    expect(buildComposerTelemetry(state, true).context.summary).toContain("250 tokens used");
+  });
+  it.each(["disconnected", "unavailable", "awaitingSnapshot"] as const)("clears current numbers for %s", phase => {
+    const display = buildComposerTelemetry({ ...ready(), phase }, true);
+    expect(display.context.remainingPercent).toBeUndefined();
+    expect(display.usage.windows).toEqual([]);
+    expect(display.context.state).not.toBe("Live");
+  });
+  it("marks stopped evidence stale and authoritative absence not reported", () => {
+    const state = ready();
+    state.runtime!.active = false;
+    expect(buildComposerTelemetry(state, true).context).toEqual({ state: "Stale" });
+    expect(buildComposerTelemetry({ ...ready(), runtime: undefined }, true).usage.windows).toEqual([]);
+    expect(buildComposerTelemetry(undefined, false).context.state).toBe("Disconnected");
+  });
+  it("does not label heartbeat-offline evidence live even if the observer flag remains active", () => {
+    const state = ready();
+    state.runtime!.presence = "offline";
+    expect(buildComposerTelemetry(state, true)).toEqual({ context: { state: "Stale" }, usage: { state: "Stale", windows: [] } });
+  });
+  it("preserves estimated remaining-token provenance without a percentage", () => {
+    const state = ready();
+    const slot = state.runtime!.modelReport!.telemetry!.context;
+    if (slot.status !== "observed") throw new Error("fixture");
+    slot.observation = { metadata: slot.observation.metadata, remainingTokens: { value: 42, provenance: "estimated", basis: "native/remaining-estimate" } };
+    const context = buildComposerTelemetry(state, true).context;
+    expect(context.state).toBe("Estimated");
+    expect(context.summary).toBe("42 tokens remaining · estimated");
+    expect(context.note).toContain("native/remaining-estimate");
+    expect(context.remainingPercent).toBeUndefined();
+  });
+  it("keeps unknown categories independent of observed context", () => {
+    const state = ready();
+    state.runtime!.modelReport!.telemetry!.quota = { status: "unknown", capability: "unverified" };
+    const display = buildComposerTelemetry(state, true);
+    expect(display.context.remainingPercent).toBe(75);
+    expect(display.usage).toMatchObject({ state: "Not reported", windows: [] });
+  });
+  it("preserves zero, overage, absent account identity and out-of-Date-range reset", () => {
+    const state = ready();
+    const quota = state.runtime!.modelReport!.telemetry!.quota;
+    if (quota.status !== "observed") throw new Error("fixture");
+    delete quota.observation.accountId;
+    quota.observation.windows[0]!.usedPercent = 150;
+    quota.observation.windows[0]!.resetsAt = Number.MAX_SAFE_INTEGER;
+    quota.observation.windows[1]!.remainingPercent = 0;
+    const display = buildComposerTelemetry(state, true);
+    expect(display.usage.scope).toContain("identity not reported");
+    expect(display.usage.windows[0]).toMatchObject({ usedPercent: 150, resetsAt: "9007199254740991 ms since Unix epoch" });
+    expect(display.usage.windows[0]?.remainingPercent).toBeUndefined();
+    expect(display.usage.windows[1]?.remainingPercent).toBe(0);
+  });
+});

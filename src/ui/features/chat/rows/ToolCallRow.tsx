@@ -135,7 +135,7 @@ function ToolCallRowImpl({
               size="xs"
               className="lens-tool-row-meta u-row u-shrink-0"
             >
-              <span className="lens-tool-row-status-label">{chip.status}</span>
+              <span className="lens-tool-row-status-label">{chip.status === "unknown" ? "Result unavailable" : chip.status}</span>
               <ChevronDown className="lens-tool-row-caret u-shrink-0" />
             </Button>
           </DropdownMenuTrigger>

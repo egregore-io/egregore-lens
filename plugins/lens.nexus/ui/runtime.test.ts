@@ -1,7 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
+import type { NexusStreamRow } from "./sessionStreamStore";
+import manifest from "../lens-plugin.json";
 
 function fakeCtx(responses: Record<string, unknown>): {
   ctx: PluginContext;
@@ -51,7 +53,7 @@ function fakeCtx(responses: Record<string, unknown>): {
 }
 
 const CONNECTED = {
-  status: { configured: true, connected: true, gatewayUrl: "http://g" },
+  status: { configured: true, connected: true, gatewayUrl: "http://g", recordingMode: "gateway" },
   threads: { threads: [] },
   members: {
     members: [
@@ -67,6 +69,92 @@ const CONNECTED = {
     ],
   },
 };
+
+it("uses backend-confirmed local operator identity without a password wizard", async () => {
+  const responses = { ...CONNECTED, status: { ...CONNECTED.status,
+    writeAuthenticated: true, localOperatorName: "Operator", localOperatorProject: "default" } };
+  const { ctx, invoke } = fakeCtx(responses);
+  const ui = new NexusUi(ctx);
+  expect(ui.showFirstBootWizard()).toBe(false);
+  await ui.store.refresh();
+  expect(ui.identityName()).toBe("Operator");
+  expect(ui.needsFirstBoot()).toBe(false);
+  expect(ui.showFirstBootWizard()).toBe(false);
+  expect(ctx.storage.get("identity", null)).toBeNull();
+  expect(invoke.mock.calls.some(([verb]) => verb === "login")).toBe(false);
+  responses.status = { ...responses.status, writeAuthenticated: false };
+  await ui.store.refresh();
+  expect(ui.identityName()).toBe("operator");
+  expect(ui.showFirstBootWizard()).toBe(true);
+  ui.dispose();
+});
+
+it.each(["disconnected", "signed-out", "missing-project"])(
+  "does not adopt local operator presentation when %s", async (failure) => {
+    const { ctx } = fakeCtx({ ...CONNECTED, status: { ...CONNECTED.status,
+      connected: failure !== "disconnected", writeAuthenticated: failure !== "signed-out",
+      localOperatorName: "unverified", localOperatorProject: failure === "missing-project" ? null : "default" } });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    expect(ui.identityName()).toBe("operator");
+    expect(ui.needsFirstBoot()).toBe(true);
+    ui.dispose();
+  },
+);
+
+it("captures side-chat brief identity in params, binding and restoration", async () => {
+  const { ctx } = fakeCtx(CONNECTED);
+  const ui = new NexusUi(ctx);
+  await ui.store.refresh();
+  ui.openSideChat("session", "harbor", undefined, "brief");
+  const exact = { agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" };
+  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-side-chat",
+    expect.objectContaining(exact), expect.objectContaining({ chatBinding: expect.objectContaining({ target: expect.objectContaining(exact) }) }));
+  for (const id of ["nexus-side-chat", "nexus-conversation"]) {
+    const surface = manifest.contributes.surfaces.find(surface => surface.id === id)!;
+    expect(surface.restorableParams).toEqual(expect.arrayContaining(Object.keys(exact)));
+  }
+  ui.dispose();
+});
+
+it("captures direct main author entry before a display name can be reused", async () => {
+  const { ctx } = fakeCtx(CONNECTED);
+  const ui = new NexusUi(ctx);
+  await ui.store.refresh();
+  ui.openConversation("session", "harbor");
+  expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+    { mode: "session", target: "harbor", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" },
+    expect.anything(), expect.anything());
+  expect(ui.activeLane()).toMatchObject({ agentId: "a_harbor", sessionId: "s_harbor" });
+  ui.dispose();
+});
+
+it("opens transcript and brief with the same captured authority", async () => {
+  const dispatchEvent = vi.fn();
+  vi.stubGlobal("window", { dispatchEvent });
+  const { ctx } = fakeCtx(CONNECTED);
+  const ui = new NexusUi(ctx);
+  try {
+    await ui.store.refresh();
+    ui.openAgentSession("harbor");
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agent-brief",
+      { target: "harbor", agentId: "a_harbor", sessionId: "s_harbor", gatewayUrl: "http://g" }, { title: "harbor" });
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+      expect.objectContaining({ target: "harbor", agentId: "a_harbor", sessionId: "s_harbor" }), expect.anything(), expect.anything());
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ agentId: "a_harbor", sessionId: "s_harbor" }) }));
+  } finally { ui.dispose(); vi.unstubAllGlobals(); }
+});
+
+it("preserves reasoning when projecting the exact session stream", async () => {
+  const { ctx } = fakeCtx(CONNECTED);
+  const ui = new NexusUi(ctx);
+  await ui.store.refresh();
+  const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+  const lane = ui.sessionLaneKey("old-name", authority);
+  ui.sessionStream.apply({ session: lane, op: "upsert", row: { id: "thought", role: "agent", channel: "reasoning", text: "same", when: 0 } });
+  expect(ui.sessionConversationRows("old-name", "operator", authority)[0]).toMatchObject({ channel: "reasoning", author: "harbor", authorKind: "claude" });
+  ui.dispose();
+});
 
 function completedModelReceiptMutation(
   session: string,
@@ -107,6 +195,1941 @@ function completedModelReceiptMutation(
 }
 
 describe("NexusUi session runtime contract", () => {
+  describe("persistent queue dismissal", () => {
+    const selector = { commandId: "original", clientMessageId: "original" };
+    const snapshot = {
+      target: "harbor", sessionId: "s_harbor", sourceGeneration: "source",
+      commands: [], seq: 1, revision: 1,
+    };
+    const unknownEntry = {
+      clientMessageId: "original", text: "not confirmed", createdAt: 1,
+      operation: "prompt", status: "unknown",
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it("waits for persistence, then restores dismissal in a fresh UI without resending", async () => {
+      vi.useFakeTimers();
+      const write = deferred<unknown>();
+      let dismissed: typeof selector[] = [];
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: snapshot,
+        queue_dismiss: () => write.promise,
+        submission_recovery: () => ({
+          ...snapshot, entries: [unknownEntry], dismissed,
+        }),
+      });
+      const first = new NexusUi(ctx);
+      await first.store.refresh();
+      await first.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(0);
+      const removal = first.dismissQueueMessage("harbor", "original");
+      expect(first.queueProjection("harbor").messages).toHaveLength(1);
+      expect(invoke).toHaveBeenCalledWith("queue_dismiss", {
+        name: "harbor", agentId: "a_harbor", sessionId: "s_harbor",
+        gateway: "http://g", sourceGeneration: "source", ...selector,
+      });
+      dismissed = [selector];
+      write.resolve({ ...snapshot, dismissed });
+      await removal;
+      expect(first.queueProjection("harbor").messages).toEqual([]);
+      expect(first.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(1);
+      first.dispose();
+
+      const restarted = new NexusUi(ctx);
+      await restarted.store.refresh();
+      await restarted.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(restarted.queueProjection("harbor").messages).toEqual([]);
+      expect(restarted.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(1);
+      expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
+      restarted.dispose();
+    });
+
+    it("retains the row when persistence fails", async () => {
+      const { ctx } = fakeCtx({
+        ...CONNECTED, queue_snapshot: snapshot,
+        queue_dismiss: new Error("dismissal storage unavailable"),
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshQueueProjection("harbor");
+      ui.markQueueSaving("harbor", "not confirmed", "original");
+      await expect(ui.dismissQueueMessage("harbor", "original")).rejects.toThrow("storage unavailable");
+      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
+      ui.dispose();
+    });
+
+    it.each(["session", "source", "dispose"])("does not hide a replacement after %s changes during persistence", async (replacement) => {
+      const write = deferred<unknown>();
+      const responses = { ...CONNECTED, queue_snapshot: snapshot, queue_dismiss: () => write.promise };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshQueueProjection("harbor");
+      await ui.bootstrapSession("harbor", "s_harbor", false);
+      ui.markQueueSaving("harbor", "old", "original");
+      const removal = ui.dismissQueueMessage("harbor", "original");
+      if (replacement === "session") ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+      else if (replacement === "source") {
+        responses.queue_snapshot = { ...snapshot, sourceGeneration: "replacement" };
+        await ui.refreshQueueProjection("harbor");
+      } else ui.dispose();
+      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+        commandId: "original", clientMessageId: "original", text: "new",
+        state: "saving", createdAt: 1,
+      } });
+      const before = ui.sessionStream.getSnapshot("harbor");
+      write.resolve({ ...snapshot, dismissed: [selector] });
+      await removal;
+      expect(ui.sessionStream.getSnapshot("harbor")).toBe(before);
+      expect(ui.queueProjection("harbor").messages.length).toBeGreaterThan(0);
+      ui.dispose();
+    });
+
+    it.each([
+      { sessionId: "foreign" },
+      { sourceGeneration: "foreign" },
+      { dismissed: [{ commandId: "foreign" }] },
+    ])("rejects a mismatched persistence acknowledgement (%j)", async (foreign) => {
+      const { ctx } = fakeCtx({
+        ...CONNECTED, queue_snapshot: snapshot,
+        queue_dismiss: { ...snapshot, dismissed: [selector], ...foreign },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshQueueProjection("harbor");
+      ui.markQueueSaving("harbor", "not confirmed", "original");
+      await expect(ui.dismissQueueMessage("harbor", "original")).rejects.toThrow(/dismiss/i);
+      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
+      ui.dispose();
+    });
+
+    it("rechecks a delayed hydrated nonjournal row after an empty recovery read", async () => {
+      vi.useFakeTimers();
+      const observe = deferred<unknown>();
+      const durable = {
+        commandId: "durable", clientMessageId: "original", sessionId: "s_harbor",
+        text: "not confirmed", state: "claimed" as const, createdAt: 1,
+        sequence: 2, revision: 2, correlationOwned: true,
+      };
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        login: { sourceGeneration: "source" },
+        queue_snapshot: new Error("snapshot unavailable"),
+        observe_tail: () => observe.promise,
+        submission_recovery: (args: { queueEntries?: { commandId: string }[] }) => ({
+          ...snapshot, entries: [],
+          dismissed: args.queueEntries?.filter((selector) => selector.commandId === "durable") ?? [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      await ui.completeFirstBoot("Operator", "test-password");
+      const bootstrap = ui.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }));
+      observe.resolve({ events: [], sourceGeneration: "source", queue: {
+        ...snapshot, commands: [{ ...durable, seq: durable.sequence }], seq: 2, revision: 2,
+      } });
+      await bootstrap;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
+        queueEntries: [{ commandId: "durable", clientMessageId: "original" }],
+      }));
+      expect(ui.queueProjection("harbor").messages).toEqual([]);
+      expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable")?.state).toBe("claimed");
+      ui.dispose();
+    });
+
+    it("checks new live queue IDs after exhaustion without rearming for tokens or same-ID revisions", async () => {
+      vi.useFakeTimers();
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED, queue_snapshot: snapshot,
+        submission_recovery: (args: { queueEntries?: { commandId: string }[] }) => ({
+          ...snapshot, entries: [unknownEntry],
+          dismissed: args.queueEntries?.filter((selector) => selector.commandId === "late") ?? [],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(80_000);
+      const reads = () => invoke.mock.calls.filter(([verb]) => verb === "submission_recovery").length;
+      expect(reads()).toBe(7);
+      for (let seq = 2; seq < 12; seq += 1) {
+        ui.sessionStream.apply({ session: "harbor", op: "upsert", row: {
+          id: "streaming", role: "agent", when: 1, text: `token ${seq}`,
+        } });
+      }
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(reads()).toBe(7);
+      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+        commandId: "late", sessionId: "s_harbor", text: "late hidden command",
+        state: "claimed", createdAt: 1, sequence: 2, revision: 2,
+      } });
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(reads()).toBe(14);
+      expect(ui.queueProjection("harbor").messages.some((row) => row.commandId === "late")).toBe(false);
+      for (let seq = 3; seq < 13; seq += 1) {
+        ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+          commandId: "late", sessionId: "s_harbor", text: "late hidden command",
+          state: "claimed", createdAt: 1, sequence: seq, revision: seq,
+        } });
+      }
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(reads()).toBe(14);
+      ui.dispose();
+    });
+
+    it.each(["session", "authentication"])("ignores dismissal recovery after %s replacement", async (replacement) => {
+      vi.useFakeTimers();
+      const read = deferred<unknown>();
+      let reads = 0;
+      let generation = "source";
+      const responses = { ...CONNECTED, queue_snapshot: snapshot,
+        submission_recovery: () => ++reads === 1 ? read.promise : {
+          ...snapshot, sourceGeneration: generation, entries: [], dismissed: [],
+        },
+      };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(0);
+      if (replacement === "session") ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+      else {
+        generation = "replacement";
+        responses.queue_snapshot = { ...snapshot, sourceGeneration: "replacement" };
+        await ui.refreshQueueProjection("harbor");
+      }
+      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+        commandId: "original", clientMessageId: "original", text: "new caller",
+        state: "saving", createdAt: 1,
+      } });
+      read.resolve({ ...snapshot, entries: [], dismissed: [selector] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ui.queueProjection("harbor").messages).toHaveLength(1);
+      expect(ui.sessionStream.isQueueCommandDismissed("harbor", "original")).toBe(false);
+      ui.dispose();
+    });
+
+    it("persists only the command identity for a foreign caller's matching client alias", async () => {
+      const { ctx, invoke } = fakeCtx({ ...CONNECTED, queue_snapshot: snapshot,
+        queue_dismiss: { ...snapshot, dismissed: [{ commandId: "foreign", clientMessageId: null }] },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.bootstrapSession("harbor");
+      ui.sessionStream.apply({ session: "harbor", op: "queue_transition", command: {
+        commandId: "foreign", clientMessageId: "original", sessionId: "s_harbor",
+        text: "foreign", state: "claimed", sequence: 2, revision: 2, createdAt: 1,
+        correlationOwned: false,
+      } });
+      await ui.dismissQueueMessage("harbor", "foreign");
+      const args = invoke.mock.calls.find(([verb]) => verb === "queue_dismiss")?.[1];
+      expect(args).not.toHaveProperty("clientMessageId");
+      ui.markQueueSaving("harbor", "mine", "original");
+      expect(ui.queueProjection("harbor").messages.map((row) => row.id)).toEqual(["original"]);
+      ui.dispose();
+    });
+
+    it("recovers a backend-proved promoted original prompt without resending", async () => {
+      vi.useFakeTimers();
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED, queue_snapshot: snapshot,
+        submission_recovery: (args: { reconciled?: unknown[] }) => ({
+          ...snapshot, dismissed: [], entries: args.reconciled?.length ? [] : [{
+            ...unknownEntry, status: "accepted", lookupSequence: 923, lookupRevision: 923,
+            command: { commandId: "promoted", clientMessageId: "original", sessionId: "s_harbor",
+              text: "not confirmed", mode: "redirect", state: "completed", seq: 923,
+              revision: 5, correlationOwned: true },
+          }],
+        }),
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ui.queueProjection("harbor").messages).toEqual([]);
+      expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("promoted")).toMatchObject({
+        clientMessageId: "original", mode: "redirect", state: "completed", correlationOwned: true,
+      });
+      expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({
+        reconciled: [{ clientMessageId: "original", commandId: "promoted" }],
+      }));
+      expect(invoke.mock.calls.filter(([verb]) => ["prompt", "steer", "queue_mutate"].includes(verb))).toEqual([]);
+      ui.dispose();
+    });
+  });
+
+  it("does not install a source or invalidate correlations after disposal during a read", async () => {
+    let release!: (value: unknown) => void;
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const invalidate = vi.spyOn(
+      ui.sessionStream,
+      "invalidateCallerCorrelations",
+    );
+    const pending = ui.refreshQueueProjection("harbor");
+    ui.dispose();
+    release({
+      target: "harbor",
+      sessionId: "s_harbor",
+      sourceGeneration: "new-source",
+      commands: [],
+      seq: 1,
+      revision: 1,
+    });
+    await expect(pending).rejects.toThrow("disposed");
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+  it.each(["prompt", "steer"] as const)(
+    "recovers an original lost %s ACK through reads, including a fresh UI instance",
+    async (operation) => {
+      vi.useFakeTimers();
+      const command = {
+        commandId: "durable-original",
+        clientMessageId: "original",
+        sessionId: "s_harbor",
+        text: "hello",
+        mode: operation === "prompt" ? "queue" : "redirect",
+        state: "started",
+        seq: 9,
+        revision: 2,
+        correlationOwned: true,
+      };
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        prompt: new Error("reply disappeared"),
+        steer: new Error("reply disappeared"),
+        queue_snapshot: {
+          target: "harbor",
+          sessionId: "s_harbor",
+          commands: [],
+          sourceGeneration: "source",
+          seq: 9,
+        },
+        submission_recovery: (args: { reconciled?: unknown[] }) => ({
+          sessionId: "s_harbor",
+          sourceGeneration: "source",
+          entries: args.reconciled?.length
+            ? []
+            : [
+                {
+                  clientMessageId: "original",
+                  text: "hello",
+                  createdAt: 1,
+                  operation,
+                  status: "accepted",
+                  lookupSequence: 9,
+                  lookupRevision: 9,
+                  command,
+                },
+              ],
+        }),
+      });
+      const first = new NexusUi(ctx);
+      await first.store.refresh();
+      if (operation === "prompt") {
+        await first.send("session", "harbor", "hello", {
+          clientMessageId: "original",
+        });
+      } else {
+        await first.steerSession("harbor", "hello", "original");
+      }
+      first.dispose();
+      const restarted = new NexusUi(ctx);
+      await restarted.store.refresh();
+      await restarted.bootstrapSession("harbor");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === operation),
+      ).toHaveLength(1);
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "submission_recovery"),
+      ).toBe(true);
+      expect([
+        ...restarted.sessionStream.getSnapshot("harbor").queueCommands.values(),
+      ]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            commandId: "durable-original",
+            clientMessageId: "original",
+            state: "started",
+            correlationOwned: true,
+          }),
+        ]),
+      );
+      restarted.dispose();
+      vi.useRealTimers();
+    },
+  );
+
+  it("proven local rejection fails the original row rather than pretending admission is uncertain", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      prompt: {
+        disposition: "rejected_before_submission",
+        clientMessageId: "original",
+        sessionId: "s_harbor",
+        error: "Inspection storage unavailable; no input enqueued",
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await expect(
+      ui.send("session", "harbor", "hello", { clientMessageId: "original" }),
+    ).rejects.toThrow("no input enqueued");
+    expect([
+      ...ui.sessionStream.getSnapshot("harbor").queueCommands.values(),
+    ]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: "failed",
+          clientMessageId: "original",
+        }),
+      ]),
+    );
+    ui.dispose();
+  });
+  it("first authenticated read revokes caller ownership established by an earlier unbound prompt ACK", async () => {
+    const responses = {
+      ...CONNECTED,
+      prompt: {
+        disposition: "acknowledged",
+        sourceGeneration: "OLD",
+        sessionId: "s_harbor",
+        clientMessageId: "same",
+        receipt: {
+          commandId: "old-command",
+          clientMessageId: "same",
+          sessionId: "s_harbor",
+          state: "queued",
+          seq: 1,
+          revision: 1,
+        },
+      },
+      queue_snapshot: {
+        target: "harbor",
+        sessionId: "s_harbor",
+        sourceGeneration: "NEW",
+        seq: 2,
+        revision: 2,
+        commands: [
+          {
+            commandId: "old-command",
+            clientMessageId: "same",
+            sessionId: "s_harbor",
+            text: "OLD original",
+            state: "queued",
+            seq: 1,
+            revision: 1,
+            correlationOwned: false,
+          },
+        ],
+      },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    await ui.send("session", "harbor", "OLD original", {
+      clientMessageId: "same",
+    });
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+        ?.correlationOwned,
+    ).toBe(true);
+    await ui.refreshQueueProjection("harbor");
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+        ?.correlationOwned,
+    ).toBe(false);
+    responses.prompt = {
+      disposition: "ack_pending_uncertain",
+      sourceGeneration: "NEW",
+      sessionId: "s_harbor",
+      clientMessageId: "same",
+    } as any;
+    await ui.send("session", "harbor", "NEW original", {
+      clientMessageId: "same",
+    });
+    expect(ui.queueProjection("harbor").messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          commandId: "old-command",
+          content: "OLD original",
+        }),
+        expect.objectContaining({
+          content: "NEW original",
+          clientMessageId: "same",
+          deliveryEvidence: "ack_pending_uncertain",
+        }),
+      ]),
+    );
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+    ).toHaveLength(2);
+    ui.dispose();
+  });
+  it("login retires only caller model claims while preserving frozen selection and desired/native state", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_harbor",
+        sessionId: "s_harbor",
+        runtimeId: "runtime-harbor",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+      login: { sourceGeneration: "NEW" },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("harbor");
+    ui.setDesiredSessionModel("harbor", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    const original = ui.freezeSessionModelPrompt("harbor", {
+      clientMessageId: "same",
+      text: "OLD original",
+    })!;
+    const binding = {
+      gateway: "http://g",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+    };
+    const before = ui.sessionModelSnapshot("harbor");
+    await ui.completeFirstBoot("NEW human", "fixture");
+    expect(ui.sessionModels.isFrozenPromptPending(binding, original)).toBe(
+      false,
+    );
+    expect(ui.sessionModelSnapshot("harbor")).toEqual(before);
+    expect(original.text).toBe("OLD original");
+    expect(original.selection.modelId).toBe("model-1");
+    const current = ui.freezeSessionModelPrompt("harbor", {
+      clientMessageId: "same",
+      text: "NEW original",
+    })!;
+    expect(ui.sessionModels.isFrozenPromptPending(binding, current)).toBe(true);
+    expect(current.text).toBe("NEW original");
+    expect(ui.sessionModelSnapshot("harbor").retryDraft).toBeNull();
+    ui.dispose();
+  });
+  it.each([
+    "owned-before-login",
+    "owned-before-source-switch",
+    "unowned-shared",
+    "local-before-login",
+  ])(
+    "isolates NEW original from %s sharing its client ID",
+    async (scenario) => {
+      const oldCommand = {
+        commandId: "old-command",
+        clientMessageId: "same",
+        sessionId: "s_harbor",
+        text: "old human",
+        state: "queued",
+        createdAt: 1,
+        revision: 1,
+        seq: 1,
+        correlationOwned: scenario.startsWith("owned-before"),
+      };
+      const responses = {
+        ...CONNECTED,
+        queue_snapshot: {
+          target: "harbor",
+          sessionId: "s_harbor",
+          sourceGeneration: "OLD",
+          seq: 1,
+          revision: 1,
+          commands: scenario === "local-before-login" ? [] : [oldCommand],
+        },
+        login: { sourceGeneration: "NEW" },
+        prompt: {
+          disposition: "ack_pending_uncertain",
+          sessionId: "s_harbor",
+          clientMessageId: "same",
+          sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
+        },
+      };
+      const { ctx, invoke } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshQueueProjection("harbor");
+      if (scenario === "local-before-login") {
+        ui.markQueueSaving("harbor", "old unknown original", "same");
+      }
+      if (scenario === "owned-before-source-switch") {
+        responses.queue_snapshot = {
+          ...responses.queue_snapshot,
+          sourceGeneration: "NEW",
+          commands: [{ ...oldCommand, correlationOwned: false }],
+        };
+        await ui.refreshQueueProjection("harbor");
+      } else if (scenario !== "unowned-shared")
+        await ui.completeFirstBoot("new human", "fixture");
+      await ui.send("session", "harbor", "NEW original", {
+        clientMessageId: "same",
+      });
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1);
+      const projected = ui.queueProjection("harbor").messages;
+      expect(projected).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            clientMessageId: "same",
+            content: "NEW original",
+            deliveryEvidence: "ack_pending_uncertain",
+          }),
+          expect.objectContaining({
+            content:
+              scenario === "local-before-login"
+                ? "old unknown original"
+                : "old human",
+          }),
+        ]),
+      );
+      expect(new Set(projected.map((row) => row.id)).size).toBe(
+        projected.length,
+      );
+      responses.queue_snapshot = {
+        target: "harbor",
+        sessionId: "s_harbor",
+        sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
+        seq: 2,
+        revision: 2,
+        commands: [
+          {
+            ...oldCommand,
+            state: "failed",
+            seq: 2,
+            revision: 2,
+            correlationOwned: false,
+            errorCode: -32011,
+          } as any,
+        ],
+      };
+      await ui.refreshQueueProjection("harbor");
+      expect(
+        ui.sessionStream.getSnapshot("harbor").queueCommands.get("old-command")
+          ?.correlationOwned,
+      ).toBe(false);
+      expect(ui.queueProjection("harbor").messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            content: "NEW original",
+            deliveryEvidence: "ack_pending_uncertain",
+          }),
+        ]),
+      );
+      responses.prompt = {
+        disposition: "acknowledged",
+        sessionId: "s_harbor",
+        clientMessageId: "same",
+        sourceGeneration: scenario === "unowned-shared" ? "OLD" : "NEW",
+        receipt: {
+          commandId: "new-command",
+          clientMessageId: "same",
+          sessionId: "s_harbor",
+          state: "queued",
+          seq: 3,
+          revision: 1,
+        },
+      } as any;
+      await ui.send("session", "harbor", "NEW original", {
+        clientMessageId: "same",
+      });
+      expect(ui.queueProjection("harbor").messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            commandId: "new-command",
+            content: "NEW original",
+            state: "queued",
+          }),
+          expect.objectContaining({
+            commandId: "old-command",
+            content: "old human",
+          }),
+        ]),
+      );
+      if (scenario === "local-before-login")
+        expect(ui.queueProjection("harbor").messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ content: "old unknown original" }),
+          ]),
+        );
+      const prompts = invoke.mock.calls.filter(([verb]) => verb === "prompt");
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0][1]).toEqual(prompts[1][1]);
+      ui.dispose();
+    },
+  );
+  it("a held OLD prompt response cannot overwrite NEW same-ID local inspection after login", async () => {
+    const old = deferred<unknown>();
+    let prompts = 0;
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: {
+        target: "harbor",
+        sessionId: "s_harbor",
+        sourceGeneration: "OLD",
+        seq: 1,
+        revision: 1,
+        commands: [],
+      },
+      login: { sourceGeneration: "NEW" },
+      prompt: () =>
+        ++prompts === 1
+          ? old.promise
+          : {
+              disposition: "ack_pending_uncertain",
+              sessionId: "s_harbor",
+              clientMessageId: "same",
+              sourceGeneration: "NEW",
+            },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshQueueProjection("harbor");
+    const oldSend = ui.send("session", "harbor", "OLD original", {
+      clientMessageId: "same",
+    });
+    await vi.waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    await ui.completeFirstBoot("new human", "fixture");
+    await ui.send("session", "harbor", "NEW original", {
+      clientMessageId: "same",
+    });
+    old.resolve({
+      disposition: "acknowledged",
+      sessionId: "s_harbor",
+      clientMessageId: "same",
+      sourceGeneration: "OLD",
+      receipt: {
+        commandId: "old-command",
+        clientMessageId: "same",
+        sessionId: "s_harbor",
+        state: "queued",
+        seq: 2,
+        revision: 1,
+      },
+    });
+    await oldSend;
+    expect(
+      ui
+        .queueProjection("harbor")
+        .messages.map((row) => [
+          row.content,
+          row.clientMessageId,
+          row.deliveryEvidence,
+        ]),
+    ).toEqual([
+      ["OLD original", "same", "ack_pending_uncertain"],
+      ["NEW original", "same", "ack_pending_uncertain"],
+    ]);
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.has("old-command"),
+    ).toBe(false);
+    ui.dispose();
+  });
+  it("keeps current caller correlation across routine same-source queue refreshes", async () => {
+    const responses = {
+      ...CONNECTED,
+      queue_snapshot: {
+        target: "harbor",
+        sessionId: "s_harbor",
+        sourceGeneration: "SAME",
+        seq: 1,
+        revision: 1,
+        commands: [],
+      },
+      prompt: {
+        disposition: "ack_pending_uncertain",
+        sessionId: "s_harbor",
+        clientMessageId: "same",
+        sourceGeneration: "SAME",
+      },
+    };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshQueueProjection("harbor");
+    await ui.send("session", "harbor", "current original", {
+      clientMessageId: "same",
+    });
+    const original = ui.sessionStream
+      .getSnapshot("harbor")
+      .queueCommands.get("same");
+    await ui.refreshQueueProjection("harbor");
+    expect(ui.sessionStream.getSnapshot("harbor").queueCommands.get("same")).toBe(
+      original,
+    );
+    expect(ui.queueProjection("harbor").messages).toEqual([
+      expect.objectContaining({
+        id: "same",
+        content: "current original",
+        deliveryEvidence: "ack_pending_uncertain",
+      }),
+    ]);
+    ui.dispose();
+  });
+  it("first authenticated source installation fences an older outstanding public queue read", async () => {
+    const old = deferred<unknown>();
+    const fresh = deferred<unknown>();
+    let reads = 0;
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: () => (++reads === 1 ? old.promise : fresh.promise),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.markQueueSaving("harbor", "original", "original");
+    const oldRead = ui.refreshQueueProjection("harbor");
+    const rejected = expect(oldRead).rejects.toThrow(
+      /authentication source changed/,
+    );
+    const freshRead = ui.refreshQueueProjection("harbor");
+    fresh.resolve({
+      target: "harbor",
+      sessionId: "s_harbor",
+      sourceGeneration: "new-source",
+      seq: 3,
+      revision: 1,
+      commands: [
+        {
+          commandId: "new-command",
+          clientMessageId: "new-client",
+          sessionId: "s_harbor",
+          state: "queued",
+          seq: 3,
+          revision: 1,
+          correlationOwned: true,
+        },
+      ],
+    });
+    await freshRead;
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.has("new-command"),
+    ).toBe(true);
+    old.resolve({
+      target: "harbor",
+      sessionId: "s_harbor",
+      sourceGeneration: "old-source",
+      seq: 4,
+      revision: 1,
+      commands: [
+        {
+          commandId: "old-command",
+          clientMessageId: "original",
+          sessionId: "s_harbor",
+          state: "failed",
+          seq: 4,
+          revision: 1,
+          errorCode: -32011,
+          correlationOwned: true,
+        },
+      ],
+    });
+    await rejected;
+    expect(ui.queueProjection("harbor").messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          commandId: "original",
+          clientMessageId: "original",
+          content: "original",
+          deliveryEvidence: "ack_pending_uncertain",
+        }),
+      ]),
+    );
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.has("old-command"),
+    ).toBe(false);
+    ui.dispose();
+  });
+  it.each([false, true])(
+    "handles an unconfirmed prompt without a new identity or fake durable receipt (lost IPC=%s)",
+    async (lostIpc) => {
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        commands: { commands: [] },
+        prompt: lostIpc
+          ? new Error("IPC response lost after enqueue")
+          : {
+              disposition: "ack_pending_uncertain",
+              sessionId: "s_harbor",
+              clientMessageId: "original",
+            },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      ui.markQueueSaving("harbor", "frozen text", "original");
+      await expect(
+        ui.send("session", "harbor", "frozen text", {
+          clientMessageId: "original",
+        }),
+      ).resolves.toBeUndefined();
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1);
+      expect(ui.queueProjection("harbor").messages).toEqual([
+        expect.objectContaining({
+          clientMessageId: "original",
+          content: "frozen text",
+          state: "saving",
+          deliveryEvidence: "ack_pending_uncertain",
+        }),
+      ]);
+      ui.dispose();
+    },
+  );
+  it("fences delayed explicit observation reads while retaining their queue facts", async () => {
+    let resolve: (value: unknown) => void = () => {};
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    const pending = ui.refreshQueueProjection("harbor");
+    ui.sessionStream.apply({
+      session: "harbor",
+      op: "queue_snapshot",
+      observation: {
+        sessionId: "s_harbor",
+        state: "nativeOpen",
+        owner: "NEW",
+        revision: 1,
+        steerCapability: "none",
+      },
+    } as any);
+    resolve({
+      target: "harbor",
+      sessionId: "s_harbor",
+      seq: 4,
+      revision: 4,
+      commands: [
+        { commandId: "retained", text: "work", state: "queued", seq: 4 },
+      ],
+      observation: {
+        sessionId: "s_harbor",
+        state: "verifiedIdle",
+        owner: "OLD",
+        revision: 99,
+        steerCapability: "native_steer",
+      },
+    });
+    await pending;
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    expect(
+      ui.sessionStream.getSnapshot("harbor").queueCommands.has("retained"),
+    ).toBe(true);
+    expect(
+      (ui.sessionStream.getSnapshot("harbor") as any).observation?.owner,
+    ).toBe("NEW");
+    ui.dispose();
+  });
+
+  it("installs a current explicit native observation at an unchanged queue cursor", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: {
+        target: "harbor",
+        sessionId: "s_harbor",
+        seq: 0,
+        revision: 0,
+        commands: [],
+        observation: {
+          sessionId: "s_harbor",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 1,
+          steerCapability: "none",
+        },
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    await ui.refreshQueueProjection("harbor");
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+    ui.dispose();
+  });
+
+  it.each([
+    "send",
+    "steer",
+    "interrupt",
+    "cancel",
+    "edit",
+    "reorder",
+    "redirect_now",
+  ])(
+    "rejects stale explicit runtime authority before %s invoke",
+    async (operation) => {
+      const { ctx, invoke } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      invoke.mockClear();
+      const old = { agentId: "a_harbor", sessionId: "s_old" };
+      const action =
+        operation === "send"
+          ? ui.send("session", "harbor", "draft", { sessionAuthority: old })
+          : operation === "steer"
+            ? ui.steerSession("harbor", "draft", "stable", old)
+            : operation === "interrupt"
+              ? ui.interruptSession("harbor", "stable", old)
+              : ui.mutateQueue(
+                  "harbor",
+                  operation as "cancel",
+                  { commandId: "cmd", expectedRevision: 1 },
+                  old,
+                );
+      await expect(action).rejects.toThrow(/session|binding|authority/);
+      expect(invoke).not.toHaveBeenCalled();
+      ui.dispose();
+    },
+  );
+
+  it.each(["missing", "duplicate", "no gateway"])(
+    "refuses ordinary Send without unique captured authority: %s",
+    async (scenario) => {
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        members: {
+          members:
+            scenario === "missing"
+              ? []
+              : scenario === "duplicate"
+                ? [...CONNECTED.members.members, ...CONNECTED.members.members]
+                : CONNECTED.members.members,
+        },
+        status:
+          scenario === "no gateway"
+            ? { configured: true, connected: true }
+            : CONNECTED.status,
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      invoke.mockClear();
+      await expect(ui.send("session", "harbor", "draft")).rejects.toThrow();
+      expect(invoke).not.toHaveBeenCalled();
+      ui.dispose();
+    },
+  );
+
+  it.each(["send", "steer", "interrupt"])(
+    "requires matching actual %s acknowledgement",
+    async (operation) => {
+      for (const sessionId of [undefined, "s_other"]) {
+        const { ctx, invoke } = fakeCtx({
+          ...CONNECTED,
+          commands: { commands: [] },
+          prompt: {
+            commandId: "cmd",
+            clientMessageId: "stable",
+            sessionId,
+            state: "queued",
+            revision: 1,
+            seq: 1,
+          },
+          steer: { accepted: true, sessionId },
+          interrupt: { interrupted: true, sessionId },
+        });
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const action =
+          operation === "send"
+            ? ui.send("session", "harbor", "draft", { clientMessageId: "stable" })
+            : operation === "steer"
+              ? ui.steerSession("harbor", "draft", "stable")
+              : ui.interruptSession("harbor", "stable");
+        if (operation === "send" || operation === "steer")
+          await expect(action).resolves.toBeUndefined();
+        else
+          await expect(action).rejects.toThrow(/acknowledge|accepted|session/);
+        expect(invoke).toHaveBeenCalledWith(
+          operation === "send" ? "prompt" : operation,
+          expect.objectContaining({
+            agentId: "a_harbor",
+            sessionId: "s_harbor",
+            expectedGatewayUrl: "http://g",
+          }),
+        );
+        if (operation === "send" || operation === "steer")
+          expect(ui.queueProjection("harbor").messages).toEqual([
+            expect.objectContaining({
+              clientMessageId: "stable",
+              deliveryEvidence:
+                operation === "steer" ? "reconciling" : "ack_pending_uncertain",
+            }),
+          ]);
+        else
+          expect(ui.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(
+            0,
+          );
+        ui.dispose();
+      }
+    },
+  );
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it.each(["resolve", "reject"])("does not restore an attempted steer after runtime replacement and %s", async (settlement) => {
+    const pending = deferred<unknown>();
+    const responses = { ...CONNECTED, steer: () => pending.promise };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const action = ui.steerSession("harbor", "original", "original-id");
+    const handled = expect(action).resolves.toBeUndefined();
+    responses.members = { members: CONNECTED.members.members.map((member) => ({ ...member, sessionId: "s_new" })) };
+    await ui.store.refresh();
+    if (settlement === "resolve") pending.resolve({ sessionId: "s_harbor", accepted: true });
+    else pending.reject(new Error("old reply lost"));
+    await handled;
+    expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
+    expect([...ui.sessionStream.getSnapshot("harbor").queueCommands.values()].some((row) => row.sessionId === "s_new")).toBe(false);
+    ui.dispose();
+  });
+
+  it.each(["send", "steer", "interrupt"])(
+    "does not project delayed %s success into a replacement Gateway or runtime",
+    async (operation) => {
+      for (const replacement of ["gateway", "runtime"]) {
+        const pending = deferred<unknown>();
+        const responses = {
+          ...CONNECTED,
+          commands: { commands: [] },
+          prompt: () => pending.promise,
+          steer: () => pending.promise,
+          interrupt: () => pending.promise,
+        };
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const action =
+          operation === "send"
+            ? ui.send("session", "harbor", "draft", { clientMessageId: "stable" })
+            : operation === "steer"
+              ? ui.steerSession("harbor", "draft", "stable")
+              : ui.interruptSession("harbor", "stable");
+        const rejected =
+          operation === "send" || operation === "steer"
+            ? expect(action).resolves.toBeUndefined()
+            : expect(action).rejects.toThrow(/session|binding|accepted/);
+        if (replacement === "gateway")
+          responses.status = { ...CONNECTED.status, gatewayUrl: "http://new" };
+        else
+          responses.members = {
+            members: CONNECTED.members.members.map((member) => ({
+              ...member,
+              sessionId: "s_new",
+            })),
+          };
+        await ui.store.refresh();
+        pending.resolve({
+          ...(operation === "send"
+            ? {
+                disposition: "acknowledged",
+                receipt: {
+                  commandId: "cmd",
+                  clientMessageId: "stable",
+                  sessionId: "s_harbor",
+                  state: "queued",
+                  revision: 1,
+                  seq: 1,
+                },
+              }
+            : {}),
+          sessionId: "s_harbor",
+          clientMessageId: "stable",
+          commandId: "cmd",
+          state: "queued",
+          revision: 1,
+          seq: 1,
+        });
+        await rejected;
+        expect(
+          invoke.mock.calls.filter(
+            ([verb]) => verb === (operation === "send" ? "prompt" : operation),
+          ),
+        ).toHaveLength(1);
+        expect(
+          ui.sessionStream.getSnapshot("harbor").queueCommands.has("cmd"),
+        ).toBe(false);
+        if (operation === "send" || operation === "steer")
+          expect(
+            ui.sessionStream.getSnapshot("harbor").queueCommands.get("stable")
+              ?.sessionId,
+          ).toBe("s_harbor");
+        else
+          expect(ui.sessionStream.getSnapshot("harbor").queueCommands.size).toBe(
+            0,
+          );
+        ui.dispose();
+      }
+    },
+  );
+
+  const reorderCommands = ["A", "B"].map((commandId) => ({
+    commandId,
+    sessionId: "s_harbor",
+    text: commandId,
+    state: "queued" as const,
+    createdAt: 1,
+    revision: 1,
+    sequence: 1,
+  }));
+
+  it.each(["equal", "below", "newer concurrent", "read failure"])(
+    "awaits one authoritative snapshot after reorder acknowledgement: %s",
+    async (scenario) => {
+      const read = deferred<unknown>();
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        queue_mutate: {
+          commandId: null,
+          sessionId: "s_harbor",
+          state: "queued",
+          steerCapability: "none",
+          seq: 5,
+        },
+        queue_snapshot: () => read.promise,
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        commands: reorderCommands,
+        queueSequence: 1,
+      });
+      let settled = false;
+      const result = ui
+        .mutateQueue("harbor", "reorder", {
+          commandIds: ["B", "A"],
+          expectedRevision: 1,
+        })
+        .then(
+          () => {
+            settled = true;
+            return null;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+      await vi.waitFor(() =>
+        expect(
+          invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+        ).toHaveLength(1),
+      );
+      expect(settled).toBe(false);
+      expect([
+        ...ui.sessionStream.getSnapshot("harbor").queueCommands.keys(),
+      ]).toEqual(["A", "B"]);
+      if (scenario === "newer concurrent") {
+        ui.sessionStream.apply({
+          session: "harbor",
+          runtimeSessionId: "s_harbor",
+          op: "queue_snapshot",
+          commands: reorderCommands,
+          queueSequence: 6,
+        });
+      }
+      if (scenario === "read failure")
+        read.reject(new Error("command revision changed during snapshot read"));
+      else
+        read.resolve({
+          sessionId: "s_harbor",
+          steerCapability: "none",
+          seq: scenario === "below" ? 4 : 5,
+          revision: 5,
+          commands: [...reorderCommands].reverse(),
+        });
+      const error = await result;
+      if (scenario === "below" || scenario === "read failure")
+        expect(String(error)).toMatch(
+          /reorder.*accepted.*projection.*refresh.*failed/iu,
+        );
+      else expect(error).toBeNull();
+      expect([
+        ...ui.sessionStream.getSnapshot("harbor").queueCommands.keys(),
+      ]).toEqual(scenario === "equal" ? ["B", "A"] : ["A", "B"]);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_mutate"),
+      ).toHaveLength(1);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(["mutation", "read"])(
+    "ignores an old Gateway reorder response during %s",
+    async (phase) => {
+      const mutation = deferred<unknown>();
+      const read = deferred<unknown>();
+      let gateway = "http://g";
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        status: () => ({ ...CONNECTED.status, gatewayUrl: gateway }),
+        queue_mutate: () => mutation.promise,
+        queue_snapshot: () => read.promise,
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+      const oldKey = ui.sessionLaneKey("harbor", authority);
+      ui.sessionStream.bindRuntimeSession(oldKey, "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        laneKey: oldKey,
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        commands: reorderCommands,
+        queueSequence: 1,
+      });
+      const result = ui.mutateQueue(
+        "harbor",
+        "reorder",
+        { commandIds: ["B", "A"] },
+        authority,
+      );
+      if (phase === "read") {
+        mutation.resolve({
+          commandId: null,
+          sessionId: "s_harbor",
+          state: "queued",
+          steerCapability: "none",
+          seq: 5,
+        });
+        await vi.waitFor(() =>
+          expect(
+            invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+          ).toHaveLength(1),
+        );
+      }
+      gateway = "http://replacement";
+      await ui.store.refresh();
+      const replacementKey = ui.sessionLaneKey("harbor", authority);
+      const replacement = ui.sessionStream.getSnapshot(replacementKey);
+      mutation.resolve({
+        commandId: null,
+        sessionId: "s_harbor",
+        state: "queued",
+        steerCapability: "none",
+        seq: 5,
+      });
+      read.resolve({
+        sessionId: "s_harbor",
+        seq: 5,
+        commands: [...reorderCommands].reverse(),
+      });
+      if (phase === "read")
+        await expect(result).rejects.toThrow(/source changed/);
+      else await result;
+      expect(ui.sessionStream.getSnapshot(replacementKey)).toBe(replacement);
+      expect([
+        ...ui.sessionStream.getSnapshot(oldKey).queueCommands.keys(),
+      ]).toEqual(["A", "B"]);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+      ).toHaveLength(phase === "read" ? 1 : 0);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_mutate"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(["receipt", "missing receipt session", "snapshot"])(
+    "rejects foreign-session reorder %s confirmation without rebinding",
+    async (foreign) => {
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        queue_mutate: {
+          commandId: null,
+          ...(foreign === "missing receipt session"
+            ? {}
+            : { sessionId: foreign === "receipt" ? "s_foreign" : "s_harbor" }),
+          state: "queued",
+          steerCapability: "none",
+          seq: 5,
+        },
+        queue_snapshot: {
+          sessionId: "s_foreign",
+          seq: 5,
+          commands: [...reorderCommands].reverse(),
+        },
+        observe_tail: { events: [], live: true },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        commands: reorderCommands,
+        queueSequence: 1,
+      });
+      const before = ui.sessionStream.getSnapshot("harbor");
+      const error = await ui
+        .mutateQueue("harbor", "reorder", { commandIds: ["B", "A"] })
+        .catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(Error);
+      if (foreign === "snapshot") {
+        expect(String(error)).toMatch(
+          /reorder.*accepted.*projection.*refresh.*failed/iu,
+        );
+      } else {
+        expect(String(error)).toMatch(
+          /reorder.*outcome.*unconfirmed.*acknowledgement.*session/iu,
+        );
+        expect(String(error)).not.toMatch(/accepted/iu);
+      }
+      expect(ui.sessionStream.getSnapshot("harbor")).toBe(before);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_mutate"),
+      ).toHaveLength(1);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+      ).toHaveLength(foreign === "snapshot" ? 1 : 0);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it.each(["mutation", "read"])(
+    "ignores a reorder response after runtime-session replacement during %s",
+    async (phase) => {
+      const mutation = deferred<unknown>();
+      const read = deferred<unknown>();
+      const { ctx, invoke } = fakeCtx({
+        ...CONNECTED,
+        queue_mutate: () => mutation.promise,
+        queue_snapshot: () => read.promise,
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      const result = ui.mutateQueue("harbor", "reorder", {
+        commandIds: ["B", "A"],
+      });
+      if (phase === "read") {
+        mutation.resolve({
+          commandId: null,
+          sessionId: "s_harbor",
+          state: "queued",
+          steerCapability: "none",
+          seq: 5,
+        });
+        await vi.waitFor(() =>
+          expect(
+            invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+          ).toHaveLength(1),
+        );
+      }
+      ui.sessionStream.bindRuntimeSession("harbor", "s_replacement");
+      const replacement = ui.sessionStream.getSnapshot("harbor");
+      mutation.resolve({
+        commandId: null,
+        sessionId: "s_harbor",
+        state: "queued",
+        steerCapability: "none",
+        seq: 5,
+      });
+      read.resolve({ sessionId: "s_harbor", seq: 5, commands: reorderCommands });
+      await result;
+      expect(ui.sessionStream.getSnapshot("harbor")).toBe(replacement);
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot"),
+      ).toHaveLength(phase === "read" ? 1 : 0);
+    },
+  );
+
+  it.each(["queue_transition", "queue_snapshot"] as const)(
+    "keeps a dismissed local failure hidden after durable %s correlation",
+    (op) => {
+      const { ctx, invoke } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.markQueueFailed(
+        "harbor",
+        "same text",
+        "client-A",
+        new Error("local failure"),
+      );
+      ui.markQueueSaving("harbor", "same text", "client-B");
+      ui.dismissQueueMessage("harbor", "client-A");
+      const command = {
+        commandId: "durable-A",
+        clientMessageId: "client-A",
+        sessionId: "s_harbor",
+        correlationOwned: true,
+        text: "same text",
+        state: "claimed" as const,
+        createdAt: 1,
+        sequence: 3,
+        revision: 3,
+      };
+      ui.sessionStream.apply({
+        session: "harbor",
+        op,
+        runtimeSessionId: "s_harbor",
+        correlationCurrent: true,
+        command,
+        commands: [command],
+        queueSequence: 3,
+      });
+      expect(
+        ui.queueProjection("harbor").messages.map((message) => message.id),
+      ).toEqual(["client-B"]);
+      expect(
+        ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable-A")
+          ?.state,
+      ).toBe("claimed");
+      expect(
+        ui.sessionStream.getSnapshot("harbor").queueCommands.has("client-A"),
+      ).toBe(false);
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps sparse local dismissal only through authenticated durable ownership (%s)",
+    (owned) => {
+      const { ctx } = fakeCtx(CONNECTED);
+      const ui = new NexusUi(ctx);
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      const command = {
+        commandId: "local-A",
+        text: "same",
+        state: "failed" as const,
+        createdAt: 1,
+      };
+      ui.sessionStream.apply({
+        session: "harbor",
+        op: "queue_transition",
+        command,
+      });
+      ui.dismissQueueMessage("harbor", "local-A");
+      ui.sessionStream.apply({
+        session: "harbor",
+        op: "queue_transition",
+        command: { ...command, clientMessageId: "client-A" },
+      });
+      ui.sessionStream.apply({
+        session: "harbor",
+        op: "queue_transition",
+        runtimeSessionId: "s_harbor",
+        correlationCurrent: true,
+        command: {
+          ...command,
+          commandId: "durable-A",
+          clientMessageId: "client-A",
+          sessionId: "s_harbor",
+          correlationOwned: owned,
+          sequence: 2,
+          state: "claimed",
+        },
+      });
+      expect(ui.queueProjection("harbor").messages).toEqual(
+        owned
+          ? []
+          : [
+              expect.objectContaining({
+                commandId: "durable-A",
+                state: "claimed",
+              }),
+            ],
+      );
+      expect(
+        ui.sessionStream.getSnapshot("harbor").queueCommands.get("durable-A")
+          ?.state,
+      ).toBe("claimed");
+    },
+  );
+
+  it("isolates queue dismissal by exact lane and resets it with the runtime binding", () => {
+    const { ctx } = fakeCtx(CONNECTED);
+    const ui = new NexusUi(ctx);
+    const old = { agentId: "a_harbor", sessionId: "old" };
+    const next = { agentId: "a_harbor", sessionId: "new" };
+    const command = {
+      commandId: "A",
+      clientMessageId: "client-A",
+      text: "same",
+      state: "claimed" as const,
+      createdAt: 1,
+      sequence: 1,
+    };
+    for (const authority of [old, next]) {
+      const key = ui.sessionLaneKey("harbor", authority);
+      ui.sessionStream.bindRuntimeSession(key, authority.sessionId);
+      ui.sessionStream.apply({ session: key, op: "queue_transition", command });
+    }
+    ui.dismissQueueMessage("harbor", "A", old);
+    expect(ui.queueProjection("harbor", old).messages).toEqual([]);
+    expect(ui.queueProjection("harbor", next).messages).toHaveLength(1);
+    const key = ui.sessionLaneKey("harbor", old);
+    ui.sessionStream.bindRuntimeSession(key, "replacement");
+    ui.sessionStream.apply({ session: key, op: "queue_transition", command });
+    expect(ui.queueProjection("harbor", old).messages).toHaveLength(1);
+  });
+
+  describe("activity read freshness", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it("fences already-emitted old facts at login and flush without installing authority from a callback", async () => {
+      let finishLogin!: (value: unknown) => void;
+      const responses = {
+        ...CONNECTED,
+        queue_snapshot: {
+          target: "harbor",
+          sessionId: "s_harbor",
+          sourceGeneration: "z-old",
+          seq: 1,
+          commands: [],
+        },
+        login: () =>
+          new Promise((resolve) => {
+            finishLogin = resolve;
+          }),
+      };
+      const { ctx, emit } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshQueueProjection("harbor");
+      const old = {
+        session: "harbor",
+        gateway: "http://g",
+        agentId: "a_harbor",
+        runtimeSessionId: "s_harbor",
+        sourceGeneration: "z-old",
+        op: "queue_transition",
+        command: {
+          commandId: "old-command",
+          clientMessageId: "same",
+          sessionId: "s_harbor",
+          state: "failed",
+          text: "old caller",
+          seq: 2,
+          sequence: 2,
+          revision: 2,
+          createdAt: 1,
+          correlationOwned: true,
+        },
+      };
+      emit("session-stream", old); // emitted, but still in the 16 ms batch
+      const login = ui.completeFirstBoot("new human", "fixture");
+      ui.markQueueSaving("harbor", "new caller original", "same");
+      emit("session-stream", old); // ingress during login
+      finishLogin({ sourceGeneration: "a-new" });
+      await login;
+      emit("session-stream", old); // saved old callback after login
+      await vi.advanceTimersByTimeAsync(16);
+      expect(ui.queueProjection("harbor").messages).toEqual([
+        expect.objectContaining({
+          content: "new caller original",
+          state: "saving",
+          clientMessageId: "same",
+        }),
+      ]);
+      ui.dispose();
+    });
+
+    it("rejects an outstanding old-source read after login before it can retire a new original", async () => {
+      let finishRead!: (value: unknown) => void;
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        queue_snapshot: () =>
+          new Promise((resolve) => {
+            finishRead = resolve;
+          }),
+        login: { sourceGeneration: "new" },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const oldRead = ui.refreshQueueProjection("harbor");
+      const rejected = expect(oldRead).rejects.toThrow(/authentication source/);
+      await ui.completeFirstBoot("new human", "fixture");
+      ui.markQueueSaving("harbor", "new original", "same");
+      finishRead({
+        target: "harbor",
+        sessionId: "s_harbor",
+        sourceGeneration: "old",
+        seq: 2,
+        commands: [
+          {
+            commandId: "old",
+            clientMessageId: "same",
+            sessionId: "s_harbor",
+            state: "failed",
+            seq: 2,
+            revision: 2,
+            correlationOwned: true,
+          },
+        ],
+      });
+      await rejected;
+      expect(ui.queueProjection("harbor").messages[0]).toMatchObject({
+        state: "saving",
+        content: "new original",
+      });
+      ui.dispose();
+    });
+
+    const historyPage = {
+      events: [],
+      has_before: false,
+      has_after: false,
+      cursors: { after: { row_id: "tail", seq: 1 } },
+      head: { root_id: "root", revision: 1 },
+    };
+
+    function seedActivity(
+      ui: NexusUi,
+      cached: boolean,
+      turnActive: boolean,
+      key = "harbor",
+    ) {
+      ui.sessionStream.seed(
+        key,
+        [],
+        turnActive,
+        0,
+        cached
+          ? {
+              hasBefore: false,
+              hasAfter: false,
+              beforeCursor: null,
+              afterCursor: { rowId: "tail", seq: 1 },
+              headRootId: "root",
+              headRevision: 1,
+            }
+          : undefined,
+      );
+    }
+
+    it.each(
+      [false, true].flatMap((cached) =>
+        [false, true].flatMap((observed) =>
+          [false, true].map((sameValue) => ({ cached, observed, sameValue })),
+        ),
+      ),
+    )(
+      "preserves newer explicit activity while delayed history releases (%j)",
+      async ({ cached, observed, sameValue }) => {
+        let releaseHistory!: (value: typeof historyPage) => void;
+        const history = new Promise<typeof historyPage>((resolve) => {
+          releaseHistory = resolve;
+        });
+        const { ctx, emit, invoke } = fakeCtx({
+          ...CONNECTED,
+          session_transcript: () => history,
+          observe_tail: {
+            events: [],
+            turnActive: observed,
+            queue: {
+              seq: 3,
+              revision: 3,
+              turnActive: observed,
+              commands: [
+                {
+                  commandId: "queued",
+                  text: "retained",
+                  state: "queued",
+                  seq: 3,
+                },
+              ],
+            },
+          },
+        });
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const live = !observed;
+        seedActivity(ui, cached, sameValue ? live : observed);
+        const read = ui.bootstrapSession("harbor", null, false);
+        expect(invoke).toHaveBeenCalledWith("observe_tail", expect.anything());
+        await Promise.resolve();
+        emit("session-stream", {
+          session: "harbor",
+          op: "turn_active",
+          turnActive: live,
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        expect(ui.turnActive("harbor")).toBe(live);
+        releaseHistory(historyPage);
+        await read;
+        expect(ui.turnActive("harbor")).toBe(live);
+        expect(
+          ui.sessionStream.getSnapshot("harbor").queueCommands.has("queued"),
+        ).toBe(true);
+        ui.dispose();
+      },
+    );
+
+    it.each([false, true])(
+      "rejects old activity after the same lane is discarded and rebound (cached=%s)",
+      async (cached) => {
+        let releaseHistory!: (value: typeof historyPage) => void;
+        const history = new Promise<typeof historyPage>((resolve) => {
+          releaseHistory = resolve;
+        });
+        const { ctx } = fakeCtx({
+          ...CONNECTED,
+          session_transcript: () => history,
+          observe_tail: { events: [], turnActive: true },
+        });
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        seedActivity(ui, cached, false);
+        const read = ui.bootstrapSession("harbor", null, false);
+        ui.sessionStream.discard("harbor");
+        ui.sessionStream.bindRuntimeSession("harbor", "replacement");
+        releaseHistory(historyPage);
+        await read;
+        expect(ui.turnActive("harbor")).toBe(false);
+        ui.dispose();
+      },
+    );
+
+    it.each(["gateway", "session"] as const)(
+      "cannot apply old exact-lane activity to the current %s binding",
+      async (changed) => {
+        let releaseHistory!: (value: typeof historyPage) => void;
+        const history = new Promise<typeof historyPage>((resolve) => {
+          releaseHistory = resolve;
+        });
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          session_transcript: () => history,
+          observe_tail: { events: [], turnActive: true },
+        };
+        const { ctx } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const oldAuthority = { agentId: "a_harbor", sessionId: "s_harbor" };
+        const read = ui.bootstrapSession("harbor", "s_harbor", false, oldAuthority);
+        if (changed === "gateway")
+          responses.status = {
+            ...CONNECTED.status,
+            gatewayUrl: "http://new-gateway",
+          };
+        else
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_new" }],
+          };
+        await ui.store.refresh();
+        const currentAuthority = {
+          ...oldAuthority,
+          sessionId: changed === "session" ? "s_new" : "s_harbor",
+        };
+        const key = ui.sessionLaneKey("harbor", currentAuthority);
+        ui.sessionStream.bindRuntimeSession(key, currentAuthority.sessionId);
+        seedActivity(ui, false, false, key);
+        releaseHistory(historyPage);
+        await read;
+        expect(ui.turnActive("harbor", currentAuthority)).toBe(false);
+        ui.dispose();
+      },
+    );
+
+    it.each([false, true])(
+      "does not invent idle when observation omits turnActive (cached=%s)",
+      async (cached) => {
+        const { ctx } = fakeCtx({
+          ...CONNECTED,
+          session_transcript: historyPage,
+          observe_tail: {
+            events: [],
+            queue: { seq: 1, commands: [], turnActive: false },
+          },
+        });
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        seedActivity(ui, cached, true);
+        await ui.bootstrapSession("harbor", null, false);
+        expect(ui.turnActive("harbor")).toBe(true);
+        ui.dispose();
+      },
+    );
+
+    it.each([false, true])(
+      "does not let transcript-only revisions veto fresh observed activity (cached=%s)",
+      async (cached) => {
+        let releaseHistory!: (value: typeof historyPage) => void;
+        const history = new Promise<typeof historyPage>((resolve) => {
+          releaseHistory = resolve;
+        });
+        const { ctx, emit } = fakeCtx({
+          ...CONNECTED,
+          session_transcript: () => history,
+          observe_tail: { events: [], turnActive: true },
+        });
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        seedActivity(ui, cached, false);
+        const read = ui.bootstrapSession("harbor", null, false);
+        emit("session-stream", {
+          session: "harbor",
+          op: "upsert",
+          row: { id: "live-row", role: "agent", when: 1, text: "new row" },
+        });
+        await vi.advanceTimersByTimeAsync(16);
+        releaseHistory(historyPage);
+        await read;
+        expect(ui.turnActive("harbor")).toBe(true);
+        ui.dispose();
+      },
+    );
+  });
+
   it("renames an agent through the stable-id backend boundary", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
@@ -497,6 +2520,7 @@ describe("NexusUi session runtime contract", () => {
       },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
 
     await ui.bootstrapSession("harbor");
 
@@ -509,6 +2533,233 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionStream.getSnapshot("harbor").redirectMode).toBe(
       "native_steer",
     );
+  });
+
+  it.each(["different later text", "first text"])(
+    "hydrates both occurrences sharing one native message id: %s",
+    async (secondText) => {
+      const first = {
+        id: "occurrence:first",
+        occurrenceId: "occurrence:first",
+        messageId: "native-reused",
+        streamEventId: "boot:10",
+        sourceSeq: 12,
+        role: "agent",
+        when: 1,
+        text: "first text",
+      };
+      const second = {
+        ...first,
+        id: "occurrence:second",
+        occurrenceId: "occurrence:second",
+        streamEventId: "boot:20",
+        sourceSeq: 22,
+        when: 2,
+        text: secondText,
+      };
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        session_transcript: { events: [first, second], total: 2 },
+        observe_tail: {
+          events: [second, { ...second, streamEventId: "boot:22" }],
+          live: true,
+          turnActive: false,
+        },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+
+      await ui.bootstrapSession("harbor", "s_harbor", false);
+      await ui.bootstrapSession("harbor", "s_harbor", false);
+
+      expect(ui.sessionConversationRows("harbor")).toEqual([
+        expect.objectContaining({
+          key: "occurrence:first",
+          messageId: "native-reused",
+          body: "first text",
+        }),
+        expect.objectContaining({
+          key: "occurrence:second",
+          messageId: "native-reused",
+          body: secondText,
+        }),
+      ]);
+      ui.dispose();
+    },
+  );
+
+  it.each(["later result", "first result"])(
+    "hydrates marked tool occurrences without collapsing native tool provenance: %s",
+    async (laterResult) => {
+      const first = {
+        id: "occurrence:tool:first",
+        occurrenceId: "occurrence:tool:first",
+        messageId: null,
+        streamEventId: "boot:10",
+        sourceSeq: 12,
+        role: "tool",
+        when: 1,
+        text: "",
+        tool: {
+          id: "native-tool-reused",
+          name: "exec",
+          status: "done",
+          args: '{"command":"fixture"}',
+          result: "first result",
+        },
+      };
+      const second = {
+        ...first,
+        id: "occurrence:tool:second",
+        occurrenceId: "occurrence:tool:second",
+        streamEventId: "boot:20",
+        sourceSeq: 22,
+        when: 2,
+        tool: { ...first.tool, result: laterResult },
+      };
+      const legacy = {
+        ...first,
+        id: "tool:native-tool-reused",
+        occurrenceId: null,
+        streamEventId: "boot:1",
+        sourceSeq: 2,
+        when: 0,
+        tool: { ...first.tool, result: "legacy result" },
+      };
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        session_transcript: { events: [legacy, first, second], total: 3 },
+        observe_tail: {
+          events: [
+            {
+              ...first,
+              sourceSeq: 11,
+              tool: { ...first.tool, status: "running", args: "{", result: "" },
+            },
+            second,
+            { ...second, streamEventId: "boot:22" },
+          ],
+          live: true,
+          turnActive: false,
+        },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+
+      try {
+        for (let hydrate = 0; hydrate < 2; hydrate += 1) {
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          const rows = ui.sessionConversationRows("harbor");
+          expect(rows).toHaveLength(3);
+          expect(rows.slice(1).map((row) => row.key)).toEqual([
+            "occurrence:tool:first", "occurrence:tool:second",
+          ]);
+          expect(rows.slice(1).map((row) => row.occurrenceId)).toEqual([
+            "occurrence:tool:first", "occurrence:tool:second",
+          ]);
+          expect(new Set(rows.map((row) => row.key)).size).toBe(3);
+          expect(rows.map((row) => row.tool)).toEqual([
+            legacy.tool, first.tool, second.tool,
+          ]);
+        }
+      } finally {
+        ui.dispose();
+      }
+    },
+  );
+
+  it("keeps the occurrence presentation key across live-to-durable redraw", async () => {
+    const partial = {
+      id: "occurrence:first",
+      occurrenceId: "occurrence:first",
+      messageId: "native-reused",
+      streamEventId: "boot:10",
+      sourceSeq: 11,
+      role: "agent",
+      when: 1,
+      text: "partial",
+    };
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: {
+        events: [
+          {
+            ...partial,
+            streamEventId: "boot:12",
+            sourceSeq: 12,
+            text: "complete",
+          },
+        ],
+        total: 1,
+      },
+      observe_tail: { events: [], live: true, turnActive: false },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.apply({ session: "harbor", op: "upsert", row: partial });
+    const liveKey = ui.sessionConversationRows("harbor")[0].key;
+
+    await ui.bootstrapSession("harbor", "s_harbor", false);
+
+    expect(ui.sessionConversationRows("harbor")).toEqual([
+      expect.objectContaining({ key: liveKey, body: "complete" }),
+    ]);
+    expect(liveKey).toBe("occurrence:first");
+    ui.dispose();
+  });
+
+  it("replaces only a matching stale occurrence overlay with canonical text", async () => {
+    const settled = {
+      id: "occurrence:first",
+      occurrenceId: "occurrence:first",
+      messageId: "native-reused",
+      streamEventId: "boot:10",
+      sourceSeq: 12,
+      role: "agent",
+      when: 1,
+      text: "complete canonical text",
+    };
+    const newer = {
+      ...settled,
+      id: "occurrence:second",
+      occurrenceId: "occurrence:second",
+      streamEventId: "boot:20",
+      sourceSeq: 20,
+      when: 2,
+      text: "earlier second text",
+    };
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: { events: [settled, newer], total: 2 },
+      observe_tail: {
+        events: [
+          { ...settled, sourceSeq: 11, text: "partial" },
+          { ...newer, sourceSeq: 21, text: "newer live text" },
+          {
+            ...newer,
+            id: "occurrence:third",
+            occurrenceId: "occurrence:third",
+            when: 3,
+            sourceSeq: 30,
+            text: "third text",
+          },
+        ],
+        live: true,
+        turnActive: true,
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.bootstrapSession("harbor", "s_harbor", false);
+
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+      "complete canonical text",
+      "newer live text",
+      "third text",
+    ]);
+    ui.dispose();
   });
 
   it("keeps the live WebStream usable when the temporary PACT limit rejects hydration", async () => {
@@ -532,8 +2783,11 @@ describe("NexusUi session runtime contract", () => {
       },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
 
-    await ui.bootstrapSession("harbor");
+    await expect(ui.bootstrapSession("harbor")).rejects.toThrow(
+      "session.pact exceeds the temporary PACT safety limit",
+    );
 
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
       "current live answer",
@@ -541,7 +2795,7 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
   });
 
-  it("evicts settled WebStream replay absent from the latest PACT page while retaining concurrent open rows", async () => {
+  it("retains the committed Gateway window and concurrent open rows across a latest page", async () => {
     let resolvePact!: (value: unknown) => void;
     const pact = new Promise((resolve) => {
       resolvePact = resolve;
@@ -552,6 +2806,7 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: { events: [], live: true, turnActive: false },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     ui.sessionStream.seed(
       "harbor",
       [
@@ -564,6 +2819,14 @@ describe("NexusUi session runtime contract", () => {
         },
       ],
       false,
+      0,
+      {
+        hasBefore: false,
+        beforeCursor: null,
+        headRootId: "root-latest",
+        headRevision: 1,
+        canonicalRowIds: ["stale-replay"],
+      },
     );
 
     const bootstrap = ui.bootstrapSession("harbor");
@@ -614,6 +2877,7 @@ describe("NexusUi session runtime contract", () => {
     await bootstrap;
 
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+      "historical replay",
       "canonical latest row",
       "",
     ]);
@@ -622,14 +2886,683 @@ describe("NexusUi session runtime contract", () => {
       hasBefore: false,
     });
     expect(ui.sessionStream.getSnapshot("harbor").rows.has("stale-replay")).toBe(
-      false,
+      true,
     );
     expect(
       ui.sessionStream.getSnapshot("harbor").openRowIds.has("live-tool"),
     ).toBe(true);
   });
 
-  it("reuses cached PACT rows and revalidates only after the tail cursor", async () => {
+  it.each([false, true])(
+    "rejects failed durable history while retaining live rows (cached=%s)",
+    async (cached) => {
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: {
+          events: [
+            {
+              id: "verified",
+              role: "agent",
+              when: 1,
+              text: "verified history",
+            },
+          ],
+        },
+        observe_tail: { events: [], turnActive: false },
+      };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      if (cached) await ui.bootstrapSession("harbor", null, false);
+      responses.session_transcript = new Error("durable history unavailable");
+      responses.observe_tail = {
+        events: [{ id: "live", role: "agent", when: 2, text: "live reply" }],
+        turnActive: true,
+      };
+
+      await expect(ui.bootstrapSession("harbor", null, false)).rejects.toThrow(
+        "durable history unavailable",
+      );
+      expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(
+        cached ? ["verified history", "live reply"] : ["live reply"],
+      );
+      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+
+      responses.session_transcript = {
+        events: [
+          {
+            id: "recovered",
+            role: "agent",
+            when: 3,
+            text: "recovered history",
+          },
+        ],
+      };
+      responses.observe_tail = { events: [], turnActive: false };
+      await expect(
+        ui.bootstrapSession("harbor", null, false),
+      ).resolves.toBeUndefined();
+      // Absence from a recovered page is not commit or deletion evidence for
+      // a visible live reply that has never appeared in canonical history.
+      expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(
+        cached ? ["verified history", "recovered history", "live reply"] : ["recovered history", "live reply"],
+      );
+    },
+  );
+
+  it("keeps recording health separate from saved history and requires explicit healthy proof", async () => {
+    const page = {
+      events: [{ id: "saved", role: "agent", when: 1, text: "saved history" }],
+    };
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: { ...page, recording_warning: "retained predecessor" },
+      observe_tail: { events: [], turnActive: false },
+    };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await expect(ui.bootstrapSession("harbor", null, false)).resolves.toBeUndefined();
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["saved history"]);
+    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    expect(ctx.fail).not.toHaveBeenCalled();
+    responses.session_transcript = page;
+    await ui.bootstrapSession("harbor", null, false);
+    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    responses.session_transcript = new Error("native read failed");
+    await expect(ui.bootstrapSession("harbor", null, false)).rejects.toThrow("native read failed");
+    expect(ui.sessionRecordingWarning("harbor")).toBe("retained predecessor");
+    responses.session_transcript = { ...page, recording_warning: null };
+    await ui.bootstrapSession("harbor", null, false);
+    expect(ui.sessionRecordingWarning("harbor")).toBeNull();
+    ui.dispose();
+  });
+
+  it.each(["before", "latest"] as const)("projects recording warnings without breaking %s pagination", async (direction) => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: {
+        events: [{ id: "m2", role: "agent", when: 2, text: "two" }],
+        has_before: true,
+        has_after: false,
+        cursors: { before: { row_id: "m2", seq: 2 }, after: { row_id: "m2", seq: 2 } },
+        head: { root_id: "root", revision: 1 },
+        recording_warning: null,
+      },
+      observe_tail: { events: [], turnActive: false },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.bootstrapSession("harbor", null, false);
+    const seq = direction === "before" ? 1 : 3;
+    responses.session_transcript = {
+      events: [{ id: `m${seq}`, role: "agent", when: seq, text: String(seq) }],
+      has_before: false,
+      has_after: false,
+      cursors: { before: { row_id: `m${seq}`, seq }, after: { row_id: `m${seq}`, seq } },
+      head: { root_id: "root", revision: 1 },
+      recording_warning: "recording stopped",
+    };
+    if (direction === "before") await ui.loadEarlierSessionPage("harbor");
+    else await ui.refreshSessionDelta("harbor");
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(direction === "before" ? ["1", "two"] : ["two", "3"]);
+    expect(ui.sessionRecordingWarning("harbor")).toBe("recording stopped");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({
+      name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+      direction: "before", limit: 80,
+      ...(direction === "before" ? { anchorRowId: "m2", anchorSeq: 2 } : {}),
+    });
+    expect(ctx.fail).not.toHaveBeenCalled();
+    ui.dispose();
+  });
+
+  it("does not restore recording health after disposal during a saved-history read", async () => {
+    const held = deferred<unknown>();
+    const { ctx } = fakeCtx({ ...CONNECTED, session_transcript: () => held.promise, observe_tail: { events: [] } });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const pending = ui.bootstrapSession("harbor", null, false);
+    ui.dispose();
+    held.resolve({ events: [], recording_warning: "late warning" });
+    await pending;
+    expect(ui.sessionRecordingWarning("harbor")).toBeNull();
+  });
+
+  it.each([null, "old warning"])("does not replace newer recording health with an older overlapping page (%s)", async (olderWarning) => {
+    const page = (seq: number, warning: string | null) => ({
+      events: [{ id: `m${seq}`, role: "agent", when: seq, text: String(seq) }],
+      has_before: seq > 1,
+      has_after: false,
+      cursors: { before: { row_id: `m${seq}`, seq }, after: { row_id: `m${seq}`, seq } },
+      head: { root_id: "root", revision: 1 },
+      recording_warning: warning,
+    });
+    const responses: Record<string, unknown> = { ...CONNECTED, session_transcript: page(2, "initial"), observe_tail: { events: [] } };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.bootstrapSession("harbor", null, false);
+    const older = deferred<unknown>();
+    responses.session_transcript = () => older.promise;
+    const pending = ui.loadEarlierSessionPage("harbor");
+    const newerWarning = olderWarning === null ? "new warning" : null;
+    responses.session_transcript = page(3, newerWarning);
+    const latest = ui.refreshSessionDelta("harbor");
+    older.resolve(page(1, olderWarning));
+    await pending;
+    await latest;
+    expect(ui.sessionRecordingWarning("harbor")).toBe(newerWarning);
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["1", "2", "3"]);
+    ui.dispose();
+  });
+
+  it.each(["before", "latest"] as const)("ignores stale %s recording health after exact Gateway replacement", async (direction) => {
+    const page = {
+      events: [{ id: "m2", role: "agent", when: 2, text: "two" }],
+      has_before: true,
+      cursors: { before: { row_id: "m2", seq: 2 }, after: { row_id: "m2", seq: 2 } },
+      head: { root_id: "root", revision: 1 },
+      recording_warning: "old warning",
+    };
+    const responses: Record<string, unknown> = { ...CONNECTED, session_transcript: page, observe_tail: { events: [] } };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const authority = { agentId: "a_harbor", sessionId: "s_harbor" };
+    const oldKey = ui.sessionLaneKey("harbor", authority);
+    if (direction === "before") await ui.bootstrapSession("harbor", "s_harbor", false, authority);
+    const held = deferred<unknown>();
+    responses.session_transcript = () => held.promise;
+    const pending = direction === "before"
+      ? ui.loadEarlierSessionPage("harbor", authority)
+      : ui.bootstrapSession("harbor", "s_harbor", false, authority);
+    responses.status = { ...CONNECTED.status, gatewayUrl: "http://new-gateway" };
+    await ui.store.refresh();
+    const newKey = ui.sessionLaneKey("harbor", authority);
+    responses.session_transcript = { ...page, recording_warning: "new warning" };
+    await ui.bootstrapSession("harbor", "s_harbor", false, authority);
+    held.resolve({ ...page, recording_warning: null, events: [{ id: "m1", role: "agent", when: 1, text: "old page" }], cursors: { before: { row_id: "m1", seq: 1 }, after: { row_id: "m1", seq: 1 } } });
+    await pending;
+    expect(ui.sessionRecordingWarning(newKey)).toBe("new warning");
+    expect(ui.sessionRecordingWarning(oldKey)).toBe(direction === "before" ? "old warning" : null);
+    ui.dispose();
+  });
+
+  it("surfaces a Gateway refresh failure without clearing verified history", async () => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: {
+        events: [
+          { id: "verified", role: "agent", when: 1, text: "saved history" },
+        ],
+      },
+      observe_tail: { events: [], turnActive: false },
+    };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.bootstrapSession("harbor", null, false);
+    const historyChanged = vi.fn();
+    ui.subscribeSessionHistory("harbor", historyChanged);
+    const failure = new Error("PACT recording stopped: uncertain seal");
+    responses.session_transcript = failure;
+    await expect(ui.refreshSessionDelta("harbor")).rejects.toBe(failure);
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+      "saved history",
+    ]);
+    expect(historyChanged).toHaveBeenCalledWith(failure.message);
+    ui.dispose();
+  });
+
+  describe("settled live retention", () => {
+    const saved: NexusStreamRow = {
+      id: "retained:saved",
+      role: "operator",
+      when: 0,
+      sourceSeq: 10,
+      text: "Previously saved prompt",
+    };
+    const liveFinal: NexusStreamRow = {
+      id: "retained:final",
+      occurrenceId: "retained:final",
+      messageId: "native:retained-final",
+      role: "agent",
+      when: 1750000000000,
+      sourceSeq: 20,
+      text: "This complete final was already visible before the history read.",
+    };
+    const page = (
+      events: NexusStreamRow[],
+      seq: number,
+      root = "retention-root",
+    ) => ({
+      events,
+      total: seq,
+      has_before: seq > events.length,
+      has_after: false,
+      cursors: {
+        before: { row_id: events[0].id, seq },
+        after: { row_id: events.at(-1)!.id, seq },
+      },
+      head: { root_id: root, revision: seq },
+      recording_warning: "paused",
+    });
+    const renderAndSettle = (ui: NexusUi) => {
+      ui.sessionStream.apply({
+        session: "harbor",
+        op: "upsert",
+        row: liveFinal,
+        sourceEventId: "retention-boot:20",
+        sourceSeq: 20,
+      });
+      ui.sessionStream.apply({
+        session: "harbor",
+        op: "settle",
+        rowId: "retained:final",
+        sourceEventId: "retention-boot:21",
+        sourceSeq: 21,
+      });
+      expect(
+        ui.sessionConversationRows("harbor").map((row) => row.body),
+      ).toEqual([saved.text, liveFinal.text]);
+      expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+    };
+
+    it.each(["empty", "rejected"] as const)(
+      "retains an already-rendered settled final through cursorless latest refresh with %s live observation",
+      async (observation) => {
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          session_transcript: page([saved], 1),
+          observe_tail: { events: [], turnActive: false },
+        };
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        try {
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          renderAndSettle(ui);
+          responses.session_transcript = page([saved], 2);
+          responses.observe_tail =
+            observation === "rejected"
+              ? new Error("live observation unavailable")
+              : { events: [], turnActive: false };
+
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.body),
+          ).toEqual([saved.text, liveFinal.text]);
+          expect(ui.sessionRecordingWarning("harbor")).toBe("paused");
+          expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+          expect(
+            invoke.mock.calls
+              .filter(([verb]) => verb === "session_transcript")
+              .map(([, args]) => (args as { direction: string }).direction),
+          ).toEqual(["before", "before"]);
+
+          responses.session_transcript = page([saved], 3);
+          ui.sessionStream.invalidatePactCursors("harbor");
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.body),
+          ).toEqual([saved.text, liveFinal.text]);
+
+          responses.session_transcript = page(
+            [{ ...liveFinal, when: 0, sourceSeq: 21 }],
+            4,
+          );
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.body),
+          ).toEqual([saved.text, liveFinal.text]);
+          expect(
+            ui.sessionConversationRows("harbor").filter(
+              (row) => row.key === liveFinal.id,
+            ),
+          ).toEqual([expect.objectContaining({ body: liveFinal.text, when: 0 })]);
+          expect(ctx.fail).not.toHaveBeenCalled();
+        } finally {
+          ui.dispose();
+        }
+      },
+    );
+
+    it.each(["live mutation", "hydration tail"] as const)(
+      "requires canonical version confirmation before evicting a final from %s",
+      async (source) => {
+        const partial = {
+          ...liveFinal,
+          when: 0,
+          sourceSeq: 19,
+          text: "This complete final was",
+        };
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          session_transcript: page([saved, partial], 2),
+          observe_tail: {
+            events: source === "hydration tail" ? [liveFinal] : [],
+            turnActive: false,
+          },
+        };
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        try {
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          if (source === "live mutation") renderAndSettle(ui);
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.body),
+          ).toEqual([saved.text, liveFinal.text]);
+          expect(ui.sessionStream.getSnapshot("harbor").openRowIds.size).toBe(0);
+
+          responses.observe_tail = { events: [], turnActive: false };
+          responses.session_transcript = page([saved], 3);
+
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+
+          // The saved partial proves this occurrence existed, not that the
+          // newer final shown by either live path has been committed.
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.body),
+          ).toEqual([saved.text, liveFinal.text]);
+          expect(
+            ui.sessionConversationRows("harbor").filter(
+              (row) => row.key === liveFinal.id,
+            ),
+          ).toEqual([expect.objectContaining({ body: liveFinal.text })]);
+          expect(ui.sessionRecordingWarning("harbor")).toBe("paused");
+          expect(
+            invoke.mock.calls
+              .filter(([verb]) => verb === "session_transcript")
+              .map(([, args]) => (args as { direction: string }).direction),
+          ).toEqual(["before", "before"]);
+          expect(ctx.fail).not.toHaveBeenCalled();
+        } finally {
+          ui.dispose();
+        }
+      },
+    );
+
+    it("does not inherit a settled live final into an explicit replacement root", async () => {
+      const responses: Record<string, unknown> = {
+        ...CONNECTED,
+        session_transcript: page([saved], 1),
+        observe_tail: { events: [], turnActive: false },
+      };
+      const { ctx } = fakeCtx(responses);
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      try {
+        await ui.bootstrapSession("harbor", "s_harbor", false);
+        renderAndSettle(ui);
+        const replacement = {
+          id: "replacement:row",
+          role: "operator",
+          when: 0,
+          text: "Other root",
+        };
+        responses.session_transcript = page(
+          [replacement], 1, "replacement-root",
+        );
+        ui.sessionStream.invalidatePactCursors("harbor");
+
+        await ui.bootstrapSession("harbor", "s_harbor", false);
+
+        expect(
+          ui.sessionConversationRows("harbor").map((row) => row.body),
+        ).toEqual([replacement.text]);
+        expect(ui.sessionStream.getSnapshot("harbor").pactRootId).toBe(
+          "replacement-root",
+        );
+      } finally {
+        ui.dispose();
+      }
+    });
+  });
+
+  describe("canonical row ordering", () => {
+    it.each(["cold", "warm"] as const)(
+      "keeps all 200 observed rows in order around an 80-row canonical window on %s hydration",
+      async (phase) => {
+        const all: NexusStreamRow[] = Array.from({ length: 200 }, (_, index) => ({
+          id: `overlap:${index}`, occurrenceId: `overlap:${index}`,
+          messageId: `native:${index}`, role: "agent", when: 0,
+          sourceSeq: index + 1, text: `reply ${index}`,
+        }));
+        all[199].text = "Lens is open again. No Nexus restart or history reset.";
+        const saved = all.slice(-80);
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          session_transcript: page(saved, 121, 1),
+          observe_tail: { events: phase === "cold" ? all : [], turnActive: false },
+        };
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        invoke.mockClear();
+        try {
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          if (phase === "warm") {
+            responses.session_transcript = page([], 201, 1);
+            responses.observe_tail = { events: all, turnActive: false };
+            await ui.refreshSessionDelta("harbor");
+          }
+          expect(ui.sessionConversationRows("harbor").map((r) => r.key))
+            .toEqual(all.map((r) => r.id));
+          expect(ui.sessionConversationRows("harbor").at(-1)?.body)
+            .toBe(all[199].text);
+          expect(invoke.mock.calls.every(([verb]) =>
+            ["observe_tail", "session_transcript"].includes(verb))).toBe(true);
+          responses.session_transcript = page([], 201, 1);
+          await ui.refreshSessionDelta("harbor");
+          expect(ui.sessionConversationRows("harbor").map((r) => r.key))
+            .toEqual(all.map((r) => r.id));
+        } finally { ui.dispose(); }
+      },
+    );
+
+    const finalText =
+      "Yes—that confirms it. Lens shows the final reply before the opening commentary and your prompt.\n\n" +
+      "The content isn’t missing; it’s out of order. The fix is to preserve native message order when merging saved and live rows, rather than sorting by their inconsistent timestamps.";
+    const initial: NexusStreamRow = {
+      id: "order:initial",
+      occurrenceId: "order:initial",
+      messageId: "native:initial",
+      role: "operator",
+      when: 0,
+      sourceSeq: 35001,
+      text: "Check the row order.",
+    };
+    const commentary: NexusStreamRow = {
+      id: "order:commentary",
+      occurrenceId: "order:commentary",
+      messageId: "native:commentary",
+      role: "agent",
+      when: 0,
+      sourceSeq: 35004,
+      text: "I am checking the saved and live rows.",
+    };
+    const final: NexusStreamRow = {
+      id: "order:final",
+      occurrenceId: "order:final",
+      messageId: "native:final",
+      role: "agent",
+      when: 0,
+      sourceSeq: 35005,
+      text: finalText,
+    };
+    const nextUser: NexusStreamRow = {
+      id: "order:next-user",
+      occurrenceId: "order:next-user",
+      messageId: "native:next-user",
+      role: "operator",
+      when: 0,
+      sourceSeq: 35010,
+      text: "What comes next?",
+    };
+    const canonicalRows = [initial, commentary, final, nextUser];
+    const page = (
+      events: NexusStreamRow[],
+      firstSeq: number,
+      revision: number,
+    ) => ({
+      events,
+      total: firstSeq + events.length - 1,
+      has_before: firstSeq > 1,
+      has_after: false,
+      cursors: events.length
+        ? {
+            before: { row_id: events[0].id, seq: firstSeq },
+            after: {
+              row_id: events.at(-1)!.id,
+              seq: firstSeq + events.length - 1,
+            },
+          }
+        : {},
+      head: { root_id: "row-order-root", revision },
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-09-15T00:00:00Z"));
+      vi.stubGlobal("window", {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps latest-page slots when matching live rows have positive receipt times", async () => {
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        session_transcript: page(canonicalRows, 1, 1),
+        observe_tail: {
+          events: [
+            { ...commentary, when: Date.now(), sourceSeq: 35006 },
+            { ...nextUser, when: Date.now() + 1, sourceSeq: 35011 },
+          ],
+          turnActive: false,
+        },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      try {
+        await ui.bootstrapSession("harbor", "s_harbor", false);
+
+        expect(
+          ui.sessionConversationRows("harbor").map((row) => row.key),
+        ).toEqual(canonicalRows.map((row) => row.id));
+        expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
+        expect(ui.sessionConversationRows("harbor")[1].when).toBeGreaterThan(0);
+      } finally {
+        ui.dispose();
+      }
+    });
+
+    it.each(["commentary", "final"] as const)(
+      "places a Gateway latest page before the next user when only %s was already live",
+      async (alreadyLive) => {
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          session_transcript: page([initial], 1, 1),
+          observe_tail: { events: [], turnActive: false },
+        };
+        const { ctx, invoke, emit } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        try {
+          await ui.store.refresh();
+          await ui.bootstrapSession("harbor", "s_harbor", false);
+          const liveRow =
+            alreadyLive === "commentary"
+              ? { ...commentary, when: Date.now(), sourceSeq: 35006 }
+              : { ...final, when: Date.now() };
+          const liveNextUser = { ...nextUser, when: Date.now() + 1 };
+          for (const row of [liveRow, liveNextUser]) {
+            emit("session-stream", {
+              session: "harbor",
+              runtimeSessionId: "s_harbor",
+              op: "upsert",
+              row,
+              sourceEventId: `order-boot:${row.sourceSeq}`,
+              sourceSeq: row.sourceSeq,
+            });
+          }
+          await vi.advanceTimersByTimeAsync(16);
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.key),
+          ).toEqual([initial.id, liveRow.id, nextUser.id]);
+
+          responses.session_transcript = page([commentary, final], 2, 2);
+          responses.observe_tail = {
+            events: [liveRow, liveNextUser],
+            turnActive: false,
+          };
+          const historyChanged = vi.fn();
+          ui.subscribeSessionHistory(ui.sessionLaneKey("harbor"), historyChanged);
+          await ui.refreshSessionDelta("harbor");
+          expect(historyChanged).toHaveBeenCalledWith(null);
+
+          expect(
+            ui.sessionConversationRows("harbor").map((row) => row.key),
+          ).toEqual(canonicalRows.map((row) => row.id));
+          expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
+          expect(invoke).toHaveBeenCalledWith("session_transcript", {
+            name: "harbor",
+            agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+            direction: "before",
+            limit: 80,
+          });
+
+          responses.session_transcript = page([], 4, 2);
+          for (let refresh = 0; refresh < 2; refresh += 1) {
+            historyChanged.mockClear();
+            await ui.refreshSessionDelta("harbor");
+            expect(historyChanged).toHaveBeenCalledWith(null);
+            expect(
+              ui.sessionConversationRows("harbor").map((row) => row.key),
+            ).toEqual(canonicalRows.map((row) => row.id));
+            expect(ui.sessionConversationRows("harbor")[2].body).toBe(finalText);
+          }
+          expect(
+            ui.sessionStream.getSnapshot(ui.sessionLaneKey("harbor")).rows.size,
+          ).toBe(4);
+          expect(ctx.fail).not.toHaveBeenCalled();
+        } finally {
+          ui.dispose();
+        }
+
+        responses.session_transcript = page(canonicalRows, 1, 3);
+        responses.observe_tail = { events: [], turnActive: false };
+        const reopened = new NexusUi(ctx);
+        try {
+          await reopened.store.refresh();
+          await reopened.bootstrapSession("harbor", "s_harbor", false);
+          expect(
+            reopened.sessionConversationRows("harbor").map((row) => row.key),
+          ).toEqual(canonicalRows.map((row) => row.id));
+          expect(reopened.sessionConversationRows("harbor")[2].body).toBe(finalText);
+          expect(
+            invoke.mock.calls
+              .filter(([verb]) => verb === "session_transcript")
+              .at(-1),
+          ).toEqual([
+            "session_transcript",
+            { name: "harbor", agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g", direction: "before", limit: 80 },
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      },
+    );
+  });
+
+  it("reuses cached Gateway rows and revalidates with cursorless latest reads", async () => {
     const responses: Record<string, unknown> = {
       ...CONNECTED,
       session_transcript: {
@@ -647,8 +3580,9 @@ describe("NexusUi session runtime contract", () => {
       },
       observe_tail: { events: [], live: true },
     };
-    const { ctx, invoke, emit } = fakeCtx(responses);
+    const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
 
     await ui.bootstrapSession("harbor");
     responses.session_transcript = {
@@ -671,9 +3605,8 @@ describe("NexusUi session runtime contract", () => {
       "session_transcript",
       {
         name: "harbor",
-        anchorRowId: "turn-1",
-        anchorSeq: 1,
-        direction: "after",
+        agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
+        direction: "before",
         limit: 80,
       },
     ]);
@@ -691,12 +3624,8 @@ describe("NexusUi session runtime contract", () => {
       },
       head: { root_id: "root-1", revision: 2 },
     };
-    emit("pact", { session: "harbor" });
-    await vi.waitFor(() =>
-      expect(
-        invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-      ).toHaveLength(3),
-    );
+    await ui.refreshSessionDelta("harbor");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(3);
     responses.session_transcript = {
       total: 2,
       events: [],
@@ -714,14 +3643,14 @@ describe("NexusUi session runtime contract", () => {
       invoke.mock.calls
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
-    ).toEqual(["before", "after", "after", "after"]);
+    ).toEqual(["before", "before", "before", "before"]);
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
       "one",
       "two",
     ]);
   });
 
-  it("keeps cached rows mounted while one stale tail anchor rebases to latest", async () => {
+  it("keeps cached rows and cursors on failure until an explicit latest retry succeeds", async () => {
     let resolveLatest!: (value: unknown) => void;
     const latest = new Promise((resolve) => {
       resolveLatest = resolve;
@@ -740,9 +3669,7 @@ describe("NexusUi session runtime contract", () => {
         },
         head: { root_id: "root-1", revision: 1 },
       },
-      new Error(
-        "PactInvalidInput: stale message stream anchor node:turn-1: seq 1 does not match immutable order 2",
-      ),
+      new Error("Gateway request failed: HTTP 503"),
       latest,
     ];
     const { ctx, invoke } = fakeCtx({
@@ -755,23 +3682,23 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: { events: [], live: true },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
 
-    const refreshing = ui.bootstrapSession("harbor");
-    await vi.waitFor(() =>
-      expect(
-        invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-      ).toHaveLength(3),
-    );
+    await expect(ui.bootstrapSession("harbor")).rejects.toThrow("HTTP 503");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
 
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
       "one",
     ]);
     expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
-      beforeCursor: null,
-      afterCursor: null,
+      beforeCursor: { rowId: "turn-1", seq: 1 },
+      afterCursor: { rowId: "turn-1", seq: 1 },
     });
 
+    const refreshing = ui.bootstrapSession("harbor");
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(3));
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["one"]);
     resolveLatest({
       total: 2,
       events: [
@@ -796,10 +3723,11 @@ describe("NexusUi session runtime contract", () => {
         ]),
     ).toEqual([
       ["before", null],
-      ["after", "turn-1"],
+      ["before", null],
       ["before", null],
     ]);
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+      "one",
       "two",
     ]);
     expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
@@ -808,7 +3736,7 @@ describe("NexusUi session runtime contract", () => {
     });
   });
 
-  it("rebases a missing history anchor once and clears its loading state", async () => {
+  it("keeps an unavailable older cursor visible without auto-reset and clears loading", async () => {
     const transcriptResponses: unknown[] = [
       {
         total: 2,
@@ -823,9 +3751,7 @@ describe("NexusUi session runtime contract", () => {
         },
         head: { root_id: "root-1", revision: 2 },
       },
-      new Error(
-        "PactNotFound: message stream anchor row not found: node:turn-2",
-      ),
+      new Error("Gateway request failed: HTTP 503"),
       {
         total: 1,
         events: [
@@ -850,9 +3776,19 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: { events: [], live: true },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
 
-    await ui.loadEarlierSessionPage("harbor");
+    await expect(ui.loadEarlierSessionPage("harbor")).rejects.toThrow("HTTP 503");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["two"]);
+    expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
+      loadingBefore: false,
+      pactRootId: "root-1",
+      beforeCursor: { rowId: "turn-2", seq: 2 },
+      afterCursor: { rowId: "turn-2", seq: 2 },
+    });
+    await ui.refreshSessionDelta("harbor");
 
     expect(
       invoke.mock.calls
@@ -869,7 +3805,7 @@ describe("NexusUi session runtime contract", () => {
     });
   });
 
-  it("does not apply an older in-flight history page after a tail rebase", async () => {
+  it("serializes latest behind an older page and does not inherit rows into a replacement root", async () => {
     let resolveOlder!: (value: unknown) => void;
     const older = new Promise((resolve) => {
       resolveOlder = resolve;
@@ -888,9 +3824,6 @@ describe("NexusUi session runtime contract", () => {
         head: { root_id: "root-1", revision: 2 },
       },
       older,
-      new Error(
-        "PactInvalidInput: stale message stream anchor node:turn-2: seq 2 does not match immutable order 3",
-      ),
       {
         events: [
           { id: "new", messageId: "new", role: "agent", when: 3, text: "new" },
@@ -914,10 +3847,12 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: { events: [], live: true },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
 
     const oldHistory = ui.loadEarlierSessionPage("harbor");
-    await ui.bootstrapSession("harbor");
+    const latest = ui.bootstrapSession("harbor");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
     resolveOlder({
       events: [
         { id: "old", messageId: "old", role: "agent", when: 1, text: "old" },
@@ -931,10 +3866,12 @@ describe("NexusUi session runtime contract", () => {
       head: { root_id: "root-1", revision: 2 },
     });
     await oldHistory;
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["old", "two"]);
+    await latest;
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-    ).toHaveLength(4);
+    ).toHaveLength(3);
     expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
       "new",
     ]);
@@ -944,7 +3881,7 @@ describe("NexusUi session runtime contract", () => {
     });
   });
 
-  it("keeps verified Nexus rows when the stale-anchor replacement page fails", async () => {
+  it("keeps verified Nexus rows and cursors across a failed explicit latest retry", async () => {
     const transcriptResponses: unknown[] = [
       {
         events: [
@@ -958,8 +3895,8 @@ describe("NexusUi session runtime contract", () => {
         },
         head: { root_id: "root-1", revision: 1 },
       },
-      new Error("PactNotFound: message stream anchor seq not found: 1"),
-      new Error("latest PACT page unavailable"),
+      new Error("Gateway request failed: HTTP 503"),
+      new Error("latest Gateway page unavailable"),
     ];
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
@@ -971,10 +3908,14 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: { events: [], live: true },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
 
+    await expect(ui.bootstrapSession("harbor")).rejects.toThrow("HTTP 503");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual(["one"]);
     await expect(ui.bootstrapSession("harbor")).rejects.toThrow(
-      "latest PACT page unavailable",
+      "latest Gateway page unavailable",
     );
 
     expect(
@@ -984,8 +3925,8 @@ describe("NexusUi session runtime contract", () => {
       "one",
     ]);
     expect(ui.sessionStream.getSnapshot("harbor")).toMatchObject({
-      beforeCursor: null,
-      afterCursor: null,
+      beforeCursor: { rowId: "turn-1", seq: 1 },
+      afterCursor: { rowId: "turn-1", seq: 1 },
     });
   });
 
@@ -1014,6 +3955,7 @@ describe("NexusUi session runtime contract", () => {
     };
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
     responses.session_transcript = older;
 
@@ -1025,6 +3967,7 @@ describe("NexusUi session runtime contract", () => {
     ).toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("session_transcript", {
       name: "harbor",
+      agentId: "a_harbor", sessionId: "s_harbor", expectedGatewayUrl: "http://g",
       anchorRowId: "turn-2",
       anchorSeq: 2,
       direction: "before",
@@ -1074,6 +4017,7 @@ describe("NexusUi session runtime contract", () => {
     };
     const { ctx, invoke } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
     await ui.bootstrapSession("harbor");
     responses.session_transcript = {
       total: 2,
@@ -1102,7 +4046,14 @@ describe("NexusUi session runtime contract", () => {
   it("sends session prompts with stable agent identity and client message id", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      prompt: { ok: true },
+      prompt: (args: Record<string, unknown>) => ({
+        commandId: "cmd",
+        clientMessageId: args.clientMessageId,
+        sessionId: "s_harbor",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      }),
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
@@ -1113,6 +4064,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
+      expectedGatewayUrl: "http://g",
       message: "carry on",
       clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
     });
@@ -1122,12 +4074,17 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       prompt: {
-        commandId: "cmd-1",
-        clientMessageId: "lens:nexus:harbor:pending-1",
+        disposition: "acknowledged",
         sessionId: "s_harbor",
-        state: "queued",
-        revision: 1,
-        seq: 7,
+        clientMessageId: "lens:nexus:harbor:pending-1",
+        receipt: {
+          commandId: "cmd-1",
+          clientMessageId: "lens:nexus:harbor:pending-1",
+          sessionId: "s_harbor",
+          state: "queued",
+          revision: 1,
+          seq: 7,
+        },
       },
     });
     const ui = new NexusUi(ctx);
@@ -1141,6 +4098,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
+      expectedGatewayUrl: "http://g",
       message: "carry on",
       clientMessageId: "lens:nexus:harbor:pending-1",
     });
@@ -1197,6 +4155,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
+      expectedGatewayUrl: "http://g",
       message: "configured once",
       clientMessageId: "client-configured-1",
       modelSelection: {
@@ -1333,7 +4292,7 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
   });
 
-  it("rolls back retry correlation after an immediate queue rejection", async () => {
+  it("does not create a fresh-ID model retry from an ordinary durable failure", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       models: {
@@ -1378,16 +4337,9 @@ describe("NexusUi session runtime contract", () => {
     const retryDraft = ui.sessionModelSnapshot("harbor").retryDraft;
     const frozen = ui.freezeSessionModelRetry("harbor", "client-rejected");
 
-    await expect(
-      ui.send("session", "harbor", "retry exactly", {
-        clientMessageId: "client-rejected",
-        modelPrompt: frozen!,
-      }),
-    ).rejects.toThrow("queue rejected");
-    expect(ui.sessionModelSnapshot("harbor").retryDraft).toBe(retryDraft);
-    expect(
-      ui.freezeSessionModelRetry("harbor", "client-rejected"),
-    ).not.toBeNull();
+    expect(retryDraft).toBeNull();
+    expect(frozen).toBeNull();
+    expect(ui.sessionModelSnapshot("harbor").desired?.modelId).toBe("model-1");
   });
 
   it.each([
@@ -1422,40 +4374,54 @@ describe("NexusUi session runtime contract", () => {
         seq: 1,
       },
     },
-  ])("rejects a configured queue receipt with $label", async ({ receipt }) => {
-    const { ctx } = fakeCtx({
-      ...CONNECTED,
-      models: {
-        agentId: "a_harbor",
-        sessionId: "s_harbor",
-        runtimeId: "runtime-harbor",
-        adapterGeneration: "adapter-1",
+  ])(
+    "retains configured input uncertainty for a queue receipt with $label",
+    async ({ receipt }) => {
+      const { ctx } = fakeCtx({
+        ...CONNECTED,
+        models: {
+          agentId: "a_harbor",
+          sessionId: "s_harbor",
+          runtimeId: "runtime-harbor",
+          adapterGeneration: "adapter-1",
+          catalogRevision: "catalog-1",
+          availability: "selectable",
+          models: [{ id: "model-1", displayName: "Model 1" }],
+        },
+        prompt: {
+          disposition: "acknowledged",
+          sessionId: "s_harbor",
+          clientMessageId: "client-bound",
+          receipt,
+        },
+      });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("harbor");
+      ui.setDesiredSessionModel("harbor", {
         catalogRevision: "catalog-1",
-        availability: "selectable",
-        models: [{ id: "model-1", displayName: "Model 1" }],
-      },
-      prompt: receipt,
-    });
-    const ui = new NexusUi(ctx);
-    await ui.store.refresh();
-    await ui.refreshSessionModelCatalog("harbor");
-    ui.setDesiredSessionModel("harbor", {
-      catalogRevision: "catalog-1",
-      modelId: "model-1",
-    });
-    const frozen = ui.freezeSessionModelPrompt("harbor", {
-      clientMessageId: "client-bound",
-      text: "bound configured",
-    });
-
-    await expect(
-      ui.send("session", "harbor", "bound configured", {
+        modelId: "model-1",
+      });
+      const frozen = ui.freezeSessionModelPrompt("harbor", {
         clientMessageId: "client-bound",
-        modelPrompt: frozen!,
-      }),
-    ).rejects.toThrow(/not durably accepted by the target queue/);
-    expect(ui.queueProjection("harbor").messages).toEqual([]);
-  });
+        text: "bound configured",
+      });
+
+      await expect(
+        ui.send("session", "harbor", "bound configured", {
+          clientMessageId: "client-bound",
+          modelPrompt: frozen!,
+        }),
+      ).resolves.toBeUndefined();
+      expect(ui.queueProjection("harbor").messages).toEqual([
+        expect.objectContaining({
+          clientMessageId: "client-bound",
+          deliveryEvidence: "ack_pending_uncertain",
+        }),
+      ]);
+      expect(ui.sessionModelSnapshot("harbor").retryDraft).toBeNull();
+    },
+  );
 
   it("stores only an exact target-returned model catalog under the gateway binding", async () => {
     const { ctx, invoke } = fakeCtx({
@@ -1696,10 +4662,30 @@ describe("NexusUi session runtime contract", () => {
       { clientMessageId: "client-new", text: "same text" },
       newLane,
     );
-    ui.sessionStream.bindRuntimeSession("worker", "s_old");
+    const oldLaneKey = ui.sessionLaneKey("worker", oldLane);
+    ui.sessionStream.bindRuntimeSession(oldLaneKey, "s_old");
+    ui.sessionStream.apply({
+      session: "worker",
+      laneKey: oldLaneKey,
+      runtimeSessionId: "s_old",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: {
+        commandId: "cmd-old",
+        clientMessageId: "client-old",
+        sessionId: "s_old",
+        text: "same text",
+        state: "queued",
+        createdAt: 1,
+        revision: 1,
+        sequence: 1,
+        correlationOwned: true,
+      },
+    });
 
     ui.sessionStream.apply({
       session: "worker",
+      laneKey: oldLaneKey,
       runtimeSessionId: "s_old",
       op: "command_receipt",
       commandKind: "harness.prompt",
@@ -1773,6 +4759,7 @@ describe("NexusUi session runtime contract", () => {
       queue_snapshot: (args: unknown) => {
         const sessionId = (args as { sessionId?: string }).sessionId;
         return {
+          sourceGeneration: "fixture-source",
           target: "worker",
           sessionId,
           turnActive: false,
@@ -1796,6 +4783,7 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: (args: unknown) => {
         const sessionId = (args as { sessionId?: string }).sessionId;
         return {
+          sourceGeneration: "fixture-source",
           events: [
             {
               id: `live:${sessionId}`,
@@ -1919,9 +4907,32 @@ describe("NexusUi session runtime contract", () => {
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
     });
-    emit(
-      "session-stream",
-      completedModelReceiptMutation(
+    for (const [sessionId, clientMessageId] of [
+      ["s_new", "client-new-mounted"],
+      ["s_old", "client-old-mounted"],
+    ]) {
+      emit("session-stream", {
+        session: "worker",
+        gateway: "http://g",
+        agentId: "a_shared",
+        runtimeSessionId: sessionId,
+        sourceGeneration: "fixture-source",
+        op: "queue_transition",
+        command: {
+          commandId: `cmd:${clientMessageId}`,
+          clientMessageId,
+          sessionId,
+          text: "same text",
+          state: "queued",
+          createdAt: 1,
+          revision: 1,
+          sequence: 2,
+          correlationOwned: true,
+        },
+      });
+    }
+    emit("session-stream", {
+      ...completedModelReceiptMutation(
         "worker",
         "s_new",
         "client-new-mounted",
@@ -1929,10 +4940,10 @@ describe("NexusUi session runtime contract", () => {
         "model:s_new",
         "native-new-mounted",
       ),
-    );
-    emit(
-      "session-stream",
-      completedModelReceiptMutation(
+      sourceGeneration: "fixture-source",
+    });
+    emit("session-stream", {
+      ...completedModelReceiptMutation(
         "worker",
         "s_old",
         "client-old-mounted",
@@ -1940,7 +4951,8 @@ describe("NexusUi session runtime contract", () => {
         "model:s_old",
         "native-old-mounted",
       ),
-    );
+      sourceGeneration: "fixture-source",
+    });
 
     await vi.waitFor(() => {
       expect(
@@ -2249,9 +5261,59 @@ describe("NexusUi session runtime contract", () => {
     });
   });
 
+  it("captures the explicit queue refresh gateway and passes strict evidence fields", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      queue_snapshot: {
+        sourceGeneration: "fixture-source",
+        target: "harbor",
+        sessionId: "s_harbor",
+        turnActive: false,
+        steerCapability: "none",
+        seq: 1,
+        revision: 1,
+        commands: [
+          {
+            commandId: "cmd_old",
+            clientMessageId: "client-old",
+            seq: 1,
+            revision: 1,
+            sessionId: "s_harbor",
+            text: "old",
+            state: "failed",
+            createdAt: 1,
+            errorCode: -32602,
+            correlationOwned: true,
+          },
+        ],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    await ui.refreshQueueProjection("harbor");
+    expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
+      name: "harbor",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+      gateway: "http://g",
+    });
+    expect([
+      ...ui.sessionStream.getSnapshot("harbor").queueCommands.values(),
+    ]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          commandId: "cmd_old",
+          errorCode: -32602,
+          correlationOwned: true,
+        }),
+      ]),
+    );
+  });
+
   it("invalidates model state when the same stable agent rebinds sessions", async () => {
     let queueSessionId = "s_harbor";
-    const { ctx } = fakeCtx({
+    const responses = {
       ...CONNECTED,
       models: {
         agentId: "a_harbor",
@@ -2271,7 +5333,8 @@ describe("NexusUi session runtime contract", () => {
         revision: 0,
         commands: [],
       }),
-    });
+    };
+    const { ctx } = fakeCtx(responses);
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
@@ -2279,6 +5342,17 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionModelSnapshot("harbor").catalog).not.toBeNull();
 
     queueSessionId = "s_rebound";
+    await expect(ui.refreshQueueProjection("harbor")).rejects.toThrow(
+      /captured session/,
+    );
+    expect(ui.sessionModelSnapshot("harbor").catalog).not.toBeNull();
+    responses.members = {
+      members: CONNECTED.members.members.map((member) => ({
+        ...member,
+        sessionId: "s_rebound",
+      })),
+    };
+    await ui.store.refresh();
     await ui.refreshQueueProjection("harbor");
 
     expect(ui.sessionModelSnapshot("harbor")).toMatchObject({
@@ -2313,6 +5387,23 @@ describe("NexusUi session runtime contract", () => {
     ui.freezeSessionModelPrompt("harbor", {
       clientMessageId: "client-1",
       text: "configured",
+    });
+    ui.sessionStream.apply({
+      session: "harbor",
+      runtimeSessionId: "s_harbor",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "s_harbor",
+        text: "configured",
+        state: "queued",
+        createdAt: 1,
+        revision: 1,
+        sequence: 1,
+        correlationOwned: true,
+      },
     });
 
     ui.sessionStream.apply({
@@ -2523,7 +5614,7 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.queueProjection("harbor").messages).toEqual([]);
   });
 
-  it("uses the daemon queue snapshot to correct a stale roster session on mount", async () => {
+  it("does not rebind an exact mounted session from a foreign snapshot header", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       session_transcript: { events: [], total: 0 },
@@ -2544,25 +5635,27 @@ describe("NexusUi session runtime contract", () => {
     await ui.bootstrapSession("harbor", "s_stale_roster");
 
     expect(ui.sessionStream.getSnapshot("harbor").runtimeSessionId).toBe(
-      "s_current",
+      "s_stale_roster",
     );
-    expect(invoke).toHaveBeenCalledWith("observe_tail", {
-      name: "harbor",
-      agentId: "a_harbor",
-      sessionId: "s_current",
-    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "observe_tail",
+      expect.objectContaining({ sessionId: "s_current" }),
+    );
   });
 
-  it("reconciles a stale active-turn steer rejection without converting it to a prompt", async () => {
+  it("keeps a stale active-turn rejection idle when the queue snapshot repeats busy", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      steer: () => {
-        throw new Error("nexus.steer: no active turn to steer");
+      steer: {
+        disposition: "rejected_before_submission",
+        clientMessageId: "client-1",
+        sessionId: "s_harbor",
+        error: "nexus.steer: no active turn to steer",
       },
       queue_snapshot: {
         target: "harbor",
         sessionId: "s_harbor",
-        turnActive: false,
+        turnActive: true,
         steerCapability: "native_steer",
         seq: 9,
         revision: 9,
@@ -2590,6 +5683,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
+      gateway: "http://g",
     });
     expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
@@ -2678,6 +5772,7 @@ describe("NexusUi session runtime contract", () => {
       name: "harbor",
       agentId: "a_harbor",
       sessionId: "s_harbor",
+      gateway: "http://g",
     });
     expect(ui.queueProjection("harbor").messages).toEqual([]);
   });
@@ -2841,7 +5936,7 @@ describe("NexusUi session runtime contract", () => {
     };
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-conversation",
-      params,
+      { ...params, gatewayUrl: "" },
       { title: "duplicate" },
       nexusPaneContextFromParams(params),
     );
@@ -2921,7 +6016,14 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
       ...CONNECTED,
       commands: CLAUDE_CATALOG,
       command: { ok: true },
-      prompt: { ok: true },
+      prompt: (args: Record<string, unknown>) => ({
+        commandId: "cmd",
+        clientMessageId: args.clientMessageId,
+        sessionId: "s_harbor",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      }),
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
@@ -2934,6 +6036,9 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
 
     expect(invoke).toHaveBeenCalledWith("command", {
       name: "harbor",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+      expectedGatewayUrl: "http://g",
       command: "model",
       args: { model: "opus-4-8" },
       clientCommandId: expect.stringMatching(/^lens:nexuscmd:hugo:/),
@@ -2946,7 +6051,14 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       commands: new Error("gateway predates the command surface"),
-      prompt: { ok: true },
+      prompt: (args: Record<string, unknown>) => ({
+        commandId: "cmd",
+        clientMessageId: args.clientMessageId,
+        sessionId: "s_harbor",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      }),
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();

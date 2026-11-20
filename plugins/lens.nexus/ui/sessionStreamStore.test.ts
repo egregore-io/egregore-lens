@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
+  SESSION_QUEUE_COMMAND_LIMIT,
+  type NexusQueueCommand,
 } from "./sessionStreamStore";
 
 const partialRow = {
@@ -15,7 +17,875 @@ const partialRow = {
   text: "Hello ",
 };
 
+function queueCommand(
+  commandId: string,
+  state: NexusQueueCommand["state"],
+  sequence?: number,
+): NexusQueueCommand {
+  return {
+    commandId,
+    clientMessageId: `client-${commandId}`,
+    text: commandId,
+    state,
+    createdAt: 1,
+    ...(sequence === undefined ? {} : { sequence, revision: sequence }),
+  };
+}
+
+function admit(
+  store: NexusSessionStreamStore,
+  lane: string,
+  sessionId: string,
+  commandId: string,
+  clientMessageId: string,
+): void {
+  store.apply({
+    session: lane,
+    laneKey: lane.startsWith("[") ? lane : undefined,
+    runtimeSessionId: sessionId,
+    op: "queue_transition",
+    correlationCurrent: true,
+    command: {
+      commandId,
+      clientMessageId,
+      sessionId,
+      text: "fixture admission",
+      state: "queued",
+      createdAt: 1,
+      revision: 1,
+      sequence: 1,
+      correlationOwned: true,
+    },
+  });
+}
+
 describe("NexusSessionStreamStore", () => {
+  it("keeps marked tool occurrences separate through placeholder args updates and replay", () => {
+    const store = new NexusSessionStreamStore();
+    const settled = [1, 2].map((index) => ({
+      id: `occurrence:tool:${index}`,
+      occurrenceId: `occurrence:tool:${index}`,
+      messageId: null,
+      streamEventId: `boot:${index * 10}`,
+      sourceSeq: index * 10 + 2,
+      role: "tool",
+      when: index,
+      text: "",
+      tool: {
+        id: "native-tool-reused",
+        name: "exec",
+        status: "done",
+        args: JSON.stringify({ command: `fixture-${index}` }),
+        result: `result-${index}`,
+      },
+    }));
+    for (const row of settled) {
+      store.apply({
+        session: "osprey",
+        op: "upsert",
+        sourceEventId: `${row.streamEventId}:start`,
+        row: {
+          ...row,
+          sourceSeq: row.sourceSeq - 2,
+          tool: { ...row.tool, status: "running", args: "", result: "" },
+        },
+      });
+      const args = {
+        session: "osprey",
+        op: "append_tool_args" as const,
+        rowId: row.occurrenceId,
+        delta: row.tool.args,
+        sourceEventId: `${row.streamEventId}:args`,
+        sourceSeq: row.sourceSeq - 1,
+      };
+      store.apply(args);
+      store.apply(args);
+      expect(store.getSnapshot("osprey").rows.get(row.occurrenceId)?.tool)
+        .toEqual({ ...row.tool, status: "running", result: "" });
+      expect(store.getSnapshot("osprey").openRowIds.has(row.occurrenceId))
+        .toBe(true);
+      store.apply({
+        session: "osprey",
+        op: "upsert",
+        sourceEventId: `${row.streamEventId}:end`,
+        row,
+      });
+    }
+    expect([...store.getSnapshot("osprey").rows.keys()]).toEqual(
+      settled.map((row) => row.occurrenceId),
+    );
+    expect(store.getSnapshot("osprey").openRowIds.size).toBe(0);
+
+    for (let replay = 0; replay < 2; replay += 1) {
+      store.seed(
+        "osprey", settled, false, store.getSnapshot("osprey").revision,
+      );
+      expect([...store.getSnapshot("osprey").rows.values()]).toEqual(settled);
+      expect([...store.getSnapshot("osprey").rows.values()].map((row) => row.tool?.id))
+        .toEqual(["native-tool-reused", "native-tool-reused"]);
+    }
+  });
+
+  it.each(["different later text", "first text"])(
+    "keeps distinct anchored occurrences of one native message through live replay: %s",
+    (secondText) => {
+      const store = new NexusSessionStreamStore();
+      const mutations = ["first text", secondText].flatMap((text, index) => {
+        const occurrenceId = `occurrence:${index + 1}`;
+        const source = 10 + index * 10;
+        return [
+          {
+            session: "osprey",
+            op: "upsert" as const,
+            row: {
+              ...partialRow,
+              id: occurrenceId,
+              occurrenceId,
+              text: "",
+              when: index + 1,
+              sourceSeq: source,
+            },
+            sourceEventId: `boot:${source}`,
+          },
+          {
+            session: "osprey",
+            op: "append_text" as const,
+            rowId: occurrenceId,
+            delta: text,
+            sourceEventId: `boot:${source + 1}`,
+            sourceSeq: source + 1,
+          },
+          {
+            session: "osprey",
+            op: "settle" as const,
+            rowId: occurrenceId,
+            sourceEventId: `boot:${source + 2}`,
+            sourceSeq: source + 2,
+          },
+        ];
+      });
+
+      store.applyBatch(mutations);
+      store.applyBatch(mutations);
+
+      const state = store.getSnapshot("osprey");
+      expect([...state.rows.keys()]).toEqual(["occurrence:1", "occurrence:2"]);
+      expect([...state.rows.values()]).toEqual([
+        expect.objectContaining({ messageId: "m1", text: "first text" }),
+        expect.objectContaining({ messageId: "m1", text: secondText }),
+      ]);
+      expect(state.openRowIds.size).toBe(0);
+    },
+  );
+
+  it("retains occurrence identity across hydration and adjacent durable pages", () => {
+    const store = new NexusSessionStreamStore();
+    const occurrence = (index: number) => ({
+      ...partialRow,
+      id: `occurrence:${index}`,
+      occurrenceId: `occurrence:${index}`,
+      when: index,
+      text: "same text",
+      sourceSeq: index * 10,
+    });
+    const page = {
+      hasBefore: true,
+      beforeCursor: { rowId: "occurrence:2", seq: 2 },
+      afterCursor: { rowId: "occurrence:3", seq: 3 },
+      headRootId: "root",
+      headRevision: 1,
+    };
+
+    store.seed("osprey", [occurrence(2), occurrence(3)], false, 0, page);
+    store.seed(
+      "osprey",
+      [occurrence(2), occurrence(3)],
+      false,
+      store.getSnapshot("osprey").revision,
+      page,
+    );
+    store.prependPage("osprey", [occurrence(1), occurrence(2)], {
+      ...page,
+      hasBefore: false,
+      beforeCursor: { rowId: "occurrence:1", seq: 1 },
+    });
+    store.appendPage("osprey", [occurrence(3), occurrence(4)], {
+      ...page,
+      afterCursor: { rowId: "occurrence:4", seq: 4 },
+    });
+
+    const state = store.getSnapshot("osprey");
+    expect([...state.rows.keys()]).toEqual([
+      "occurrence:1",
+      "occurrence:2",
+      "occurrence:3",
+      "occurrence:4",
+    ]);
+    expect([...state.rows.values()].map((row) => row.messageId)).toEqual([
+      "m1", "m1", "m1", "m1",
+    ]);
+    expect(state.beforeCursor?.rowId).toBe("occurrence:1");
+    expect(state.afterCursor?.rowId).toBe("occurrence:4");
+  });
+
+  it("does not alias an occurrence to legacy history by native message id", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed("osprey", [partialRow], false);
+    store.apply({
+      session: "osprey",
+      op: "upsert",
+      row: {
+        ...partialRow,
+        id: "occurrence:later",
+        occurrenceId: "occurrence:later",
+      },
+    });
+
+    expect([...store.getSnapshot("osprey").rows.keys()]).toEqual([
+      "m1",
+      "occurrence:later",
+    ]);
+  });
+
+  it.each([
+    "current",
+    "stale-read",
+    "foreign-session",
+    "unowned",
+    "old-command",
+  ])(
+    "exact inspection respects viewport and per-command authority: %s",
+    (caseName) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        runtimeSessionId: "s_osprey",
+        queueSequence: 100,
+        queueRevision: 100,
+        commands: [
+          { ...queueCommand("visible", "queued", 90), sessionId: "s_osprey" },
+        ],
+      });
+      if (caseName === "old-command")
+        store.apply({
+          session: "osprey",
+          op: "queue_transition",
+          runtimeSessionId: "s_osprey",
+          correlationCurrent: true,
+          command: {
+            ...queueCommand("inspected", "completed", 110),
+            sessionId: "s_osprey",
+            correlationOwned: true,
+          },
+        });
+      store.apply({
+        session: "osprey",
+        op: "queue_inspection",
+        runtimeSessionId: "s_osprey",
+        correlationCurrent: caseName !== "unowned",
+        queueSequence: caseName === "stale-read" ? 99 : 120,
+        queueRevision: 120,
+        command: {
+          ...queueCommand("inspected", "queued", 80),
+          sessionId: caseName === "foreign-session" ? "s_other" : "s_osprey",
+          correlationOwned: true,
+        },
+      });
+      const state = store.getSnapshot("osprey");
+      expect(state.queueCommands.has("visible")).toBe(true);
+      expect(state.queueCommands.get("inspected")?.state).toBe(
+        caseName === "current"
+          ? "queued"
+          : caseName === "old-command"
+            ? "completed"
+            : undefined,
+      );
+    },
+  );
+  it("re-establishes current owned tombstones only from current caller evidence after revocation", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const command = {
+      ...queueCommand("cmd", "completed", 1),
+      clientMessageId: "same",
+      sessionId: "s_osprey",
+      correlationOwned: true,
+    };
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command,
+    });
+    store.invalidateCallerCorrelations();
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: { ...command, sequence: 2, revision: 2 },
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      queueRevision: 3,
+      commands: [],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: { ...queueCommand("local", "failed"), clientMessageId: "same" },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+  });
+  it("still accepts a complete newer typed terminal row after preserving uncertainty", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const command = {
+      ...queueCommand("cmd", "failed", 2),
+      sessionId: "s_osprey",
+      correlationOwned: true,
+      errorCode: -32011,
+    };
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command,
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 3,
+      queueRevision: 3,
+      commands: [{ ...command, sequence: 3, revision: 3, errorCode: -32001 }],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+      sequence: 3,
+      revision: 3,
+      errorCode: -32001,
+      state: "failed",
+    });
+    expect(
+      store.getSnapshot("osprey").queueCommands.get("cmd")?.deliveryEvidence,
+    ).toBeUndefined();
+  });
+  it("keeps pending uncertainty through an owned sparse failed transition", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: {
+        ...queueCommand("client", "saving"),
+        clientMessageId: "client",
+        sessionId: "s_osprey",
+        deliveryEvidence: "ack_pending_uncertain",
+      },
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: {
+        ...queueCommand("cmd", "failed", 2),
+        clientMessageId: "client",
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      },
+    });
+    expect(
+      store.getSnapshot("osprey").queueCommands.get("cmd")?.deliveryEvidence,
+    ).toBe("ack_pending_uncertain");
+  });
+  it("enriches exact owned failed row from a full uncertain terminal without a snapshot", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_transition",
+      correlationCurrent: true,
+      command: {
+        ...queueCommand("cmd", "failed", 2),
+        clientMessageId: "client",
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      },
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "command_receipt",
+      commandId: "cmd",
+      clientId: "client",
+      sessionId: "s_osprey",
+      commandKind: "harness.prompt",
+      state: "failed",
+      seq: 2,
+      revision: 2,
+      callerId: "human",
+      callerSessionId: "human",
+      callerName: "Human",
+      callerKind: "local.human",
+      error: { code: -32011, message: "unconfirmed" },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+      state: "failed",
+      errorCode: -32011,
+      deliveryEvidence: "terminal_uncertain",
+      sequence: 2,
+      revision: 2,
+    });
+  });
+  it.each([
+    { sequence: 0, revision: 0 },
+    { sequence: undefined, revision: undefined },
+    { sequence: 1, revision: 1 },
+    { sequence: 3, revision: 0 },
+  ])(
+    "preserves known terminal uncertainty through sparse/lower row $sequence/$revision under a newer header",
+    (rowClock) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      const terminal = {
+        ...queueCommand("original", "failed", 2),
+        sessionId: "s_osprey",
+        correlationOwned: true,
+        errorCode: -32011,
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        correlationCurrent: true,
+        command: terminal,
+      });
+      const stronger = store.getSnapshot("osprey").queueCommands.get("original");
+      expect(stronger?.deliveryEvidence).toBe("terminal_uncertain");
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        command: {
+          ...queueCommand("omitted", "queued", 1),
+          sessionId: "s_osprey",
+        },
+      });
+      const unrelated = {
+        ...queueCommand("unrelated", "queued", 3),
+        sessionId: "s_osprey",
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 3,
+        queueRevision: 3,
+        commands: [
+          { ...terminal, ...rowClock, errorCode: undefined },
+          unrelated,
+        ],
+      });
+      const snapshot = store.getSnapshot("osprey");
+      expect(snapshot.queueCommands.get("original")).toEqual(stronger);
+      expect(snapshot.queueCommands.get("unrelated")).toEqual(unrelated);
+      expect(snapshot.queueCommands.has("omitted")).toBe(false);
+      expect(snapshot.queueSequence).toBe(3);
+      expect(snapshot.queueRevision).toBe(3);
+    },
+  );
+  it.each(["sparse", "lower"])(
+    "does not retire an unknown-ACK alias from a %s terminal snapshot",
+    (shape) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: {
+          ...queueCommand("original", "saving"),
+          clientMessageId: "original",
+        },
+      });
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        queueSequence: 5,
+        command: {
+          ...queueCommand("cmd", "failed", 5),
+          clientMessageId: undefined,
+          sessionId: "s_osprey",
+        },
+      });
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        ...(shape === "lower" ? { queueSequence: 4, queueRevision: 1 } : {}),
+        commands: [
+          {
+            ...queueCommand("cmd", "failed", 5),
+            clientMessageId: "original",
+            sessionId: "s_osprey",
+            correlationOwned: true,
+          },
+        ],
+      });
+      expect(store.getSnapshot("osprey").queueCommands.has("original")).toBe(
+        true,
+      );
+    },
+  );
+  it.each(["queue_snapshot", "queue_transition"] as const)(
+    "does not upgrade equal-sequence ownership from stale or malformed %s evidence",
+    (op) => {
+      for (const evidence of [
+        { correlationCurrent: false, correlationOwned: true },
+        { correlationCurrent: undefined, correlationOwned: true },
+        { correlationCurrent: true, correlationOwned: false },
+        { correlationCurrent: true, correlationOwned: "true" },
+      ]) {
+        const store = new NexusSessionStreamStore();
+        store.bindRuntimeSession("osprey", "s_osprey");
+        const sparse = {
+          commandId: "cmd",
+          sessionId: "s_osprey",
+          clientMessageId: "original",
+          state: "completed" as const,
+          text: "original",
+          createdAt: 1,
+          sequence: 5,
+          revision: 5,
+        };
+        store.apply({
+          session: "osprey",
+          runtimeSessionId: "s_osprey",
+          op: "queue_transition",
+          command: sparse,
+          queueSequence: 5,
+        });
+        const command = {
+          ...sparse,
+          correlationOwned: evidence.correlationOwned,
+        };
+        store.apply({
+          session: "osprey",
+          runtimeSessionId: "s_osprey",
+          op,
+          correlationCurrent: evidence.correlationCurrent,
+          queueSequence: 5,
+          ...(op === "queue_snapshot" ? { commands: [command] } : { command }),
+        } as any);
+        expect(
+          store.getSnapshot("osprey").queueCommands.get("cmd")?.correlationOwned,
+        ).not.toBe(true);
+      }
+    },
+  );
+  it.each([false, true])(
+    "rejects a conflicting reverse command/client snapshot before any alias retirement (duplicate client=%s)",
+    (duplicateClient) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      for (const cid of ["c1", "c2"])
+        store.apply({
+          session: "osprey",
+          op: "queue_transition",
+          command: { ...queueCommand(cid, "saving"), clientMessageId: cid },
+        });
+      const commands = ["c1", "c2"].map((cid) => ({
+        ...queueCommand("same", "failed", 5),
+        clientMessageId: cid,
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      }));
+      if (duplicateClient)
+        commands[1] = {
+          ...commands[1],
+          clientMessageId: "c1",
+          state: "cancelled",
+        };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_snapshot",
+        correlationCurrent: true,
+        queueSequence: 5,
+        queueRevision: 1,
+        commands,
+      });
+      expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual([
+        "c1",
+        "c2",
+      ]);
+    },
+  );
+  it.each(["queue_snapshot", "queue_transition"] as const)(
+    "learns current owned identity at equal sequence without rewinding via %s",
+    (op) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      const sparse = {
+        commandId: "cmd",
+        sessionId: "s_osprey",
+        state: "completed" as const,
+        text: "original",
+        createdAt: 1,
+        sequence: 5,
+        revision: 5,
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_transition",
+        command: sparse,
+        queueSequence: 5,
+      });
+      const owned = {
+        ...sparse,
+        clientMessageId: "original",
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op,
+        correlationCurrent: true,
+        queueSequence: 5,
+        queueRevision: 5,
+        ...(op === "queue_snapshot"
+          ? { commands: [owned] }
+          : { command: owned }),
+      });
+      expect(store.getSnapshot("osprey").queueCommands.get("cmd")).toMatchObject({
+        ...sparse,
+        clientMessageId: "original",
+        correlationOwned: true,
+      });
+    },
+  );
+  it("does not let an unowned same-client terminal replace the original optimistic submission", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const original = {
+      ...queueCommand("original", "saving"),
+      clientMessageId: "same",
+      sessionId: "s_osprey",
+    };
+    store.apply({ session: "osprey", op: "queue_transition", command: original });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      correlationCurrent: true,
+      commands: [
+        {
+          ...queueCommand("foreign", "failed", 2),
+          sessionId: "s_osprey",
+          clientMessageId: "same",
+          correlationOwned: false,
+        },
+      ],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("original")).toEqual(
+      original,
+    );
+    expect(
+      store.getSnapshot("osprey").queueCommands.get("foreign")?.correlationOwned,
+    ).toBe(false);
+  });
+  it("applies native revisions independently of queue sequence and fences older reads", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const apply = (
+      state: string,
+      revision: number,
+      seq: number,
+      owner = "owner-A",
+    ) =>
+      store.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "queue_snapshot",
+        queueSequence: seq,
+        observation: {
+          sessionId: "s_osprey",
+          state,
+          owner,
+          revision,
+          steerCapability: "none",
+        },
+      } as any);
+    apply("nativeOpen", 2, 10);
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    const oldRead = store.captureActivityRead("osprey");
+    apply("nativeOpen", 2, 10);
+    expect(oldRead()).toBe(false);
+    apply("verifiedIdle", 1, 11);
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    apply("verifiedIdle", 2, 12);
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    apply("verifiedIdle", 3, 9);
+    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("osprey").queueSequence).toBe(12);
+  });
+
+  it("ownerless unknown cannot erase open evidence or its capability", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      observation: {
+        sessionId: "s_osprey",
+        state: "nativeOpen",
+        owner: "A",
+        revision: 1,
+        steerCapability: "native_steer",
+      },
+    } as any);
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      observation: {
+        sessionId: "s_osprey",
+        state: "unknown",
+        steerCapability: "none",
+      },
+    } as any);
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    expect(store.getSnapshot("osprey").redirectMode).toBe("native_steer");
+  });
+
+  it("unknown and legacy completion cannot clear established native open", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const apply = (state: string, revision: number) =>
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        observation: {
+          sessionId: "s_osprey",
+          state,
+          owner: "A",
+          revision,
+          steerCapability: "none",
+        },
+      } as any);
+    apply("nativeOpen", 1);
+    apply("unknown", 3);
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    apply("verifiedIdle", 2);
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+    apply("verifiedIdle", 4);
+    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+  });
+
+  it("drops native ownership on exact lane rebind", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "S1");
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      observation: {
+        sessionId: "S1",
+        state: "nativeOpen",
+        owner: "A",
+        revision: 1,
+        steerCapability: "none",
+      },
+    } as any);
+    store.bindRuntimeSession("osprey", "S2");
+    expect(store.getSnapshot("osprey").observation).toBeUndefined();
+  });
+
+  it.each([
+    { owner: undefined },
+    { revision: undefined },
+    { revision: -1 },
+    { revision: true },
+    { owner: " " },
+    { sessionId: "foreign" },
+    { state: ["verifiedIdle"] },
+    { steerCapability: ["none"] },
+  ])(
+    "rejects malformed native evidence %j without suppressing queue facts",
+    (change) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "S1");
+      store.apply({ session: "osprey", op: "turn_active", turnActive: true });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 9,
+        commands: [queueCommand("A", "queued", 9)],
+        observation: {
+          sessionId: "S1",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 1,
+          steerCapability: "none",
+          ...change,
+        },
+      } as any);
+      expect(store.getSnapshot("osprey").turnActive).toBe(true);
+      expect(store.getSnapshot("osprey").observation).toBeUndefined();
+      expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+    },
+  );
+
+  it.each(["turn_active", "lane_state"] as const)(
+    "invalidates an activity read on a same-valued %s fact",
+    (op) => {
+      const store = new NexusSessionStreamStore();
+      const current = store.captureActivityRead("osprey");
+      expect(current()).toBe(true);
+      store.apply({ session: "osprey", op, turnActive: false });
+      expect(store.getSnapshot("osprey").turnActive).toBe(false);
+      expect(current()).toBe(false);
+    },
+  );
+
+  it.each(["discard", "rebind"] as const)(
+    "never revalidates an activity read across %s",
+    (reset) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "old");
+      const current = store.captureActivityRead("osprey");
+      if (reset === "discard") store.discard("osprey");
+      store.bindRuntimeSession("osprey", reset === "discard" ? "old" : "new");
+      expect(store.captureActivityRead("osprey")()).toBe(true);
+      expect(current()).toBe(false);
+    },
+  );
+
+  it("does not invalidate an activity read for unrelated row or queue revisions", () => {
+    const store = new NexusSessionStreamStore();
+    const current = store.captureActivityRead("osprey");
+    store.apply({ session: "osprey", op: "upsert", row: partialRow });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "queued", 3),
+    });
+    expect(current()).toBe(true);
+  });
+
   it("stores one exact-session terminal prompt receipt and dedupes replay", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
@@ -47,6 +917,7 @@ describe("NexusSessionStreamStore", () => {
       },
     };
 
+    admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
     store.apply(receipt);
     store.apply(receipt);
 
@@ -103,6 +974,8 @@ describe("NexusSessionStreamStore", () => {
         gateway: string;
       };
 
+    admit(store, oldLane, "s_old", "cmd:s_old", "client-same");
+    admit(store, newLane, "s_new", "cmd:s_new", "client-same");
     store.apply(receipt(newLane, "s_new", "native-new"));
     store.apply(receipt(oldLane, "s_old", "native-old"));
     store.apply(receipt(newLane, "s_new", "native-new"));
@@ -122,6 +995,7 @@ describe("NexusSessionStreamStore", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
     store.bindRuntimeSession("osprey", "s_osprey");
+    admit(store, "osprey", "s_osprey", "cmd-ordinary", "client-ordinary");
 
     store.apply({
       session: "osprey",
@@ -179,6 +1053,7 @@ describe("NexusSessionStreamStore", () => {
       },
     };
 
+    admit(store, "osprey", "s_osprey", "cmd-1", "client-1");
     store.apply({ ...base, callerId: undefined });
     expect(accepted).not.toHaveBeenCalled();
     store.apply({
@@ -216,6 +1091,8 @@ describe("NexusSessionStreamStore", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
     store.bindRuntimeSession("osprey", "s_osprey");
+    for (const suffix of ["prompt-invalid", "steer-invalid", "prompt", "steer"])
+      admit(store, "osprey", "s_osprey", `cmd-${suffix}`, `client-${suffix}`);
     const base = {
       session: "osprey",
       runtimeSessionId: "s_osprey",
@@ -312,8 +1189,10 @@ describe("NexusSessionStreamStore", () => {
     expect(accepted).not.toHaveBeenCalled();
 
     store.bindRuntimeSession("osprey", "s_one");
+    admit(store, "osprey", "s_one", "cmd-one", "same-client");
     store.apply(receipt("s_one", "cmd-one"));
     store.bindRuntimeSession("osprey", "s_two");
+    admit(store, "osprey", "s_two", "cmd-two", "same-client");
     store.apply(receipt("s_one", "cmd-stale"));
     store.apply(receipt("s_two", "cmd-two"));
 
@@ -349,6 +1228,8 @@ describe("NexusSessionStreamStore", () => {
     });
     store.bindRuntimeSession("osprey", "s_same");
     store.bindRuntimeSession("apollo", "s_same");
+    admit(store, "osprey", "s_same", "cmd-same", "client-same");
+    admit(store, "apollo", "s_same", "cmd-same", "client-same");
 
     store.apply(receipt("osprey"));
     store.apply(receipt("apollo"));
@@ -515,7 +1396,9 @@ describe("NexusSessionStreamStore", () => {
 
     expect(
       [...store.getSnapshot("osprey").rows.values()].map((row) => row.text),
-    ).toEqual(["live redraw", "fresh latest page"]);
+    // The latest canonical page owns order. The concurrent redraw survives
+    // as an uncommitted overlay, not at a position inferred from its clock.
+    ).toEqual(["fresh latest page", "live redraw"]);
     expect(store.getSnapshot("osprey").afterCursor).toEqual({
       rowId: "turn-2",
       seq: 2,
@@ -779,6 +1662,759 @@ describe("NexusSessionStreamStore", () => {
     expect(state.turnActive).toBe(true);
   });
 
+  it("applies an older-sequence transition for a different command after a receipt", () => {
+    const store = new NexusSessionStreamStore();
+    for (const command of [
+      queueCommand("A", "queued", 1),
+      queueCommand("B", "queued", 3),
+      queueCommand("A", "completed", 2),
+    ]) {
+      store.apply({ session: "osprey", op: "queue_transition", command });
+    }
+    const state = store.getSnapshot("osprey");
+    expect(state.queueCommands.get("A")?.state).toBe("completed");
+    expect(state.queueCommands.get("B")?.state).toBe("queued");
+    expect(state.queueSequence).toBe(3);
+    expect(state.queueRevision).toBe(3);
+  });
+
+  it("repairs membership with an equal receipt-sequence snapshot without reviving busy", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "queued", 1),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("B", "queued", 3),
+    });
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      queueRevision: 3,
+      commands: [queueCommand("B", "queued", 3)],
+      turnActive: true,
+    });
+    const state = store.getSnapshot("osprey");
+    expect([...state.queueCommands.keys()]).toEqual(["B"]);
+    expect(state.turnActive).toBe(false);
+  });
+
+  it.each([undefined, 0])(
+    "ignores an unsequenced snapshot after sequenced truth (%s)",
+    (queueSequence) => {
+      const store = new NexusSessionStreamStore();
+      const command = queueCommand("A", "started", 4);
+      store.apply({ session: "osprey", op: "queue_transition", command });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence,
+        queueRevision: 0,
+        commands: [],
+      });
+      const state = store.getSnapshot("osprey");
+      expect(state.queueCommands.get("A")).toEqual(command);
+      expect(state.queueSequence).toBe(4);
+      expect(state.queueRevision).toBe(4);
+    },
+  );
+
+  it("merges a snapshot below high-water around newer command facts", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "queued", 1),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("C", "queued", 2),
+    });
+    const newerB = queueCommand("B", "started", 5);
+    store.apply({ session: "osprey", op: "queue_transition", command: newerB });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      queueRevision: 3,
+      commands: [
+        queueCommand("A", "claimed", 3),
+        queueCommand("B", "queued", 2),
+      ],
+    });
+    const state = store.getSnapshot("osprey");
+    expect(state.queueCommands.get("A")?.state).toBe("claimed");
+    expect(state.queueCommands.get("B")).toEqual(newerB);
+    expect(state.queueCommands.has("C")).toBe(false);
+    expect(state.queueSequence).toBe(5);
+    expect(state.queueRevision).toBe(5);
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("C", "queued", 2),
+    });
+    expect(store.getSnapshot("osprey").queueCommands.has("C")).toBe(false);
+  });
+
+  it("keeps sequenced command evidence from a snapshot with no sequence header", () => {
+    const store = new NexusSessionStreamStore();
+    const command = queueCommand("A", "started", 3);
+    store.apply({ session: "osprey", op: "queue_snapshot", commands: [command] });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      commands: [],
+      queueSequence: 0,
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(command);
+    expect(store.getSnapshot("osprey").queueSequence).toBe(3);
+  });
+
+  it("retains a newer command absent from an older snapshot", () => {
+    const store = new NexusSessionStreamStore();
+    const newer = queueCommand("B", "started", 5);
+    store.apply({ session: "osprey", op: "queue_transition", command: newer });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      commands: [queueCommand("A", "queued", 2)],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("B")).toEqual(newer);
+    expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+  });
+
+  it("preserves newer per-command state inside a higher-sequence non-atomic snapshot", () => {
+    const store = new NexusSessionStreamStore();
+    const started = queueCommand("A", "started", 5);
+    store.apply({ session: "osprey", op: "queue_transition", command: started });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 6,
+      commands: [
+        queueCommand("A", "queued", 2),
+        queueCommand("B", "queued", 6),
+      ],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(started);
+    expect(store.getSnapshot("osprey").queueCommands.has("B")).toBe(true);
+  });
+
+  it("applies a newer command transition below the containing snapshot cursor", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 6,
+      commands: [
+        queueCommand("A", "queued", 2),
+        queueCommand("B", "queued", 6),
+      ],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "completed", 5),
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "completed",
+    );
+    expect(store.getSnapshot("osprey").queueSequence).toBe(6);
+    expect(store.getSnapshot("osprey").queueRevision).toBe(6);
+  });
+
+  it.each([5, 0])(
+    "merges newer command evidence from snapshot header %s without stale membership or activity",
+    (queueSequence) => {
+      const store = new NexusSessionStreamStore();
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 6,
+        queueRevision: 6,
+        commands: [
+          queueCommand("A", "queued", 2),
+          queueCommand("B", "queued", 6),
+        ],
+        turnActive: false,
+        redirectMode: "native_steer",
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence,
+        queueRevision: 5,
+        commands: [
+          queueCommand("A", "completed", 7),
+          queueCommand("stale", "queued", 3),
+        ],
+        turnActive: true,
+        redirectMode: "none",
+      });
+      const state = store.getSnapshot("osprey");
+      expect(state.queueCommands.get("A")?.state).toBe("completed");
+      expect(state.queueCommands.has("B")).toBe(true);
+      expect(state.queueCommands.has("stale")).toBe(false);
+      expect(state.queueRevision).toBe(7);
+      expect(state.queueSequence).toBe(7);
+      expect(state.turnActive).toBe(false);
+      expect(state.redirectMode).toBe("native_steer");
+    },
+  );
+
+  it("reconciles an optimistic client alias when a snapshot supplies its durable id", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const durable = {
+      ...queueCommand("A", "queued", 3),
+      sessionId: "s_osprey",
+      correlationOwned: true,
+    };
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: {
+        ...queueCommand("local-A", "saving"),
+        clientMessageId: durable.clientMessageId,
+      },
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      commands: [durable],
+      correlationCurrent: true,
+    });
+    expect([...store.getSnapshot("osprey").queueCommands.values()]).toEqual([
+      durable,
+    ]);
+  });
+
+  it("does not revive removed newer evidence from a stale command in a later snapshot", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "completed", 5),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 6,
+      commands: [],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 7,
+      commands: [
+        queueCommand("A", "queued", 2),
+        queueCommand("B", "queued", 7),
+      ],
+    });
+    expect([...store.getSnapshot("osprey").queueCommands.keys()]).toEqual(["B"]);
+  });
+
+  it("allows a newer snapshot viewport to include unchanged completed evidence again", () => {
+    const store = new NexusSessionStreamStore();
+    const completed = queueCommand("A", "completed", 5);
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: completed,
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 6,
+      commands: [],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 7,
+      commands: [completed],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(completed);
+  });
+
+  it("normalizes snapshot command sequence before merging later partial snapshots", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 5,
+      commands: [queueCommand("A", "started")],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.sequence).toBe(5);
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("B", "queued", 7),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 6,
+      commands: [queueCommand("A", "queued", 2)],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "started",
+    );
+    expect(store.getSnapshot("osprey").queueCommands.get("B")?.sequence).toBe(7);
+  });
+
+  it("does not resurrect commands absent from a newer authoritative snapshot", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 4,
+      commands: [],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "queued", 3),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      commands: [queueCommand("A", "queued", 1)],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+  });
+
+  it.each(["saving", "failed"] as const)(
+    "preserves durable started/completed truth against late local %s aliases",
+    (localState) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      for (const state of ["started", "completed"] as const) {
+        const durable = {
+          ...queueCommand(state, state, state === "started" ? 4 : 5),
+          sessionId: "s_osprey",
+          correlationOwned: true,
+        };
+        store.apply({
+          session: "osprey",
+          op: "queue_transition",
+          command: durable,
+          correlationCurrent: true,
+        });
+        store.apply({
+          session: "osprey",
+          op: "queue_transition",
+          queueRevision: 0,
+          command: {
+            ...queueCommand(`local-${state}`, localState),
+            clientMessageId: durable.clientMessageId,
+          },
+        });
+        expect(store.getSnapshot("osprey").queueCommands.get(state)).toEqual(
+          durable,
+        );
+        expect(
+          store.getSnapshot("osprey").queueCommands.has(`local-${state}`),
+        ).toBe(false);
+        expect(store.getSnapshot("osprey").queueRevision).toBe(durable.revision);
+      }
+    },
+  );
+
+  it("retains legacy optimistic rows without a durable match", () => {
+    const store = new NexusSessionStreamStore();
+    const local = queueCommand("local", "saving");
+    store.apply({ session: "osprey", op: "queue_transition", command: local });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      commands: [queueCommand("A", "queued", 2)],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("local")).toEqual(local);
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: { ...local, state: "failed" },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("local")?.state).toBe(
+      "failed",
+    );
+    expect(store.getSnapshot("osprey").queueRevision).toBe(2);
+  });
+
+  it.each(["queue_snapshot", "queue_transition"] as const)(
+    "retains client identity learned from an equal-sequence %s",
+    (op) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      const completed = {
+        ...queueCommand("A", "completed", 5),
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: {
+          ...completed,
+          clientMessageId: undefined,
+          correlationOwned: undefined,
+        },
+      });
+      store.apply({
+        session: "osprey",
+        op,
+        queueSequence: 5,
+        queueRevision: 5,
+        command: completed,
+        commands: [completed],
+        correlationCurrent: true,
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 6,
+        commands: [],
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: {
+          ...queueCommand("local-A", "failed"),
+          clientMessageId: completed.clientMessageId,
+        },
+      });
+      expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+      expect(store.getSnapshot("osprey").queueRevision).toBe(5);
+    },
+  );
+
+  it.each([5, 6])(
+    "does not replace known client identity with conflicting evidence at sequence %s",
+    (sequence) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      const completed = {
+        ...queueCommand("A", "completed", 5),
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      };
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: completed,
+        correlationCurrent: true,
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: sequence,
+        commands: [
+          { ...completed, sequence, clientMessageId: "conflicting-client" },
+        ],
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 7,
+        commands: [],
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: {
+          ...queueCommand("local-A", "failed"),
+          clientMessageId: completed.clientMessageId,
+        },
+      });
+      expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    },
+  );
+
+  it.each(["queue_transition", "queue_snapshot"] as const)(
+    "rejects conflicting client identity before %s can change visible correlation",
+    (op) => {
+      const store = new NexusSessionStreamStore();
+      const durable = queueCommand("A", "started", 5);
+      const local = queueCommand("local-B", "saving");
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: durable,
+      });
+      store.apply({ session: "osprey", op: "queue_transition", command: local });
+      const conflicting = {
+        ...queueCommand("A", "completed", 6),
+        clientMessageId: local.clientMessageId,
+      };
+      store.apply({
+        session: "osprey",
+        op,
+        queueSequence: 6,
+        command: conflicting,
+        commands: [conflicting],
+      });
+      const state = store.getSnapshot("osprey");
+      expect(state.queueCommands.get("A")).toEqual(durable);
+      expect(state.queueCommands.get("local-B")).toEqual(local);
+      expect(state.queueCommands.size).toBe(2);
+    },
+  );
+
+  it.each(["queue_transition", "queue_snapshot"] as const)(
+    "keeps known visible identity when a %s omits the client ID",
+    (op) => {
+      const store = new NexusSessionStreamStore();
+      const durable = queueCommand("A", "started", 5);
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: durable,
+      });
+      const completed = {
+        ...queueCommand("A", "completed", 6),
+        clientMessageId: undefined,
+      };
+      store.apply({
+        session: "osprey",
+        op,
+        queueSequence: 6,
+        command: completed,
+        commands: [completed],
+      });
+      expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual({
+        ...completed,
+        clientMessageId: durable.clientMessageId,
+      });
+    },
+  );
+
+  it.each([
+    { op: "queue_transition" as const, queueSequence: 5 },
+    { op: "queue_snapshot" as const, queueSequence: 6 },
+    { op: "queue_snapshot" as const, queueSequence: 5 },
+    { op: "queue_snapshot" as const, queueSequence: 0 },
+  ])(
+    "enriches visible correlation without rewinding state via %j",
+    ({ op, queueSequence }) => {
+      const store = new NexusSessionStreamStore();
+      store.bindRuntimeSession("osprey", "s_osprey");
+      const completed = {
+        ...queueCommand("A", "completed", 5),
+        sessionId: "s_osprey",
+        correlationOwned: true,
+      };
+      const sparse = {
+        ...completed,
+        clientMessageId: undefined,
+        correlationOwned: undefined,
+      };
+      const local = queueCommand("local-B", "saving");
+      store.apply({ session: "osprey", op: "queue_transition", command: local });
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 6,
+        queueRevision: 6,
+        commands: [sparse],
+      });
+      store.apply({
+        session: "osprey",
+        op,
+        queueSequence,
+        command: { ...completed, state: "queued" },
+        commands: [{ ...completed, state: "queued" }],
+        correlationCurrent: true,
+      });
+      expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(
+        completed,
+      );
+      expect(store.getSnapshot("osprey").queueCommands.get("local-B")).toEqual(
+        local,
+      );
+      expect(store.getSnapshot("osprey").queueSequence).toBe(6);
+      store.apply({
+        session: "osprey",
+        op: "queue_snapshot",
+        queueSequence: 7,
+        commands: [],
+      });
+      store.apply({
+        session: "osprey",
+        op: "queue_transition",
+        command: {
+          ...queueCommand("local-A", "failed"),
+          clientMessageId: completed.clientMessageId,
+        },
+      });
+      expect([...store.getSnapshot("osprey").queueCommands.values()]).toEqual([
+        local,
+      ]);
+      expect(store.getSnapshot("osprey").queueRevision).toBe(6);
+    },
+  );
+
+  it("rejects a late local failure after a snapshot removes its durable command", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const durable = {
+      ...queueCommand("A", "completed", 3),
+      sessionId: "s_osprey",
+      correlationOwned: true,
+    };
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: durable,
+      correlationCurrent: true,
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 4,
+      queueRevision: 4,
+      commands: [],
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      queueRevision: 0,
+      command: {
+        ...queueCommand("local-A", "failed"),
+        clientMessageId: durable.clientMessageId,
+      },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    expect(store.getSnapshot("osprey").queueRevision).toBe(4);
+  });
+
+  it("does not use a newer queue sequence to override explicit live idle activity", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      commands: [],
+      turnActive: true,
+    });
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      commands: [queueCommand("A", "queued", 2)],
+      turnActive: true,
+    });
+    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+    expect(store.getSnapshot("osprey").queueCommands.has("A")).toBe(true);
+  });
+
+  it("clears queue replay evidence when the runtime session changes", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "old");
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 8,
+      commands: [queueCommand("A", "completed", 8)],
+    });
+    store.apply({ session: "osprey", op: "turn_active", turnActive: false });
+    store.bindRuntimeSession("osprey", "new");
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      commands: [queueCommand("A", "queued", 1)],
+      turnActive: true,
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "queued",
+    );
+    expect(store.getSnapshot("osprey").turnActive).toBe(true);
+  });
+
+  it("remembers receipt sequence even when the command omits its own sequence", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      queueSequence: 5,
+      queueRevision: 5,
+      command: queueCommand("A", "started"),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      queueSequence: 4,
+      queueRevision: 4,
+      command: queueCommand("B", "queued"),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      commands: [],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "started",
+    );
+    expect(store.getSnapshot("osprey").queueCommands.get("B")?.state).toBe(
+      "queued",
+    );
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "queued", 2),
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "started",
+    );
+  });
+
+  it("does not let an equal-sequence queue snapshot revive a rejected busy bit", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "session-1",
+      op: "queue_snapshot",
+      commands: [],
+      queueRevision: 9,
+      queueSequence: 9,
+      redirectMode: "native_steer",
+      turnActive: true,
+    });
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "session-1",
+      op: "turn_active",
+      turnActive: false,
+    });
+
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "session-1",
+      op: "queue_snapshot",
+      commands: [],
+      queueRevision: 9,
+      queueSequence: 9,
+      redirectMode: "native_steer",
+      turnActive: true,
+    });
+
+    expect(store.getSnapshot("osprey").turnActive).toBe(false);
+  });
+
   it("resets stale queue authority when an agent binds a new runtime session", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("osprey", "session-old");
@@ -989,7 +2625,10 @@ describe("NexusSessionStreamStore", () => {
     });
 
     store.dismissQueueCommand("osprey", "failed-command");
-    expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    expect(
+      store.getSnapshot("osprey").queueCommands.get("failed-command"),
+    ).toEqual(failed);
+    expect(store.isQueueCommandDismissed("osprey", "failed-command")).toBe(true);
 
     store.apply({
       session: "osprey",
@@ -999,11 +2638,129 @@ describe("NexusSessionStreamStore", () => {
       queueRevision: 3,
       queueSequence: 3,
     });
+    expect(
+      store.getSnapshot("osprey").queueCommands.get("failed-command"),
+    ).toEqual(failed);
+    expect(store.isQueueCommandDismissed("osprey", "failed-command")).toBe(true);
+  });
+
+  it("restores persisted dismissal before hydration without synthesizing command facts", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A" }]);
     expect(store.getSnapshot("osprey").queueCommands.size).toBe(0);
+    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe("claimed");
+  });
+
+  it("revokes persisted dismissal on authentication replacement, including unhydrated selectors", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.restoreQueueDismissals("osprey", [{ commandId: "A" }, { commandId: "not-yet-hydrated" }]);
+    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    store.invalidateCallerCorrelations();
+    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(false);
+    expect(store.isQueueCommandDismissed("osprey", "not-yet-hydrated")).toBe(false);
+  });
+
+  it("does not let a persisted client alias hide another caller's reused ID", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "same" }]);
+    store.apply({ session: "osprey", op: "queue_transition", correlationCurrent: true, command: {
+      ...queueCommand("foreign", "claimed", 1), clientMessageId: "same", correlationOwned: false,
+    } });
+    expect(store.isQueueCommandDismissed("osprey", "foreign")).toBe(false);
+    store.apply({ session: "osprey", op: "queue_transition", correlationCurrent: true, command: {
+      ...queueCommand("owned", "claimed", 2), clientMessageId: "same", correlationOwned: true,
+    } });
+    expect(store.isQueueCommandDismissed("osprey", "owned")).toBe(true);
+  });
+
+  it("retains dismissed facts across omissions and still accepts newer transitions", () => {
+    const store = new NexusSessionStreamStore();
+    const command = queueCommand("A", "claimed", 2);
+    store.apply({ session: "osprey", op: "queue_transition", command });
+    store.dismissQueueCommand("osprey", "A");
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 3,
+      commands: [],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")).toEqual(command);
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A", "started", 4),
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      queueSequence: 5,
+      commands: [command],
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("A")?.state).toBe(
+      "started",
+    );
+    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
+  });
+
+  it("evicts only the oldest dismissal marker at the bounded limit", () => {
+    const store = new NexusSessionStreamStore();
+    for (let index = 0; index <= SESSION_QUEUE_COMMAND_LIMIT; index += 1) {
+      const command = queueCommand(`A${index}`, "claimed", index + 1);
+      store.apply({ session: "osprey", op: "queue_transition", command });
+      store.dismissQueueCommand("osprey", command.commandId);
+    }
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A0", "claimed", 200),
+    });
+    expect(store.isQueueCommandDismissed("osprey", "A0")).toBe(false);
+    expect(store.isQueueCommandDismissed("osprey", "A1")).toBe(true);
+    expect(
+      store.isQueueCommandDismissed("osprey", `A${SESSION_QUEUE_COMMAND_LIMIT}`),
+    ).toBe(true);
+    expect(store.getSnapshot("osprey").queueCommands.size).toBeLessThanOrEqual(
+      SESSION_QUEUE_COMMAND_LIMIT,
+    );
+    store.discard("osprey");
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: queueCommand("A1", "claimed", 1),
+    });
+    expect(store.isQueueCommandDismissed("osprey", "A1")).toBe(false);
+  });
+
+  it("rejects conflicting client aliases before a dismissal can spread", () => {
+    const store = new NexusSessionStreamStore();
+    const original = queueCommand("A", "claimed", 1);
+    const other = queueCommand("B", "claimed", 2);
+    store.applyBatch([
+      { session: "osprey", op: "queue_transition", command: original },
+      { session: "osprey", op: "queue_transition", command: other },
+    ]);
+    store.dismissQueueCommand("osprey", "A");
+    store.apply({
+      session: "osprey",
+      op: "queue_transition",
+      command: {
+        ...other,
+        clientMessageId: original.clientMessageId,
+        sequence: 3,
+      },
+    });
+    expect(store.getSnapshot("osprey").queueCommands.get("B")).toEqual(other);
+    expect(store.isQueueCommandDismissed("osprey", "B")).toBe(false);
   });
 
   it("reconciles an optimistic saving row by stable clientMessageId", () => {
     const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
     store.apply({
       session: "osprey",
       op: "queue_transition",
@@ -1022,6 +2779,7 @@ describe("NexusSessionStreamStore", () => {
         commandId: "cmd-1",
         clientMessageId: "client-1",
         sessionId: "session-1",
+        correlationOwned: true,
         text: "optimistic",
         state: "queued",
         createdAt: 1,
@@ -1030,6 +2788,7 @@ describe("NexusSessionStreamStore", () => {
       },
       queueRevision: 1,
       queueSequence: 1,
+      correlationCurrent: true,
     });
 
     const commands = store.getSnapshot("osprey").queueCommands;

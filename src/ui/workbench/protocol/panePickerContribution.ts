@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import { isChatPaneBinding } from "./chatPaneBinding";
 import type { RegionId, SurfaceKind, SurfaceOpenInput } from "./tiling";
@@ -43,6 +44,7 @@ export type PanePickerContribution = Readonly<{
   title: string;
   description?: string;
   icon?: string;
+  Icon?: ComponentType<{ className?: string }>;
   category?: string;
   capabilities?: readonly string[];
   /** C16: gate this entry on the active pane context (generic exact-match). */

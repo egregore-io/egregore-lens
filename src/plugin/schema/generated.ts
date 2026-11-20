@@ -5,14 +5,311 @@ import type {
   PaneContextOpenSpec,
   PaneContextRequirement,
 } from "@/ui/workbench/protocol/paneContextBinding";
+import type { PluginInteropDeclaration } from "../interopTypes";
+import { validateInterop } from "./interop";
+
+const INTEROP_DEFINITIONS = {
+  "interop": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "exports": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "$ref": "#/$defs/interopExport"
+        }
+      },
+      "dependencies": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "$ref": "#/$defs/interopDependency"
+        }
+      }
+    }
+  },
+  "interopIdentifier": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 128,
+    "pattern": "^[a-z][a-z0-9._-]*$"
+  },
+  "interopTitle": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 200
+  },
+  "interopDescription": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 2048
+  },
+  "interopExport": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contractId",
+      "majorVersion",
+      "title",
+      "operations"
+    ],
+    "properties": {
+      "contractId": {
+        "$ref": "#/$defs/interopIdentifier"
+      },
+      "majorVersion": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
+      },
+      "title": {
+        "$ref": "#/$defs/interopTitle"
+      },
+      "operations": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "items": {
+          "$ref": "#/$defs/interopOperation"
+        }
+      }
+    }
+  },
+  "interopOperation": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "title",
+      "description",
+      "effect",
+      "permission",
+      "inputSchema",
+      "outputSchema",
+      "handler"
+    ],
+    "properties": {
+      "id": {
+        "$ref": "#/$defs/interopIdentifier"
+      },
+      "title": {
+        "$ref": "#/$defs/interopTitle"
+      },
+      "description": {
+        "$ref": "#/$defs/interopDescription"
+      },
+      "effect": {
+        "type": "string",
+        "enum": [
+          "read",
+          "change",
+          "open",
+          "execute"
+        ]
+      },
+      "permission": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "description"
+        ],
+        "properties": {
+          "title": {
+            "$ref": "#/$defs/interopTitle"
+          },
+          "description": {
+            "$ref": "#/$defs/interopDescription"
+          }
+        }
+      },
+      "inputSchema": {
+        "$ref": "#/$defs/interopValueSchema"
+      },
+      "outputSchema": {
+        "$ref": "#/$defs/interopValueSchema"
+      },
+      "handler": {
+        "type": "string",
+        "enum": [
+          "frontend",
+          "backend"
+        ]
+      }
+    }
+  },
+  "interopDependency": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contractId",
+      "majorVersion",
+      "feature",
+      "reason",
+      "required",
+      "operations"
+    ],
+    "oneOf": [
+      {
+        "required": [
+          "pluginId"
+        ],
+        "not": {
+          "required": [
+            "provider"
+          ]
+        }
+      },
+      {
+        "required": [
+          "provider"
+        ],
+        "not": {
+          "required": [
+            "pluginId"
+          ]
+        }
+      }
+    ],
+    "properties": {
+      "pluginId": {
+        "$ref": "#/$defs/pluginId"
+      },
+      "provider": {
+        "type": "string",
+        "enum": [
+          "select"
+        ]
+      },
+      "contractId": {
+        "$ref": "#/$defs/interopIdentifier"
+      },
+      "majorVersion": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
+      },
+      "feature": {
+        "$ref": "#/$defs/interopTitle"
+      },
+      "reason": {
+        "$ref": "#/$defs/interopDescription"
+      },
+      "required": {
+        "type": "boolean"
+      },
+      "operations": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/interopIdentifier"
+        }
+      }
+    }
+  },
+  "interopValueSchema": {
+    "description": "Bounded schema subset: see README.md; the gate additionally enforces type-specific keys, finite numbers, depth, nodes, bytes, and duplicate identifiers.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "type"
+    ],
+    "properties": {
+      "type": {
+        "enum": [
+          "object",
+          "array",
+          "string",
+          "integer",
+          "number",
+          "boolean",
+          "null"
+        ]
+      },
+      "properties": {
+        "type": "object",
+        "maxProperties": 64,
+        "additionalProperties": {
+          "$ref": "#/$defs/interopValueSchema"
+        }
+      },
+      "required": {
+        "type": "array",
+        "maxItems": 64,
+        "uniqueItems": true,
+        "items": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "items": {
+        "$ref": "#/$defs/interopValueSchema"
+      },
+      "minItems": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      },
+      "maxItems": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      },
+      "minLength": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      },
+      "maxLength": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000000
+      },
+      "minimum": {
+        "type": "number"
+      },
+      "maximum": {
+        "type": "number"
+      },
+      "enum": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "uniqueItems": true,
+        "items": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "pluginId": {
+    "type": "string",
+    "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+  }
+};
 
 export const PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$";
+export const PLUGIN_LOGO_PATTERN_SOURCE = "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.svg(?![\\s\\S])";
+export const PLUGIN_LOGO_PATTERN = new RegExp(PLUGIN_LOGO_PATTERN_SOURCE);
+export const PLUGIN_LOGO_MAX_LENGTH = 256;
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
 
 export const PLUGIN_CAPABILITIES = [
   "storage",
+  "plugins:discover",
+  "plugins:invoke",
   "events:session",
   "events:nav",
   "events:turn",
@@ -20,6 +317,7 @@ export const PLUGIN_CAPABILITIES = [
   "events:terminal",
   "events:pact",
   "events:session-stream",
+  "events:runtime-snapshot",
   "bus:transport",
   "agent:tools",
   "agent:scaffolds",
@@ -64,7 +362,9 @@ const TOP_LEVEL_FIELDS = [
   "name",
   "version",
   "description",
+  "logo",
   "kernel",
+  "interop",
   "contributes",
   "capabilities",
   "frontend",
@@ -173,6 +473,10 @@ const FRONTEND_FIELDS = [
 ] as const;
 
 const GATE_FIXES = {
+  "interopInvalid": {
+    "violation": "invalid interop declaration",
+    "fix": "Use the bounded interop contract in src/plugin/schema/README.md"
+  },
   "manifestObject": {
     "violation": "is not a JSON object",
     "fix": "Fix the manifest file"
@@ -194,6 +498,10 @@ const GATE_FIXES = {
   "versionMissing": {
     "violation": "missing version",
     "fix": "Add a semver version"
+  },
+  "logoInvalid": {
+    "violation": "logo must be a safe plugin-relative SVG path of at most 256 characters",
+    "fix": "Use a path such as assets/logo.svg with slash-separated segments starting with a letter, digit, underscore, or hyphen and containing only those characters or dots; omit logo for the placeholder"
   },
   "capabilitiesArray": {
     "violation": "capabilities must be an array",
@@ -610,10 +918,12 @@ export type PluginBackendDeclaration =
   | { kind: "process"; command: readonly string[] };
 
 export interface RawPluginManifest {
+  interop?: PluginInteropDeclaration;
   id: string;
   name: string;
   version: string;
   description?: string;
+  logo?: string;
   kernel?: string;
   contributes?: {
     surfaces?: Array<
@@ -653,10 +963,12 @@ export interface RawPluginManifest {
 }
 
 export interface PluginManifest {
+  readonly interop?: PluginInteropDeclaration;
   readonly id: PluginId;
   readonly name: string;
   readonly version: string;
   readonly description?: string;
+  readonly logo?: string;
   readonly kernel?: string;
   readonly contributes: Readonly<PluginContributes>;
   readonly capabilities: readonly Capability[];
@@ -801,8 +1113,19 @@ export function validateRawPluginManifest(
   if (!stringValue(raw.version)) {
     return fail(folder, "lens-plugin.json#version", "versionMissing");
   }
+  if ("logo" in raw && (
+    typeof raw.logo !== "string" ||
+    raw.logo.length > PLUGIN_LOGO_MAX_LENGTH ||
+    !PLUGIN_LOGO_PATTERN.test(raw.logo)
+  )) {
+    return fail(folder, "lens-plugin.json#logo", "logoInvalid");
+  }
 
   const capabilities = raw.capabilities ?? [];
+  if (Object.prototype.hasOwnProperty.call(raw, "interop")) {
+    const problem = validateInterop(raw.interop, INTEROP_DEFINITIONS);
+    if (problem) return fail(folder, "lens-plugin.json#interop", "interopInvalid", problem);
+  }
   if (!Array.isArray(capabilities)) {
     return fail(folder, "lens-plugin.json#capabilities", "capabilitiesArray");
   }

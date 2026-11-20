@@ -1,0 +1,71 @@
+{
+  "name": "invalid-interop-schema-additional",
+  "folder": "lens.interop",
+  "valid": false,
+  "errorContains": [
+    "lens-plugin.json#interop"
+  ],
+  "raw": {
+    "id": "lens.interop",
+    "name": "Interop fixture",
+    "version": "1",
+    "capabilities": [
+      "plugins:discover",
+      "plugins:invoke"
+    ],
+    "interop": {
+      "exports": [
+        {
+          "contractId": "example.items",
+          "majorVersion": 1,
+          "title": "Items",
+          "operations": [
+            {
+              "id": "read",
+              "title": "Read item",
+              "description": "Reads an item",
+              "effect": "read",
+              "permission": {
+                "title": "Read items",
+                "description": "Access the selected item"
+              },
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "outputSchema": {
+                "type": "string"
+              },
+              "handler": "backend"
+            }
+          ]
+        }
+      ],
+      "dependencies": [
+        {
+          "pluginId": "lens.provider",
+          "contractId": "example.items",
+          "majorVersion": 1,
+          "feature": "Items",
+          "reason": "Read linked items",
+          "required": false,
+          "operations": [
+            "read"
+          ]
+        }
+      ]
+    }
+  }
+}

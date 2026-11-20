@@ -21,6 +21,8 @@ export default defineConfig({
       // Ocular smoke-suite runner helpers (pure node logic; the CDP runner
       // itself is exercised out-of-band against a live renderer).
       "tests/ocular/**/*.test.mjs",
+      // Dev-server config helpers (node-only, typed by tsconfig.node.json).
+      "vite/**/*.test.ts",
     ],
     environment: "node",
     fileParallelism: false,

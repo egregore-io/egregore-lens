@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 from .common import WireModel
 
@@ -258,12 +258,59 @@ class FrozenSessionModelSelection(WireModel):
 
 
 class QueueReceipt(WireModel):
-    command_id: str = Field(alias="commandId")
+    command_id: StrictStr = Field(alias="commandId", min_length=1)
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
     session_id: str | None = Field(default=None, alias="sessionId")
     state: CommandState
-    revision: int
-    seq: int
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    seq: StrictInt = Field(ge=0, le=9007199254740991)
+
+
+class TerminalCommandReceipt(WireModel):
+    t: Literal["command.receipt"] = "command.receipt"
+    command_kind: StrictStr = Field(alias="commandKind", min_length=1)
+    command_id: StrictStr = Field(alias="commandId", min_length=1)
+    client_id: StrictStr = Field(alias="clientId", min_length=1)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    state: Literal["completed", "failed"]
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    seq: StrictInt = Field(ge=0, le=9007199254740991)
+    caller_id: StrictStr = Field(alias="callerId", min_length=1)
+    caller_kind: StrictStr = Field(alias="callerKind", min_length=1)
+    caller_name: StrictStr = Field(alias="callerName", min_length=1)
+    caller_session_id: StrictStr = Field(alias="callerSessionId", min_length=1)
+    caller_agent_id: StrictStr | None = Field(
+        default=None, alias="callerAgentId", exclude_if=lambda value: value is None
+    )
+    caller_principal_id: StrictStr | None = Field(
+        default=None, alias="callerPrincipalId", exclude_if=lambda value: value is None
+    )
+    result: Any = Field(default=None, exclude_if=lambda value: value is None)
+    error: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_terminal(self):
+        for value in (
+            self.command_kind, self.command_id, self.client_id, self.session_id,
+            self.caller_id, self.caller_kind, self.caller_name, self.caller_session_id,
+            self.caller_agent_id, self.caller_principal_id,
+        ):
+            if value is not None and (not value.strip() or _byte_length(value) > 256):
+                raise ValueError("invalid terminal identity")
+        if self.caller_id != (self.caller_agent_id or self.caller_session_id):
+            raise ValueError("terminal caller identity conflict")
+        if self.state == "completed":
+            if "error" in self.model_fields_set:
+                raise ValueError("completed terminal cannot have an error")
+        else:
+            if "result" in self.model_fields_set or not isinstance(self.error, dict):
+                raise ValueError("failed terminal requires structured error only")
+            code = self.error.get("code")
+            if type(code) is not int or not -2147483648 <= code <= 2147483647:
+                raise ValueError("terminal error code must be signed32")
+            if not isinstance(self.error.get("message"), str):
+                raise ValueError("terminal error requires a message")
+        return self
 
 
 class QueueCommand(WireModel):
@@ -273,22 +320,114 @@ class QueueCommand(WireModel):
     text: str = ""
     state: CommandState
     mode: Literal["queue", "redirect"] | None = None
-    revision: int = 0
-    seq: int = 0
+    revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
+    seq: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     created_at: int = Field(default=0, alias="createdAt")
     error: str | None = None
+    error_code: StrictInt | None = Field(default=None, alias="errorCode", ge=-2147483648, le=2147483647)
+    correlation_owned: StrictBool | None = Field(default=None, alias="correlationOwned")
+
+
+class QueueTurnObservation(WireModel):
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    state: Literal["verifiedIdle", "nativeOpen", "unknown", "unavailable"]
+    owner: StrictStr | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    revision: StrictInt | None = Field(
+        default=None, ge=0, le=9007199254740991,
+        exclude_if=lambda value: value is None,
+    )
+    steer_capability: Literal[
+        "native_steer", "interrupt_and_send", "none"
+    ] = Field(alias="steerCapability")
+
+    @model_validator(mode="after")
+    def validate_stamp(self):
+        if (self.owner is None) != (self.revision is None):
+            raise ValueError("observation owner and revision must be paired")
+        if self.owner is not None and not self.owner.strip():
+            raise ValueError("observation owner must be nonempty")
+        if self.state in ("verifiedIdle", "nativeOpen") and self.owner is None:
+            raise ValueError("positive observation requires an owner stamp")
+        return self
 
 
 class QueueSnapshot(WireModel):
+    observation: QueueTurnObservation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     target: str
     session_id: str | None = Field(default=None, alias="sessionId")
     turn_active: bool = Field(default=False, alias="turnActive")
     steer_capability: Literal[
         "native_steer", "interrupt_and_send", "none"
     ] = Field(default="none", alias="steerCapability")
-    seq: int = 0
-    revision: int = 0
+    seq: StrictInt = Field(default=0, ge=0, le=9007199254740991)
+    revision: StrictInt = Field(default=0, ge=0, le=9007199254740991)
     commands: list[QueueCommand] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_observation_session(self):
+        if (
+            self.observation is not None
+            and self.observation.session_id != self.session_id
+        ):
+            raise ValueError("observation does not match the queue session")
+        return self
+
+
+class PromptOutcome(WireModel):
+    disposition: Literal["acknowledged", "ack_pending_uncertain", "terminal_uncertain"]
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+    client_message_id: StrictStr = Field(alias="clientMessageId", min_length=1)
+    receipt: QueueReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    terminal: TerminalCommandReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    queue_terminal: QueueCommand | None = Field(
+        default=None, alias="queueTerminal", exclude_if=lambda value: value is None
+    )
+    source_generation: StrictStr | None = Field(
+        default=None, alias="sourceGeneration", exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_evidence(self):
+        evidence = [
+            item for item in (self.receipt, self.terminal, self.queue_terminal)
+            if item is not None
+        ]
+        if self.disposition == "ack_pending_uncertain":
+            if evidence:
+                raise ValueError("awaiting ACK cannot invent receipt evidence")
+            return self
+        if len(evidence) != 1:
+            raise ValueError("durable disposition requires exactly one actual receipt")
+        item = evidence[0]
+        client_id = (
+            item.client_id if isinstance(item, TerminalCommandReceipt)
+            else item.client_message_id
+        )
+        if item.session_id != self.session_id or client_id != self.client_message_id:
+            raise ValueError("prompt outcome identity mismatch")
+        if (
+            isinstance(item, TerminalCommandReceipt)
+            and item.command_kind not in {"harness.prompt", "harness.steer"}
+        ):
+            raise ValueError("prompt outcome requires prompt terminal")
+        if self.queue_terminal is not None and item.state not in ("completed", "failed", "cancelled"):
+            raise ValueError("queue terminal must be terminal")
+        code = (
+            self.terminal.error.get("code") if self.terminal and self.terminal.error
+            else self.queue_terminal.error_code if self.queue_terminal else None
+        )
+        uncertain = item.state == "failed" and code == -32011
+        if uncertain != (self.disposition == "terminal_uncertain"):
+            raise ValueError("terminal uncertainty requires structured durable code")
+        return self
 
 
 class SteerResult(WireModel):

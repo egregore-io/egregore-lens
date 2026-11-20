@@ -23,6 +23,7 @@ type PanePickerContribution = Readonly<{
   title: string;
   description?: string;
   icon?: string;
+  Icon?: ComponentType<{ className?: string }>;
   category?: string;
   capabilities?: readonly string[];
   requiresContext?: PaneContextRequirement;
@@ -42,6 +43,13 @@ type PanePickerOpenSpec = Readonly<{
 ## Laws
 
 I1. Picker UI renders from `PanePickerContribution` records, not a hard-coded native list.
+
+Plugin entries inherit their manifest logo through the registered `Icon`
+presentation component ([plugin-logo.md](./plugin-logo.md)); it takes precedence
+over legacy icon names. Without a declared logo, an explicit legacy picker icon
+is preserved; otherwise the generic plugin placeholder is used. Native icon
+names are unchanged. Components are registration-time presentation, not durable
+open parameters.
 
 I2. A contribution's `open.surfaceId` must reference a registered native surface or a manifest-declared plugin surface owned by the contributor.
 

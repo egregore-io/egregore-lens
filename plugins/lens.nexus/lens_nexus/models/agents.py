@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import Field
 
 from .common import WireModel
+from .runtime_telemetry import RuntimeModelReport
 
 
 class Agent(WireModel):
@@ -25,6 +26,7 @@ class Runtime(WireModel):
     last_heartbeat: int | None = Field(default=None, alias="lastHeartbeat")
     capabilities: list[str] | None = None
     model: str | None = None
+    model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
 
 
 class AgentEnvelope(WireModel):

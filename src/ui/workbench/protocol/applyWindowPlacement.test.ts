@@ -23,9 +23,9 @@ describe("applyWindowPlacement", () => {
     expect(p.floatSurface).toHaveBeenCalledWith("s1", undefined);
     expect(p.closeSurface).not.toHaveBeenCalled();
   });
-  it("detached-window → opens the window AND evicts the source (move, not mirror)", () => {
+  it("detached-window → opens the window AND evicts the source (move, not mirror)", async () => {
     const p = port();
-    applyWindowPlacement({ mode: "detached-window", title: "Chat" }, "s1", p);
+    await applyWindowPlacement({ mode: "detached-window", title: "Chat" }, "s1", p);
     expect(p.openNativeSurfaceWindow).toHaveBeenCalledWith({
       surfaceId: "s1",
       title: "Chat",
@@ -33,5 +33,23 @@ describe("applyWindowPlacement", () => {
     // Detach is a move: the surface leaves its tiled source so an emptied rail
     // collapses (via closeSurface → buildRegionVacancyContract).
     expect(p.closeSurface).toHaveBeenCalledWith("s1");
+  });
+
+  it("retains the source until native window opening succeeds", async () => {
+    const p = port();
+    let opened!: () => void;
+    p.openNativeSurfaceWindow.mockImplementation(() => new Promise<void>((resolve) => { opened = resolve; }));
+    const pending = applyWindowPlacement({ mode: "detached-window", title: "Browser" }, "browser-1", p);
+    expect(p.closeSurface).not.toHaveBeenCalled();
+    opened();
+    await pending;
+    expect(p.closeSurface).toHaveBeenCalledWith("browser-1");
+  });
+
+  it("keeps the source when native opening rejects", async () => {
+    const p = port();
+    p.openNativeSurfaceWindow.mockRejectedValueOnce(new Error("window load failed"));
+    await applyWindowPlacement({ mode: "detached-window", title: "Browser" }, "browser-1", p);
+    expect(p.closeSurface).not.toHaveBeenCalled();
   });
 });

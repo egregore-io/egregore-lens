@@ -2,10 +2,12 @@ import "./app-pages.css";
 import { KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { listBundledExtensions } from "@/stores/extensions";
+import { useSettings } from "@/stores/workbench/appChrome";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 
 export function ExtensionsPage() {
   const navigation = useNavigation();
+  const { setSection } = useSettings();
   const extensions = listBundledExtensions();
 
   return (
@@ -27,6 +29,16 @@ export function ExtensionsPage() {
               dashboards, ticketing, runtime context, and eventually connected
               source sync behind the same surface contract.
             </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSection("plugins");
+                navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+              }}
+            >
+              Manage plugin access
+            </Button>
           </div>
         </section>
 

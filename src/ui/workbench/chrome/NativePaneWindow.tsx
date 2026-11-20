@@ -1,5 +1,5 @@
 import { Minus, Square, X } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
 import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useChatPort } from "@/stores/session/sessions";
@@ -10,6 +10,7 @@ import {
 } from "@/ui/workbench/contracts";
 import {
   createPaneInputForContribution,
+  createDefaultLayout,
   defaultPaneIdForContribution,
   getPaneContribution,
   isChatPaneBinding,
@@ -23,10 +24,35 @@ import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneI
 import { LayoutMaxProvider, LayoutStoreProvider } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
-import { fireUserAction } from "@/stores/userActions";
+import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import { SurfaceTitleBar } from "@/ui/workbench/layout/SurfaceTitleBar";
+import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
+import { parseNativeSurfaceStateFragment } from "@/ui/workbench/contracts/nativeSurfaceState";
 
 export function NativePaneWindow() {
+  const [handoff] = useState(() => {
+    try {
+      return { transfer: parseNativeSurfaceStateFragment(window.location.hash), error: null };
+    } catch (error) {
+      return { transfer: undefined, error: error instanceof Error ? error : new Error(String(error)) };
+    }
+  });
+  // A transfer is startup-only, not URL history or application persistence.
+  // Remove after initialization (not inside it, which StrictMode may repeat).
+  useLayoutEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    if (!hash.has("surfaceState")) return;
+    hash.delete("surfaceState");
+    const suffix = hash.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${suffix ? `#${suffix}` : ""}`);
+  }, []);
+  useEffect(() => {
+    if (handoff.error) surfaceUserActionError(handoff.error, {
+      area: "native-window",
+      action: "restore-surface-state",
+      message: "Could not restore detached window state.",
+    });
+  }, [handoff.error]);
   const search = new URLSearchParams(window.location.search);
   const paneId = search.get("pane") || "context_explorer";
   const title =
@@ -54,12 +80,24 @@ export function NativePaneWindow() {
     parseNativePaneParams(search.get("params")),
     parseNativePaneAssociations(search.get("assoc")),
   );
-  const contract = buildSurfaceContractFromInstance({
-    surface: createNativeSurface(pane, paneId),
-    active: true,
-    frame: "native",
-    header: DEFAULT_HEADER_CHROME,
-  });
+  if (handoff.transfer) pane.surfaceId = handoff.transfer.surfaceId;
+  const surface = createNativeSurface(pane, paneId);
+  let nextId = 0;
+  const initialLayout = createDefaultLayout(() => `native-initial-${++nextId}`);
+  const regionId = surface.regionAffinity;
+  const previousId = initialLayout.regions[regionId].activeSurfaceId;
+  if (previousId) delete initialLayout.surfaces[previousId];
+  initialLayout.surfaces[surface.id] = surface;
+  initialLayout.regions[regionId] = {
+    ...initialLayout.regions[regionId],
+    mode: "open",
+    tree: { type: "leaf", id: "native-pane-leaf", surfaceId: surface.id },
+    activeSurfaceId: surface.id,
+  };
+  initialLayout.activeRegionId = regionId;
+  initialLayout.activeSurfaceId = surface.id;
+
+  if (handoff.error) return <main role="alert">Could not restore detached window state: {handoff.error.message}</main>;
 
   const shell = (
     <div className="lens-app-shell">
@@ -88,7 +126,7 @@ export function NativePaneWindow() {
         }
       />
       <main className="lens-shell-pane-main u-min-h-0 u-flex-1">
-        {resolvePane(pane, undefined, contract)}
+        <NativePaneContent pane={pane} surface={surface} />
       </main>
     </div>
   );
@@ -99,7 +137,7 @@ export function NativePaneWindow() {
   // window never reads or writes the main window's persisted layout or the
   // backend session-layout. Settings is read-only-safe (idempotent write-back).
   return (
-    <LayoutStoreProvider ephemeral>
+    <LayoutStoreProvider ephemeral initialLayout={initialLayout} initialSurfaceState={handoff.transfer}>
       <LayoutMaxProvider ephemeral>
         <SettingsProvider>
           <NavigationProvider>
@@ -110,6 +148,18 @@ export function NativePaneWindow() {
       </LayoutMaxProvider>
     </LayoutStoreProvider>
   );
+}
+
+function NativePaneContent({ pane, surface }: { pane: WorkbenchPane; surface: SurfaceInstance }) {
+  const instanceState = useSurfaceInstanceStateContract(surface.id);
+  const contract = buildSurfaceContractFromInstance({
+    surface,
+    active: true,
+    frame: "native",
+    header: DEFAULT_HEADER_CHROME,
+    instanceState,
+  });
+  return resolvePane(pane, undefined, contract);
 }
 
 function WindowButton({
@@ -261,11 +311,11 @@ function createNativeSurface(
   pane: WorkbenchPane,
   contributionId: string,
 ): SurfaceInstance {
+  const kind = surfaceKindForContribution(contributionId) ??
+    (pane.kind === "extension" ? "extension" : "page");
   return {
     id: pane.surfaceId ?? pane.id,
-    kind:
-      surfaceKindForContribution(contributionId) ??
-      (pane.kind === "extension" ? "extension" : "tool-detail"),
+    kind,
     title: pane.title,
     closePolicy: pane.closable === false ? "locked" : "close-leaf",
     regionAffinity: pane.slot,
@@ -276,6 +326,8 @@ function createNativeSurface(
     ...(pane.extensionSurfaceId !== undefined
       ? { extensionSurfaceId: pane.extensionSurfaceId }
       : {}),
-    ...(pane.params !== undefined ? { params: pane.params } : {}),
+    ...(kind === "page"
+      ? { params: { ...pane.params, contributionId } }
+      : pane.params !== undefined ? { params: pane.params } : {}),
   };
 }

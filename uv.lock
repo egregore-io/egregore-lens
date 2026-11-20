@@ -487,7 +487,6 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.0,<4" },
     { name = "any-llm-sdk", specifier = ">=1.13,<2" },
     { name = "cryptography", specifier = ">=42.0,<45" },
-    { name = "egregore-fs", marker = "extra == 'agentfs'", editable = "../egregore-fs" },
     { name = "fastapi", marker = "extra == 'agui'", specifier = ">=0.110,<1" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.25.2,<7" },
     { name = "ipython", marker = "extra == 'dev'", specifier = ">=8.16.1,<9" },
@@ -495,6 +494,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.0.0,<5" },
     { name = "lark", specifier = ">=1.2.2,<2" },
     { name = "pactree", editable = "../pactree-py" },
+    { name = "pactree-fs", marker = "extra == 'file-versioning'", editable = "../pactree-fs" },
     { name = "platformdirs", specifier = ">=4.0.0,<5" },
     { name = "pydantic", specifier = ">=2.7.1,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
@@ -515,7 +515,7 @@ requires-dist = [
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.32.0.20240914" },
     { name = "uvicorn", marker = "extra == 'agui'", specifier = ">=0.30,<1" },
 ]
-provides-extras = ["cursor", "agentfs", "sql", "agui", "test", "dev"]
+provides-extras = ["cursor", "file-versioning", "sql", "agui", "test", "dev"]
 
 [[package]]
 name = "egregore-claude-code"

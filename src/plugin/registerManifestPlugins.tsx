@@ -17,7 +17,7 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
-import { useEffect, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -26,6 +26,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { useSettings } from "@/stores/workbench/appChrome";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
@@ -69,7 +70,9 @@ import type {
 } from "./context";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
+import { bindPluginAccessReviewNavigation, createPluginInteropHandle, type PluginInteropHandle } from "./interop";
 import { pluginNamespace } from "./manifest";
+import { bundledPluginLogoAssets, resolvePluginLogo, type PluginLogoAssets } from "./pluginLogo";
 import { pluginStorageLocalStorageKey } from "./storageKeys";
 import {
   bundledManifestSource,
@@ -163,6 +166,9 @@ type Activation =
   | { status: "error"; error: string };
 
 const activations = new Map<string, Activation>();
+const interopHandles = new Map<string, PluginInteropHandle>();
+const activationGenerations = new Map<string, object>();
+const activationCleanups = new Map<string, () => Promise<void>>();
 const listeners = new Set<() => void>();
 
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
@@ -286,6 +292,16 @@ function dispatchTerminalOpen(
 export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
+  const { openPluginAccessReview } = useSettings();
+  const reviewTarget = useRef({ navigation, openPluginAccessReview });
+  useLayoutEffect(() => {
+    reviewTarget.current = { navigation, openPluginAccessReview };
+  }, [navigation, openPluginAccessReview]);
+  // Binding identity belongs to this mounted shell, not its reactive nav value.
+  useEffect(() => bindPluginAccessReviewNavigation((pair) => {
+    reviewTarget.current.openPluginAccessReview(pair);
+    reviewTarget.current.navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+  }), []);
   useEffect(() => {
     const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
       const title = primitiveTitle(placement?.title);
@@ -443,7 +459,7 @@ function wrapInvokeForDevProof(
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
 // events, chatPlane, sessions) behind the SAME PluginContext type — plugins
 // don't change.
-function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
+function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInteropHandle): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
     surfaceUserActionError(error, {
@@ -483,6 +499,7 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   };
   const ctx: PluginContext & { __bindErrors: string[] } = {
     manifest,
+    plugins: interop.api,
     surfaces: {
       bind: (id, render, options = {}) => {
         assertDeclared("surfaces", declaredSurfaces, id);
@@ -612,6 +629,23 @@ async function ensureActivated(
 ): Promise<void> {
   const current = getActivation(manifest.id);
   if (current.status === "ready" || current.status === "loading") return;
+  const generation = {};
+  activationGenerations.set(manifest.id, generation);
+  const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  const interop = createPluginInteropHandle(manifest);
+  interopHandles.set(manifest.id, interop);
+  let plugin: LensPlugin | undefined;
+  let moduleSettled = false;
+  let cleanupRequested = false;
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = (): Promise<void> => {
+    cleanupRequested = true;
+    if (!moduleSettled || !plugin) return Promise.resolve();
+    return cleanupPromise ??= Promise.resolve().then(() => plugin!.deactivate?.()).catch(error => {
+      surfaceUserActionError(error, { area: "plugins", action: `${manifest.id}:deactivate`, message: "Plugin cleanup failed", toast: false });
+    });
+  };
+  activationCleanups.set(manifest.id, cleanup);
   setActivation(manifest.id, { status: "loading" });
   const binds: Binds = {
     surfaces: new Map(),
@@ -628,8 +662,16 @@ async function ensureActivated(
       );
     }
     const module = await loader();
-    const ctx = buildCtx(manifest, binds);
-    await module.default.activate(ctx);
+    if (!isCurrent()) return;
+    plugin = module.default;
+    const ctx = buildCtx(manifest, binds, interop);
+    try {
+      await plugin.activate(ctx);
+    } finally {
+      moduleSettled = true;
+      if (cleanupRequested) await cleanup();
+    }
+    if (!isCurrent()) { await cleanup(); return; }
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -670,8 +712,19 @@ async function ensureActivated(
       }
     }
     if (errors.length > 0) throw new Error(errors.join("\n"));
+    // Local declaration gates apply even when no interop host is needed.
+    interop.validateBindings();
+    // Ordinary plugins do not require an interop host merely to render.
+    if (manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
+      await interop.activate();
+    }
+    if (!isCurrent()) { await cleanup(); return; }
     setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
+    const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
+    await cleanup();
+    await retirement;
+    if (!isCurrent()) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
@@ -679,15 +732,25 @@ async function ensureActivated(
 }
 
 async function deactivateManifestPlugin(pluginId: string): Promise<void> {
-  const activation = getActivation(pluginId);
+  activationGenerations.delete(pluginId);
+  const interop = interopHandles.get(pluginId);
+  interopHandles.delete(pluginId);
+  const cleanup = activationCleanups.get(pluginId);
+  activationCleanups.delete(pluginId);
   try {
-    if (activation.status === "ready") {
-      await activation.plugin.deactivate?.();
-    }
+    const retirement = interop?.retire().catch(error => {
+      // The scoped handle is already retired locally. A lost/replaced host lease
+      // must not prevent plugin resources and contribution seats from unloading.
+      surfaceUserActionError(error, { area: "plugins", action: `${pluginId}:interop-retire`, message: "Plugin interface retirement could not be confirmed", toast: false });
+    });
+    await cleanup?.();
+    await retirement;
   } finally {
-    activations.delete(pluginId);
-    publishPluginActivation(pluginId, { status: "idle" });
-    for (const listener of listeners) listener();
+    if (!activationGenerations.has(pluginId)) {
+      activations.delete(pluginId);
+      publishPluginActivation(pluginId, { status: "idle" });
+      for (const listener of listeners) listener();
+    }
   }
 }
 
@@ -704,6 +767,9 @@ const registeredManifests = new Map<
   string,
   { manifest: PluginManifest; entries: PluginEntries }
 >();
+export function getRegisteredPluginManifest(pluginId: string): PluginManifest | undefined {
+  return registeredManifests.get(pluginId)?.manifest;
+}
 let lastRegistrationResult: RegisterManifestPluginsResult | null = null;
 
 function installDevProofSeam(): void {
@@ -986,21 +1052,9 @@ function makeLazyProjectActionItems(
   };
 }
 
-function PluginGlyph({
-  className,
-  ...rest
-}: { className?: string } & Record<string, unknown>) {
-  // Spread the rest through (lucide icons do the same) — the header tab's
-  // icon⇄close hover swap keys on a data-swap attribute reaching the glyph.
-  return (
-    <span className={className} {...rest}>
-      ⬡
-    </span>
-  );
-}
-
 function registerManifestPanePickerContributions(
   manifest: PluginManifest,
+  Icon: ComponentType<{ className?: string }>,
 ): void {
   const owner = `plugin:${manifest.id}` as const;
   unregisterPanePickerContributionsByOwner(owner);
@@ -1013,6 +1067,7 @@ function registerManifestPanePickerContributions(
         ? { description: contribution.description }
         : {}),
       ...(contribution.icon !== undefined ? { icon: contribution.icon } : {}),
+      ...(manifest.logo !== undefined || contribution.icon === undefined ? { Icon } : {}),
       ...(contribution.category !== undefined
         ? { category: contribution.category }
         : {}),
@@ -1051,10 +1106,12 @@ export type RegisterManifestPluginsResult = {
 export function registerManifestPlugins(options?: {
   manifests?: LoadedPluginManifest[];
   entries?: PluginEntries;
+  logoAssets?: PluginLogoAssets;
 }): RegisterManifestPluginsResult {
   const loaded =
     options?.manifests ?? loadManifests(bundledManifestSource());
   const entries = options?.entries ?? bundledPluginEntries();
+  const logoAssets = options?.logoAssets ?? bundledPluginLogoAssets();
   const result: RegisterManifestPluginsResult = { registered: [], failed: [] };
 
   for (const item of loaded) {
@@ -1066,13 +1123,14 @@ export function registerManifestPlugins(options?: {
     const manifest = item.manifest;
     try {
       validateSettingsSurfaceRefs(manifest);
+      const Icon = resolvePluginLogo(manifest.id, manifest.logo, logoAssets);
       const registeredExtension = registerBundledExtension(
         {
           id: manifest.id,
           name: manifest.name,
           description: manifest.description ?? manifest.name,
           status: "installed",
-          Icon: PluginGlyph,
+          Icon,
         },
         (host) => {
           const surfaces = manifest.contributes?.surfaces ?? [];
@@ -1141,7 +1199,7 @@ export function registerManifestPlugins(options?: {
               makeLazyProjectIntegration(manifest, integration, entries),
             );
           }
-          registerManifestPanePickerContributions(manifest);
+          registerManifestPanePickerContributions(manifest, Icon);
         },
         { source: "manifest" },
       );
@@ -1196,6 +1254,11 @@ export function registerManifestPlugins(options?: {
 
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
+  for (const cleanup of activationCleanups.values()) void cleanup();
+  activationCleanups.clear();
+  for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);
+  interopHandles.clear();
+  activationGenerations.clear();
   activations.clear();
   resetPluginActivationSnapshots();
 }

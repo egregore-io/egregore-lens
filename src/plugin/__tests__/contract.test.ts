@@ -15,6 +15,7 @@ import {
   isFixedCapability,
   isPluginOpenCapability,
   pluginNamespace,
+  PluginInteropError,
 } from "@lens/plugin";
 import type {
   Capability,
@@ -25,7 +26,19 @@ import type {
   RawPluginManifest,
   PluginPanePickerContribution,
   PluginSettingContribution,
+  PluginInteropAPI,
+  PluginInteropErrorCode,
 } from "@lens/plugin";
+
+it("public interop review is navigation-only and errors remain forward-compatible", () => {
+  expectTypeOf<Parameters<PluginInteropAPI["reviewAccess"]>[0]>().toEqualTypeOf<{ pluginId: string }>();
+  expectTypeOf<ReturnType<PluginInteropAPI["reviewAccess"]>>().toEqualTypeOf<Promise<void>>();
+  const known: PluginInteropErrorCode = "transport_failed";
+  // @ts-expect-error future host codes are not falsely advertised as known
+  const unknown: PluginInteropErrorCode = "future_host_error";
+  expect(new PluginInteropError(known, true).outcomeUnknown).toBe(true);
+  expect(new PluginInteropError(unknown).code).toBe("future_host_error");
+});
 
 // ---------------------------------------------------------------------------
 // 1. The contract's own §1 nexus manifest sample fits PluginManifest (positive)

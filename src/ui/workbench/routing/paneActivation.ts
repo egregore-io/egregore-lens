@@ -4,6 +4,7 @@ import {
   findWorkbenchPane,
   getPaneContribution,
   paneContributionIdForPane,
+  surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
@@ -62,6 +63,7 @@ export type PaneActivationOptions = {
   chrome?: SlotChrome;
   /** Take over the target region instead of joining its tab stack. */
   exclusive?: boolean;
+  /** Focus an existing target-region surface without refreshing its bindings. */
   reveal?: boolean;
   slot?: WorkbenchSlotId;
 };
@@ -112,6 +114,18 @@ export function usePaneActivationEvents(): void {
           "pane-activation",
           `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,
         );
+        if (event.detail?.reveal === true && !exclusive) {
+          const region = tiledLayout.state.regions[paneInput.slot];
+          const existingId = surfaceIdsInTree(region.tree ?? region.previousTree ?? null)
+            .find((id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind);
+          if (existingId) {
+            // Revealing is visibility-only: generic openSurface refreshes
+            // per-open context bindings and can reset the Files tab state.
+            revealSlot(paneInput.slot, layout);
+            tiledLayout.focusSurface(existingId);
+            return;
+          }
+        }
         // `exclusive` rides the surface region-claim contract: the surface
         // owns the whole panel instead of joining the tab stack.
         // Pin the surfaceId so the close-surface exit has a stable target.

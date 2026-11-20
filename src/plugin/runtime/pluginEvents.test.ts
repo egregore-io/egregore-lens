@@ -105,3 +105,25 @@ describe("createPluginEvents session stream", () => {
     ]);
   });
 });
+
+describe("runtime snapshot event readiness", () => {
+  it("requires its own capability and exposes actual native registration completion", async () => {
+    let registered!: (stop: () => void) => void;
+    const stop = vi.fn();
+    vi.mocked(nativeListen).mockImplementation(() => new Promise(resolve => { registered = resolve; }));
+    expect(createPluginEvents(["events:fleet"])!.on.bind(null, "runtime-snapshot" as never, () => {})).toThrow();
+    const events = createPluginEvents(["events:runtime-snapshot"]);
+    expect(events).toBeDefined();
+    const cancel = events!.on("runtime-snapshot" as never, () => {}) as (() => void) & { ready: Promise<void> };
+    let ready = false;
+    void cancel.ready.then(() => { ready = true; });
+    await Promise.resolve();
+    expect(ready).toBe(false);
+    expect(nativeListen).toHaveBeenCalledWith("lens:runtime-snapshot", expect.any(Function));
+    cancel();
+    registered(stop);
+    await cancel.ready;
+    expect(ready).toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+});

@@ -4,6 +4,8 @@
 // daemon-side rejections (e.g. headed pi) are asserted to SURFACE, loudly.
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { NewAgentModal } from "./NewAgentModal";
@@ -74,6 +76,52 @@ describe("NewAgentModal — per-harness launches", () => {
         name: `test-${harness}`,
       });
     });
+  }
+});
+
+describe("NewAgentModal — launch option contract", () => {
+  for (const kind of ["claude", "codex", "opencode", "hermes"] as const) {
+    for (const headless of [false, true]) {
+      for (const withPrompt of [false, true]) {
+        it(`${kind} headless=${headless} prompt=${withPrompt} submits once`, async () => {
+          const { ui, invoke } = makeUi();
+          let finish!: (value: { name: string; sessionId: string }) => void;
+          invoke.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+          const { onLaunched } = renderModal(ui);
+          nameAgent("launch-contract-agent");
+          fireEvent.click(screen.getByRole("radio", { name: kind }));
+          if (headless) fireEvent.click(screen.getByRole("button", { name: /Headless/ }));
+          if (withPrompt) {
+            fireEvent.click(screen.getByRole("button", { name: "+ Add initial prompt" }));
+            fireEvent.change(screen.getByLabelText("Initial prompt"), {
+              target: { value: "Read <var.cwd>.\nKeep Unicode: λ" },
+            });
+          }
+          const button = launchButton();
+          fireEvent.click(button);
+          expect(button.disabled).toBe(true);
+          fireEvent.click(button);
+          expect(invoke).toHaveBeenCalledTimes(1);
+          const expected = {
+            kind,
+            name: "launch-contract-agent",
+            ...(headless ? { headless: true } : {}),
+            ...(withPrompt ? { initialPrompt: "Read <var.cwd>.\nKeep Unicode: λ" } : {}),
+          };
+          expect(invoke).toHaveBeenCalledWith("agent_launch", expected);
+          expect(onLaunched).not.toHaveBeenCalled();
+          finish({ name: "launch-contract-agent", sessionId: "s_launch_probe" });
+          await vi.waitFor(() => expect(onLaunched).toHaveBeenCalledExactlyOnceWith("launch-contract-agent"));
+
+          // The optional composed gate consumes actual modal output, not a
+          // second hand-written request that could drift from this component.
+          const exportDir = process.env.LENS_LAUNCH_CONTRACT_DIR;
+          if (exportDir) {
+            appendFileSync(join(exportDir, "modal.jsonl"), JSON.stringify(invoke.mock.calls[0]![1]) + "\n");
+          }
+        });
+      }
+    }
   }
 });
 

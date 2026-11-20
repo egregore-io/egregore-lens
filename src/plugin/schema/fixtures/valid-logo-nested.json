@@ -1,0 +1,11 @@
+{
+  "name": "valid-logo-nested",
+  "folder": "lens.logo",
+  "valid": true,
+  "raw": {
+    "id": "lens.logo",
+    "name": "Logo fixture",
+    "version": "0.1.0",
+    "logo": "assets/branding/Logo-2_dark.svg"
+  }
+}

@@ -46,7 +46,8 @@ export interface ToolCallChip {
   kind: "tool_call";
   name: string;
   params: Record<string, unknown>;
-  status: "running" | "done" | "error";
+  // Observation ending without an authoritative result is not success.
+  status: "running" | "done" | "error" | "unknown";
   result?: unknown;
   error?: string;
   durationMs?: number | null;

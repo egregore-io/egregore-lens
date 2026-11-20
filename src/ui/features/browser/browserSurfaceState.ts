@@ -7,6 +7,7 @@ import type {
 export type BrowserSurfaceState = {
   tabs: readonly BrowserTab[];
   activeTabId: string | null;
+  draftOpen: boolean;
 };
 
 export const browserSurfaceState: SurfaceInstanceStateDefinition = {
@@ -28,6 +29,7 @@ export function readBrowserSurfaceState(
   const requested = contract.snapshot.activeTabId;
   return {
     tabs,
+    draftOpen: contract.snapshot.draftOpen === true,
     activeTabId:
       typeof requested === "string" && tabs.some((tab) => tab.id === requested)
         ? requested

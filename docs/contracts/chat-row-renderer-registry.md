@@ -64,7 +64,18 @@ rows silently rode a built-in height guess (or none) — invisible in short
 tests. And: a stale persisted row with an unloaded plugin's kind renders
 blank. Both become tested behavior.
 
-## 5. Out of scope
+## 5. Shared tool outcome presentation
+
+`ToolCallChip.status = unknown` means observation ended without an authoritative
+tool result, not execution success or failure. Row, group and shell renderers
+show neutral “Result unavailable”, leave retained partial output inspectable,
+and do not count unknown calls as successful reads/edits. Explicit later
+same-occurrence done/error may replace that presentation. Empty explicit done
+remains done; absence of output alone never implies unknown. Shell output
+selection preserves exact command/current-slot/history precedence even when
+the available structured output is truncated.
+
+## 6. Out of scope
 
 The estimator-extension design (versioned kernel-API change when a plugin
 needs it); lane decoration rules (owned by

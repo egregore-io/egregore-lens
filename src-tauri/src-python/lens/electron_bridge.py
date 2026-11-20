@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -32,6 +33,10 @@ MAX_BRIDGE_STRING_CHARS = int(os.getenv("LENS_BRIDGE_MAX_STRING_CHARS", "500000"
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
 MAX_BRIDGE_LIST_ITEMS = int(os.getenv("LENS_BRIDGE_MAX_LIST_ITEMS", "2000"))
 MAX_BRIDGE_DEPTH = int(os.getenv("LENS_BRIDGE_MAX_DEPTH", "24"))
+
+# Events can originate on plugin threads while invokes finish on the main
+# loop. Large pipe writes release the GIL; serialize the entire JSON line.
+_STDOUT_LOCK = threading.Lock()
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -330,8 +335,9 @@ def write_line(payload: dict[str, Any]) -> None:
                 "payload": {"lens_truncated": True, "reason": "electron_bridge_payload_too_large"},
             }
         encoded = json.dumps(fallback, separators=(",", ":"))
-    sys.stdout.write(encoded + "\n")
-    sys.stdout.flush()
+    with _STDOUT_LOCK:
+        sys.stdout.write(encoded + "\n")
+        sys.stdout.flush()
 
 
 def compact_for_bridge(

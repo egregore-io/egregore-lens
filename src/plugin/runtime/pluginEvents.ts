@@ -31,6 +31,7 @@ const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   fleet: FLEET_EVENT,
   pact: PACT_EVENT,
   "session-stream": SESSION_STREAM_EVENT,
+  "runtime-snapshot": "lens:runtime-snapshot",
 };
 
 /** stream name -> the capability that must be declared to subscribe it. */
@@ -39,6 +40,7 @@ const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   fleet: "events:fleet",
   pact: "events:pact",
   "session-stream": "events:session-stream",
+  "runtime-snapshot": "events:runtime-snapshot",
 };
 
 /**
@@ -64,16 +66,20 @@ export function createPluginEvents(
       }
       let unlisten: Unsubscribe = () => {};
       let cancelled = false;
-      void nativeListen<unknown>(eventName, (nativeEvent) => {
-        handler((nativeEvent as { payload: unknown }).payload);
+      const ready = nativeListen<unknown>(eventName, (nativeEvent) => {
+        if (!cancelled) handler((nativeEvent as { payload: unknown }).payload);
       }).then((stop) => {
         if (cancelled) stop();
         else unlisten = stop;
       });
-      return () => {
+      // Preserve old fire-and-forget consumers while exposing registration failure to new ones.
+      void ready.catch(() => {});
+      const cancel: Unsubscribe = () => {
         cancelled = true;
         unlisten();
       };
+      cancel.ready = ready;
+      return cancel;
     },
   };
 }

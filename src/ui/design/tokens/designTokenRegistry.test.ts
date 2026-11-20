@@ -106,7 +106,7 @@ describe("design token registry", () => {
 
     for (const name of writes) {
       expect(tokenByName.get(name)?.runtimeWriter, name).toEqual({
-        file: "/home/developer/Projects/egregore-lens/src/lib/appearance.ts",
+        file: "/home/developer/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
         function: "applyAppearanceSettings",
       });
     }

@@ -14,7 +14,7 @@ Run from the worktree, in the background, with the sandbox disabled:
 NODE_ENV=development \
 VITE_DEV_SERVER_URL=http://localhost:1421 \
 LENS_DEV_PORT=1421 \
-LENS_PYTHON=/home/developer/Projects/egregore-lens/.venv/bin/python \
+LENS_PYTHON=/home/developer/Projects/egregore-project/egregore-lens/.venv/bin/python \
 node_modules/.bin/electron --remote-debugging-port=9222 electron/main.cjs
 ```
 
@@ -26,7 +26,7 @@ Check `free -h` first; never prefix the launch with `pkill`.
   `python3`, which can't import `egregore`. The bridge then dies on boot and every
   `lens:invoke` fails ("Python bridge exited"), so no sessions/data load. The venv that
   HAS egregore (→ the `egregore-v2` checkout) is
-  `/home/developer/Projects/egregore-lens/.venv/bin/python`. Point `LENS_PYTHON` at
+  `/home/developer/Projects/egregore-project/egregore-lens/.venv/bin/python`. Point `LENS_PYTHON` at
   it. (`npm run electron:dev` resolves this automatically by iterating git worktrees,
   but it does NOT add `--remote-debugging-port`, so for CDP driving use the raw command
   above with `LENS_PYTHON` set.)

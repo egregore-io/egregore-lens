@@ -719,6 +719,22 @@ describe("rail", () => {
 });
 
 describe("dashboard", () => {
+  it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {
+    const { ctx, bound, invoke, kv } = fakeCtx({ identity: null, responses: {
+      ...CONNECTED, status: { ...CONNECTED.status, writeAuthenticated: true,
+        localOperatorName: "Earl Tan", localOperatorProject: "default" },
+    } });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await screen.findByText("1 on the bus · 1 online");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("nexus-signin")).toBeNull();
+    expect(invoke.mock.calls.some(([verb]) => verb === "login")).toBe(false);
+    expect(kv.get("identity")).toBeFalsy();
+  });
+
   it("renders tiles from live reads and hides internal egregore agents", async () => {
     const { ctx, bound } = fakeCtx({
       responses: CONNECTED,

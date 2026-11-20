@@ -151,6 +151,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-20 — C32 defines automatic local-operator control authentication:
+  Gateway mode/identity proof, absent-explicit-credentials-only bootstrap,
+  backend-only scoped token and bounded refresh. Recording credentials remain
+  separate; remote and explicit-denial behavior is not bypassed.
+
 - 2026-11-20 — C34 adds explicit `ctx.plugins.reviewAccess({pluginId})`:
   navigation-only, captured caller, declared fixed/selectable provider checks,
   retired/shell-lifetime fences, and bounded Settings pair state.

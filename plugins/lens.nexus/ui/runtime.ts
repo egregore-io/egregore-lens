@@ -899,8 +899,17 @@ export class NexusUi {
   }
 
   // -- identity (first-boot wizard seam) ------------------------------------
+  private localOperatorName(): string | null {
+    const status = this.store.getSnapshot().status;
+    return status?.connected === true && status.writeAuthenticated === true &&
+      typeof status.localOperatorName === "string" && status.localOperatorName.trim() &&
+      typeof status.localOperatorProject === "string" && status.localOperatorProject.trim()
+      ? status.localOperatorName : null;
+  }
+
   identityName(): string {
     return (
+      this.localOperatorName() ??
       this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null)?.name ??
       "operator"
     );
@@ -908,6 +917,7 @@ export class NexusUi {
 
   needsFirstBoot(): boolean {
     return (
+      this.localOperatorName() === null &&
       this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null
     );
   }
@@ -924,7 +934,9 @@ export class NexusUi {
   }
 
   showFirstBootWizard(): boolean {
-    return this.needsFirstBoot() && !this.firstBootDismissedFlag;
+    const snapshot = this.store.getSnapshot();
+    return snapshot.status !== null && !snapshot.loading &&
+      this.needsFirstBoot() && !this.firstBootDismissedFlag;
   }
 
   /** Local-mode gateways have no caller->human mapping (whoami resolves the

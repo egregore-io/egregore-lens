@@ -60,6 +60,8 @@ export type NexusRuntime = {
 };
 
 export type NexusStatus = {
+  localOperatorName?: string | null;
+  localOperatorProject?: string | null;
   recordingMode?: string;
   configured: boolean;
   connected: boolean;

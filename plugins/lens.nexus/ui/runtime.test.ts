@@ -70,6 +70,38 @@ const CONNECTED = {
   },
 };
 
+it("uses backend-confirmed local operator identity without a password wizard", async () => {
+  const responses = { ...CONNECTED, status: { ...CONNECTED.status,
+    writeAuthenticated: true, localOperatorName: "Earl Tan", localOperatorProject: "default" } };
+  const { ctx, invoke } = fakeCtx(responses);
+  const ui = new NexusUi(ctx);
+  expect(ui.showFirstBootWizard()).toBe(false);
+  await ui.store.refresh();
+  expect(ui.identityName()).toBe("Earl Tan");
+  expect(ui.needsFirstBoot()).toBe(false);
+  expect(ui.showFirstBootWizard()).toBe(false);
+  expect(ctx.storage.get("identity", null)).toBeNull();
+  expect(invoke.mock.calls.some(([verb]) => verb === "login")).toBe(false);
+  responses.status = { ...responses.status, writeAuthenticated: false };
+  await ui.store.refresh();
+  expect(ui.identityName()).toBe("operator");
+  expect(ui.showFirstBootWizard()).toBe(true);
+  ui.dispose();
+});
+
+it.each(["disconnected", "signed-out", "missing-project"])(
+  "does not adopt local operator presentation when %s", async (failure) => {
+    const { ctx } = fakeCtx({ ...CONNECTED, status: { ...CONNECTED.status,
+      connected: failure !== "disconnected", writeAuthenticated: failure !== "signed-out",
+      localOperatorName: "unverified", localOperatorProject: failure === "missing-project" ? null : "default" } });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    expect(ui.identityName()).toBe("operator");
+    expect(ui.needsFirstBoot()).toBe(true);
+    ui.dispose();
+  },
+);
+
 it("captures side-chat brief identity in params, binding and restoration", async () => {
   const { ctx } = fakeCtx(CONNECTED);
   const ui = new NexusUi(ctx);

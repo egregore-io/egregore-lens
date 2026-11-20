@@ -1,0 +1,465 @@
+"""Control credentials exercise the real backend, never a live Gateway."""
+import asyncio
+from collections import deque
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from lens_nexus_plugin import backend as backend_module, recording_auth
+from lens_nexus_plugin import local_operator_auth
+from lens_nexus_plugin.bridge_models import NexusCommandArgs, NexusEmptyArgs, NexusPostArgs
+
+
+GATEWAY = "http://localhost:19999"
+SCOPES = ["message:read", "message:send", "agent:read", "agent:configure",
+          "thread:read", "thread:write", "search:read"]
+LOGIN = {"name": "Test Operator", "project": "test-project", "mode": "local-operator"}
+WHOAMI = {"name": "Test Operator", "project": "test-project", "sessionId": "local-operator",
+          "kind": "human", "locality": "local", "tier": "admin"}
+REAL_CLIENT = httpx.AsyncClient
+
+
+def token(now=None, **changes):
+    import time
+    now = int(time.time() * 1000) if now is None else now
+    return {"tokenId": "control-id", "familyId": "control-family", "accessToken": "control-access",
+            "refreshToken": "control-refresh", "expiresAt": now + 900_000,
+            "refreshExpiresAt": now + 3_600_000, "scopes": SCOPES, **changes}
+
+
+@pytest.fixture
+def setup(monkeypatch, tmp_path):
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    values, requests = {}, []
+    selected = [GATEWAY, "storage"]
+    backend = backend_module.NexusBackend(SimpleNamespace(
+        storage=SimpleNamespace(get=lambda key, *_args: values.get(key))))
+    async def resolve():
+        return tuple(selected)
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    def handler(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/api/login":
+            return httpx.Response(200, json=LOGIN)
+        if path == "/api/v1/whoami":
+            return httpx.Response(200, json=WHOAMI)
+        if path == "/api/v1/auth/operator-token":
+            assert json.loads(request.content) == {"name": LOGIN["name"], "project": LOGIN["project"],
+                "scopes": SCOPES, "ttlMs": 900_000, "refreshTtlMs": 3_600_000}
+            return httpx.Response(201, json=token())
+        return httpx.Response(200, json={"ok": True})
+    def install(override=handler):
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: REAL_CLIENT(
+            **{**kwargs, "transport": httpx.MockTransport(override)}))
+    install()
+    return SimpleNamespace(backend=backend, values=values, requests=requests, selected=selected,
+                           handler=handler, install=install)
+
+
+def test_fresh_local_status_and_actual_post_use_separate_control_token(setup):
+    async def exercise():
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert status.connected and status.write_authenticated
+        assert status.local_operator_name == LOGIN["name"]
+        assert status.local_operator_project == LOGIN["project"]
+        await setup.backend.post(NexusPostArgs(thread="test-thread", message="hello"), None)
+        assert setup.backend._scoped_bearer(GATEWAY) == "control-access"
+        assert setup.backend._recording_auth._cache == {}
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    mutation = next(r for r in setup.requests if r.url.path == "/api/v1/messages")
+    assert mutation.headers["authorization"] == "Bearer control-access"
+    assert not setup.values
+
+
+def test_parallel_backend_acquisition_has_one_mint(setup):
+    async def exercise():
+        clients = await asyncio.gather(*(setup.backend._nexus() for _ in range(12)))
+        assert all(client.auth.bearer == "control-access" for client in clients)
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+
+
+@pytest.mark.parametrize("phase", ["/api/login", "/api/v1/whoami", "/api/v1/auth/operator-token"])
+def test_changed_source_during_proof_or_mint_cannot_publish(setup, phase):
+    def handler(request):
+        response = setup.handler(request)
+        if request.url.path == phase:
+            setup.selected[0] = "http://localhost:19998"
+        return response
+    setup.install(handler)
+    with pytest.raises(RuntimeError, match="scope changed"):
+        asyncio.run(setup.backend._nexus())
+    assert setup.backend._scoped_bearer(GATEWAY) is None
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(401), httpx.Response(404),
+    httpx.Response(200, json={"mode": "remote"}), httpx.Response(200, json={})])
+def test_unsupported_or_remote_operator_stays_connected_signed_out(setup, reply):
+    def handler(request):
+        if request.url.path == "/api/login":
+            setup.requests.append(request)
+            return reply
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert status.connected and not status.write_authenticated
+        assert status.error is None
+    asyncio.run(exercise())
+    assert not any(r.method == "POST" for r in setup.requests)
+
+
+def test_mint_denial_is_visible_sanitized_and_never_automatically_remints(setup):
+    def handler(request):
+        if request.url.path == "/api/v1/auth/operator-token":
+            setup.requests.append(request)
+            return httpx.Response(403, json={"error": "secret-payload"})
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        for _ in range(2):
+            status = await setup.backend.status(NexusEmptyArgs(), None)
+            assert status.connected and not status.write_authenticated
+            assert "403" in status.error and "secret-payload" not in status.error
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+
+
+@pytest.mark.parametrize("material", [
+    {"bearer": "", "bearerGatewayUrl": GATEWAY}, {"bearer": "bad", "bearerGatewayUrl": "http://other"},
+    {"humanCookie": ""}, {"csrfToken": "csrf"}, {"bearer": []},
+])
+def test_any_explicit_material_blocks_unsigned_bootstrap(setup, material):
+    setup.values.update(material)
+    asyncio.run(setup.backend._nexus())
+    assert setup.requests == []
+
+
+@pytest.mark.parametrize("phase", ["/api/login", "/api/v1/whoami", "/api/v1/auth/operator-token"])
+@pytest.mark.parametrize("change", ["credentials", "invalidate"])
+def test_auth_replacement_or_invalidation_during_held_request_retires_owner(setup, phase, change):
+    async def exercise():
+        held, release = asyncio.Event(), asyncio.Event()
+        async def handler(request):
+            response = setup.handler(request)
+            if request.url.path == phase:
+                held.set()
+                await release.wait()
+            return response
+        setup.install(handler)
+        pending = asyncio.create_task(setup.backend._nexus())
+        await asyncio.wait_for(held.wait(), 1)
+        if change == "credentials":
+            setup.values["bearer"] = ""
+        else:
+            setup.backend._invalidate_session_sources()
+        release.set()
+        with pytest.raises(RuntimeError, match="scope changed"):
+            await pending
+        assert setup.backend._scoped_bearer(GATEWAY) is None
+    asyncio.run(exercise())
+
+
+def test_refresh_singleflight_preserves_scopes_identity_and_does_not_remint(setup):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    async def handler(request):
+        if request.url.path.endswith("operator-token"):
+            setup.requests.append(request)
+            return httpx.Response(201, json=token(1_000_000))
+        if request.url.path.endswith("/refresh"):
+            setup.requests.append(request)
+            await asyncio.sleep(0)
+            assert json.loads(request.content) == {"refreshToken": "control-refresh"}
+            assert "authorization" not in request.headers
+            return httpx.Response(201, json=token(clock[0], tokenId="rotated-id", accessToken="rotated-access",
+                refreshToken="rotated-refresh", refreshExpiresAt=4_600_000))
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        original = await setup.backend._nexus()
+        clock[0] += 880_000
+        clients = await asyncio.gather(*(setup.backend._nexus() for _ in range(8)))
+        assert all(client.auth.bearer == "rotated-access" for client in clients)
+        assert not original.sessions._active
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert status.local_operator_name == LOGIN["name"]
+        clock[0] += 900_001
+        assert not setup.backend._write_authenticated(GATEWAY)
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
+
+
+@pytest.mark.parametrize("status", [401])
+def test_rejected_control_write_retires_token_without_retry_or_remint(setup, status):
+    def handler(request):
+        if request.url.path == "/api/v1/messages":
+            setup.requests.append(request)
+            return httpx.Response(status, json={"error": "secret-body"})
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        with pytest.raises(RuntimeError) as error:
+            await setup.backend.post(NexusPostArgs(thread="test", message="hello"), None)
+        assert "secret-body" not in str(error.value)
+        assert not setup.backend._write_authenticated(GATEWAY)
+        await setup.backend.status(NexusEmptyArgs(), None)
+        assert not setup.backend._write_authenticated(GATEWAY)
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+
+
+def test_control_http_client_revalidates_source_before_dispatch(setup):
+    async def exercise():
+        client, _ = await setup.backend._client()
+        setup.selected[0] = "http://localhost:19998"
+        async with client:
+            with pytest.raises(RuntimeError, match="scope changed"):
+                await client.post("/api/v1/messages", json={"body": "hello"})
+    asyncio.run(exercise())
+    assert not any(r.url.path == "/api/v1/messages" for r in setup.requests)
+
+
+def test_actual_command_boundary_uses_same_control_identity(setup, monkeypatch):
+    captured, sent = [], []
+    def ensure(url, headers, *args, **kwargs):
+        captured.append((url, headers))
+        return SimpleNamespace(send_command=lambda command, **kwargs: sent.append((command, kwargs)),
+            command_result=lambda cid: {"t": "command.done", "ok": True, "clientCommandId": cid})
+    monkeypatch.setattr(setup.backend._observers, "ensure", ensure)
+    asyncio.run(setup.backend.command(NexusCommandArgs(name="test-agent", agentId="a_test",
+        sessionId="s_test", command="compact"), SimpleNamespace(emit=lambda *_: None)))
+    assert captured == [(GATEWAY, {"Authorization": "Bearer control-access"})]
+    assert len(sent) == 1 and sent[0][0] == "compact"
+
+
+def test_failed_refresh_is_consumed_without_replay_or_new_family(setup):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    def handler(request):
+        if request.url.path.endswith("operator-token"):
+            setup.requests.append(request)
+            return httpx.Response(201, json=token(1_000_000))
+        if request.url.path.endswith("/refresh"):
+            setup.requests.append(request)
+            raise httpx.ReadTimeout("secret-transport")
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        await setup.backend._nexus()
+        clock[0] += 880_000
+        for _ in range(2):
+            status = await setup.backend.status(NexusEmptyArgs(), None)
+            assert status.connected and not status.write_authenticated
+            assert status.local_operator_name is None
+            assert "secret-transport" not in status.error
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+
+
+def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(setup, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    received = []
+    class Peer(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+        def do_GET(self):
+            self.respond(200, LOGIN if self.path == "/api/login" else
+                         WHOAMI if self.path == "/api/v1/whoami" else {"ok": True})
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((self.path, dict(self.headers), body))
+            self.respond(201 if self.path.endswith("operator-token") else 200,
+                         token() if self.path.endswith("operator-token") else {"ok": True})
+        def respond(self, status, value):
+            payload = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    setup.selected[0] = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(httpx, "AsyncClient", REAL_CLIENT)
+    try:
+        async def exercise():
+            status = await setup.backend.status(NexusEmptyArgs(), None)
+            assert status.connected and status.write_authenticated
+            assert status.local_operator_name == LOGIN["name"]
+            await setup.backend.post(NexusPostArgs(thread="test", message="hello"), None)
+        asyncio.run(exercise())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+    assert len(received) == 2
+    assert received[0][2]["name"] == LOGIN["name"]
+    assert received[0][2]["project"] == LOGIN["project"]
+    assert received[0][2]["scopes"] == SCOPES
+    assert {k.lower(): v for k, v in received[1][1].items()}["authorization"] == "Bearer control-access"
+
+
+def test_old_portable_control_client_cannot_dispatch_under_replacement(setup):
+    async def exercise():
+        old = await setup.backend._nexus()
+        setup.values.update(bearer="replacement", bearerGatewayUrl=GATEWAY)
+        with pytest.raises(RuntimeError, match="scope changed"):
+            await old.messages.post("test", "never send")
+    asyncio.run(exercise())
+    assert not any(r.url.path == "/api/v1/messages" for r in setup.requests)
+
+
+@pytest.mark.parametrize("transition", ["rotation", "rejection"])
+def test_control_transition_preserves_independent_recording_family(setup, transition):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    setup.backend._recording_auth._now_ms = lambda: 1_000_000
+    minted_scopes = []
+    def handler(request):
+        if request.url.path.endswith("operator-token"):
+            scopes = json.loads(request.content)["scopes"]
+            minted_scopes.append(scopes)
+            return httpx.Response(201, json=token(1_000_000, scopes=scopes,
+                accessToken="read-access" if scopes == list(recording_auth.READ_SCOPES) else "control-access"))
+        if request.url.path.endswith("/refresh"):
+            return httpx.Response(201, json=token(clock[0], tokenId="rotated-id", accessToken="rotated-access",
+                refreshToken="rotated-refresh", refreshExpiresAt=4_600_000))
+        if request.url.path == "/api/v1/messages":
+            return httpx.Response(401, json={"error": "denied"})
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        await setup.backend._nexus()
+        scope = await setup.backend._recording_auth_scope()
+        async def current():
+            return scope == await setup.backend._recording_auth_scope()
+        credential = await setup.backend._recording_auth.acquire(scope, current)
+        if transition == "rotation":
+            clock[0] += 880_000
+            await setup.backend._nexus()
+        else:
+            with pytest.raises(RuntimeError, match="401"):
+                await setup.backend.post(NexusPostArgs(thread="test", message="hello"), None)
+        assert await current()
+        assert await setup.backend._recording_auth.acquire(scope, current) is credential
+        assert minted_scopes == [SCOPES, list(recording_auth.READ_SCOPES)]
+        setup.backend._invalidate_session_sources()
+        assert not setup.backend._recording_auth._cache
+    asyncio.run(exercise())
+
+
+def test_forbidden_action_does_not_retire_valid_control_credentials(setup):
+    def handler(request):
+        if request.url.path == "/api/v1/messages":
+            setup.requests.append(request)
+            return httpx.Response(403, json={"error": "secret-body"})
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        with pytest.raises(RuntimeError, match="403") as error:
+            await setup.backend.post(NexusPostArgs(thread="test", message="hello"), None)
+        assert "secret-body" not in str(error.value)
+        assert setup.backend._write_authenticated(GATEWAY)
+        status = await setup.backend.status(NexusEmptyArgs(), None)
+        assert status.write_authenticated and status.local_operator_name == LOGIN["name"]
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/messages") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+
+
+def test_captured_control_get_cannot_dispatch_with_rotated_token(setup):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    def handler(request):
+        if request.url.path.endswith("operator-token"):
+            return httpx.Response(201, json=token(1_000_000))
+        if request.url.path.endswith("/refresh"):
+            return httpx.Response(201, json=token(clock[0], tokenId="rotated-id", accessToken="rotated-access",
+                refreshToken="rotated-refresh", refreshExpiresAt=4_600_000))
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        old = await setup.backend._nexus()
+        clock[0] += 880_000
+        with pytest.raises(RuntimeError, match="scope changed"):
+            await old._http.get("/api/v1/members")
+        assert setup.backend._scoped_bearer(GATEWAY) == "rotated-access"
+    asyncio.run(exercise())
+    assert not any(r.url.path == "/api/v1/members" for r in setup.requests)
+
+
+@pytest.mark.parametrize("change_phase", ["headers", "body"])
+def test_successful_control_read_revalidates_after_entire_body(setup, change_phase):
+    class ChangingBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"members":'
+            await asyncio.sleep(0)
+            setup.selected[0] = "http://localhost:19998"
+            yield b'[]}'
+    def handler(request):
+        if request.url.path == "/api/v1/members":
+            if change_phase == "body":
+                return httpx.Response(200, stream=ChangingBody())
+            setup.selected[0] = "http://localhost:19998"
+            return httpx.Response(200, json={"members": []})
+        return setup.handler(request)
+    setup.install(handler)
+    with pytest.raises(RuntimeError, match="scope changed"):
+        asyncio.run(setup.backend._get("/api/v1/members"))
+
+
+@pytest.mark.parametrize("replaced_owner", [False, True])
+def test_cancelled_refresh_cannot_remint_or_stop_replacement_owner(setup, replaced_owner):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+    def handler(request):
+        if request.url.path.endswith("operator-token"):
+            setup.requests.append(request)
+            return httpx.Response(201, json=token(clock[0]))
+        if request.url.path.endswith("/refresh"):
+            setup.requests.append(request)
+            if replaced_owner:
+                setup.backend._invalidate_session_sources()
+            raise asyncio.CancelledError()
+        return setup.handler(request)
+    setup.install(handler)
+    async def exercise():
+        await setup.backend._nexus()
+        clock[0] += 880_000
+        with pytest.raises(asyncio.CancelledError):
+            await setup.backend.status(NexusEmptyArgs(), None)
+        if replaced_owner:
+            assert not setup.backend._control_auth_stopped
+        else:
+            status = await setup.backend.status(NexusEmptyArgs(), None)
+            assert status.connected and not status.write_authenticated
+            assert status.error and status.local_operator_name is None
+    asyncio.run(exercise())
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
+    assert [r.url.path for r in setup.requests].count("/api/v1/auth/tokens/refresh") == 1
+
+
+def test_disconnected_status_does_not_project_local_identity(setup):
+    def handler(request):
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(503, json={"error": "unavailable"})
+        return setup.handler(request)
+    setup.install(handler)
+    status = asyncio.run(setup.backend.status(NexusEmptyArgs(), None))
+    assert not status.connected
+    assert status.local_operator_name is None and status.local_operator_project is None
+

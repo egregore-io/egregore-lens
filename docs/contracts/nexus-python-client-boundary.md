@@ -216,6 +216,45 @@ constructing a Lens backend host.
 
 ## Integration package ownership
 
+### Local operator connection (2026-11-20)
+
+A fresh Lens profile may connect without a password to its selected local
+Gateway using the Gateway's operator-token API. Loopback is necessary but is
+not authentication: unsigned `/api/login` must report local/local-operator
+mode and unsigned `/api/v1/whoami` must agree on the human operator identity
+and project before bootstrap. The operator name comes from Gateway, never an
+inherited agent identity or a renderer-supplied name.
+
+Automatic control authentication applies only when no explicit credential
+material is configured. Empty, malformed, foreign or rejected credentials
+never trigger unsigned bootstrap. Nonlocal mode retains the sign-in path.
+Requests stay on the selected canonical Gateway, refuse redirects and ambient
+HTTP credentials, and revalidate source/auth ownership before accepting a
+reply. No native message or control command is automatically replayed.
+
+The control credential lives in backend memory and is separate from the
+recording-read family. It uses explicit messaging/control scopes, not an
+administrative wildcard. Refresh is single-flight and rotates both secrets;
+an ambiguous refresh is not replayed. Expired or retired credentials cannot
+advertise sending readiness. Source or explicit-auth replacement retires the
+old control authority. Neither token nor refresh secret crosses into renderer
+state, plugin interop results, diagnostic messages or persistent plugin storage.
+
+The requested scopes are `message:read`, `message:send`, `agent:read`,
+`agent:configure`, `thread:read`, `thread:write` and `search:read`. Operations
+requiring other scopes remain subject to Gateway denial; this is not an
+administrative bootstrap. Access lifetime is fifteen minutes, refresh-family
+lifetime one hour, with a separate eight-mints-per-hour process budget.
+Status may expose the proven local operator name/project while current control
+authority is ready. These are presentation facts, not renderer credentials.
+The first-boot UI waits for status and skips the password wizard only when
+current connected/write-authenticated local-operator proof is present.
+
+Recording reads retain their independent `message:read` and `agent:read`
+credentials and cannot enable sending. This connection path does not change
+Gateway policy, grant source-management authority, or replace authentication
+for remote Gateways.
+
 `lens_nexus_plugin` owns:
 
 - Lens `BackendHost` registration and bridge request/response schemas;

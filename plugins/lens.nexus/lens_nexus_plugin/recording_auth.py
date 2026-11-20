@@ -1,14 +1,14 @@
-"""Private, process-memory credentials for read-only Gateway recording clients.
+"""Bounded Gateway credential protocol and its read-only recording owner.
 
-No storage, renderer, native-runtime or generic write-auth authority lives here.
-Refresh secrets are single-use even when a transport result is ambiguous.
+Scope-specific owners keep separate process-memory credentials. Refresh
+secrets are single-use even when a transport result is ambiguous.
 """
 from __future__ import annotations
 
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import time
 
@@ -24,6 +24,16 @@ _MINT_ATTEMPTS: deque[float] = deque()
 
 class RecordingAuthError(RuntimeError):
     """Sanitized auth/protocol failure; never includes response bodies/secrets."""
+
+
+class AuthHTTPError(RecordingAuthError):
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"Gateway recording authentication unavailable: HTTP {status}")
+
+
+class LocalOperatorUnavailable(RecordingAuthError):
+    """The selected Gateway does not attest an unsigned local operator."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +55,7 @@ class RecordingCredential:
     refresh_token: str = field(repr=False)
     expires_at: int
     refresh_expires_at: int
+    local_identity: tuple[str, str] | None = None
 
 
 def _text(value: object, limit: int = 4096) -> bool:
@@ -85,7 +96,11 @@ def _unique_object(pairs):
     return result
 
 
-class RecordingAuth:
+class ScopedAuth:
+    """Shared bounded protocol; each owner supplies immutable exact scopes."""
+
+    _scopes = READ_SCOPES
+
     def __init__(self, *, client_factory: Callable[[], httpx.AsyncClient] | None = None,
                  now_ms: Callable[[], int] | None = None, monotonic: Callable[[], float] | None = None,
                  mint_attempts: deque[float] | None = None):
@@ -161,7 +176,7 @@ class RecordingAuth:
                     try:
                         await self._current(epoch, is_current)
                         if response.status_code != (200 if method == "GET" else 201):
-                            raise RecordingAuthError(f"Gateway recording authentication unavailable: HTTP {response.status_code}")
+                            raise AuthHTTPError(response.status_code)
                         raw = bytearray()
                         async for chunk in response.aiter_bytes():
                             if len(raw) + len(chunk) > MAX_RESPONSE_BYTES:
@@ -184,8 +199,8 @@ class RecordingAuth:
         scopes = value.get("scopes")
         valid = (all(_text(value.get(key)) for key in ("tokenId", "familyId", "accessToken", "refreshToken"))
                  and value.get("accessToken") != value.get("refreshToken")
-                 and type(scopes) is list and len(scopes) == 2 and all(type(item) is str for item in scopes)
-                 and set(scopes) == set(READ_SCOPES)
+                 and type(scopes) is list and len(scopes) == len(self._scopes) and all(type(item) is str for item in scopes)
+                 and set(scopes) == set(self._scopes)
                  and type(value.get("expiresAt")) is int and now < value["expiresAt"] <= now + ACCESS_TTL_MS + 5000
                  and type(value.get("refreshExpiresAt")) is int and now < value["refreshExpiresAt"] <= now + REFRESH_TTL_MS + 5000)
         if not valid:
@@ -200,6 +215,7 @@ class RecordingAuth:
 
     async def _acquire(self, scope, epoch, is_current):
         previous = self._cache.pop(scope, None)
+        local_identity = previous.local_identity if previous else None
         if previous and previous.refresh_expires_at > self._now_ms():
             # Consume before awaiting dispatch: cancellation or ambiguous failure
             # cannot replay this refresh token or mint again inside this call.
@@ -207,7 +223,7 @@ class RecordingAuth:
                                         payload={"refreshToken": previous.refresh_token})
             result = self._credential(value, previous)
         else:
-            payload = {"scopes": list(READ_SCOPES), "ttlMs": ACCESS_TTL_MS, "refreshTtlMs": REFRESH_TTL_MS}
+            payload = {"scopes": list(self._scopes), "ttlMs": ACCESS_TTL_MS, "refreshTtlMs": REFRESH_TTL_MS}
             headers = {}
             if scope.cookie:
                 headers = {"cookie": f"nexus_human={scope.cookie}; nexus_csrf={scope.csrf}", "x-nexus-csrf": scope.csrf}
@@ -217,9 +233,10 @@ class RecordingAuth:
                 path = "/api/v1/auth/tokens"
             else:
                 login = await self._request(scope, epoch, is_current, "GET", "/api/login")
-                if (login.get("mode") not in ("local", "local-operator")
-                        or not _identity_text(login.get("name")) or not _identity_text(login.get("project"))):
-                    raise RecordingAuthError("Gateway recording unavailable: explicit local-operator proof required")
+                if login.get("mode") not in ("local", "local-operator"):
+                    raise LocalOperatorUnavailable("Gateway recording unavailable: explicit local-operator proof required")
+                if not _identity_text(login.get("name")) or not _identity_text(login.get("project")):
+                    raise RecordingAuthError("Gateway recording unavailable: invalid local-operator identity")
                 whoami = await self._request(scope, epoch, is_current, "GET", "/api/v1/whoami")
                 if any(whoami.get(key) != value for key, value in {
                     "name": login["name"], "project": login["project"], "sessionId": "local-operator",
@@ -228,9 +245,15 @@ class RecordingAuth:
                     raise RecordingAuthError("Gateway recording unavailable: local-operator identity proof mismatch")
                 path = "/api/v1/auth/operator-token"
                 payload = {"name": login["name"], "project": login["project"], **payload}
+                local_identity = (login["name"], login["project"])
             value = await self._request(scope, epoch, is_current, "POST", path,
                                         payload=payload, headers=headers, mint=True)
             result = self._credential(value, None)
         await self._current(epoch, is_current)
+        result = replace(result, local_identity=local_identity)
         self._cache[scope] = result
         return result
+
+
+class RecordingAuth(ScopedAuth):
+    """Recording-only owner: fixed read scopes, private cache and pending work."""

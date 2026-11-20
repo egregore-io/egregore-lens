@@ -60,6 +60,8 @@ class NexusStatusResult(_Camel):
     # sign-in affordance off this, never off any renderer-local identity echo.
     write_authenticated: bool = Field(default=False, alias="writeAuthenticated")
     recording_mode: Literal["gateway"] = Field(default="gateway", alias="recordingMode")
+    local_operator_name: str | None = Field(default=None, alias="localOperatorName")
+    local_operator_project: str | None = Field(default=None, alias="localOperatorProject")
 
 
 class NexusEmptyArgs(_Camel):

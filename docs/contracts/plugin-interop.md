@@ -1,6 +1,6 @@
 # Plugin discovery and invocation
 
-Status: IN BUILD
+Status: Implemented in source; live desktop verification pending.
 Owner: Lens kernel; domain interfaces belong to their provider plugins.
 Registry: [00-index.md](./00-index.md)
 
@@ -154,3 +154,18 @@ agent launch authority, credential sharing, or automatic cross-plugin storage
 access. A provider remains responsible for its domain's authorization and
 runtime identity. An open-chat acknowledgment means UI navigation only, not
 agent existence, message delivery, permission to send/stop, or a chat transcript.
+
+## Nexus chooser interface
+
+Nexus exports `lens.nexus.chat@1`, operation `open`. Its input is an object with
+optional `suggestedName` (at most 128 characters); extra properties are refused.
+The name is a visible hint, never an agent identity or instruction to launch.
+The output is `{ "status": "requested" }`: Nexus requested its own chooser
+through its navigation door. This does not certify that a pane rendered.
+
+The human selects the conversation in Nexus. Agent selection captures the
+exact agent ID, session ID and Gateway; a missing tuple, old name-only selection
+or changed Gateway requires reselection rather than silently adopting a
+same-named agent. A launch receipt without that tuple leaves the chooser open
+for explicit selection. Existing human thread and DM controls remain Nexus's
+responsibility, not operations granted to the consumer.

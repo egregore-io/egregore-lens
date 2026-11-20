@@ -303,8 +303,12 @@ def test_host_export_and_loader_attach_real_command_wires(tmp_path, monkeypatch)
         assert (await dispatch("plugins.interop_set_decision", {"body": decision}))["ok"]
         started = await dispatch("plugins.interop_begin", {"body": {"callerLease": caller, "request": request()}})
         assert started["ok"]
-        result = await dispatch("plugins.interop_result", {"body": {"callerLease": caller, "invocationId": started["value"]["invocationId"]}})
-        assert result == {"ok": True, "value": "hello"}
+        for _ in range(100):
+            result = await dispatch("plugins.interop_result", {"body": {"callerLease": caller, "invocationId": started["value"]["invocationId"]}})
+            if not result["ok"] or result["value"]["state"] == "completed":
+                break
+            await asyncio.sleep(.001)
+        assert result == {"ok": True, "value": {"state": "completed", "value": "hello"}}
     asyncio.run(run())
     registry.interop.close()
 

@@ -113,7 +113,14 @@ the response adds trusted `callerPluginId` and remaining `deadlineMs`. The
 provider reports actual settlement with `interop_complete` (`value` or
 `failed: true`). Only `interop_result`, scoped to the original caller lease,
 discloses the result. Grants and activation are checked at dispatch, completion,
-and disclosure. A result supports one waiter and one consumption, not replay.
+and disclosure. `interop_result` never waits inside an IPC worker: it returns
+`{state: "pending", retryAfterMs: 50}` or `{state: "completed", value}` inside
+the normal success envelope. Kernel adapters honor that polling interval and
+stop on completion, cancellation, or error. This leaves Electron's four invoke
+workers available for handler completion, cancellation, and permission changes.
+Completed results support one consumption, not replay. Direct Python
+`broker.invoke`/`result` may await internally and support one waiter; they are
+not the IPC result command.
 
 Public binding is `bind(contract, version, operation, handler)`. Kernel
 registration collects individual bindings and sends the full declared frontend operation set through
@@ -134,6 +141,8 @@ discovery decisions and all leases.
 Identities and decisions persist in the Lens-owned SQLite database
 `<Lens data root>/plugin-interop/authority.sqlite3`, never plugin storage.
 The root honors `LENS_DATA_HOME`, then `XDG_DATA_HOME`, then the home default.
+The SQLite connection supports boot-thread construction followed by AnyIO
+portal-thread dispatch; an `RLock` serializes complete store transactions.
 Same-install restart reuses identity and unchanged operation grants; removal or
 replacement retires identity. Changed consumed access/schema invalidates its
 grant. Unrelated plugin version/display changes do not invalidate a grant.
@@ -153,3 +162,14 @@ settlement in `finally`; an abandoned/hung handler intentionally consumes its
 bounded slot until settlement or host restart. `interop_status` gives the owner
 its cancellation signal. A retired owner lease may settle/status only its old
 invocations, not start new work or disclose results.
+
+Operation data must also round-trip exactly through the existing command JSON
+normalizer and Electron output guard, including the actual response wrappers.
+With default host settings this allows at most 2000 items per list and depth 21
+for operation data (root depth zero; three transport wrapper levels consume the
+remaining depth budget). Requests are checked before dispatch, results before
+storage/disclosure. Every success envelope—including bootstrap, catalog, and
+management projections—is preflighted against the existing host's depth,
+string, list, and line limits. Nonrepresentable payloads return a sanitized
+`transport_limit` error, never a successful truncated or stringified value.
+Configured host limits can be stricter; no global transport limit is increased.

@@ -96,6 +96,11 @@ export interface PrivateInteropBeginResult {
   handler: "frontend" | "backend";
 }
 
+/** Nonblocking interop_result polling; honor retryAfterMs between pending polls. */
+export type PrivateInteropResult =
+  | { state: "pending"; retryAfterMs: number }
+  | { state: "completed"; value: InteropJson };
+
 export interface PrivateInteropDispatch extends PluginInteropRequest {
   callerPluginId: string;
   deadlineMs: number;

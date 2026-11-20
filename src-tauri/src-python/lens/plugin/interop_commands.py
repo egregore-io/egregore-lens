@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from lens.plugin.interop import InteropBroker, InteropError
+from lens.plugin.interop_transport import is_exact_host_reply
 from lens.runtime.command import CommandService, register_command
 
 
@@ -110,7 +111,10 @@ def default_broker() -> InteropBroker:
 
 
 def _ok(value: Any = None) -> dict:
-    return {"ok": True, "value": value}
+    reply = {"ok": True, "value": value}
+    if not is_exact_host_reply(reply):
+        return _error(InteropError("transport_limit"))
+    return reply
 
 
 def _error(error: InteropError) -> dict:
@@ -211,10 +215,7 @@ class InteropService(CommandService):
 
     @register_command
     async def interop_result(self, body: CallerInvocation) -> dict:
-        try:
-            return _ok(await self.broker.result(body.callerLease, body.invocationId))
-        except InteropError as err:
-            return _error(err)
+        return self._call(self.broker.poll_result, body.callerLease, body.invocationId)
 
     @register_command
     async def interop_cancel(self, body: CallerInvocation) -> dict:

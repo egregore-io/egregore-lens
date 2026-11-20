@@ -21,6 +21,7 @@ from typing import Any, Callable
 from lens.plugin.generated_schema import PluginManifest, schema_violation_for_raw
 from lens.plugin.interop_schema import validate_value
 from lens.plugin.interop_store import InteropStore
+from lens.plugin.interop_transport import is_exact_operation_value
 
 
 class InteropError(RuntimeError):
@@ -383,6 +384,8 @@ class InteropBroker:
             validate_value(op["inputSchema"], args)
         except ValueError as err:
             raise InteropError("invalid_input") from err
+        if not is_exact_operation_value(args):
+            raise InteropError("transport_limit")
         reserved = size + self.result_byte_limit
         if (len(self.invocations) >= self.global_limit
                 or sum(v.caller == caller for v in self.invocations.values()) >= self.per_caller_limit
@@ -485,6 +488,8 @@ class InteropBroker:
             validate_value(invocation.operation["outputSchema"], result)
         except ValueError as err:
             raise InteropError("invalid_output") from err
+        if not is_exact_operation_value(result):
+            raise InteropError("transport_limit")
         if not invocation.future.done():
             invocation.future.set_result(result)
 
@@ -507,6 +512,28 @@ class InteropBroker:
         finally:
             invocation.consumed = True
             if invocation.task is None and not invocation.frontend_running:
+                self._drop(invocation)
+
+    def poll_result(self, caller_lease: str, invocation_id: str) -> dict:
+        """Nonblocking host wire: never occupy an IPC worker awaiting a handler."""
+        invocation = self._get(invocation_id)
+        if self._lease(caller_lease, "caller") != invocation.caller:
+            raise InteropError("wrong_owner")
+        if invocation.consumed:
+            raise InteropError("unknown_invocation")
+        if invocation.waiting:
+            raise InteropError("already_waiting")
+        try:
+            self._recheck(invocation)
+            if not invocation.future.done():
+                return {"state": "pending", "retryAfterMs": 50}
+            invocation.consumed = True
+            return {"state": "completed", "value": invocation.future.result()}
+        except InteropError:
+            invocation.consumed = True
+            raise
+        finally:
+            if invocation.consumed and invocation.task is None and not invocation.frontend_running:
                 self._drop(invocation)
 
     async def invoke(self, caller_lease: str, request: dict) -> Any:

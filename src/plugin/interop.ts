@@ -73,9 +73,19 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
     void pending.finally(() => { if (lifecycle.get(pluginId) === pending) lifecycle.delete(pluginId); }).catch(() => undefined);
     return pending;
   }
-  async function call<T>(verb: string, args: Record<string, unknown> = {}): Promise<T> {
-    const reply = await transport(`plugins.interop_${verb}`, args) as { ok?: boolean; value?: T; error?: { code: string; outcomeUnknown: boolean } };
-    if (reply?.ok !== true) throw new PluginInteropError(reply?.error?.code ?? "unavailable", reply?.error?.outcomeUnknown ?? false);
+  async function call<T>(verb: string, args: Record<string, unknown> = {}, outcomeUnknown = false): Promise<T> {
+    let raw: unknown;
+    try {
+      raw = await transport(`plugins.interop_${verb}`, args);
+    } catch {
+      throw new PluginInteropError("transport_failed", outcomeUnknown);
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new PluginInteropError("transport_failed", outcomeUnknown);
+    const reply = raw as { ok?: unknown; value?: T; error?: { code?: unknown; outcomeUnknown?: unknown } };
+    if (reply.ok === false && typeof reply.error?.code === "string" && typeof reply.error.outcomeUnknown === "boolean") {
+      throw new PluginInteropError(reply.error.code, reply.error.outcomeUnknown);
+    }
+    if (reply.ok !== true || !Object.prototype.hasOwnProperty.call(reply, "value")) throw new PluginInteropError("transport_failed", outcomeUnknown);
     return reply.value as T;
   }
   function bootstrap() {
@@ -181,7 +191,10 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
         const { callerLease } = await leases();
         live();
         if (options.signal?.aborted) throw new PluginInteropError("cancelled");
-        const begin = await call<PrivateInteropBeginResult>("begin", { callerLease, request: captured });
+        const begin = await call<PrivateInteropBeginResult>("begin", { callerLease, request: captured }, true);
+        if (typeof begin?.invocationId !== "string" || !begin.invocationId || (begin.handler !== "frontend" && begin.handler !== "backend")) {
+          throw new PluginInteropError("transport_failed", true);
+        }
         let cancellation: Promise<void> | undefined;
         const cancel = () => cancellation ??= (async () => {
           // Cancellation can race consumed results or retirement. Cleanup errors must
@@ -212,9 +225,10 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
               await cancel();
               throw new PluginInteropError(retired ? "retired" : cancelled ? "cancelled" : "timeout", true);
             }
-            const result = await call<PrivateInteropResult>("result", { callerLease, invocationId: begin.invocationId });
+            const result = await call<PrivateInteropResult>("result", { callerLease, invocationId: begin.invocationId }, true);
             if (cancelled || retired) continue;
-            if (result.state === "completed") return result.value;
+            if (result?.state === "completed" && Object.prototype.hasOwnProperty.call(result, "value")) return result.value;
+            if (result?.state !== "pending" || !Number.isFinite(result.retryAfterMs) || result.retryAfterMs <= 0) throw new PluginInteropError("transport_failed", true);
             await new Promise<void>(resolve => {
               wake = resolve;
               timer = setTimeout(resolve, Math.min(1000, Math.max(50, result.retryAfterMs)));

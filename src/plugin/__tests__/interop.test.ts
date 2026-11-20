@@ -193,4 +193,48 @@ describe("plugin interop kernel adapter", () => {
     await expect(caller.api.invoke({ ...request, args: new LossyArray() })).rejects.toMatchObject({ code: "invalid_input" });
     expect(transport).not.toHaveBeenCalled();
   });
+  it.each(["begin", "result"])("sanitizes a lost %s reply after an effect without retrying", async (lostReply) => {
+    const { caller, transport } = fixture();
+    const original = transport.getMockImplementation()!;
+    let effects = 0;
+    transport.mockImplementation((wire, args) => {
+      if (wire.endsWith("begin")) {
+        effects++;
+        if (lostReply === "begin") return Promise.reject(new Error("private-token: secret"));
+        return Promise.resolve({ ok: true, value: { invocationId: "admitted", handler: "backend" } });
+      }
+      if (wire.endsWith("result")) return Promise.reject(new Error("private-token: secret"));
+      return original(wire, args);
+    });
+    const error = await caller.api.invoke(request).catch(error => error);
+    expect(error).toMatchObject({ code: "transport_failed", outcomeUnknown: true });
+    expect(String(error)).not.toContain("private-token");
+    expect(effects).toBe(1);
+    expect(transport.mock.calls.filter(([wire]) => wire.endsWith(lostReply))).toHaveLength(1);
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("cancel"))).toBe(false);
+  });
+  it.each([undefined, {}, { ok: false }, { ok: false, error: { code: "denied" } }, { ok: true }].map(reply => ({ reply })))("treats a malformed admission reply as uncertain: $reply", async ({ reply }) => {
+    const { caller, transport } = fixture();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("begin") ? Promise.resolve(reply) : original(wire, args));
+    await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "transport_failed", outcomeUnknown: true });
+  });
+  it("sanitizes bootstrap failure without claiming an operation was sent", async () => {
+    const { caller, transport } = fixture();
+    transport.mockRejectedValue(new Error("private-token: secret"));
+    const error = await caller.api.invoke(request).catch(error => error);
+    expect(error).toMatchObject({ code: "transport_failed", outcomeUnknown: false });
+    expect(String(error)).not.toContain("private-token");
+    expect(transport.mock.calls.map(([wire]) => wire)).toEqual(["plugins.interop_bootstrap"]);
+  });
+  it.each([undefined, { ok: false, error: { code: "denied" } }, { ok: true }, { ok: true, value: null }, { ok: true, value: { state: "completed" } }, { ok: true, value: { state: "pending" } }].map(reply => ({ reply })))("treats malformed result replies as uncertain without polling again: $reply", async ({ reply }) => {
+    const { caller, transport } = fixture();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => {
+      if (wire.endsWith("begin")) return Promise.resolve({ ok: true, value: { invocationId: "admitted", handler: "backend" } });
+      return wire.endsWith("result") ? Promise.resolve(reply) : original(wire, args);
+    });
+    await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "transport_failed", outcomeUnknown: true });
+    expect(transport.mock.calls.filter(([wire]) => wire.endsWith("result"))).toHaveLength(1);
+  });
 });

@@ -1,23 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/ui/design/primitives";
-import { getPluginInteropManagement } from "@/plugin/interop";
+import { getPluginInteropManagement, type PluginAccessReviewPair } from "@/plugin/interop";
 import { getRegisteredPluginManifest } from "@/plugin/registerManifestPlugins";
 import type { InteropDecision, InteropManagementCatalogEntry } from "@/plugin/interopTypes";
 import { PluginInterfaces } from "./PluginInterfaces";
 import { AccessControls, matchesDependency, PluginMark, readInteropPages } from "./pluginInteropPresentation";
 import "./plugin-access.css";
 
-type Pair = { consumerId: string; providerId: string };
-
-export function PluginsSettings() {
+export function PluginsSettings({ reviewPair, onReviewBack }: {
+  reviewPair?: PluginAccessReviewPair | null;
+  onReviewBack?: () => void;
+} = {}) {
   const management = useMemo(() => getPluginInteropManagement(), []);
   const [catalog, setCatalog] = useState<InteropManagementCatalogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [pair, setPair] = useState<Pair | null>(null);
+  const [pair, setPair] = useState<PluginAccessReviewPair | null>(reviewPair ?? null);
   const origin = useRef<{ button: HTMLButtonElement; scrollParent: HTMLElement | null; scrollTop: number } | null>(null);
+  useLayoutEffect(() => {
+    if (reviewPair) origin.current = null;
+    setPair(reviewPair ?? null);
+  }, [reviewPair]);
   useEffect(() => {
     let alive = true;
     setLoading(true);
@@ -91,6 +96,6 @@ export function PluginsSettings() {
         </section>;
       })}
     </div>
-    {pair && consumer ? <PluginInterfaces key={`${pair.consumerId}:${pair.providerId}`} consumer={consumer} provider={catalog.find((entry) => entry.pluginId === pair.providerId)} providerId={pair.providerId} onBack={() => setPair(null)} /> : null}
+    {pair && consumer ? <PluginInterfaces key={`${pair.consumerId}:${pair.providerId}`} consumer={consumer} provider={catalog.find((entry) => entry.pluginId === pair.providerId)} providerId={pair.providerId} onBack={() => { setPair(null); onReviewBack?.(); }} /> : null}
   </div>;
 }

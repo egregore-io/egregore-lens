@@ -69,7 +69,7 @@ it("real command registration supplies scoped ctx.plugins, activates after bindi
   await activate();
   await waitFor(() => expect(ctx?.plugins).toBeDefined());
   await waitFor(() => expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_activate", { ownerLease: "owner" }));
-  expect(Object.keys(ctx!.plugins).sort()).toEqual(["bind", "invoke", "list"]);
+  expect(Object.keys(ctx!.plugins).sort()).toEqual(["bind", "invoke", "list", "reviewAccess"]);
   await unregisterExtension(raw.id);
   expect(invokeBackend).toHaveBeenCalledWith("plugins.interop_deactivate", { ownerLease: "owner" });
   await expect(ctx!.plugins.list()).rejects.toMatchObject({ code: "retired" });

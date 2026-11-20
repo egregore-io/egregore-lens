@@ -26,6 +26,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { useSettings } from "@/stores/workbench/appChrome";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
@@ -69,7 +70,7 @@ import type {
 } from "./context";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
-import { createPluginInteropHandle, type PluginInteropHandle } from "./interop";
+import { bindPluginAccessReviewNavigation, createPluginInteropHandle, type PluginInteropHandle } from "./interop";
 import { pluginNamespace } from "./manifest";
 import { bundledPluginLogoAssets, resolvePluginLogo, type PluginLogoAssets } from "./pluginLogo";
 import { pluginStorageLocalStorageKey } from "./storageKeys";
@@ -291,6 +292,11 @@ function dispatchTerminalOpen(
 export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
+  const { openPluginAccessReview } = useSettings();
+  useEffect(() => bindPluginAccessReviewNavigation((pair) => {
+    openPluginAccessReview(pair);
+    navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+  }), [navigation, openPluginAccessReview]);
   useEffect(() => {
     const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
       const title = primitiveTitle(placement?.title);

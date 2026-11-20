@@ -46,6 +46,9 @@ consumer capability. Existing `ctx.backend.invoke` remains own-namespace only.
 
 ```ts
 const page = await ctx.plugins.list({ cursor });
+// Only from an explicit feature-level "Review access" button:
+await ctx.plugins.reviewAccess({ pluginId: "lens.nexus" });
+
 const result = await ctx.plugins.invoke({
   pluginId: "lens.nexus",
   contract: "lens.nexus.chat",
@@ -68,6 +71,38 @@ Frontend providers become callable after their normal Lens surface or command
 activation has bound the interface. A cold provider returns `unavailable`;
 granting access alone does not activate it. Backend/sidecar boot declarations
 do not implicitly authorize eager frontend activation.
+
+`reviewAccess({pluginId}): Promise<void>` opens Settings → Plugins → the exact
+caller/provider pair through the kernel's existing navigation bridge. The
+actual caller is captured by its plugin context; callers cannot supply another
+consumer identity. It requires `plugins:invoke` and a declared dependency.
+A fixed declared provider may be missing, so its missing-provider review remains
+reachable. A `provider: "select"` target must match installed export metadata:
+contract ID, major version, and every requested operation of a dependency.
+This private metadata check does not require `plugins:discover` or discovery
+approval and exposes no catalog to the caller. Invalid, undeclared, retired, or
+unavailable caller/shell targets reject; retirement or shell replacement during
+metadata lookup prevents late navigation.
+
+This is navigation only: no grant, decision mutation, provider activation,
+operation execution, automatic approval dialog, or retry. Call it from an
+explicit **Review access** user action, never automatically from an invocation
+failure. Resolution acknowledges the navigation request, not access approval
+or guaranteed rendering. Existing core Allow/Deny/Revoke controls remain the
+only decision affordances. Pair state is bounded Settings UI state, not a new
+route or authorization store: Back clears it, repeated requests reopen it, and
+manual section changes clear it. Global history retains the existing Settings
+takeover semantics, not pair-specific history entries.
+
+`PluginInteropError` and the known-code union `PluginInteropErrorCode` are public
+imports from `@lens/plugin` (safe implementation module `interopError.ts`). The
+private adapter throws that same class. Its `code` retains unknown future host
+strings; consumers must handle an unknown code conservatively, never as approval
+or proof that an operation did not run. `outcomeUnknown` is preserved, including
+lost admission/result replies. No private broker, leases, management APIs, or
+transport are exported with the error class. Older Lens kernels without
+`reviewAccess` cannot provide this shortcut; consumers must not replace it with
+private imports or automatic invocation retries.
 
 Frontend bindings must exactly match declared frontend operations. Python
 providers use `host.export_operation(contract, version, operation, handler)`;
@@ -169,3 +204,12 @@ or changed Gateway requires reselection rather than silently adopting a
 same-named agent. A launch receipt without that tuple leaves the chooser open
 for explicit selection. Existing human thread and DM controls remain Nexus's
 responsibility, not operations granted to the consumer.
+
+## Linked-plugin development
+
+The dev server retains strict filesystem serving. It adds only realpath-resolved
+linked plugin roots under `plugins/` whose directory name matches their manifest
+ID; it does not allow a home directory or disable `fs.strict`. CodeMirror and
+Lezer packages are deduplicated with the host so linked editors share module
+identity. This development support grants no runtime interop access and is not
+live desktop or provider acceptance evidence.

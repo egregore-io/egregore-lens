@@ -1,18 +1,17 @@
 /** Kernel-owned interop adapter. This module is deliberately not in the public barrel. */
 import { invokeBackend, type WireCommandId } from "@/runtime/transports/nativeBackend";
-import type { PluginManifest } from "./manifest";
+import { PLUGIN_ID_PATTERN, type PluginManifest } from "./manifest";
+import { PluginInteropError } from "./interopError";
 import type {
   InteropDecision, InteropJson, InteropManagementCatalogPage, InteropPairDecisionPage,
   PluginInteropAPI, PluginInteropHandler, PluginInteropRequest, PrivateInteropBootstrap,
   PrivateInteropBeginResult, PrivateInteropDispatch, PrivateInteropResult,
 } from "./interopTypes";
 
-export class PluginInteropError extends Error {
-  constructor(readonly code: string, readonly outcomeUnknown = false) {
-    super(`Plugin interface: ${code}${outcomeUnknown ? " (outcome unknown)" : ""}`);
-    this.name = "PluginInteropError";
-  }
-}
+export { PluginInteropError } from "./interopError";
+
+/** Private kernel-to-Settings navigation payload; no authorization is conferred. */
+export type PluginAccessReviewPair = { consumerId: string; providerId: string };
 
 /** Validate before serialization: JSON.stringify must never silently change the input. */
 function portable(value: unknown, code: string): asserts value is InteropJson {
@@ -63,6 +62,11 @@ const key = (contract: string, version: number, operation: string) => JSON.strin
 
 /** Injectable transport is a kernel composition seam, never a plugin context member. */
 export function createPluginInteropRuntime(transport: InteropTransport = invokeBackend) {
+  let reviewNavigation: ((pair: PluginAccessReviewPair) => void) | undefined;
+  function bindReviewAccessNavigation(navigate: (pair: PluginAccessReviewPair) => void) {
+    reviewNavigation = navigate;
+    return () => { if (reviewNavigation === navigate) reviewNavigation = undefined; };
+  }
   let bootstrapPromise: Promise<PrivateInteropBootstrap> | undefined;
   const providers = new Map<string, { handle: PluginInteropHandle; dispatch(invocationId: string): Promise<void> }>();
   const owners = new Map<string, PluginInteropHandle>();
@@ -164,6 +168,44 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
     }
 
     const api: PluginInteropAPI = Object.freeze({
+      async reviewAccess(target: { pluginId: string }) {
+        live();
+        const pluginId = target?.pluginId;
+        if (typeof pluginId !== "string" || !PLUGIN_ID_PATTERN.test(pluginId)) throw new PluginInteropError("invalid_request");
+        if (!manifest.capabilities.includes("plugins:invoke")) throw new PluginInteropError("missing_capability");
+        const dependencies = manifest.interop?.dependencies ?? [];
+        const fixed = dependencies.some(dependency => dependency.pluginId === pluginId);
+        if (!fixed && !dependencies.some(dependency => dependency.provider === "select")) throw new PluginInteropError("undeclared");
+        const navigate = reviewNavigation;
+        if (!navigate) throw new PluginInteropError("unavailable");
+        // Host metadata only. This is not public discovery and confers no grant.
+        const entries: InteropManagementCatalogPage["items"] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        for (let page = 0; ; page++) {
+          if (page >= 256) throw new PluginInteropError("invalid_cursor");
+          const result = await management.catalog(cursor ? { cursor } : {});
+          live();
+          if (reviewNavigation !== navigate) throw new PluginInteropError("unavailable");
+          entries.push(...result.items);
+          if (!result.nextCursor) break;
+          if (seen.has(result.nextCursor)) throw new PluginInteropError("invalid_cursor");
+          seen.add(result.nextCursor);
+          cursor = result.nextCursor;
+        }
+        const caller = entries.find(entry => entry.pluginId === manifest.id);
+        if (caller?.status === "retired" || caller?.status === "replaced") throw new PluginInteropError("retired");
+        if (!caller || caller.status === "disabled" || caller.status === "failed") throw new PluginInteropError("unavailable");
+        const provider = entries.find(entry => entry.pluginId === pluginId);
+        if (provider?.status === "retired" || provider?.status === "replaced") throw new PluginInteropError("retired");
+        if (!fixed && !dependencies.some(dependency => dependency.provider === "select" && provider?.exports.some(exported =>
+          exported.contractId === dependency.contractId && exported.majorVersion === dependency.majorVersion &&
+          dependency.operations.every(operation => exported.operations.some(entry => entry.id === operation))))) {
+          throw new PluginInteropError("undeclared");
+        }
+        live();
+        navigate({ consumerId: manifest.id, providerId: pluginId });
+      },
       async list(options = {}) {
         live();
         const { callerLease } = await leases();
@@ -287,9 +329,10 @@ export function createPluginInteropRuntime(transport: InteropTransport = invokeB
     owners.set(manifest.id, handle);
     return handle;
   }
-  return { create, management };
+  return { create, management, bindReviewAccessNavigation };
 }
 
 const runtime = createPluginInteropRuntime();
 export const createPluginInteropHandle = runtime.create;
 export const getPluginInteropManagement = () => runtime.management;
+export const bindPluginAccessReviewNavigation = runtime.bindReviewAccessNavigation;

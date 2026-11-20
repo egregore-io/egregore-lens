@@ -68,6 +68,8 @@ export interface PluginInteropCatalogEntry {
 }
 
 export interface PluginInteropAPI {
+  /** Explicit user action: navigate to this caller's access review, never grant or invoke. */
+  reviewAccess(target: { pluginId: string }): Promise<void>;
   list(options?: { cursor?: string }): Promise<PluginInteropCatalogPage>;
   invoke(request: PluginInteropRequest, options?: { signal?: AbortSignal }): Promise<InteropJson>;
   bind(contract: string, version: number, operation: string, handler: PluginInteropHandler): Promise<void>;

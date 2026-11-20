@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
+import { linkedPluginRoots } from "./vite/linkedPluginRoots";
 
 const preserveLoggingBuild =
   process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
@@ -45,7 +46,20 @@ export default defineConfig(async () => ({
   },
 
   resolve: {
-    dedupe: ["react", "react-dom"],
+    // CodeMirror and Lezer keep identity-bearing singletons (facets, state
+    // fields, node props, highlight tags). A linked plugin that ships its own
+    // copies (e.g. a vim keymap) must share Lens's, or two copies of
+    // @codemirror/state break the editor.
+    dedupe: [
+      "react",
+      "react-dom",
+      "@codemirror/state",
+      "@codemirror/view",
+      "@codemirror/language",
+      "@codemirror/commands",
+      "@lezer/common",
+      "@lezer/highlight",
+    ],
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@lens/plugin": path.resolve(__dirname, "./src/plugin/index.ts"),
@@ -66,6 +80,7 @@ export default defineConfig(async () => ({
       allow: [
         path.resolve(__dirname),
         path.resolve(__dirname, "../Research/pretext"),
+        ...linkedPluginRoots(path.resolve(__dirname, "plugins")),
       ],
     },
     watch: {

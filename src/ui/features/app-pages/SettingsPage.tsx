@@ -1,5 +1,5 @@
 import "./app-pages.css";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   Archive,
@@ -35,7 +35,7 @@ const SETTINGS_ICONS = {
 } as const;
 
 export function SettingsPage() {
-  const [section, setSection] = useState(() => defaultSettingsSection());
+  const [section, setSection] = useSettingsSection();
 
   return (
     <div className="lens-settings-page lens-page-root">
@@ -133,6 +133,7 @@ function SettingsNavigation({
 }
 
 function SettingsContent({ section }: { section: string }) {
+  const { pluginAccessReview, clearPluginAccessReview } = useSettings();
   const contribution =
     getSettingsContributionByRoute({ pageId: section }) ??
     listSettingsContributions()[0] ??
@@ -159,7 +160,7 @@ function SettingsContent({ section }: { section: string }) {
         </header>
       ) : null}
       <div className="lens-settings-content">
-        {Render ? <Render /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
+        {Render ? <Render reviewPair={pluginAccessReview} onReviewBack={clearPluginAccessReview} /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
       </div>
     </>
   );
@@ -202,10 +203,6 @@ function SettingsNavItem({
       <span>{label}</span>
     </Button>
   );
-}
-
-function defaultSettingsSection(): string {
-  return listSettingsContributions()[0]?.route.pageId ?? "appearance";
 }
 
 function settingsIcon(iconName: string | undefined): ReactNode {

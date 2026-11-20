@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginInteropRuntime } from "../interop";
+import * as publicPlugin from "@lens/plugin";
+import type { PluginInteropErrorCode, PluginInteropAPI } from "@lens/plugin";
 import type { PluginManifest } from "../manifest";
 
 const operation = { id: "read", title: "Read", description: "Read a document", effect: "read", permission: { title: "Read", description: "Read documents" }, inputSchema: { type: "object" }, outputSchema: { type: "object" }, handler: "frontend" } as const;
@@ -14,6 +16,7 @@ function fixture() {
       begin: { invocationId: "invocation", handler: "frontend" },
       dispatch: { ...request, callerPluginId: "test.caller", deadlineMs: 15000 },
       status: { cancelled: false }, list: { items: [], nextCursor: null },
+      catalog: { items: [manifest("test.caller"), manifest("test.provider", true)].map(item => ({ pluginId: item.id, status: "active", exports: item.interop?.exports ?? [], dependencies: item.interop?.dependencies ?? [] })), nextCursor: null },
     };
     if (verb === "complete") completed = args.value;
     if (verb === "result") return { ok: true, value: completed === undefined ? { state: "pending", retryAfterMs: 50 } : { state: "completed", value: completed } };
@@ -29,7 +32,7 @@ describe("plugin interop kernel adapter", () => {
     const handler = vi.fn((_args, context) => ({ caller: context.callerPluginId }));
     await provider.api.bind("docs", 1, "read", handler);
     await Promise.all([caller.activate(), provider.activate()]);
-    expect(Object.keys(caller.api).sort()).toEqual(["bind", "invoke", "list"]);
+    expect(Object.keys(caller.api).sort()).toEqual(["bind", "invoke", "list", "reviewAccess"]);
     await expect(caller.api.invoke(request)).resolves.toEqual({ caller: "test.caller" });
     expect(transport.mock.calls.filter(([wire]) => wire.endsWith("bootstrap"))).toHaveLength(1);
     expect(transport).toHaveBeenCalledWith("plugins.interop_begin", { callerLease: "caller", request });
@@ -207,6 +210,7 @@ describe("plugin interop kernel adapter", () => {
       return original(wire, args);
     });
     const error = await caller.api.invoke(request).catch(error => error);
+    expect(error).toBeInstanceOf(publicPlugin.PluginInteropError);
     expect(error).toMatchObject({ code: "transport_failed", outcomeUnknown: true });
     expect(String(error)).not.toContain("private-token");
     expect(effects).toBe(1);
@@ -236,5 +240,123 @@ describe("plugin interop kernel adapter", () => {
     });
     await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "transport_failed", outcomeUnknown: true });
     expect(transport.mock.calls.filter(([wire]) => wire.endsWith("result"))).toHaveLength(1);
+  });
+});
+
+describe("public plugin access review", () => {
+  it("exports the shared error without the private broker, retaining future codes and uncertainty", async () => {
+    const code: PluginInteropErrorCode = "denied";
+    expect(new publicPlugin.PluginInteropError(code)).toMatchObject({ code, outcomeUnknown: false });
+    expect(publicPlugin).not.toHaveProperty("createPluginInteropRuntime");
+    expect(publicPlugin).not.toHaveProperty("getPluginInteropManagement");
+    const { caller, transport } = fixture();
+    transport.mockResolvedValueOnce({ ok: false, error: { code: "future_host_error", outcomeUnknown: true } });
+    const error = await caller.api.list().catch(error => error);
+    expect(error).toBeInstanceOf(publicPlugin.PluginInteropError);
+    expect(error).toMatchObject({ code: "future_host_error", outcomeUnknown: true });
+  });
+
+  it("opens only the captured caller pair and performs no decision or invocation", async () => {
+    const { caller, runtime, transport } = fixture();
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    const api: PluginInteropAPI = caller.api;
+    await api.reviewAccess({ pluginId: "test.provider", callerPluginId: "spoof.caller" } as { pluginId: string });
+    expect(navigate).toHaveBeenCalledWith({ consumerId: "test.caller", providerId: "test.provider" });
+    expect(transport.mock.calls.map(([wire]) => wire)).toEqual(["plugins.interop_bootstrap", "plugins.interop_catalog"]);
+  });
+
+  it.each(["", "not an id", "test.undeclared"])("refuses invalid or undeclared target %s", async pluginId => {
+    const { caller, runtime } = fixture();
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    await expect(caller.api.reviewAccess({ pluginId })).rejects.toMatchObject({ code: pluginId === "test.undeclared" ? "undeclared" : "invalid_request" });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("requires invoke capability and refuses retired callers", async () => {
+    const { runtime, caller } = fixture();
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    const noCapability = runtime.create({ ...manifest("test.other"), capabilities: [] });
+    await expect(noCapability.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "missing_capability" });
+    await caller.retire();
+    await expect(caller.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "retired" });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("allows a declared fixed missing provider without discovery approval", async () => {
+    const { runtime } = fixture();
+    const callerManifest: PluginManifest = { ...manifest("test.caller"), capabilities: ["plugins:invoke"] };
+    callerManifest.interop!.dependencies![0] = { ...callerManifest.interop!.dependencies![0], pluginId: "test.missing", provider: undefined };
+    const caller = runtime.create(callerManifest);
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    await caller.api.reviewAccess({ pluginId: "test.missing" });
+    expect(navigate).toHaveBeenCalledWith({ consumerId: "test.caller", providerId: "test.missing" });
+  });
+
+  it("matches selectable providers against installed export version and operation metadata", async () => {
+    const { runtime, transport } = fixture();
+    const callerManifest: PluginManifest = { ...manifest("test.caller"), capabilities: ["plugins:invoke"] };
+    callerManifest.interop!.dependencies![0] = { ...callerManifest.interop!.dependencies![0], pluginId: undefined, provider: "select" };
+    const caller = runtime.create(callerManifest);
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    await caller.api.reviewAccess({ pluginId: "test.provider" });
+    expect(navigate).toHaveBeenCalledOnce();
+    navigate.mockClear();
+    await expect(caller.api.reviewAccess({ pluginId: "test.missing" })).rejects.toMatchObject({ code: "undeclared" });
+    const original = transport.getMockImplementation()!;
+    for (const exports of [[], [{ contractId: "docs", majorVersion: 2, operations: [operation] }], [{ contractId: "docs", majorVersion: 1, operations: [] }]]) {
+      transport.mockImplementation((wire, args) => wire.endsWith("catalog") ? Promise.resolve({ ok: true, value: { items: [{ pluginId: "test.caller", status: "active" }, { pluginId: "test.provider", status: "active", exports }], nextCursor: null } }) : original(wire, args));
+      await expect(caller.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "undeclared" });
+    }
+    expect(navigate).not.toHaveBeenCalled();
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("list"))).toBe(false);
+  });
+
+  it("fences retirement during metadata lookup and rejects retired host identity", async () => {
+    const { runtime, caller, transport } = fixture();
+    const navigate = vi.fn();
+    runtime.bindReviewAccessNavigation(navigate);
+    let resolve!: (value: unknown) => void;
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("catalog") ? new Promise(done => { resolve = done; }) : original(wire, args));
+    const pending = caller.api.reviewAccess({ pluginId: "test.provider" });
+    const rejection = expect(pending).rejects.toMatchObject({ code: "retired" });
+    await vi.waitFor(() => expect(resolve).toBeDefined());
+    await caller.retire();
+    resolve({ ok: true, value: { items: [{ pluginId: "test.caller", status: "active" }], nextCursor: null } });
+    await rejection;
+    const replacement = runtime.create(manifest("test.caller"));
+    transport.mockImplementation((wire, args) => wire.endsWith("catalog") ? Promise.resolve({ ok: true, value: { items: [{ pluginId: "test.caller", status: "retired" }], nextCursor: null } }) : original(wire, args));
+    await expect(replacement.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "retired" });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate after bridge teardown or reuse an in-flight request in a replacement shell", async () => {
+    const { runtime, caller, transport } = fixture();
+    const first = vi.fn();
+    const second = vi.fn();
+    const unbind = runtime.bindReviewAccessNavigation(first);
+    let resolve!: (value: unknown) => void;
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("catalog") ? new Promise(done => { resolve = done; }) : original(wire, args));
+    const pending = caller.api.reviewAccess({ pluginId: "test.provider" });
+    const rejection = expect(pending).rejects.toMatchObject({ code: "unavailable" });
+    await vi.waitFor(() => expect(resolve).toBeDefined());
+    unbind();
+    const unbindSecond = runtime.bindReviewAccessNavigation(second);
+    resolve({ ok: true, value: { items: [{ pluginId: "test.caller", status: "active" }], nextCursor: null } });
+    await rejection;
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    transport.mockImplementation(original);
+    unbind(); // old cleanup must not remove the new shell
+    await caller.api.reviewAccess({ pluginId: "test.provider" });
+    expect(second).toHaveBeenCalledOnce();
+    unbindSecond();
+    await expect(caller.api.reviewAccess({ pluginId: "test.provider" })).rejects.toMatchObject({ code: "unavailable" });
   });
 });

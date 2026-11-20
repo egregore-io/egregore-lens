@@ -136,7 +136,7 @@ than inferring durable offline state.
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
-| C34 | Plugin discovery and invocation | [plugin-interop.md](./plugin-interop.md) | Earl | Bob | 🟠 IN BUILD | Source implementation: declared operations, host grants, bounded dispatch, Uses and interface controls; Nexus chooser export and real TypeScript/Python IPC tests. Live desktop verification pending. |
+| C34 | Plugin discovery and invocation | [plugin-interop.md](./plugin-interop.md) | Earl | Bob | 🟠 IN BUILD | Declared operations, host grants, bounded dispatch, Uses/interface controls; explicit caller-scoped reviewAccess navigation, public forward-compatible errors, and strict linked-plugin dev roots. TypeScript/Python IPC and mounted Settings gates; live desktop verification pending. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -150,6 +150,13 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-20 — C34 adds explicit `ctx.plugins.reviewAccess({pluginId})`:
+  navigation-only, captured caller, declared fixed/selectable provider checks,
+  retired/shell-lifetime fences, and bounded Settings pair state. Public
+  `PluginInteropError` retains unknown codes and outcome uncertainty without
+  exporting the broker. Linked-plugin dev serving stays strict and
+  matching-manifest/realpath-scoped; source tests are not live acceptance.
 
 - 2026-10-10 — C32/C28 add neutral `nexus.recording.hook.v1` reads with exact
   inline/expanded event preservation and separate destination-free hook health.

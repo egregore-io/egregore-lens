@@ -29,6 +29,7 @@ import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
+import { bindNexusChat } from "./interop";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -234,6 +235,7 @@ const plugin: LensPlugin = {
       "nexus",
       createProjectNexusIntegrationBinding(ui),
     );
+    return bindNexusChat(ctx);
   },
   deactivate() {
     unregisterRecordingEvidence?.();

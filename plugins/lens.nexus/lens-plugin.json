@@ -62,7 +62,11 @@
         "restorableParams": [
           "mode",
           "target",
-          "me"
+          "me",
+          "agentId",
+          "sessionId",
+          "gatewayUrl",
+          "suggestedName"
         ]
       },
       {
@@ -138,6 +142,35 @@
         "goToLabel": "Go to thread"
       }
     ]
+  },
+  "interop": {
+    "exports": [{
+      "contractId": "lens.nexus.chat",
+      "majorVersion": 1,
+      "title": "Nexus chat",
+      "operations": [{
+        "id": "open",
+        "title": "Open Nexus",
+        "description": "Request the Nexus chooser; the user selects a thread or exact agent session.",
+        "effect": "open",
+        "handler": "frontend",
+        "permission": {
+          "title": "Open the Nexus chooser",
+          "description": "Allow this plugin to request Nexus navigation. Does not launch agents, select session identity, or send messages."
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": { "suggestedName": { "type": "string", "maxLength": 128 } },
+          "additionalProperties": false
+        },
+        "outputSchema": {
+          "type": "object",
+          "properties": { "status": { "type": "string", "enum": ["requested"] } },
+          "required": ["status"],
+          "additionalProperties": false
+        }
+      }]
+    }]
   },
   "capabilities": [
     "storage",

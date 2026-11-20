@@ -120,6 +120,7 @@ function fakeCtx(
         bound.projectIntegrations.set(id, contribution),
     },
     nav: { openSurface: vi.fn() },
+    plugins: { bind: vi.fn(async () => {}) },
     backend: { invoke },
     storage: {
       has: (key: string) => kv.has(key),
@@ -161,6 +162,30 @@ function fakeCtx(
     },
   };
 }
+
+describe("Nexus public chat interface", () => {
+  it("binds one navigation-only operation and acknowledges only a request", async () => {
+    const { ctx, invoke } = fakeCtx();
+    await plugin.activate(ctx);
+    expect(ctx.plugins.bind).toHaveBeenCalledExactlyOnceWith("lens.nexus.chat", 1, "open", expect.any(Function));
+    const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
+    invoke.mockClear();
+    await expect(handler({ suggestedName: "ada" }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 })).resolves.toEqual({ status: "requested" });
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("nexus-context", { suggestedName: "ada" }, { title: "Nexus" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate an aborted request or forward supplied identity fields", async () => {
+    const { ctx } = fakeCtx();
+    await plugin.activate(ctx);
+    expect(ctx.plugins.bind).toHaveBeenCalledTimes(1);
+    const handler = vi.mocked(ctx.plugins.bind).mock.calls[0][3];
+    await expect(handler({}, { callerPluginId: "test.consumer", signal: AbortSignal.abort(), deadlineMs: 1000 })).rejects.toThrow();
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+    await handler({ agentId: "forged", sessionId: "forged", gatewayUrl: "http://other", target: "ada", chatBinding: {} }, { callerPluginId: "test.consumer", signal: new AbortController().signal, deadlineMs: 1000 });
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("nexus-context", {}, { title: "Nexus" });
+  });
+});
 
 const CONNECTED = {
   status: {

@@ -4,6 +4,7 @@
 // import-path change only. No implementation lives here: nexus consumes
 // these types; the host implements them.
 import type { ComponentType } from "react";
+import type { PluginInteropAPI } from "@lens/plugin";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
@@ -109,6 +110,7 @@ export interface PluginStorage {
 }
 
 export interface PluginContext {
+  plugins: PluginInteropAPI;
   manifest: Readonly<{ id: string; name: string; version: string }>;
   surfaces: {
     bind(id: string, render: SurfaceRender, options?: SurfaceBindOptions): void;

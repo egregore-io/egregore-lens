@@ -10,7 +10,8 @@ vi.mock("./Conversation", () => ({
     function MockSideChat(props: { params: Record<string, unknown> }) {
       return (
         <div data-testid="mock-side-chat">
-          {String(props.params.mode)}:{String(props.params.target)}
+          <span data-testid="chat-label">{String(props.params.mode)}:{String(props.params.target)}</span>
+          <output data-testid="chat-params">{JSON.stringify(props.params)}</output>
         </div>
       );
     },
@@ -19,7 +20,7 @@ vi.mock("./Conversation", () => ({
 afterEach(cleanup);
 
 const snapshot: NexusSnapshot = {
-  status: { configured: true, connected: true },
+  status: { configured: true, connected: true, gatewayUrl: "http://gateway-a" },
   threads: [
     { name: "egregore-lens", members: ["iris", "dexter"], lastAt: 100 },
     { name: "Nexus-lens", members: ["otto"], lastAt: 90 },
@@ -113,6 +114,7 @@ describe("NexusContextPane chat chooser", () => {
       {
         mode: "thread",
         target: "egregore-lens",
+        agentId: null, sessionId: null, gatewayUrl: null, me: null, suggestedName: null,
       },
       { title: "# egregore-lens" },
     );
@@ -131,6 +133,7 @@ describe("NexusContextPane chat chooser", () => {
       {
         mode: "session",
         target: "dexter",
+        agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", me: null, suggestedName: null,
       },
       { title: "dexter" },
     );
@@ -143,7 +146,7 @@ describe("NexusContextPane chat chooser", () => {
       <Pane {...props} params={{ mode: "thread", target: "egregore-lens" }} />,
     );
 
-    expect(screen.getByTestId("mock-side-chat").textContent).toBe(
+    expect(screen.getByTestId("chat-label").textContent).toBe(
       "thread:egregore-lens",
     );
     expect(
@@ -151,7 +154,7 @@ describe("NexusContextPane chat chooser", () => {
     ).toBeNull();
   });
 
-  it("launches a new agent from the Agents section and opens its conversation", async () => {
+  it("launches explicitly but requires human selection when the result lacks exact authority", async () => {
     const updateParams = vi.fn();
     const invoke = vi
       .fn()
@@ -178,10 +181,76 @@ describe("NexusContextPane chat chooser", () => {
       name: "ada",
     });
     expect(refresh).toHaveBeenCalled();
-    expect(updateParams).toHaveBeenCalledWith(
-      { mode: "session", target: "ada" },
-      { title: "ada" },
-    );
+    expect(updateParams).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain("Select the agent");
+    expect(screen.queryByTestId("mock-side-chat")).toBeNull();
+  });
+});
+
+describe("chooser exact session authority", () => {
+  const exact = { mode: "session", target: "dexter", agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a" };
+  it.each(["agentId", "sessionId", "gatewayUrl"])("fails closed when restored %s is missing, despite a matching name", (missing) => {
+    const { ui } = makeUi();
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} params={{ ...exact, [missing]: undefined }} />);
+    expect(screen.queryByTestId("mock-side-chat")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Select the agent");
+  });
+  it("never auto-selects the suggested name", () => {
+    const { ui } = makeUi();
+    const Pane = makeNexusContextPane(ui);
+    const updateParams = vi.fn();
+    render(<Pane {...props} updateParams={updateParams} params={{ suggestedName: "dexter" }} />);
+    expect(screen.getByText("Suggested: dexter")).toBeTruthy();
+    expect(updateParams).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("mock-side-chat")).toBeNull();
+  });
+  it("captures the clicked duplicate name's exact tuple, never the first matching name", () => {
+    const duplicate = { ...snapshot.members[0], agentId: "other-agent", sessionId: "other-session" };
+    const { ui } = makeUi({ store: { getSnapshot: () => ({ ...snapshot, members: [snapshot.members[0], duplicate] }), subscribe: () => () => {} } } as never);
+    // useSyncExternalStore requires a stable snapshot.
+    const duplicateSnapshot = ui.store.getSnapshot();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue(duplicateSnapshot);
+    const Pane = makeNexusContextPane(ui);
+    const updateParams = vi.fn();
+    render(<Pane {...props} updateParams={updateParams} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Open agent dexter" })[1]);
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, agentId: "other-agent", sessionId: "other-session", me: null, suggestedName: null }, { title: "dexter" });
+  });
+  it("keeps the restored exact tuple when a name has been reused", () => {
+    const { ui } = makeUi();
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} params={{ ...exact, agentId: "original-agent", sessionId: "original-session" }} />);
+    expect(JSON.parse(screen.getByTestId("chat-params").textContent!)).toMatchObject({ agentId: "original-agent", sessionId: "original-session" });
+  });
+  it("unmounts the session when Gateway changes and only reselects with the new source", () => {
+    let current = snapshot;
+    const { ui } = makeUi({ store: { getSnapshot: () => current, subscribe: () => () => {} } } as never);
+    const Pane = makeNexusContextPane(ui);
+    const updateParams = vi.fn();
+    const rendered = render(<Pane {...props} params={exact} updateParams={updateParams} />);
+    expect(screen.getByTestId("mock-side-chat")).toBeTruthy();
+    current = { ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://gateway-b" } };
+    rendered.rerender(<Pane {...props} params={exact} updateParams={updateParams} />);
+    expect(screen.queryByTestId("mock-side-chat")).toBeNull();
+    expect(updateParams).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, gatewayUrl: "http://gateway-b", me: null, suggestedName: null }, { title: "dexter" });
+  });
+  it.each(["agentId", "sessionId", "gatewayUrl"])("does not select a roster entry without %s", (missing) => {
+    const incomplete = { ...snapshot, status: { ...snapshot.status!, ...(missing === "gatewayUrl" ? { gatewayUrl: undefined } : {}) }, members: [{ ...snapshot.members[0], ...(missing !== "gatewayUrl" ? { [missing]: "" } : {}) }] };
+    const { ui } = makeUi({ store: { getSnapshot: () => incomplete, subscribe: () => () => {} } } as never);
+    const Pane = makeNexusContextPane(ui);
+    const updateParams = vi.fn();
+    render(<Pane {...props} updateParams={updateParams} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
+    expect(updateParams).not.toHaveBeenCalled();
+  });
+  it("keeps ordinary DM restoration unchanged", () => {
+    const { ui } = makeUi();
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} params={{ mode: "dm", target: "dexter", me: "human" }} />);
+    expect(JSON.parse(screen.getByTestId("chat-params").textContent!)).toEqual({ mode: "dm", target: "dexter", me: "human" });
   });
 });
 

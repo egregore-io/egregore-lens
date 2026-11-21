@@ -13,12 +13,16 @@
 // synchronous throw becomes an inline error, never an exception in the host.
 //
 // Store-unavailable latch: a `store_unavailable` refusal of ANY operation
-// latches the owner that started it. While latched the owner starts no write
-// and no older page (checked here, not only in the UI, and again right before
-// a chained dispatch such as a new thread's first comment); writes already
-// dispatched keep their actual result; nothing is retried or polled. Reads
-// that replace the list (initial, change events) still run, and only one
-// that started after the latest refusal and succeeded clears it.
+// latches the owner that started it, even when that read was superseded (a
+// refusal is evidence about the store; only stale content is dropped). While
+// latched the owner starts no write and no older page (checked here, not
+// only in the UI, and again right before a chained dispatch such as a new
+// thread's first comment); writes already dispatched keep their actual
+// result; nothing is retried or polled. Reads that replace the list
+// (initial, change events) still run. Only a full read that started after
+// the latest refusal and whose page is then adopted for the same current
+// owner opens it: the published state and the dispatch latch open together,
+// and a page that cannot be applied leaves both closed.
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import {
   CommentsPortError,
@@ -205,26 +209,31 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     owner.subject = subject;
   }
 
+  // Applies an update for the owner that is still current. True only when the
+  // update itself was adopted (built without throwing, for that owner).
   const apply = useCallback(
-    (controller: Controller, update: (state: CommentPanelState) => CommentPanelState) => {
-      if (controller.disposed || controllerRef.current !== controller) return;
-      if (storeRef.current.identity !== controller.identity) return;
+    (controller: Controller, update: (state: CommentPanelState) => CommentPanelState): boolean => {
+      if (controller.disposed || controllerRef.current !== controller) return false;
+      if (storeRef.current.identity !== controller.identity) return false;
       let next: CommentPanelState;
+      let adopted = true;
       try {
         next = update(storeRef.current);
       } catch (error) {
         // An answer the panel cannot read (a malformed page) is a load
         // error, not an exception in the host.
         console.warn("Comment threads could not apply an answer.", error);
+        adopted = false;
         next = {
           ...storeRef.current,
           phase: "ready",
           loadError: notice("Comments could not be read.", failure(error)),
         };
       }
-      if (next === storeRef.current) return;
+      if (next === storeRef.current) return adopted;
       storeRef.current = next;
       rerender();
+      return adopted;
     },
     [],
   );
@@ -282,9 +291,11 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             }));
           },
           (error: unknown) => {
-            if (controller.recipientsSeq.get(threadId) !== seq) return;
+            // A store refusal is evidence about the store, not stale content:
+            // it latches its captured owner even from a superseded read.
             const problem = failure(error);
             if (isStoreRefusal(problem)) latch(controller, problem);
+            if (controller.recipientsSeq.get(threadId) !== seq) return;
             updateThread(controller, threadId, (thread) => ({
               ...thread,
               recipientsLoaded: true,
@@ -356,29 +367,35 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             continue;
           }
           const result = page;
-          // A fresh, authoritative success for this same owner: the store
-          // answered after the refusal, so the latch clears. A read that
-          // started before it (or before a newer refusal) leaves it.
-          const recovered =
-            controller.refused && refusalAtStart !== null && refusalAtStart === controller.refusalSeq;
-          if (recovered) controller.refused = false;
-          apply(controller, (state) => {
+          // A fresh, authoritative success for this same owner may clear the
+          // latch: the read started after the latest refusal (none arrived
+          // since). The replacement state is built first; the published
+          // `storeUnavailable` and the dispatch latch open together, only if
+          // that state is adopted for this current owner. A page that cannot
+          // be applied leaves both closed.
+          let recovers = false;
+          const adopted = apply(controller, (state) => {
             const previous = new Map(state.threads.map((thread) => [thread.thread.id, thread]));
+            const threads = result.threads.map((threadPage) => {
+              const before = previous.get(threadPage.thread.id);
+              const merged = mergeEntries(before, threadPage);
+              return before
+                ? { ...before, thread: threadPage.thread, ...merged }
+                : { ...freshThread(threadPage.thread, threadPage), ...merged };
+            });
+            recovers =
+              controller.refused && refusalAtStart !== null && refusalAtStart === controller.refusalSeq;
             return {
               ...state,
               phase: "ready",
               loadError: null,
-              storeUnavailable: recovered ? null : state.storeUnavailable,
+              storeUnavailable: recovers ? null : state.storeUnavailable,
               olderThreads: result.olderThreads,
-              threads: result.threads.map((threadPage) => {
-                const before = previous.get(threadPage.thread.id);
-                const merged = mergeEntries(before, threadPage);
-                return before
-                  ? { ...before, thread: threadPage.thread, ...merged }
-                  : { ...freshThread(threadPage.thread, threadPage), ...merged };
-              }),
+              threads,
             };
           });
+          // Same synchronous step as the adoption: nothing can run between.
+          if (adopted && recovers) controller.refused = false;
           const ids = storeRef.current.threads
             .filter((thread) => recipientsFor === "all" || !thread.recipientsLoaded)
             .map((thread) => thread.thread.id);
@@ -492,9 +509,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           .map((thread) => thread.thread.id),
       );
     } catch (error) {
-      if (seq !== controller.olderThreadsSeq) return;
+      // A refusal latches its captured owner even if this page was superseded.
       const problem = failure(error);
       if (isStoreRefusal(problem)) latch(controller, problem);
+      if (seq !== controller.olderThreadsSeq) return;
       apply(controller, (state) => ({
         ...state,
         loadingOlderThreads: false,
@@ -533,9 +551,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           };
         });
       } catch (error) {
-        if (controller.olderEntriesSeq.get(threadId) !== seq) return;
+        // A refusal latches its captured owner even if this page was superseded.
         const problem = failure(error);
         if (isStoreRefusal(problem)) latch(controller, problem);
+        if (controller.olderEntriesSeq.get(threadId) !== seq) return;
         updateThread(controller, threadId, (state) => ({
           ...state,
           loadingOlder: false,

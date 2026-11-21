@@ -145,10 +145,15 @@ It must behave as follows; each line is tested.
     - A refused comment store (`store_unavailable` from any operation:
       first, replacement or change-event read, older page, recipient read,
       open, append, close, reopen) latches the owner that started it (the
-      `useCommentThreads` controller). The panel shows its copy (provisional,
-      one constant: `STORE_UNAVAILABLE_TEXT`, `commentFormat.ts`; it never
-      claims nothing was changed) with the backend's reason as a detail
-      line. While latched, the new-thread and reply composers, Send,
+      `useCommentThreads` controller), also when a newer read of the same
+      list had superseded that read: a refusal is evidence about the store,
+      so it latches before stale content is dropped (a superseded ordinary
+      error is still dropped). A refusal answered for an owner that is no
+      longer current never latches the current one. The panel shows its
+      copy (provisional, one constant: `STORE_UNAVAILABLE_TEXT`,
+      `commentFormat.ts`; it never claims nothing was changed) with the
+      backend's reason as a detail line. While latched, the new-thread and
+      reply composers, Send,
       Close/Reopen, New thread, the "Start a thread" empty state, "Show
       older threads" and "Show earlier comments" are hidden (the panel has
       no recipient actions), and the hook itself refuses append, start,
@@ -158,10 +163,14 @@ It must behave as follows; each line is tested.
       open's result stands). Writes already dispatched keep their actual
       result; nothing is resent, retried or polled. Loaded threads and
       comments stay; drafts stay in memory, shown read-only as kept text.
-      Only a successful full refresh of the same current owner that started
-      after the latest refusal clears it (a change event or a replacement
-      read); a read that started earlier, a retired or other owner's answer
-      and an older page never do.
+      It opens only when a full refresh (a change event or a replacement
+      read) that started after the latest refusal has its page adopted for
+      the same current owner: the replacement state is built first, and the
+      published unavailable state and the hook's dispatch latch open
+      together in that one step. A page that cannot be applied (malformed,
+      or throwing while it is applied) leaves both closed. A read that
+      started before the latest refusal, a success already received, a
+      retired or other owner's answer and an older page never open it.
 11. Failure isolation: a failing port call shows an inline error in the
     panel; the panel never throws into its host surface.
 12. A read-only thread list (`ReadOnlyCommentThreads`) renders threads an
@@ -208,7 +217,14 @@ It must behave as follows; each line is tested.
   recipient read, a write and an older page; retained callbacks write and
   page nothing, with no polling; a refusal between the open and the first
   append; a stale, retired-owner or older-page success never clears it, a
-  fresh refresh does.
+  fresh refresh does; a malformed, throwing or mid-application recovery page
+  leaves the published state and the dispatch latch closed (a readable page
+  opens both); a superseded recipient or older-comments refusal latches
+  while a superseded ordinary error is dropped, and recovery needs a read
+  started after it; a retired owner's refusal never latches the current one.
+- `src/ui/features/comments/reviewGate2.test.tsx`: the owner's two Gate 2
+  review probes, verbatim (malformed recovery keeps both closed; a
+  superseded recipient refusal fences the owner).
 - `src/ui/features/comments/commentsBoundary.test.ts`: no host imports (tests
   included); wire field names (reply and snapshot names included:
   `reply_to_entry_id`, `reply_capability_id`, `local_reply_door`,

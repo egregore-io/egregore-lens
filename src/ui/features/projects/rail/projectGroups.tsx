@@ -32,6 +32,7 @@ export function ProjectGroup({
   onDeleteSession,
   deletingSessionIds,
   activeAncestorIds,
+  onOpenProjectDashboard,
   onOpenSession,
 }: {
   project: ProjectMeta;
@@ -53,6 +54,7 @@ export function ProjectGroup({
   onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
+  onOpenProjectDashboard: (projectId: string) => void;
   onOpenSession: (id: string) => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -65,29 +67,40 @@ export function ProjectGroup({
   return (
     <div className="u-stack">
       <div className="lens-rail-label lens-rail-project-header lens-rail-muted">
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={() => setOpen((v) => !v)}
-          className="lens-rail-project-toggle"
-          aria-expanded={open}
-        >
-          <span
-            aria-hidden="true"
-            className="lens-rail-project-tri u-shrink-0"
+        {/* Two controls on one row: the triangle expands/collapses, the
+            project itself opens its dashboard in the centre. */}
+        <div className="lens-rail-project-toggle">
+          <button
+            type="button"
+            className="lens-rail-project-expander"
+            aria-expanded={open}
+            aria-label={`${open ? "Collapse" : "Expand"} ${project.name}`}
+            onClick={() => setOpen((v) => !v)}
           >
-            {open ? "\u25be" : "\u25b8"}
-          </span>
-          <span
-            aria-hidden="true"
-            className="lens-rail-project-dot u-shrink-0"
-            style={accentStyle}
-          />
-          <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
-            {project.name}
-          </PretextText>
-          <span className="lens-rail-project-count">{sessions.length}</span>
-        </Button>
+            <span
+              aria-hidden="true"
+              className="lens-rail-project-tri u-shrink-0"
+            >
+              {open ? "\u25be" : "\u25b8"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="lens-rail-project-open"
+            title="Open project dashboard"
+            onClick={() => onOpenProjectDashboard(project.id)}
+          >
+            <span
+              aria-hidden="true"
+              className="lens-rail-project-dot u-shrink-0"
+              style={accentStyle}
+            />
+            <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
+              {project.name}
+            </PretextText>
+            <span className="lens-rail-project-count">{sessions.length}</span>
+          </button>
+        </div>
         <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
         <IconButton
           variant="ghost"

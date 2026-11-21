@@ -46,6 +46,8 @@ export const PROJECTS_RAIL_SECTION_BANDS: readonly ProjectsRailSectionBandKind[]
 
 type ProjectsRailSectionsProps = {
   activeAncestorIds: Set<string>;
+  /** The project whose dashboard the centre shows right now, if any. */
+  activeDashboardProjectId?: string | null;
   bands?: readonly ProjectsRailSectionBandKind[];
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
@@ -96,6 +98,7 @@ type ProjectsRailSectionsProps = {
 
 export function ProjectsRailSections({
   activeAncestorIds,
+  activeDashboardProjectId = null,
   bands = PROJECTS_RAIL_SECTION_BANDS,
   deletingSessionIds,
   generatingNameIds,
@@ -148,6 +151,7 @@ export function ProjectsRailSections({
     return (
       <ProjectScopedRail
         activeAncestorIds={activeAncestorIds}
+        dashboardActive={activeDashboardProjectId === projectRailScope.project.id}
         deletingSessionIds={deletingSessionIds}
         generatingNameIds={generatingNameIds}
         isPinned={isPinned}
@@ -366,6 +370,7 @@ export function ProjectsRailSections({
                         onDeleteSession={onDeleteSession}
                         deletingSessionIds={deletingSessionIds}
                         activeAncestorIds={activeAncestorIds}
+                        onOpenProjectDashboard={onOpenProjectDashboard}
                         onOpenSession={onOpenSession}
                       />
                     ))
@@ -533,6 +538,7 @@ function ProjectHomeIndex({
 
 function ProjectScopedRail({
   activeAncestorIds,
+  dashboardActive,
   deletingSessionIds,
   generatingNameIds,
   isPinned,
@@ -556,6 +562,8 @@ function ProjectScopedRail({
   sessionSourceById,
 }: {
   activeAncestorIds: Set<string>;
+  /** The centre shows this project's dashboard right now. */
+  dashboardActive: boolean;
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
   isPinned: (sessionId: string) => boolean;
@@ -608,10 +616,20 @@ function ProjectScopedRail({
           <span className="u-min-w-0 u-truncate">Projects home</span>
         </Button>
         <div className="lens-rail-project-scope-card">
-          <div className="lens-rail-project-scope-chip">
-            <ProjectIcon className="lens-rail-icon-sm" style={accentStyle} />
+          {/* The project itself is the way back to its dashboard from any
+              project view in the centre (conversation, Coding Mode, wiki,
+              Action Board). Canonical navigation: already on that dashboard,
+              it records nothing. */}
+          <button
+            type="button"
+            className="lens-rail-project-scope-chip"
+            aria-current={dashboardActive ? "page" : "true"}
+            title="Open project dashboard"
+            onClick={() => onOpenProjectDashboard(scope.project.id)}
+          >
+            <ProjectIcon aria-hidden="true" className="lens-rail-icon-sm" style={accentStyle} />
             <span className="u-min-w-0 u-truncate">{scope.project.name}</span>
-          </div>
+          </button>
           <div className="lens-rail-project-scope-actions">
             <IconButton
               variant="ghost"

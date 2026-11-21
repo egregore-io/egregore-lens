@@ -1,0 +1,269 @@
+// @vitest-environment jsdom
+// Clicking a project in the left rail brings the centre back to that
+// project's dashboard, from wherever the centre is (an agent conversation,
+// Coding Mode, a wiki, the Action Board): the project-scoped rail's project
+// chip and the default rail's project row name both navigate; the row's
+// triangle keeps expand/collapse on its own.
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import React, { type ComponentType, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectMeta, RegisteredExtension, SessionMeta } from "@/ports";
+
+vi.mock("@/ui/extensions/projects-dashboard/useProjectLinkedFleet", () => ({
+  useProjectLinkedFleetForProject: () => ({ members: [], open: vi.fn() }),
+}));
+vi.mock("../projectProfileNavigation", () => ({
+  useProjectProfileNavigation: () => ({ openProjectProfile: vi.fn() }),
+}));
+// Canvas text measurement is not available in jsdom.
+vi.mock("@/ui/components/PretextText", () => ({
+  PretextText: ({ children, className }: { children: ReactNode; className?: string }) =>
+    React.createElement("span", { className }, children),
+}));
+vi.mock("./sessionTree", () => ({
+  SessionRow: ({ session, onOpen }: { session: SessionMeta; onOpen(): void }) =>
+    React.createElement("button", { type: "button", onClick: onOpen }, `session ${session.id}`),
+  SessionTreeList: () => null,
+}));
+
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import "@/stores/extensions/extensionPaneContributions";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import { ProjectsRailSections } from "./ProjectsRailSections";
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const project: ProjectMeta = {
+  id: "p1",
+  name: "Lens",
+  created_at: 0,
+  updated_at: 0,
+  session_count: 0,
+} as ProjectMeta;
+const other: ProjectMeta = { ...project, id: "p2", name: "Other" } as ProjectMeta;
+
+type RailOptions = {
+  scoped?: boolean;
+  homeActive?: boolean;
+  activeDashboardProjectId?: string | null;
+  onOpenProjectDashboard?: (projectId: string | null) => void;
+};
+
+function rail(options: RailOptions = {}) {
+  const noop = vi.fn();
+  const onOpenProjectDashboard = options.onOpenProjectDashboard ?? vi.fn();
+  const props = new Proxy(
+    {
+      activeAncestorIds: new Set<string>(),
+      activeDashboardProjectId: options.activeDashboardProjectId ?? null,
+      deletingSessionIds: new Set<string>(),
+      generatingNameIds: new Set<string>(),
+      isPinned: () => false,
+      onOpenProjectDashboard,
+      pinnedSessions: [],
+      profileGroups: [],
+      projectGroups: [
+        { project, sessions: [] },
+        { project: other, sessions: [] },
+      ],
+      projectNameById: new Map<string, string>(),
+      projects: [project, other],
+      projectsError: null,
+      projectsHomeActive: options.homeActive ?? false,
+      projectsOpen: true,
+      projectRailScope: options.scoped
+        ? { project, sessions: [], runningSessions: [] }
+        : null,
+      runningSessions: [],
+      sessionSectionSessions: [],
+      sessionSectionSummary: null,
+      sessionSourceById: new Map(),
+      sessionTree: [],
+      sessionsError: null,
+      sessionsLoading: false,
+      shouldHighlightSession: () => false,
+      view: "recent",
+    } as Record<string, unknown>,
+    { get: (target, key: string) => (key in target ? target[key] : noop) },
+  );
+  const element = (
+    <ProjectsRailSections
+      {...(props as unknown as React.ComponentProps<typeof ProjectsRailSections>)}
+    />
+  );
+  return { element, onOpenProjectDashboard };
+}
+
+describe("project-scoped rail", () => {
+  it("returns the centre to the project's dashboard when the project is clicked", () => {
+    const { element, onOpenProjectDashboard } = rail({ scoped: true });
+    render(element);
+    const button = screen.getByRole("button", { name: "Lens" });
+    // A native button: Enter and Space activate it like a click.
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("type")).toBe("button");
+    fireEvent.click(button);
+    expect(onOpenProjectDashboard).toHaveBeenCalledTimes(1);
+    expect(onOpenProjectDashboard).toHaveBeenCalledWith("p1");
+  });
+
+  it("marks the project as current, and as the current page on its own dashboard", () => {
+    const away = rail({ scoped: true });
+    const view = render(away.element);
+    expect(screen.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("true");
+    view.unmount();
+    render(rail({ scoped: true, activeDashboardProjectId: "p1" }).element);
+    expect(screen.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("keeps Projects home on the all-projects dashboard", () => {
+    const { element, onOpenProjectDashboard } = rail({ scoped: true });
+    render(element);
+    fireEvent.click(screen.getByRole("button", { name: "Projects home" }));
+    expect(onOpenProjectDashboard).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("default rail project rows", () => {
+  it("opens the project's dashboard from the row name", () => {
+    const { element, onOpenProjectDashboard } = rail();
+    render(element);
+    const open = screen.getByRole("button", { name: /^Lens/ });
+    expect(open.tagName).toBe("BUTTON");
+    fireEvent.click(open);
+    expect(onOpenProjectDashboard).toHaveBeenCalledWith("p1");
+  });
+
+  it("keeps expand and collapse on the triangle, without navigating", () => {
+    const { element, onOpenProjectDashboard } = rail();
+    render(element);
+    const toggle = screen.getByRole("button", { name: "Collapse Lens" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Expand Lens" }).getAttribute("aria-expanded")).toBe("false");
+    expect(onOpenProjectDashboard).not.toHaveBeenCalled();
+  });
+
+  it("keeps the home index rows navigating (Projects and each project)", () => {
+    const onOpenProjectDashboard = vi.fn();
+    render(rail({ homeActive: true, onOpenProjectDashboard }).element);
+    fireEvent.click(screen.getByRole("button", { name: /^⊞\s*Projects/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^LE\s*Lens/ }));
+    expect(onOpenProjectDashboard.mock.calls).toEqual([[null], ["p1"]]);
+  });
+});
+
+// Through the real navigation and layout: the rail's dashboard open is the
+// canonical `navigation.to` of the dashboard ref (ProjectsRail ->
+// useProjectsRailModel.openRailSurface, whose ref is pinned in
+// useProjectsRailModel.test.ts), so Back works and a repeat click on the
+// dashboard that is already shown records nothing.
+describe("project click through the real navigation", () => {
+  const runtime = createTestRuntime();
+  const registered: RegisteredExtension[] = [];
+  const Icon: ComponentType<{ className?: string }> = ({ className }) => <svg className={className} />;
+  type Probe = { layout: ReturnType<typeof useLayoutPort>; navigation: ReturnType<typeof useNavigation> };
+
+  beforeEach(() => {
+    registered.push(
+      registerBundledExtension(
+        { id: "lens.projects", name: "Projects", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({ id: "projects-dashboard", label: "Projects", description: "d", preferredChrome: "main", preferredSlot: "main", headerInset: "offset", restorableParams: ["projectId"], Render: () => <div>dashboard</div> });
+        },
+        { source: "manifest" },
+      ),
+      registerBundledExtension(
+        { id: "lens.agent-test", name: "Agent", description: "d", status: "installed", Icon },
+        (host) => {
+          host.surfaces.register({ id: "conversation", label: "Agent", description: "d", preferredChrome: "main", preferredSlot: "main", headerInset: "under", presentation: "chat", restorableParams: ["target", "projectId"], Render: () => <div>conversation</div> });
+          host.surfaces.register({ id: "side", label: "Side", description: "d", preferredChrome: "inspector", preferredSlot: "right", Render: () => <div>side</div> });
+        },
+        { source: "manifest" },
+      ),
+    );
+  });
+  afterEach(async () => {
+    cleanup();
+    while (registered.length > 0) await registered.pop()?.dispose();
+  });
+
+  function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Probe) => void }) {
+    function ProbeReader() {
+      onProbe({ layout: useLayoutPort(), navigation: useNavigation() });
+      return null;
+    }
+    return (
+      <LensRuntimeProvider runtime={runtime}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <SessionStoreProvider>
+              <LayoutStoreProvider ephemeral>
+                <LayoutMaxProvider>
+                  <SettingsProvider>
+                    <NavigationProvider>
+                      <ProbeReader />
+                      {children}
+                    </NavigationProvider>
+                  </SettingsProvider>
+                </LayoutMaxProvider>
+              </LayoutStoreProvider>
+            </SessionStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>
+    );
+  }
+
+  it("goes back to the dashboard once, keeps the side panel, and a repeat click adds no history", () => {
+    let probe: Probe | null = null;
+    const current = () => probe!;
+    function RailHost() {
+      const navigation = useNavigation();
+      return rail({
+        scoped: true,
+        onOpenProjectDashboard: (projectId) => navigation.to(projectsDashboardViewRef(projectId)),
+      }).element;
+    }
+    render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <RailHost />
+      </Shell>,
+    );
+    act(() => current().navigation.to(projectsDashboardViewRef("p1")));
+    act(() => current().navigation.to({ kind: "extension-surface", extensionId: "lens.agent-test", extensionSurfaceId: "conversation", params: { target: "trisha", projectId: "p1" } }));
+    act(() => {
+      current().layout.openSurface({ kind: "extension", extensionId: "lens.agent-test", extensionSurfaceId: "side", regionAffinity: "right", placement: "tab", title: "side" });
+    });
+    const sideBefore = current().layout.state.regions.right;
+    const mainKind = () => {
+      const state = current().layout.state;
+      return state.surfaces[state.regions.main.activeSurfaceId!]?.extensionSurfaceId;
+    };
+    expect(mainKind()).toBe("conversation");
+
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Lens" })));
+    expect(mainKind()).toBe("projects-dashboard");
+    expect(current().layout.state.surfaces[current().layout.state.regions.main.activeSurfaceId!]?.params).toEqual({ projectId: "p1" });
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(sideBefore.activeSurfaceId);
+
+    // Already on that dashboard: no second history entry, so one Back
+    // returns to the conversation.
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Lens" })));
+    act(() => current().navigation.back());
+    expect(mainKind()).toBe("conversation");
+  });
+});

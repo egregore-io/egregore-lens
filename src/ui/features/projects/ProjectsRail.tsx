@@ -18,6 +18,7 @@ import {
   useRailShell,
 } from "@/stores/workbench/railShell";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
+import { projectDashboardProjectId } from "./rail/projectRailScope";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import { PrimaryRailNav } from "./ProjectRailNav";
 import { RailSpine } from "./RailSpine";
@@ -148,6 +149,9 @@ export function ProjectsRail({
   const renderProjectsSections = () => (
     <ProjectsRailSections
       activeAncestorIds={rail.activeAncestorIds}
+      activeDashboardProjectId={
+        projectsConsoleActive ? projectDashboardProjectId(activeMainSurface) : null
+      }
       deletingSessionIds={rail.deletingSessionIds}
       generatingNameIds={rail.generatingNameIds}
       isPinned={rail.isPinned}

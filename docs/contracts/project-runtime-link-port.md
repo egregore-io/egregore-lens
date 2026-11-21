@@ -42,9 +42,10 @@ Both remove paths converge on one delete core that also maintains the
 project manager designation ([C41](./project-manager-designation.md)) in
 the same transaction, with one `projects_changed` after commit that carries
 `project_manager: {change, revision}` only when the designation changed.
-Only the trusted remove accepts the optional `promotion` evidence; the
-scoped remove has no such field, so removing the project manager's link
-through the provider door always leaves it unset. Owner and not-found rules
+Only the trusted remove accepts the optional `promotion` evidence
+(`projects.removeRuntimeLink(projectId, linkId, {promotion?})`); the scoped
+remove has no such field, so removing the project manager's link through
+the provider door always leaves it unset. Owner and not-found rules
 and refusal texts are unchanged.
 
 A scoped add that collides on identity with another owner's row or an

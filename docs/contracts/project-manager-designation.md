@@ -1,6 +1,7 @@
 # Project manager designation
 
-Status: In build. Backend storage and trusted verbs; no UI or plugin door.
+Status: In build. Backend storage, trusted verbs, link-removal integration
+and runtime types (slice 1); no UI or plugin door.
 Owner: Projects (storage, verbs, the runtime-link delete integration).
 Providers own eligibility: which of their link kinds can be a project manager
 and whether a candidate resolves now.
@@ -176,9 +177,39 @@ existing owner and not-found rules and before it is deleted,
   later `initialise` (auto with no reference) follows the normal first-link
   rule, where a re-added link is the newest of its kind.
 
+## Runtime
+
+`runtime.projects` (the kernel `LensRuntimeContract`, not a plugin `ctx`):
+
+| Method | Wire |
+|---|---|
+| `getManager(projectId)` → `ProjectManagerState` | `projects.project_manager_get` |
+| `initialiseManager(projectId, expected, candidate?)` → `ProjectManagerWriteResult` | `projects.project_manager_initialise` |
+| `setManager(projectId, expected, candidate)` | `projects.project_manager_set` |
+| `clearManager(projectId, expected)` | `projects.project_manager_clear` |
+| `resetManagerToAuto(projectId, expected)` | `projects.project_manager_reset_to_auto` |
+| `removeRuntimeLink(projectId, linkId, {promotion?})` → `ProjectDetail` | `projects.remove_project_runtime_link` |
+
+- Types in `src/runtime/implementations/tauriDomains.ts`, re-exported from
+  `src/runtime/types/projects.ts`: `ProjectManagerState`,
+  `ProjectManagerWriteResult` (a discriminated union on `status`; the
+  `unchanged`, `unavailable` and `conflict` members carry their typed `code`,
+  `message` and `state`), `ProjectManagerExpected`,
+  `ProjectManagerCandidate`, `ProjectManagerEvidence`,
+  `ProjectManagerPromotion`, `ProjectManagerChange` (the event fragment).
+- Bindings rebuild the arguments from the known fields only, so extra
+  properties never reach the backend; `candidate` and `promotion` are sent
+  only when given. `removeScopedRuntimeLink` is unchanged and has no
+  promotion parameter.
+- Results are normalised: absent optional fields become `null` and
+  `link_set` an array; a committed result is `{status, state}`. A status,
+  code, policy, derived status or revision outside the contract throws
+  instead of being guessed.
+- The test runtime marks `projects` unsupported as a whole, so it needs no
+  entry.
+
 ## Not covered (this slice)
 
-- Runtime types (following commit).
 - Any UI, the provider preflight, a plugin-facing PM door or manifest kind.
 - Copying the PM into new comment-thread recipients (deferred to its own
   boundary), sending and launching.
@@ -204,3 +235,9 @@ existing owner and not-found rules and before it is deleted,
   every unset case with a valid control, no wrap, scoped unset, other links
   and cleared untouched, delete + re-add, refusal rules, atomic rollback,
   one event after commit).
+- Runtime: `src/runtime/implementations/tauriDomains.ts`
+  (`getProjectManager`, `initialiseProjectManager`, `setProjectManager`,
+  `clearProjectManager`, `resetProjectManagerToAuto`,
+  `removeProjectRuntimeLink`, `normaliseProjectManagerWriteResult`),
+  `src/runtime/LensRuntimeContract.ts`, `tauriPythonRuntime.ts`; tests
+  `src/runtime/implementations/tauriDomains.projectManager.test.ts`.

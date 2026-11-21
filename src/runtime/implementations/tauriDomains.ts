@@ -219,6 +219,105 @@ export interface ProjectRuntimeLinkReceipt {
   updatedAt: number;
 }
 
+// ----- Project manager designation (contract C41) --------------------------
+//
+// Trusted Projects host only: not part of the scoped provider door and never
+// granted by `runtimeLinks.write`.
+
+export type ProjectManagerPolicy = "auto" | "explicit" | "cleared";
+
+/** Derived on read: `dangling` = stored reference whose row is gone or changed. */
+export type ProjectManagerStatus = "set" | "unset" | "dangling";
+
+/** A stored reference to one runtime link row and its exact identity. */
+export interface ProjectManagerLinkRef {
+  link_row_id: string;
+  kind: string;
+  source: string;
+  target_id: string;
+}
+
+/**
+ * Eligibility the host observed at preflight, before dispatch. It is not a
+ * claim that the target is live at commit.
+ */
+export interface ProjectManagerEvidence {
+  /** Integer epoch milliseconds. */
+  observed_at: number;
+  /** The source the provider resolved the candidate under: the link's own source. */
+  source: string;
+}
+
+/** A link of the project the host validated through its provider. */
+export interface ProjectManagerCandidate extends ProjectManagerLinkRef {
+  evidence: ProjectManagerEvidence;
+}
+
+/** What the caller saw; re-checked in the write transaction. */
+export interface ProjectManagerExpected {
+  /** The designation revision (0 when the project has no designation row). */
+  designation_revision: number;
+  /** Ids of ALL runtime links of the project, of every kind; compared as a set. */
+  link_set: readonly string[];
+}
+
+/** Evidence for promoting the next link when the PM's link is removed. */
+export interface ProjectManagerPromotion {
+  expected: ProjectManagerExpected;
+  candidate: ProjectManagerCandidate;
+}
+
+export interface ProjectManagerState {
+  project_id: string;
+  policy: ProjectManagerPolicy;
+  revision: number;
+  status: ProjectManagerStatus;
+  link: ProjectManagerLinkRef | null;
+  evidence: ProjectManagerEvidence | null;
+  promoted_from_row_id: string | null;
+  /** Epoch milliseconds. */
+  promoted_at: number | null;
+  /** Epoch milliseconds; `null` when the project has no designation row. */
+  updated_at: number | null;
+  /** Ids of all the project's runtime links in association order (created_at, id). */
+  link_set: string[];
+}
+
+export type ProjectManagerUnchangedCode = "already_current" | "not_initialisable";
+export type ProjectManagerUnavailableCode = "no_candidate" | "not_first_link";
+export type ProjectManagerConflictCode =
+  | "stale_revision"
+  | "stale_link_set"
+  | "candidate_mismatch";
+
+/** Every write result carries the current designation, read in its transaction. */
+export type ProjectManagerWriteResult =
+  | { status: "committed"; state: ProjectManagerState }
+  | {
+      status: "unchanged";
+      code: ProjectManagerUnchangedCode;
+      message: string;
+      state: ProjectManagerState;
+    }
+  | {
+      status: "unavailable";
+      code: ProjectManagerUnavailableCode;
+      message: string;
+      state: ProjectManagerState;
+    }
+  | {
+      status: "conflict";
+      code: ProjectManagerConflictCode;
+      message: string;
+      state: ProjectManagerState;
+    };
+
+/** The `project_manager` fragment of a `projects_changed` payload. */
+export interface ProjectManagerChange {
+  change: "initialised" | "set" | "cleared" | "reset_to_auto" | "promoted" | "unset";
+  revision: number;
+}
+
 export interface ProjectWorkLink {
   id: string;
   project_id: string;
@@ -1273,14 +1372,23 @@ export async function addProjectRuntimeLink(
   });
 }
 
-/** Trusted Projects path: removes any link of the project by id. */
+/**
+ * Trusted Projects path: removes any link of the project by id. `promotion`
+ * (sent only when given) is the host's evidence for promoting the next link
+ * when this link is the project manager; without valid evidence the project
+ * manager becomes unset (C41).
+ */
 export async function removeProjectRuntimeLink(
   project_id: string,
   link_id: string,
+  options: { promotion?: ProjectManagerPromotion } = {},
 ): Promise<ProjectDetail> {
   return invokeBackend<ProjectDetail>("projects.remove_project_runtime_link", {
     project_id,
     link_id,
+    ...(options.promotion !== undefined
+      ? { promotion: projectManagerPromotionArgs(options.promotion) }
+      : {}),
   });
 }
 
@@ -1307,6 +1415,184 @@ export async function removeScopedProjectRuntimeLink(
     "projects.remove_scoped_project_runtime_link",
     { project_id, owner, link_id },
   );
+}
+
+// Project manager designation (C41). Arguments are rebuilt from the known
+// fields only, so extra properties never reach the backend.
+
+function projectManagerExpectedArgs(expected: ProjectManagerExpected): Record<string, unknown> {
+  return {
+    designation_revision: expected.designation_revision,
+    link_set: [...expected.link_set],
+  };
+}
+
+function projectManagerCandidateArgs(candidate: ProjectManagerCandidate): Record<string, unknown> {
+  return {
+    link_row_id: candidate.link_row_id,
+    kind: candidate.kind,
+    source: candidate.source,
+    target_id: candidate.target_id,
+    evidence: { observed_at: candidate.evidence.observed_at, source: candidate.evidence.source },
+  };
+}
+
+function projectManagerPromotionArgs(promotion: ProjectManagerPromotion): Record<string, unknown> {
+  return {
+    expected: projectManagerExpectedArgs(promotion.expected),
+    candidate: projectManagerCandidateArgs(promotion.candidate),
+  };
+}
+
+const PROJECT_MANAGER_POLICIES: ReadonlySet<string> = new Set(["auto", "explicit", "cleared"]);
+const PROJECT_MANAGER_STATUSES: ReadonlySet<string> = new Set(["set", "unset", "dangling"]);
+const PROJECT_MANAGER_RESULT_CODES: Readonly<Record<string, ReadonlySet<string>>> = {
+  unchanged: new Set(["already_current", "not_initialisable"]),
+  unavailable: new Set(["no_candidate", "not_first_link"]),
+  conflict: new Set(["stale_revision", "stale_link_set", "candidate_mismatch"]),
+};
+
+function projectManagerRecord(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`invalid project manager ${what}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function projectManagerText(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function projectManagerNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function normaliseProjectManagerState(raw: unknown, project_id: string): ProjectManagerState {
+  const value = projectManagerRecord(raw, "state");
+  const policy = value.policy;
+  const status = value.status;
+  const revision = value.revision;
+  if (typeof policy !== "string" || !PROJECT_MANAGER_POLICIES.has(policy)) {
+    throw new Error("invalid project manager policy");
+  }
+  if (typeof status !== "string" || !PROJECT_MANAGER_STATUSES.has(status)) {
+    throw new Error("invalid project manager status");
+  }
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+    throw new Error("invalid project manager revision");
+  }
+  const link = value.link == null ? null : projectManagerRecord(value.link, "link");
+  const evidence = value.evidence == null ? null : projectManagerRecord(value.evidence, "evidence");
+  return {
+    project_id: projectManagerText(value.project_id) ?? project_id,
+    policy: policy as ProjectManagerPolicy,
+    revision,
+    status: status as ProjectManagerStatus,
+    link: link
+      ? {
+          link_row_id: String(link.link_row_id ?? ""),
+          kind: String(link.kind ?? ""),
+          source: String(link.source ?? ""),
+          target_id: String(link.target_id ?? ""),
+        }
+      : null,
+    evidence: evidence
+      ? {
+          observed_at: projectManagerNumber(evidence.observed_at) ?? 0,
+          source: String(evidence.source ?? ""),
+        }
+      : null,
+    promoted_from_row_id: projectManagerText(value.promoted_from_row_id),
+    promoted_at: projectManagerNumber(value.promoted_at),
+    updated_at: projectManagerNumber(value.updated_at),
+    link_set: Array.isArray(value.link_set)
+      ? value.link_set.filter((id): id is string => typeof id === "string")
+      : [],
+  };
+}
+
+function normaliseProjectManagerWriteResult(
+  raw: unknown,
+  project_id: string,
+): ProjectManagerWriteResult {
+  const value = projectManagerRecord(raw, "result");
+  const state = normaliseProjectManagerState(value.state, project_id);
+  const status = value.status;
+  if (status === "committed") return { status, state };
+  const codes = typeof status === "string" ? PROJECT_MANAGER_RESULT_CODES[status] : undefined;
+  if (codes === undefined) throw new Error("invalid project manager result status");
+  const code = value.code;
+  if (typeof code !== "string" || !codes.has(code)) {
+    throw new Error("invalid project manager result code");
+  }
+  return {
+    status,
+    code,
+    message: projectManagerText(value.message) ?? "",
+    state,
+  } as ProjectManagerWriteResult;
+}
+
+/** The stored designation; a read never selects, promotes, repairs or writes. */
+export async function getProjectManager(project_id: string): Promise<ProjectManagerState> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_get", { project_id });
+  return normaliseProjectManagerState(raw, project_id);
+}
+
+/**
+ * Persist the auto selection: only applies to `auto` with no stored
+ * reference, and only when `candidate` is the first link of its kind in
+ * association order. Otherwise `unavailable` (no later link is taken).
+ */
+export async function initialiseProjectManager(
+  project_id: string,
+  expected: ProjectManagerExpected,
+  candidate?: ProjectManagerCandidate,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_initialise", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+    ...(candidate !== undefined ? { candidate: projectManagerCandidateArgs(candidate) } : {}),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/** Store an explicit choice of one of the project's links. */
+export async function setProjectManager(
+  project_id: string,
+  expected: ProjectManagerExpected,
+  candidate: ProjectManagerCandidate,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_set", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+    candidate: projectManagerCandidateArgs(candidate),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/** Store `cleared`: no project manager, and initialisation never overrides it. */
+export async function clearProjectManager(
+  project_id: string,
+  expected: ProjectManagerExpected,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_clear", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/** Store `auto` with no selection, unset until initialised again. */
+export async function resetProjectManagerToAuto(
+  project_id: string,
+  expected: ProjectManagerExpected,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_reset_to_auto", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
 }
 
 export async function setSessionProject(

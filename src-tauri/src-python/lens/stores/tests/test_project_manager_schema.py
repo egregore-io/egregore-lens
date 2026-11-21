@@ -1,0 +1,297 @@
+"""Additive migration of the project manager designation table.
+
+Same rules as the Action Board and comment thread tables: additive and
+transactional, existing rows keep their ids and bytes, a rerun is a no-op, a
+failure midway rolls back completely, the table survives a reopen, and
+session-cache cleanup never touches product rows.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import lens.stores.project_manager_schema as pms_mod
+import lens.stores.scaffold_cache as sc
+
+_TABLE = "project_manager"
+_ITEM_JSON = '{"createdAt":1000,"id":"item-a","title":"Old","updatedAt":2000}'
+_PM_INSERT = (
+    "INSERT INTO project_manager (project_id, policy, link_row_id, link_kind, link_source,"
+    " link_target_id, evidence_observed_at, evidence_source, revision, promoted_from_row_id,"
+    " promoted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_GW = "http://127.0.0.1:8765"
+
+
+@pytest.fixture
+def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "ui-cache.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
+    monkeypatch.setattr(sc, "CACHE_ROOT", tmp_path / "cache")
+    return path
+
+
+def _open_store() -> None:
+    sc._connect_ui_cache_db().close()
+
+
+def _raw(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path)
+
+
+def _names(path: Path) -> set[str]:
+    conn = _raw(path)
+    try:
+        return {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master")}
+    finally:
+        conn.close()
+
+
+def _schema(path: Path) -> list[tuple[Any, ...]]:
+    conn = _raw(path)
+    try:
+        return conn.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _rows(path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    """Every user row, with the raw bytes of the text columns that matter."""
+    conn = _raw(path)
+    try:
+        out = {
+            "projects": conn.execute(
+                "SELECT *, CAST(name AS BLOB), CAST(metadata_json AS BLOB) FROM projects ORDER BY id"
+            ).fetchall(),
+            "project_runtime_links": conn.execute(
+                "SELECT *, CAST(source AS BLOB), CAST(target_id AS BLOB), CAST(metadata_json AS BLOB)"
+                " FROM project_runtime_links ORDER BY id"
+            ).fetchall(),
+            "action_items": conn.execute(
+                "SELECT id, item_json, CAST(item_json AS BLOB) FROM action_items ORDER BY id"
+            ).fetchall(),
+        }
+        if _TABLE in _names(path):
+            out[_TABLE] = conn.execute(f"SELECT * FROM {_TABLE} ORDER BY project_id").fetchall()
+        return out
+    finally:
+        conn.close()
+
+
+def _make_previous_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store created by the schema before this table existed, holding user rows."""
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", ())
+        _open_store()
+    conn = _raw(path)
+    try:
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at, metadata_json)"
+            " VALUES ('p1', 'Nexus', 1.0, 2.0, '{\"k\":\"v\"}')"
+        )
+        conn.execute(
+            "INSERT INTO project_runtime_links (id, project_id, kind, source, target_id, role,"
+            " metadata_json, created_at, updated_at, provider_id, integration_id)"
+            " VALUES ('link-1', 'p1', 'nexus-agent', ?, 'paul', 'related', '{\"label\":\"Paul\"}',"
+            " 1.0, 1.0, 'lens.nexus', 'nexus')",
+            (_GW,),
+        )
+        conn.execute(
+            "INSERT INTO project_runtime_links (id, project_id, kind, target_id, created_at, updated_at)"
+            " VALUES ('legacy-1', 'p1', 'nexus-thread', 'ops', 0.5, 0.5)"
+        )
+        conn.execute(
+            "INSERT INTO action_items (id, title, status, priority, item_json, created_at, updated_at)"
+            " VALUES ('item-a', 'Old', 'todo', 'medium', ?, 1.0, 2.0)",
+            (_ITEM_JSON,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert _TABLE not in _names(path)
+
+
+def test_fresh_store_creates_the_project_manager_table(db_path: Path) -> None:
+    _open_store()
+    assert _TABLE in _names(db_path)
+    conn = _raw(db_path)
+    try:
+        columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info({_TABLE})")]
+        pk = [str(row[1]) for row in conn.execute(f"PRAGMA table_info({_TABLE})") if row[5]]
+    finally:
+        conn.close()
+    assert columns == [
+        "project_id",
+        "policy",
+        "link_row_id",
+        "link_kind",
+        "link_source",
+        "link_target_id",
+        "evidence_observed_at",
+        "evidence_source",
+        "revision",
+        "promoted_from_row_id",
+        "promoted_at",
+        "updated_at",
+    ]
+    assert pk == ["project_id"]
+
+
+def test_upgrade_keeps_rows_and_bytes_and_rerun_is_a_noop(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_previous_store(db_path, monkeypatch)
+    before = _rows(db_path)
+    before_schema = {row[1]: row for row in _schema(db_path)}
+
+    _open_store()
+
+    after = _rows(db_path)
+    assert {table: rows for table, rows in after.items() if table != _TABLE} == before
+    assert after[_TABLE] == []  # nothing is backfilled: existing projects read as auto
+    after_schema = {row[1]: row for row in _schema(db_path)}
+    assert all(after_schema[name] == row for name, row in before_schema.items())
+    assert set(after_schema) - set(before_schema) == {_TABLE, f"sqlite_autoindex_{_TABLE}_1"}
+
+    conn = _raw(db_path)
+    try:
+        version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    finally:
+        conn.close()
+    snapshot = _schema(db_path)
+    _open_store()
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        assert conn.execute("PRAGMA schema_version").fetchone()[0] == version
+    finally:
+        conn.close()
+    assert _schema(db_path) == snapshot
+    assert _rows(db_path) == after
+
+
+def test_designation_rows_survive_a_reopen(db_path: Path) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        conn.execute(
+            _PM_INSERT,
+            ("p1", "explicit", "link-1", "nexus-agent", _GW, "trisha", 1700, _GW, 3, None, None, 9.5),
+        )
+        conn.execute(_PM_INSERT, ("p2", "cleared", None, None, None, None, None, None, 1, None, None, 9.0))
+        conn.commit()
+    finally:
+        conn.close()
+    before = _rows(db_path)[_TABLE]
+
+    _open_store()
+    _open_store()
+
+    assert _rows(db_path)[_TABLE] == before
+
+
+def test_failure_midway_rolls_back_every_step(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _make_previous_store(db_path, monkeypatch)
+    before_schema = _schema(db_path)
+    before_rows = _rows(db_path)
+    failing = ("index", "idx_project_manager_failing_step", "CREATE INDEX idx_project_manager_failing_step ON no_such_table (x)")
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", (*pms_mod._PROJECT_MANAGER_OBJECTS, failing))
+        with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+            _open_store()
+    assert _schema(db_path) == before_schema
+    assert _rows(db_path) == before_rows
+    assert _TABLE not in _names(db_path)
+
+    _open_store()
+    assert _TABLE in _names(db_path)
+
+
+@pytest.mark.parametrize("round_index", range(3))
+def test_concurrent_first_open_converges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, round_index: int) -> None:
+    path = tmp_path / f"store-{round_index}.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
+    _make_previous_store(path, monkeypatch)
+    before = _rows(path)
+    workers = 8
+    barrier = threading.Barrier(workers)
+    errors: list[BaseException] = []
+
+    def open_once() -> None:
+        try:
+            barrier.wait(timeout=10)
+            _open_store()
+        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=open_once) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert errors == []
+    assert _TABLE in _names(path)
+    assert {table: rows for table, rows in _rows(path).items() if table != _TABLE} == before
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # policy outside the three states
+        ("p1", "manual", None, None, None, None, None, None, 1, None, None, 1.0),
+        # cleared never holds a reference
+        ("p1", "cleared", "l", "k", "s", "t", 1, "s", 1, None, None, 1.0),
+        # the reference is all four identity fields or none
+        ("p1", "explicit", "l", "k", None, "t", 1, "s", 1, None, None, 1.0),
+        ("p1", "auto", None, "k", "s", "t", None, None, 1, None, None, 1.0),
+        # evidence exists exactly when a reference does
+        ("p1", "explicit", "l", "k", "s", "t", None, None, 1, None, None, 1.0),
+        ("p1", "auto", None, None, None, None, 1, "s", 1, None, None, 1.0),
+        # a promotion record is both fields, and only beside a reference
+        ("p1", "auto", "l", "k", "s", "t", 1, "s", 1, "old", None, 1.0),
+        ("p1", "auto", None, None, None, None, None, None, 1, "old", 2.0, 1.0),
+        # a stored row has revision >= 1 (an absent row reads as revision 0)
+        ("p1", "auto", None, None, None, None, None, None, 0, None, None, 1.0),
+    ],
+)
+def test_table_checks_refuse_inconsistent_rows(db_path: Path, row: tuple[Any, ...]) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(_PM_INSERT, row)
+    finally:
+        conn.close()
+
+
+def test_session_cache_cleanup_leaves_designation_rows_intact(db_path: Path) -> None:
+    from lens.domains.sessions import session_admin
+
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        conn.execute(
+            _PM_INSERT,
+            ("p1", "auto", "link-1", "nexus-agent", _GW, "paul", 1700, _GW, 1, None, None, 2.0),
+        )
+        conn.execute(
+            "INSERT INTO session_ui (session_id, title, archived_at, created_at, updated_at)"
+            " VALUES ('sess-1', 'S', 9, 1, 1)"
+        )
+        conn.execute("INSERT INTO scaffold_cache_sessions (session_id, updated_at) VALUES ('sess-1', 1)")
+        conn.commit()
+    finally:
+        conn.close()
+    before = _rows(db_path)[_TABLE]
+    assert before
+
+    assert sc._delete_cached_scaffolds_sql("sess-1") is True
+    assert session_admin._delete_session_ui("sess-1") is True
+
+    assert _rows(db_path)[_TABLE] == before

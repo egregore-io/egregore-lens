@@ -8,7 +8,7 @@
 // client sent byte for byte. Reads can be held to stage stale or late results.
 import type { LensActionItemsRuntime, LensCommentsRuntime } from "../../LensRuntimeContract";
 import * as domain from "../../implementations/tauriDomains";
-import type { PersistedActionItem } from "../../implementations/tauriDomains";
+import type { ActionTrack, PersistedActionItem } from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
 
 type Handler = (payload: unknown) => void;
@@ -52,6 +52,10 @@ export type FakeActionItemsBackend = ReturnType<typeof createFakeActionItemsBack
 export function createFakeActionItemsBackend() {
   const channels = new Map<string, Set<Handler>>();
   const table = new Map<string, PersistedActionItem>();
+  /** action_tracks, as action_tracks.py keeps them. */
+  const tracks = new Map<string, ActionTrack>();
+  const projects = new Set<string>(["p1", "p2"]);
+  const trackCounter = { value: 0 };
   const state = {
     listCalls: 0,
     updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
@@ -60,6 +64,11 @@ export function createFakeActionItemsBackend() {
     clock: 1_000_000,
     /** When set, projects.action_items_list rejects with it (backend offline). */
     failList: null as Error | null,
+    /** When set, projects.action_tracks_list rejects with it. */
+    failTrackList: null as Error | null,
+    trackListCalls: 0,
+    holdTracks: false,
+    heldTracks: [] as Array<() => void>,
     /** Every command received, in order (to prove what was and was not called). */
     calls: [] as Array<{ command: string; args: Record<string, unknown> }>,
   };
@@ -71,6 +80,62 @@ export function createFakeActionItemsBackend() {
   function emitFrame(name: string, value: Record<string, unknown>) {
     const frame = `data: ${JSON.stringify({ type: "CUSTOM", name, value })}\n\n`;
     for (const handler of channels.get("agui") ?? []) handler(frame);
+  }
+
+
+  function fail(command: string, message: string): never {
+    throw new Error(`${command}: ${message}`);
+  }
+
+  function projectTracks(projectId: string): ActionTrack[] {
+    return [...tracks.values()]
+      .filter((track) => track.project_id === projectId)
+      .sort((a, b) => a.position - b.position || a.created_at - b.created_at);
+  }
+
+  function trackName(command: string, value: unknown): string {
+    const name = String(value ?? "").trim();
+    if (!name) fail(command, "track name cannot be empty");
+    if ([...name].length > 120) fail(command, "track name exceeds 120 characters");
+    return name;
+  }
+
+  function trackEvent(change: string, track: ActionTrack, extra: Record<string, unknown> = {}) {
+    emitFrame("action_items_changed", {
+      kind: "track",
+      change,
+      trackId: track.id,
+      projectId: track.project_id,
+      ...extra,
+    });
+  }
+
+  /** As _require_track_of_project. */
+  function requireTrackOfProject(command: string, trackId: string, projectId: string) {
+    if (!projectId) fail(command, "an action item needs a project to have a track");
+    const track = tracks.get(trackId);
+    if (!track) fail(command, `action track not found: ${trackId}`);
+    if (track.project_id !== projectId) fail(command, `action track ${trackId} belongs to another project`);
+  }
+
+  /** As _resolve_update_track: an unchanged trackId is an echo, not a request. */
+  function resolveUpdateTrack(
+    command: string,
+    previous: PersistedActionItem,
+    patch: Record<string, unknown>,
+    projectId: string,
+  ): string | null {
+    const oldTrack = previous.trackId ?? null;
+    const supplied = "trackId" in patch;
+    const raw = patch.trackId;
+    const requested = supplied ? (typeof raw === "string" && raw.trim() ? raw.trim() : null) : oldTrack;
+    const isRequest = supplied && requested !== oldTrack;
+    if (isRequest && requested !== null) {
+      requireTrackOfProject(command, requested, projectId);
+      return requested;
+    }
+    if (projectId !== (previous.egregoreProjectId ?? "")) return null;
+    return requested;
   }
 
   const comments = createFakeCommentsStore({
@@ -96,8 +161,15 @@ export function createFakeActionItemsBackend() {
       }
       case "projects.action_item_create": {
         const item = clone(args.item as PersistedActionItem);
+        const trackId = typeof item.trackId === "string" && item.trackId.trim() ? item.trackId.trim() : null;
+        if (trackId) requireTrackOfProject(command, trackId, item.egregoreProjectId ?? "");
+        item.trackId = trackId;
         table.set(item.id, item);
-        emitFrame("action_items_changed", { id: item.id, created: true });
+        emitFrame("action_items_changed", {
+          id: item.id,
+          created: true,
+          ...(trackId ? { trackId } : {}),
+        });
         return clone(item);
       }
       case "projects.action_item_update": {
@@ -110,8 +182,16 @@ export function createFakeActionItemsBackend() {
         patch.updatedAt = state.clock;
         if (patch.status === "done" && !patch.completedAt) patch.completedAt = state.clock;
         const item = { ...previous, ...patch, id } as PersistedActionItem;
+        item.trackId = resolveUpdateTrack(command, previous, patch, item.egregoreProjectId ?? "");
         table.set(id, item);
-        emitFrame("action_items_changed", { id, updated: true });
+        const previousTrack = previous.trackId ?? null;
+        emitFrame("action_items_changed", {
+          id,
+          updated: true,
+          ...(previousTrack !== item.trackId
+            ? { trackChanged: true, trackId: item.trackId, previousTrackId: previousTrack }
+            : {}),
+        });
         return clone(item);
       }
       case "projects.action_item_delete": {
@@ -143,6 +223,94 @@ export function createFakeActionItemsBackend() {
         }
         return true;
       }
+      case "projects.action_tracks_list": {
+        state.trackListCalls += 1;
+        if (state.failTrackList) throw state.failTrackList;
+        const projectId = args.project_id;
+        const listed = (
+          typeof projectId === "string"
+            ? projectTracks(projectId)
+            : [...projects].flatMap((id) => projectTracks(id))
+        ).map(clone);
+        if (state.holdTracks) await new Promise<void>((resolve) => state.heldTracks.push(resolve));
+        return { tracks: listed };
+      }
+      case "projects.action_track_create": {
+        const projectId = String(args.project_id ?? "");
+        if (!projects.has(projectId)) fail(command, `project not found: ${projectId}`);
+        const name = trackName(command, args.name);
+        trackCounter.value += 1;
+        state.clock += 1000;
+        const track: ActionTrack = {
+          id: `track-${trackCounter.value}`,
+          ref: `TR-${trackCounter.value}`,
+          project_id: projectId,
+          name,
+          summary: typeof args.summary === "string" ? args.summary : "",
+          position: projectTracks(projectId).length,
+          state: "active",
+          created_at: state.clock,
+          updated_at: state.clock,
+        };
+        tracks.set(track.id, track);
+        trackEvent("created", track);
+        return clone(track);
+      }
+      case "projects.action_track_update": {
+        const track = tracks.get(String(args.id));
+        if (!track) fail(command, `action track not found: ${String(args.id)}`);
+        if (args.state !== undefined && args.state !== "active" && args.state !== "archived") {
+          fail(command, "invalid track state: must be active or archived");
+        }
+        const next: ActionTrack = {
+          ...track,
+          ...(args.name !== undefined ? { name: trackName(command, args.name) } : {}),
+          ...(args.summary !== undefined ? { summary: String(args.summary) } : {}),
+          ...(args.state !== undefined ? { state: args.state as ActionTrack["state"] } : {}),
+          updated_at: (state.clock += 1000),
+        };
+        tracks.set(next.id, next);
+        trackEvent("updated", next);
+        return clone(next);
+      }
+      case "projects.action_tracks_reorder": {
+        const projectId = String(args.project_id ?? "");
+        const ids = (args.track_ids as string[]) ?? [];
+        const current = projectTracks(projectId).map((track) => track.id);
+        const exact =
+          ids.length === current.length &&
+          new Set(ids).size === ids.length &&
+          ids.every((id) => current.includes(id));
+        if (!exact) fail(command, "track_ids must list every track of the project exactly once");
+        ids.forEach((id, position) => {
+          const track = tracks.get(id)!;
+          tracks.set(id, { ...track, position });
+        });
+        emitFrame("action_items_changed", {
+          kind: "track",
+          change: "reordered",
+          projectId,
+          trackIds: ids,
+        });
+        return { tracks: projectTracks(projectId).map(clone) };
+      }
+      case "projects.action_track_delete": {
+        const track = tracks.get(String(args.id));
+        if (!track) fail(command, `action track not found: ${String(args.id)}`);
+        let cleared = 0;
+        for (const [id, item] of table) {
+          if (item.trackId === track.id) {
+            table.set(id, { ...item, trackId: null, updatedAt: (state.clock += 1000) });
+            cleared += 1;
+          }
+        }
+        tracks.delete(track.id);
+        projectTracks(track.project_id).forEach((other, position) =>
+          tracks.set(other.id, { ...other, position }),
+        );
+        trackEvent("deleted", track, { clearedTaskCount: cleared });
+        return { id: track.id, project_id: track.project_id, cleared_task_count: cleared };
+      }
       default: {
         if (command.startsWith("comments.")) {
           const handled = await comments.handle(command, args);
@@ -156,6 +324,8 @@ export function createFakeActionItemsBackend() {
   return {
     channels,
     table,
+    tracks,
+    projects,
     state,
     comments,
     emitFrame,
@@ -174,6 +344,25 @@ export function createFakeActionItemsBackend() {
     releaseHeld(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.held.splice(0, count)) resolve();
     },
+    releaseHeldTracks(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldTracks.splice(0, count)) resolve();
+    },
+    /** Store a track directly, as the backend holds it. */
+    seedTrack(input: Partial<ActionTrack> & Pick<ActionTrack, "project_id" | "name">): ActionTrack {
+      trackCounter.value += 1;
+      const track: ActionTrack = {
+        id: input.id ?? `track-${trackCounter.value}`,
+        ref: input.ref ?? `TR-${trackCounter.value}`,
+        summary: "",
+        position: projectTracks(input.project_id).length,
+        state: "active",
+        created_at: trackCounter.value,
+        updated_at: trackCounter.value,
+        ...input,
+      };
+      tracks.set(track.id, track);
+      return clone(track);
+    },
     reset() {
       channels.clear();
       table.clear();
@@ -184,6 +373,15 @@ export function createFakeActionItemsBackend() {
       state.clock = 1_000_000;
       state.failList = null;
       state.calls = [];
+      state.failTrackList = null;
+      state.trackListCalls = 0;
+      state.holdTracks = false;
+      state.heldTracks = [];
+      tracks.clear();
+      projects.clear();
+      projects.add("p1");
+      projects.add("p2");
+      trackCounter.value = 0;
       comments.reset();
     },
   };

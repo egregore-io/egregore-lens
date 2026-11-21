@@ -25,6 +25,10 @@ keeps the user's typing, and which callers still go around the store.
   own copy of the list or its own refresh logic.
 - Reads are structurally shared: the same cache text returns the same array,
   and an item whose content did not change keeps its object identity.
+- The same store also caches every project's tracks
+  ([C37](./action-board-store.md)) under `tracks:cache:v1`: one read of all
+  tracks, structurally shared, with the same fences, single-flight refresh
+  and read status as the items. Views filter per project at render.
 
 ## Change event
 
@@ -50,6 +54,9 @@ keeps the user's typing, and which callers still go around the store.
   consumer: mounts, StrictMode double effects and remounts never add a second
   listener. The returned unsubscribe is idempotent. The last unsubscribe
   removes the listener. Nothing polls.
+- `subscribeActionBoardTracks(source, listener)` shares that one listener.
+  Each event re-reads the items while items are subscribed and the tracks
+  while tracks are subscribed; the payload is still not read.
 
 ## Refresh
 
@@ -197,6 +204,9 @@ for every field, a base: the value it last saved or adopted from the store.
 - `src/plugin/__tests__/registerManifestPlugins.test.tsx` ("project
   integration action items read status"): the lazy door's forwarding with a
   real manifest activation.
+- `src/runtime/agui/actionBoardTracks.test.tsx`: the track cache on the real
+  path; writers' wire arguments, results and refusals; delete's cleared
+  count; late-read fence; stale status; one shared listener.
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,

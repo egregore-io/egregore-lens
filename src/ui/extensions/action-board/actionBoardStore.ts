@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ProjectActionItemsReadStatus } from "@/ports";
+import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
+import type {
+  ActionTrack,
+  ActionTrackCreateInput,
+  ActionTrackDeleteResult,
+  ActionTrackUpdateInput,
+} from "@/runtime/types/projects";
 import {
   createActionItem,
   createExtensionStorage,
@@ -16,6 +23,7 @@ const actionBoardStorage = createExtensionStorage("action-board");
 const ITEMS_KEY = "items:v1";
 const ITEMS_CACHE_KEY = "items:cache:v2";
 const ITEMS_MIGRATED_KEY = "items:v1:migrated-to-sqlite";
+const TRACKS_CACHE_KEY = "tracks:cache:v1";
 const SELECTED_ACTION_KEY = "selected";
 const ACTION_BOARD_ASSISTANT_SESSION_KEY = "assistant-session";
 
@@ -80,11 +88,13 @@ export function subscribeActionBoardItems(refresh: () => void) {
   const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
   const statusListener = () => refresh();
   readStatusListeners.add(statusListener);
+  itemSubscribers += 1;
   retainBackendChangeListener();
   let subscribed = true;
   return () => {
     if (!subscribed) return;
     subscribed = false;
+    itemSubscribers = Math.max(0, itemSubscribers - 1);
     readStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
@@ -222,6 +232,7 @@ let refreshAfterPersists = false;
 let refreshRequested = false;
 let refreshLoop: Promise<void> | null = null;
 let backendChangeSubscribers = 0;
+let itemSubscribers = 0;
 let readFailure: string | null = null;
 const readStatusListeners = new Set<() => void>();
 
@@ -282,8 +293,11 @@ function endPersist() {
   }
 }
 
+// The one window listener serves the items and the tracks. Every event asks
+// each subscribed list for one coalesced re-read; the payload is not read.
 function onBackendActionItemsChanged() {
-  void refreshActionBoardItems();
+  if (itemSubscribers > 0) void refreshActionBoardItems();
+  if (trackSubscribers > 0) void refreshActionBoardTracks();
 }
 
 function retainBackendChangeListener() {
@@ -417,4 +431,275 @@ function toPersistedActionItem(item: ActionItem): PersistedActionItem {
       }),
     ),
   };
+}
+
+// --- Tracks ----------------------------------------------------------------
+//
+// Tracks (C37) live in the same store, beside the items: one cache key
+// (`tracks:cache:v1`, every project's tracks from one read), the same window
+// listener, the same fences. A read is single-flight with one trailing read;
+// its result is applied only if no local track write was made or is still
+// persisting and no other window rewrote the cache since it started. Writers
+// resolve with exactly what the backend returned (and put it in the cache) or
+// reject with the backend's error unchanged, leaving the cache as it was.
+
+export type ActionTracksSource = Pick<
+  LensRuntimeContract["actionItems"],
+  "listTracks" | "createTrack" | "updateTrack" | "reorderTracks" | "deleteTrack"
+>;
+
+let tracksSource: ActionTracksSource | null = null;
+let trackSubscribers = 0;
+let tracksLocalRevision = 0;
+let pendingTrackWrites = 0;
+let refreshTracksAfterWrites = false;
+let tracksRefreshRequested = false;
+let tracksRefreshLoop: Promise<void> | null = null;
+let tracksReadFailure: string | null = null;
+const tracksStatusListeners = new Set<() => void>();
+let cachedTracksRead: { raw: string | null; tracks: ActionTrack[] } | null = null;
+
+function isTrack(value: unknown): value is ActionTrack {
+  if (!value || typeof value !== "object") return false;
+  const track = value as Partial<ActionTrack>;
+  return typeof track.id === "string" && typeof track.project_id === "string";
+}
+
+/** Every project's tracks, structurally shared like the items. */
+export function readActionBoardTracks(): ActionTrack[] {
+  const raw = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  if (cachedTracksRead && cachedTracksRead.raw === raw) return cachedTracksRead.tracks;
+  const parsed = actionBoardStorage.readJson<unknown[]>(TRACKS_CACHE_KEY, []);
+  const fresh = Array.isArray(parsed) ? parsed.filter(isTrack) : [];
+  const previous = new Map((cachedTracksRead?.tracks ?? []).map((track) => [track.id, track] as const));
+  const tracks = fresh.map((track) => {
+    const known = previous.get(track.id);
+    return known && JSON.stringify(known) === JSON.stringify(track) ? known : track;
+  });
+  cachedTracksRead = { raw, tracks };
+  return tracks;
+}
+
+/** `stale` means the last tracks read failed; the tracks are the last ones loaded. */
+export function readActionBoardTracksStatus(): ProjectActionItemsReadStatus {
+  return tracksReadFailure === null
+    ? { state: "current" }
+    : { state: "stale", error: tracksReadFailure };
+}
+
+function setTracksReadFailure(next: string | null) {
+  if (next === tracksReadFailure) return;
+  tracksReadFailure = next;
+  for (const listener of [...tracksStatusListeners]) listener();
+}
+
+function writeCachedTracks(tracks: ActionTrack[]): unknown {
+  try {
+    actionBoardStorage.writeJson(TRACKS_CACHE_KEY, tracks);
+    return null;
+  } catch (error) {
+    console.warn("Action Board could not write its local track cache.", error);
+    return error ?? new Error("cache write failed");
+  }
+}
+
+/**
+ * Subscribe to the track cache through `source` (the runtime's actionItems).
+ * Holds the store's one backend change listener while subscribed; the
+ * returned function is idempotent.
+ */
+export function subscribeActionBoardTracks(source: ActionTracksSource, refresh: () => void) {
+  tracksSource = source;
+  const unsubscribeCache = actionBoardStorage.subscribe(TRACKS_CACHE_KEY, refresh);
+  const statusListener = () => refresh();
+  tracksStatusListeners.add(statusListener);
+  trackSubscribers += 1;
+  retainBackendChangeListener();
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    trackSubscribers = Math.max(0, trackSubscribers - 1);
+    tracksStatusListeners.delete(statusListener);
+    unsubscribeCache();
+    releaseBackendChangeListener();
+  };
+}
+
+export function refreshActionBoardTracks(): Promise<ActionTrack[]> {
+  tracksRefreshRequested = true;
+  if (!tracksRefreshLoop) tracksRefreshLoop = runTracksRefreshLoop();
+  return tracksRefreshLoop.then(() => readActionBoardTracks());
+}
+
+async function runTracksRefreshLoop(): Promise<void> {
+  try {
+    while (tracksRefreshRequested) {
+      tracksRefreshRequested = false;
+      await readTracksOnce();
+    }
+  } finally {
+    tracksRefreshLoop = null;
+  }
+}
+
+async function readTracksOnce(): Promise<void> {
+  const source = tracksSource;
+  if (!source) return;
+  const startedAtRevision = tracksLocalRevision;
+  const startedAtCache = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  let next: ActionTrack[];
+  try {
+    const result = await source.listTracks();
+    next = (Array.isArray(result?.tracks) ? result.tracks : []).filter(isTrack);
+  } catch (error) {
+    console.warn("Action Board could not read its tracks.", error);
+    setTracksReadFailure(failureText(error));
+    return;
+  }
+  setTracksReadFailure(null);
+  if (pendingTrackWrites > 0) {
+    refreshTracksAfterWrites = true;
+    return;
+  }
+  if (
+    tracksLocalRevision !== startedAtRevision ||
+    actionBoardStorage.readText(TRACKS_CACHE_KEY) !== startedAtCache
+  ) {
+    tracksRefreshRequested = true;
+    return;
+  }
+  const cacheFailure = writeCachedTracks(next);
+  if (cacheFailure) setTracksReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
+}
+
+async function writeTrack<T>(run: () => Promise<T>, applyResult: (result: T) => void): Promise<T> {
+  pendingTrackWrites += 1;
+  try {
+    const result = await run();
+    // The backend write succeeded; failing to cache it is not a failed write.
+    try {
+      tracksLocalRevision += 1;
+      applyResult(result);
+    } catch (error) {
+      console.warn("Action Board could not cache a track write.", error);
+    }
+    return result;
+  } finally {
+    pendingTrackWrites = Math.max(0, pendingTrackWrites - 1);
+    if (pendingTrackWrites === 0 && refreshTracksAfterWrites) {
+      refreshTracksAfterWrites = false;
+      void refreshActionBoardTracks();
+    }
+  }
+}
+
+function upsertCachedTrack(track: ActionTrack) {
+  const current = readActionBoardTracks();
+  const index = current.findIndex((candidate) => candidate.id === track.id);
+  writeCachedTracks(
+    index === -1
+      ? [...current, track]
+      : current.map((candidate, position) => (position === index ? track : candidate)),
+  );
+}
+
+export function createActionBoardTrack(
+  source: ActionTracksSource,
+  projectId: string,
+  input: ActionTrackCreateInput,
+): Promise<ActionTrack> {
+  return writeTrack(() => source.createTrack(projectId, input), upsertCachedTrack);
+}
+
+export function updateActionBoardTrack(
+  source: ActionTracksSource,
+  id: string,
+  patch: ActionTrackUpdateInput,
+): Promise<ActionTrack> {
+  return writeTrack(() => source.updateTrack(id, patch), upsertCachedTrack);
+}
+
+/** `trackIds` must list every track of the project (active and archived) once. */
+export function reorderActionBoardTracks(
+  source: ActionTracksSource,
+  projectId: string,
+  trackIds: string[],
+): Promise<ActionTrack[]> {
+  return writeTrack(
+    async () => (await source.reorderTracks(projectId, trackIds)).tracks,
+    (tracks) => {
+      const others = readActionBoardTracks().filter((track) => track.project_id !== projectId);
+      writeCachedTracks([...others, ...tracks]);
+    },
+  );
+}
+
+/**
+ * Delete a track. Its tasks stay in the project without a track; the result
+ * reports how many (`cleared_task_count`). The item cache drops the track
+ * from those tasks at once; the backend's change event re-reads both lists.
+ */
+export function deleteActionBoardTrack(
+  source: ActionTracksSource,
+  id: string,
+): Promise<ActionTrackDeleteResult> {
+  return writeTrack(
+    () => source.deleteTrack(id),
+    (result) => {
+      writeCachedTracks(readActionBoardTracks().filter((track) => track.id !== result.id));
+      const items = readCachedItems();
+      if (items.some((item) => item.trackId === result.id)) {
+        localRevision += 1;
+        writeCachedItems(
+          items.map((item) => (item.trackId === result.id ? { ...item, trackId: null } : item)),
+        );
+      }
+    },
+  );
+}
+
+export type ActionBoardTracks = {
+  tracks: ActionTrack[];
+  status: ProjectActionItemsReadStatus | { state: "unavailable" };
+  create: (projectId: string, input: ActionTrackCreateInput) => Promise<ActionTrack>;
+  update: (id: string, patch: ActionTrackUpdateInput) => Promise<ActionTrack>;
+  reorder: (projectId: string, trackIds: string[]) => Promise<ActionTrack[]>;
+  remove: (id: string) => Promise<ActionTrackDeleteResult>;
+};
+
+const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
+
+/** The track cache and its writers, bound to the runtime's actionItems. */
+export function useActionBoardTracks(): ActionBoardTracks {
+  const runtime = useLensRuntimeOptional();
+  const source = runtime?.actionItems ?? null;
+  const [tracks, setTracks] = useState<ActionTrack[]>(() => readActionBoardTracks());
+  const [status, setStatus] = useState(readActionBoardTracksStatus);
+
+  useEffect(() => {
+    if (!source) return;
+    const refresh = () => {
+      setTracks(readActionBoardTracks());
+      setStatus(readActionBoardTracksStatus());
+    };
+    const unsubscribe = subscribeActionBoardTracks(source, refresh);
+    refresh();
+    void refreshActionBoardTracks();
+    return unsubscribe;
+  }, [source]);
+
+  return useMemo(() => {
+    const unavailable = () => Promise.reject(new Error(NO_TRACK_SOURCE_ERROR));
+    return {
+      tracks,
+      status: source ? status : { state: "unavailable" as const },
+      create: (projectId, input) =>
+        source ? createActionBoardTrack(source, projectId, input) : unavailable(),
+      update: (id, patch) => (source ? updateActionBoardTrack(source, id, patch) : unavailable()),
+      reorder: (projectId, trackIds) =>
+        source ? reorderActionBoardTracks(source, projectId, trackIds) : unavailable(),
+      remove: (id) => (source ? deleteActionBoardTrack(source, id) : unavailable()),
+    };
+  }, [source, status, tracks]);
 }

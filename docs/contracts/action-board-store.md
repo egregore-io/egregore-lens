@@ -1,6 +1,7 @@
 # Action Board store
 
-Status: Implemented in source (backend storage, verbs and runtime types); no UI yet.
+Status: Implemented in source (backend storage, verbs and runtime types) and
+in the renderer's Action Board store (track cache and writers).
 Owner: Action Board (Lens product state). Projects owns the `projects` rows a
 track belongs to.
 Registry: [00-index.md](./00-index.md) (row C37)
@@ -130,6 +131,18 @@ non-string value to `null` and leaves every other field as before.
 `PersistedActionItem.ref`, `ActionTrack.ref` and the board's `ActionItem.ref`
 carry the display alias (`normalizeActionItem` maps a missing one to `null`),
 and `projects.lookupRef(ref)` binds `projects.ref_lookup`.
+
+## Renderer store
+
+The Action Board store (`actionBoardStore.ts`, [C38](./action-board-cache-events.md))
+caches every project's tracks from one `listTracks()` read under
+`tracks:cache:v1`, beside the items, and re-reads them on every
+`action_items_changed` while subscribed. `createActionBoardTrack`,
+`updateActionBoardTrack`, `reorderActionBoardTracks` and
+`deleteActionBoardTrack` (and `useActionBoardTracks()`, bound to the
+runtime's `actionItems`) resolve with exactly what the backend returned and
+put it in the cache, or reject with the backend's error and leave the cache
+as it was. Deleting a track also drops it from the cached items at once.
 
 ## Change events
 

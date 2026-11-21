@@ -936,6 +936,63 @@ export function updateSurfaceParams(
   };
 }
 
+/**
+ * C14 I9: does this open name a different subject than the existing pane
+ * shows? Only the inputs that select what a pane shows count: params (all of
+ * them, structurally), the session, and the chat or terminal binding (by the
+ * same identity the region's dedupe uses). An input the open does not carry
+ * leaves the pane's own value in place, so it is never a retarget.
+ */
+function opensDifferentSubject(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
+  if (input.params !== undefined && !sameDurableValue(input.params, surface.params ?? {})) {
+    return true;
+  }
+  if (input.sessionId !== undefined && input.sessionId !== surface.sessionId) {
+    return true;
+  }
+  if (
+    input.chatBinding !== undefined &&
+    !chatPaneBindingEquals(input.chatBinding, surface.chatBinding)
+  ) {
+    return true;
+  }
+  if (input.terminalBinding !== undefined) {
+    const current = surface.terminalBinding?.endpoint;
+    if (!current || !terminalEndpointRefEquals(input.terminalBinding.endpoint, current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Structural equality over durable JSON values (object key order ignored). */
+function sameDurableValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (
+    typeof left !== "object" ||
+    typeof right !== "object" ||
+    left === null ||
+    right === null ||
+    Array.isArray(left) !== Array.isArray(right)
+  ) {
+    return false;
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  return (
+    keys.length === Object.keys(rightRecord).length &&
+    keys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(rightRecord, key) &&
+        sameDurableValue(leftRecord[key], rightRecord[key]),
+    )
+  );
+}
+
 function refreshOpenedSurface(
   state: WorkbenchLayoutState,
   surfaceId: string,
@@ -1110,15 +1167,16 @@ export function convertSurface(
     matchingSurface(state.surfaces, region.tree, input);
   if (existing && existing.id !== surfaceId) {
     const withoutPicker = closeSurface(state, surfaceId, ids);
-    // The converting input's title is the picker entry's generic label: it
-    // names a NEW pane. An existing pane keeps the title it already carries
-    // (e.g. the agent or thread it shows) - C14 I9.
-    const { title: _entryTitle, ...existingInput } = input;
+    // C14 I9: a genuine refocus (the entry names no other subject than the
+    // pane already shows) keeps the pane's own title, e.g. the agent a
+    // generic "Nexus" entry lands on. An entry that retargets the pane takes
+    // its own title with its target inputs, exactly as before.
+    const { title: _entryTitle, ...refocusInput } = input;
     return focusExistingSurface(
       withoutPicker,
       regionId,
       existing,
-      existingInput,
+      opensDifferentSubject(existing, input) ? input : refocusInput,
       ids,
     );
   }

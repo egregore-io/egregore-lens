@@ -53,3 +53,87 @@ test("picker flow: tab placement then in-place conversion", () => {
     "converted surface is active",
   );
 });
+
+// C14 I9: a New pane pick that lands on an existing pane keeps that pane's
+// title only when it is a genuine refocus. An entry that names a different
+// subject (params, session or binding) retargets the pane and takes the
+// entry's title.
+function pickOnto(
+  state: ReturnType<typeof createDefaultLayout>,
+  ids: ReturnType<typeof createIdFactory>,
+  input: Parameters<typeof convertSurface>[2],
+) {
+  const picker = openSurface(
+    state,
+    { kind: "picker", title: "New pane", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+  return convertSurface(picker.state, picker.surfaceId, input, ids);
+}
+
+const viewer = {
+  kind: "extension" as const,
+  extensionId: "lens.test",
+  extensionSurfaceId: "viewer",
+  placement: "tab" as const,
+  regionAffinity: "right" as const,
+};
+
+test("a generic entry without params refocuses: params and title are kept", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { ...viewer, title: "ada", params: { target: "ada" } },
+    ids,
+  );
+  const result = pickOnto(opened.state, ids, { ...viewer, title: "Viewer" });
+  assert.equal(result.surfaceId, opened.surfaceId);
+  assert.deepEqual(result.state.surfaces[result.surfaceId].params, { target: "ada" });
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ada");
+});
+
+test("an entry naming the pane's current params refocuses and keeps its title", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { ...viewer, title: "ada (renamed)", params: { target: "ada", mode: "x" } },
+    ids,
+  );
+  const result = pickOnto(opened.state, ids, {
+    ...viewer,
+    title: "Ada",
+    params: { mode: "x", target: "ada" },
+  });
+  assert.equal(result.surfaceId, opened.surfaceId);
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ada (renamed)");
+});
+
+test("an entry naming another session retargets the pane and takes the entry title", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { ...viewer, title: "ada", sessionId: "s-ada" },
+    ids,
+  );
+  const result = pickOnto(opened.state, ids, { ...viewer, title: "Bob", sessionId: "s-bob" });
+  assert.equal(result.surfaceId, opened.surfaceId);
+  assert.equal(result.state.surfaces[result.surfaceId].sessionId, "s-bob");
+  assert.equal(result.state.surfaces[result.surfaceId].title, "Bob");
+});
+
+test("the same chat binding refocuses and keeps the pane's title", () => {
+  const ids = createIdFactory();
+  const chatBinding = { resolverId: "test.resolver", target: { agent: "ada" } };
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { ...viewer, title: "ada (renamed)", chatBinding },
+    ids,
+  );
+  const result = pickOnto(opened.state, ids, {
+    ...viewer,
+    title: "Ada",
+    chatBinding: { resolverId: "test.resolver", target: { agent: "ada" } },
+  });
+  assert.equal(result.surfaceId, opened.surfaceId);
+  assert.equal(result.state.surfaces[result.surfaceId].title, "ada (renamed)");
+});

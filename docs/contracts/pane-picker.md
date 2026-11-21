@@ -74,12 +74,28 @@ future contract explicitly promotes it.
 
 I9. When a selection resolves to a pane that already exists in the target
 region (a cardinal occupant, or the region's existing-instance match), the
-picker pane is consumed and that pane is focused WITHOUT taking the entry's
-`title`: the entry title names a newly materialized pane only, and an
-existing pane keeps the title it carries (for example the agent or thread it
-shows). The other open inputs are applied as before. Enforced in
-`convertSurface` (`src/ui/workbench/protocol/layoutReducer.ts`); tests:
-`src/ui/workbench/chrome/AppHeader.paneTabTitle.test.tsx`. Which panes count
-as "the same pane" (today: same surface kind, or same extension surface id
-when no chat or terminal binding is present, params ignored) is unchanged by
-I9.
+picker pane is consumed and that pane is focused. Its title then depends on
+whether the selection retargets it:
+
+- A selection is a RETARGET when it carries a target input whose value
+  differs from the pane's current one: `params` (compared structurally, all
+  keys), `sessionId`, `chatBinding` (resolver id + target, the dedupe
+  identity) or `terminalBinding` (provider + endpoint id, the dedupe
+  identity). A retarget is applied exactly as an ordinary reopen: every open
+  input, the entry's `title` included, replaces the pane's (an absent title
+  keeps the pane's, as before). The pane never keeps the previous subject's
+  title over a new subject.
+- Otherwise it is a GENUINE REFOCUS: the selection carries none of those
+  inputs (a generic entry, e.g. "Nexus" with no params), or carries only the
+  values the pane already has. The pane keeps the title it carries (for
+  example the agent or thread it shows) and its target inputs; the other
+  open inputs are applied as before.
+
+Nothing else is reinterpreted: no input is discarded, no plugin-specific
+field is read, and which panes count as "the same pane" (same surface kind,
+or same extension surface id when no chat or terminal binding is present,
+params ignored) is unchanged by I9. Enforced in `convertSurface`
+(`src/ui/workbench/protocol/layoutReducer.ts`, `opensDifferentSubject`);
+tests: `src/ui/workbench/protocol/reviewPickerRetargetTitle.test.ts`,
+`src/ui/workbench/protocol/__tests__/convertSurface.test.ts`,
+`src/ui/workbench/chrome/AppHeader.paneTabTitle.test.tsx`.

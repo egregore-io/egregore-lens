@@ -116,7 +116,7 @@ than inferring durable offline state.
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; each activation has a host-owned resolver lifetime (register while activating, serve backing only once ready, revoked synchronously on deactivation, retry, failure or supersession before any plugin cleanup, removing exactly its entries; results from a call that retired or replaced itself are dropped; a retry revokes before publishing idle; an activation of the same plugin object calls `activate()` only after that object's earlier activate and cleanup have finished, an object-identity guarantee, and a different module object does not wait; that wait is a 10 s UI bound from when it starts, after which only the current waiter shows one error and only an explicit retry tries again); duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
-| C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. A pick that resolves to an existing pane focuses it and keeps its title (I9). |
+| C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. A pick that resolves to an existing pane focuses it; a genuine refocus keeps the pane's title, a retarget (different params, session or binding) takes the entry's (I9). |
 | C15 | Settings contributions and left rail | [settings.md](./settings.md) | Iris | Iris | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
 | C17 | ContextScopeBinding / execution context scope | [context-scope-binding.md](./context-scope-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — opaque fixed/scope context refs, C8 per-open + C1 persisted carrier, five fail-loud compatibility doors (materialize, rehydrate, render, morph, refresh), picker materialization, scaffold/explorer resolution with no ambient session fallback, and split/float/dock/plugin pass-through. Distinct from C16 `PaneContextBinding`; can resolve scaffold/terminal targets but never chat routing, tab identity, navigation identity, or workbench dedupe. |
@@ -164,11 +164,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   pane already showed an agent focused that pane (the region's existing
   instance match) and `refreshOpenedSurface` replaced its title with the
   entry label "Nexus", so the tab read "Nexus" over an agent conversation.
-  `convertSurface` now drops the entry title on that path; the pane keeps the
-  title it carries and every other open input is applied as before. The tab
-  label source is unchanged (the instance title, as C36 states). Which panes
-  count as the same pane is unchanged: a second Nexus chat from New pane is
-  still refused, pending a decision on instance identity.
+  `convertSurface` now keeps the pane's title only on a genuine refocus:
+  the entry carries no `params`, `sessionId`, `chatBinding` or
+  `terminalBinding` that differs from the pane's (params structurally,
+  bindings by their dedupe identity), as for the generic Nexus entry, and
+  the pane keeps its target inputs too. An entry that retargets the pane
+  (e.g. another declared entry with `{target: bob}` over an Alice pane) is
+  applied as an ordinary reopen and takes its own title, so a pane never
+  shows a new subject under the old subject's title. No input is
+  discarded. The tab label source is unchanged (the instance title, as C36
+  states). Which panes count as the same pane is unchanged: a second Nexus
+  chat from New pane is still refused, pending a decision on instance
+  identity.
 - 2026-11-22 — C35 + C13 Nexus agent chat opens in the right panel from a
   project. The Nexus provider's agent-link `open` now returns a side target:
   `nexus-side-chat` with a name-free exact binding (Gateway + agent +

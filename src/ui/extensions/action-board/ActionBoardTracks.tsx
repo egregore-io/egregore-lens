@@ -118,6 +118,11 @@ export function ActionBoardTrackBar({
           </Button>
         </form>
       ) : null}
+      {api.status.state === "unavailable" ? (
+        <p className="lens-board-track-note" data-tone="error" role="alert">
+          Tracks are not available in this window.
+        </p>
+      ) : null}
       {api.status.state === "stale" ? (
         <p className="lens-board-track-note" role="alert">
           Could not refresh tracks ({api.status.error}). Showing the last loaded tracks.

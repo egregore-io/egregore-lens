@@ -8,7 +8,10 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
-import { writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import {
+  readActionBoardItems,
+  writeSelectedActionId,
+} from "@/ui/extensions/action-board/actionBoardStore";
 import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
@@ -148,7 +151,8 @@ describe("Action Board detail: track", () => {
     await save();
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(`Not saved: action track not found: ${build.id}`);
+    // The backend's own words, without only the bridge's transport prefix.
+    expect(alert.textContent).toBe(`Not saved: action track not found: ${build.id}`);
     expect(backend.table.get("a1")?.trackId).toBe(design.id);
     expect(trackSelect().value).toBe(build.id);
     expect(screen.getByText("Unsaved")).toBeTruthy();
@@ -211,6 +215,129 @@ describe("Action Board detail: alias and delete", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(backend.table.has("a1")).toBe(true);
     expect(backend.comments.taskThreadCount("a1")).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+});
+
+describe("Action Board detail: cache-write failures are not backend failures", () => {
+  function failItemCacheWrites() {
+    const original = Storage.prototype.setItem;
+    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.includes("items:cache")) throw new DOMException("Quota exceeded", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+  }
+
+  it("reports a save as saved when only the local cache write fails", async () => {
+    renderDetail({ bridge: false });
+    await waitFor(() => expect(trackSelect().value).toBe(design.id));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failing = failItemCacheWrites();
+    fireEvent.change(trackSelect(), { target: { value: build.id } });
+    await save();
+    await waitFor(() => expect(backend.table.get("a1")?.trackId).toBe(build.id));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(warn).toHaveBeenCalled();
+    failing.mockRestore();
+  });
+
+  it("reports a delete as done when only the local cache write fails", async () => {
+    renderDetail({ bridge: false });
+    await screen.findByRole("button", { name: "Delete" });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failing = failItemCacheWrites();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(backend.table.has("a1")).toBe(false));
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).toBeNull();
+    failing.mockRestore();
+    void readActionBoardItems;
+  });
+});
+
+describe("Action Board detail: the delete-with-threads confirmation", () => {
+  const deletes = () =>
+    backend.state.calls.filter((call) => call.command === "projects.action_item_delete").map((call) => call.args);
+
+  beforeEach(() => {
+    backend.table.set("b1", action("b1", { ref: "T-5", title: "Other task", trackId: null }));
+  });
+
+  it("shows a generic refusal for an unknown refusal format and never asks to delete threads", async () => {
+    backend.state.failDelete = new Error(
+      "projects.action_item_delete: action item a1 has dependent records; pass delete_threads to delete them with it",
+    );
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Not deleted: action item a1 has dependent records; pass delete_threads to delete them with it",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deletes()).toEqual([{ id: "a1" }]);
+    expect(backend.table.has("a1")).toBe(true);
+  });
+
+  it("does not read a refusal about another task as this task's threads", async () => {
+    backend.state.failDelete = new Error(
+      "projects.action_item_delete: action item b1 has 3 comment threads; pass delete_threads to delete them with it",
+    );
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Not deleted:");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(deletes()).toEqual([{ id: "a1" }]);
+  });
+
+  it("closes the confirmation and deletes nothing when the selection changes while it is open", async () => {
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "b1" });
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+
+    await act(async () => {
+      writeSelectedActionId("b1");
+    });
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Other task"));
+    expect(deletes()).toEqual([{ id: "a1" }]);
+    expect(backend.table.has("a1")).toBe(true);
+    expect(backend.table.has("b1")).toBe(true);
+    expect(backend.comments.taskThreadCount("a1")).toBe(1);
+    expect(backend.comments.taskThreadCount("b1")).toBe(1);
+  });
+
+  it("drops a refusal that answers after the selection moved, and never retries", async () => {
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    renderDetail();
+    await screen.findByRole("button", { name: "Delete" });
+    backend.state.holdDeletes = true;
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await flush();
+    expect(backend.state.heldDeletes).toHaveLength(1);
+
+    await act(async () => {
+      writeSelectedActionId("b1");
+    });
+    await flush();
+    backend.state.holdDeletes = false;
+    await act(async () => {
+      backend.releaseHeldDeletes();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(deletes()).toEqual([{ id: "a1" }]);
+    expect(backend.table.has("a1")).toBe(true);
+    expect(backend.table.has("b1")).toBe(true);
     expect(close).not.toHaveBeenCalled();
   });
 });

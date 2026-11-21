@@ -57,9 +57,14 @@ function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedAc
   } as PersistedActionItem;
 }
 
+let setBoardParams: (patch: Record<string, unknown>) => void = () => undefined;
+let boardParams: Record<string, unknown> = {};
+
 function Board({ initial }: { initial: Record<string, string> }) {
   const [params, setParams] = useState<Record<string, unknown>>(initial);
   const update = (patch: Record<string, unknown>) => setParams((current) => ({ ...current, ...patch }));
+  setBoardParams = update;
+  boardParams = params;
   return (
     <ActionBoardSurface
       {...({
@@ -252,6 +257,48 @@ describe("Action Board track tabs", () => {
     await waitFor(() =>
       expect(rowTitles().sort()).toEqual(["Loose in project", "Review sketch", "Sketch"]),
     );
+  });
+});
+
+describe("Action Board track writes answered after a project switch", () => {
+  it("does not select or announce a track created for the previous project", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const real = domainActionItemsRuntime();
+    installLensRuntime(
+      createTestRuntime({
+        actionItems: {
+          ...real,
+          createTrack: async (...args: Parameters<typeof real.createTrack>) => {
+            await gate;
+            return real.createTrack(...args);
+          },
+        },
+      }),
+    );
+    renderBoard();
+    fireEvent.click(await screen.findByRole("button", { name: "Add track" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New track name" }), { target: { value: "Late" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await flush();
+
+    act(() => setBoardParams({ projectId: "p2", project: "Project Two", track: "all" }));
+    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tasks"]));
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+
+    expect([...backend.tracks.values()].find((track) => track.name === "Late")?.project_id).toBe("p1");
+    expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tasks"]);
+    expect(selectedTab()).toBe("All tasks");
+    // The late answer must not move the route, not even to a hidden track id.
+    expect(boardParams).toMatchObject({ projectId: "p2", track: "all" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status", { name: "Track notice" }).textContent).toBe("");
   });
 });
 

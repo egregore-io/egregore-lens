@@ -405,16 +405,34 @@ export async function deleteActionBoardItem(
   }
 }
 
+/** The backend's words without the transport prefixes Electron and the bridge add. */
+export function backendRefusalText(error: unknown): string {
+  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+}
+
+// lens/domains/comments/threads.py CommentSubjectHasThreadsError, as
+// action_item_delete words it. Electron passes errors as text only (no code,
+// no count field), so this exact sentence is the one format recognised.
+const THREADS_REFUSAL =
+  /^action item (.+) has (\d+) comment threads?; pass delete_threads to delete them with it$/;
+
 /**
- * The backend's refusal to delete a task that has comment threads
- * (`subject_has_comment_threads`: "... has N comment threads; pass
- * delete_threads ..."), with the count it names, or `null` for any other error.
+ * The backend's refusal to delete `taskId` because it has comment threads,
+ * with the count it names (for the confirmation's wording only), or `null`
+ * for any other text, including the same sentence about another task. This
+ * never grants anything: only the user's confirmation sends `delete_threads`.
  */
-export function commentThreadsBlockingDelete(error: unknown): { count: number | null } | null {
-  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  if (!/comment threads?/.test(text) || !/delete_threads/.test(text)) return null;
-  const match = /has (\d+) comment threads?/.exec(text);
-  return { count: match ? Number(match[1]) : null };
+export function commentThreadsBlockingDelete(
+  error: unknown,
+  taskId: string,
+): { count: number } | null {
+  const match = THREADS_REFUSAL.exec(backendRefusalText(error));
+  if (!match || match[1] !== taskId) return null;
+  return { count: Number(match[2]) };
 }
 
 function applyPersistedItem(persisted: PersistedActionItem) {
@@ -490,6 +508,8 @@ export type ActionTracksSource = Pick<
   "listTracks" | "createTrack" | "updateTrack" | "reorderTracks" | "deleteTrack"
 >;
 
+const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
+
 let tracksSource: ActionTracksSource | null = null;
 let trackSubscribers = 0;
 let tracksLocalRevision = 0;
@@ -562,6 +582,7 @@ export function subscribeActionBoardTracks(source: ActionTracksSource, refresh: 
     if (!subscribed) return;
     subscribed = false;
     trackSubscribers = Math.max(0, trackSubscribers - 1);
+    if (trackSubscribers === 0) tracksSource = null;
     tracksStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
@@ -586,8 +607,13 @@ async function runTracksRefreshLoop(): Promise<void> {
 }
 
 async function readTracksOnce(): Promise<void> {
+  // The source is captured for this read; with none bound (no runtime or no
+  // subscriber) the read fails visibly instead of reporting current tracks.
   const source = tracksSource;
-  if (!source) return;
+  if (!source) {
+    setTracksReadFailure(NO_TRACK_SOURCE_ERROR);
+    return;
+  }
   const startedAtRevision = tracksLocalRevision;
   const startedAtCache = actionBoardStorage.readText(TRACKS_CACHE_KEY);
   let next: ActionTrack[];
@@ -710,16 +736,18 @@ export type ActionBoardTracks = {
   remove: (id: string) => Promise<ActionTrackDeleteResult>;
 };
 
-const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
-
 /**
  * The track cache and its writers, bound to the runtime's actionItems. While
  * `enabled` is false nothing is subscribed or read (a board with no project
  * selected reads no tracks).
  */
 export function useActionBoardTracks(enabled = true): ActionBoardTracks {
+  // A React hook feeding the store (as Projects does): the runtime is read
+  // here, never from the store's plain functions, and each writer below
+  // captures it for its one operation.
   const runtime = useLensRuntimeOptional();
-  const source = enabled ? (runtime?.actionItems ?? null) : null;
+  const runtimeSource = runtime?.actionItems ?? null;
+  const source = enabled ? runtimeSource : null;
   const [tracks, setTracks] = useState<ActionTrack[]>(() => readActionBoardTracks());
   const [status, setStatus] = useState(readActionBoardTracksStatus);
 
@@ -739,7 +767,8 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
     const unavailable = () => Promise.reject(new Error(NO_TRACK_SOURCE_ERROR));
     return {
       tracks,
-      status: source ? status : { state: "unavailable" as const },
+      // No runtime is an unavailable state, never "current".
+      status: enabled && !runtimeSource ? { state: "unavailable" as const } : status,
       create: (projectId, input) =>
         source ? createActionBoardTrack(source, projectId, input) : unavailable(),
       update: (id, patch) => (source ? updateActionBoardTrack(source, id, patch) : unavailable()),
@@ -747,5 +776,5 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
         source ? reorderActionBoardTracks(source, projectId, trackIds) : unavailable(),
       remove: (id) => (source ? deleteActionBoardTrack(source, id) : unavailable()),
     };
-  }, [source, status, tracks]);
+  }, [enabled, runtimeSource, source, status, tracks]);
 }

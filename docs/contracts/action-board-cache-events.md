@@ -106,11 +106,18 @@ refresh started for a source, project or session they no longer show.
 - `deleteActionBoardItem(id, {delete_threads?})` deletes through the host
   `deleteActionItem` and drops the row from the one cache only after the
   backend deleted it; a refusal leaves the cache untouched and rejects with
-  the backend's error. `commentThreadsBlockingDelete(error)` reads the C39
-  refusal for a task that has comment threads and the count it names. The
-  detail editor's Delete uses it: a refusal opens a separate destructive
-  confirmation that names the thread count, and only its confirm sends
-  `delete_threads: true`.
+  the backend's error. Electron passes errors as text only (no code, no
+  count), so `commentThreadsBlockingDelete(error, taskId)` recognises exactly
+  one anchored sentence, "action item <taskId> has <n> comment thread(s);
+  pass delete_threads to delete them with it", for that task id only, and
+  uses the count for wording alone. Any other text (another task, another
+  phrasing) is shown as a generic refusal, "Not deleted: <backend words>".
+  Parsing never grants anything. The detail captures the task at the click;
+  an answer is applied only while that task is still the selection; a
+  recognised refusal opens a separate destructive confirmation for the
+  captured task, which closes when the selection changes; only its confirm
+  sends `delete_threads: true`, for the captured task. Nothing retries on its
+  own.
 - `updateActionBoardItem(id, patch)` has the host `updateActionItem`
   contract: it resolves with exactly the item the backend returned and
   rejects with the backend's error unchanged. On success that item replaces
@@ -135,9 +142,12 @@ for every field, a base: the value it last saved or adopted from the store.
   new base. Text typed after Save is a new edit and is kept and saved next.
   It writes through the store writer (`saveActionBoardItem`, the whole item
   as the patch, as before): the backend's item replaces the row in the one
-  cache. If the backend refuses, its message is shown ("Not saved: ..."), the
-  cache is untouched, and every field the save had taken back belongs to the
-  user again (still "Unsaved"), so no refresh replaces the user's values.
+  cache. If the backend refuses, its own words are shown ("Not saved: " and
+  the backend message, only the transport prefix removed), the cache is
+  untouched, and every field the save had taken back belongs to the user
+  again (still "Unsaved"), so no refresh replaces the user's values. A cache
+  write that fails after the backend accepted a save or a delete is logged
+  and never reported as a failed save or delete.
 - When another writer changes a field the user owns, the user's text stays,
   the base takes the other value, and the editor shows "Changed elsewhere"
   with that value and a "Use other version" button. Save writes the user's
@@ -221,8 +231,10 @@ for every field, a base: the value it last saved or adopted from the store.
   path; writers' wire arguments, results and refusals; delete's cleared
   count; late-read fence; stale status; one shared listener.
 - `src/runtime/agui/actionBoardDetailTracks.test.tsx`: the detail's Track
-  field, project move, refused save, alias, and delete with and without
-  comment threads.
+  field, project move, refused save (exact words, draft kept), alias, delete
+  with and without comment threads, unknown and foreign refusal texts,
+  cancel, a selection change with the confirmation open or the refusal in
+  flight, and cache-write failures after a save or delete.
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,

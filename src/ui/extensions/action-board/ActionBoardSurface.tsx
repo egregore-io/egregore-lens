@@ -33,6 +33,7 @@ import {
   type DraftAction,
 } from "./actionBoardModel";
 import {
+  backendRefusalText,
   clearSelectedActionId,
   commentThreadsBlockingDelete,
   deleteActionBoardItem,
@@ -72,14 +73,7 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 
-/** The backend's words without transport prefixes. */
-function backendText(error: unknown): string {
-  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
-  return raw
-    .replace(/^Error invoking remote method '[^']*':\s*/, "")
-    .replace(/^[A-Za-z]*Error:\s*/, "")
-    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
-}
+const backendText = backendRefusalText;
 
 /** The tab to show: a track that no longer exists falls back to All tasks. */
 function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
@@ -146,6 +140,26 @@ export function ActionBoardSurface({
     },
     [updateSurfaceParams],
   );
+  // Track writes answer late. Each callback is bound to the project shown
+  // when it was handed out, and is dropped once another project is shown, so
+  // a late answer never moves the route or speaks for the wrong project.
+  const shownProjectRef = useRef(routeProjectId);
+  shownProjectRef.current = routeProjectId;
+  const trackCallbacks = useMemo(() => {
+    const projectId = routeProjectId;
+    const shown = () => shownProjectRef.current === projectId;
+    return {
+      select: (tab: ActionTrackTab) => {
+        if (shown()) selectTrackTab(tab);
+      },
+      notice: (text: string | null) => {
+        if (shown()) setTrackNotice(text);
+      },
+      error: (text: string | null) => {
+        if (shown()) setTrackError(text);
+      },
+    };
+  }, [routeProjectId, selectTrackTab]);
 
   const detailRequested = surfaceParams.detail === "1";
 
@@ -342,28 +356,30 @@ export function ActionBoardSurface({
           <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
             {routeProjectId ? (
               <ActionBoardTrackBar
+                key={routeProjectId}
                 api={tracksApi}
                 activeTab={trackTab}
-                onSelectTab={selectTrackTab}
+                onSelectTab={trackCallbacks.select}
                 projectId={routeProjectId}
                 tracks={tracksOfProject}
                 notice={trackNotice}
                 error={trackError}
-                onNotice={setTrackNotice}
-                onError={setTrackError}
+                onNotice={trackCallbacks.notice}
+                onError={trackCallbacks.error}
               />
             ) : null}
             <div className="lens-board-scroll u-min-h-0 u-flex-1 u-scroll-y">
               {routeProjectId && trackTab === "overview" ? (
                 <ActionBoardTrackOverview
+                  key={routeProjectId}
                   api={tracksApi}
                   items={projectItems}
                   projectId={routeProjectId}
                   projectName={routeProject}
                   tracks={tracksOfProject}
-                  onSelectTab={selectTrackTab}
-                  onNotice={setTrackNotice}
-                  onError={setTrackError}
+                  onSelectTab={trackCallbacks.select}
+                  onNotice={trackCallbacks.notice}
+                  onError={trackCallbacks.error}
                 />
               ) : null}
               {currentTrack ? (
@@ -373,10 +389,10 @@ export function ActionBoardSurface({
                   items={projectItems}
                   projectName={routeProject}
                   track={currentTrack}
-                  onError={setTrackError}
+                  onError={trackCallbacks.error}
                   onDeleted={(text) => {
-                    setTrackNotice(text);
-                    selectTrackTab("overview");
+                    trackCallbacks.notice(text);
+                    trackCallbacks.select("overview");
                   }}
                 />
               ) : null}
@@ -559,7 +575,7 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   const dirty = isDraftDirty(editor);
   const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const { tracks } = useActionBoardTracks();
+  const { tracks, status: tracksStatus } = useActionBoardTracks();
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
@@ -636,30 +652,50 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     closeDetail();
   }, [closeDetail]);
 
-  // A task with comment threads is refused unless delete_threads is passed:
-  // the refusal opens a separate confirmation naming the thread count, and
-  // only its confirm sends the flag.
+  // A task with comment threads is refused unless delete_threads is passed.
+  // The task is captured at the click; every answer is applied only while
+  // that task is still the selection (read from the selection store), and
+  // the flag is sent only from the confirmation, for the captured task.
+  // Nothing retries on its own.
   const deleteSelected = useCallback(() => {
     if (!selected) return;
-    setDeleteState({ phase: "busy" });
-    deleteActionBoardItem(selected.id).then(finishDelete, (error: unknown) => {
-      const blocking = commentThreadsBlockingDelete(error);
-      setDeleteState(
-        blocking
-          ? { phase: "confirm-threads", count: blocking.count, busy: false, error: null }
-          : { phase: "idle", error: `Not deleted: ${backendText(error)}` },
-      );
-    });
+    const taskId = selected.id;
+    const alias = selected.ref ?? null;
+    setDeleteState({ phase: "busy", taskId });
+    deleteActionBoardItem(taskId).then(
+      () => {
+        if (readSelectedActionId() === taskId) finishDelete();
+      },
+      (error: unknown) => {
+        if (readSelectedActionId() !== taskId) return;
+        const blocking = commentThreadsBlockingDelete(error, taskId);
+        setDeleteState(
+          blocking
+            ? { phase: "confirm-threads", taskId, alias, count: blocking.count, busy: false, error: null }
+            : { phase: "idle", error: `Not deleted: ${backendText(error)}` },
+        );
+      },
+    );
   }, [finishDelete, selected]);
 
   const deleteSelectedWithThreads = useCallback(() => {
-    if (!selected || deleteState.phase !== "confirm-threads") return;
-    const count = deleteState.count;
-    setDeleteState({ phase: "confirm-threads", count, busy: true, error: null });
-    deleteActionBoardItem(selected.id, { delete_threads: true }).then(finishDelete, (error: unknown) =>
-      setDeleteState({ phase: "confirm-threads", count, busy: false, error: backendText(error) }),
+    if (deleteState.phase !== "confirm-threads" || deleteState.busy) return;
+    const confirmed = deleteState;
+    if (readSelectedActionId() !== confirmed.taskId) {
+      setDeleteState({ phase: "idle", error: null });
+      return;
+    }
+    setDeleteState({ ...confirmed, busy: true, error: null });
+    deleteActionBoardItem(confirmed.taskId, { delete_threads: true }).then(
+      () => {
+        if (readSelectedActionId() === confirmed.taskId) finishDelete();
+      },
+      (error: unknown) => {
+        if (readSelectedActionId() !== confirmed.taskId) return;
+        setDeleteState({ ...confirmed, busy: false, error: backendText(error) });
+      },
     );
-  }, [deleteState, finishDelete, selected]);
+  }, [deleteState, finishDelete]);
 
   return (
     <ActionDetail
@@ -672,6 +708,7 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       saveError={saveError}
       selected={selected}
       tracks={tracks}
+      tracksUnavailable={tracksStatus.state === "unavailable"}
       onChange={(patch) => setEditor((current) => editDraft(current, patch))}
       onUseOtherVersion={(field) =>
         setEditor((current) => takeOtherDraftValue(current, field))

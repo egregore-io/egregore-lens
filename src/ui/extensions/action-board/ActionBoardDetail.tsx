@@ -86,8 +86,16 @@ function draftValueText(value: unknown): string {
 /** The detail's delete flow: a task with comment threads asks first. */
 export type ActionDeleteState =
   | { phase: "idle"; error: string | null }
-  | { phase: "busy" }
-  | { phase: "confirm-threads"; count: number | null; busy: boolean; error: string | null };
+  | { phase: "busy"; taskId: string }
+  | {
+      phase: "confirm-threads";
+      /** The task the user asked to delete, captured at the click. */
+      taskId: string;
+      alias: string | null;
+      count: number | null;
+      busy: boolean;
+      error: string | null;
+    };
 
 function threadCountText(count: number | null): string {
   if (count === null) return "comment threads";
@@ -111,6 +119,7 @@ export function ActionDetail({
   saveError = null,
   selected,
   tracks = [],
+  tracksUnavailable = false,
 }: {
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
@@ -131,6 +140,8 @@ export function ActionDetail({
   selected: ActionItem | null;
   /** Every project's tracks; the field offers the draft's project's only. */
   tracks?: readonly ActionTrack[];
+  /** No runtime: tracks cannot be read or set here. */
+  tracksUnavailable?: boolean;
 }) {
   if (!selected) {
     return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
@@ -301,6 +312,9 @@ export function ActionDetail({
                   <option value="">No track (pick a project first)</option>
                 )}
               </Select>
+              {tracksUnavailable ? (
+                <span className="lens-board-detail-error">Tracks are not available in this window.</span>
+              ) : null}
             </Field>
             <Field label="Assignee">
               <Input
@@ -588,7 +602,7 @@ export function ActionDetail({
           title="Delete this task and its comment threads?"
           description={
             deleteState.phase === "confirm-threads"
-              ? `${alias ?? "This task"} has ${threadCountText(deleteState.count)}. Deleting the task deletes ${
+              ? `${deleteState.alias ?? "This task"} has ${threadCountText(deleteState.count)}. Deleting the task deletes ${
                   deleteState.count === 1 ? "it" : "them"
                 } and every comment in ${deleteState.count === 1 ? "it" : "them"}. This cannot be undone.`
               : undefined

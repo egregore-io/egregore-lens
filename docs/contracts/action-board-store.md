@@ -144,6 +144,17 @@ runtime's `actionItems`) resolve with exactly what the backend returned and
 put it in the cache, or reject with the backend's error and leave the cache
 as it was. Deleting a track also drops it from the cached items at once.
 
+The runtime is read only by the React hook `useActionBoardTracks` (as
+Projects does), never by the store's plain functions or at module load. Each
+writer receives the hook's captured `actionItems` for its one operation; a
+read captures the source bound by the current subscribers. With no runtime
+the hook reports `unavailable` and its writers reject; a read with no source
+bound marks the tracks `stale` ("Tracks are not available in this window.");
+absence is never reported as current tracks or a successful write. On the
+board, every answer from a track write is bound to the project shown when
+it started and is dropped once another project is shown, so a late answer
+never changes the route, the notice or the error.
+
 ## Board surface
 
 With a project selected, the Action Board shows that project's tracks as

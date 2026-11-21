@@ -69,6 +69,10 @@ export function createFakeActionItemsBackend() {
     trackListCalls: 0,
     holdTracks: false,
     heldTracks: [] as Array<() => void>,
+    /** When set, projects.action_item_delete rejects with it (any refusal text). */
+    failDelete: null as Error | null,
+    holdDeletes: false,
+    heldDeletes: [] as Array<() => void>,
     /** Every command received, in order (to prove what was and was not called). */
     calls: [] as Array<{ command: string; args: Record<string, unknown> }>,
   };
@@ -196,6 +200,8 @@ export function createFakeActionItemsBackend() {
       }
       case "projects.action_item_delete": {
         const id = String(args.id);
+        if (state.holdDeletes) await new Promise<void>((resolve) => state.heldDeletes.push(resolve));
+        if (state.failDelete) throw state.failDelete;
         // As the backend: a task with comment threads is deleted only with
         // delete_threads, and then its threads go in the same write.
         const threadCount = comments.taskThreadCount(id);
@@ -344,6 +350,9 @@ export function createFakeActionItemsBackend() {
     releaseHeld(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.held.splice(0, count)) resolve();
     },
+    releaseHeldDeletes(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldDeletes.splice(0, count)) resolve();
+    },
     releaseHeldTracks(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.heldTracks.splice(0, count)) resolve();
     },
@@ -374,6 +383,9 @@ export function createFakeActionItemsBackend() {
       state.failList = null;
       state.calls = [];
       state.failTrackList = null;
+      state.failDelete = null;
+      state.holdDeletes = false;
+      state.heldDeletes = [];
       state.trackListCalls = 0;
       state.holdTracks = false;
       state.heldTracks = [];

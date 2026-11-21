@@ -88,6 +88,15 @@ function codePoints(text: string): number {
   return [...text].length;
 }
 
+/** A lone UTF-16 surrogate cannot be encoded as UTF-8 (Python `_encodable`). */
+function hasLoneSurrogate(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 /** Unicode category Cc, except the allowed characters. */
 function hasControlCharacter(text: string, allowed = ""): boolean {
   for (const ch of text) {
@@ -301,9 +310,31 @@ export function createFakeActionItemsBackend() {
     return value;
   }
 
+  /**
+   * A StrictStr / list argument as the backend's model validates it before
+   * any rule: an omitted field takes its default, an explicit null (or any
+   * other non-string) is refused.
+   */
+  function strictText(command: string, value: unknown, field: string, fallback = ""): string {
+    if (value === undefined) return fallback;
+    if (typeof value !== "string") fail(command, `${field}: Input should be a valid string`);
+    return value;
+  }
+
+  function strictOptionalText(command: string, value: unknown, field: string): string | null {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string") fail(command, `${field}: Input should be a valid string`);
+    return value;
+  }
+
+  function encodable(command: string, value: string, label: string): string {
+    if (hasLoneSurrogate(value)) fail(command, `${label} is not valid text`);
+    return value;
+  }
+
   function singleLineText(command: string, value: unknown, label: string, max: number, required: boolean): string {
     if (typeof value !== "string") fail(command, `${label} must be text`);
-    if (hasControlCharacter(value)) fail(command, `${label} contains control characters`);
+    if (hasControlCharacter(encodable(command, value, label))) fail(command, `${label} contains control characters`);
     const text = value.trim();
     if (required && !text) fail(command, `${label} cannot be empty`);
     if (codePoints(text) > max) fail(command, `${label} exceeds ${max} characters`);
@@ -312,6 +343,7 @@ export function createFakeActionItemsBackend() {
 
   function multilineText(command: string, value: unknown, label: string, max: number): string {
     if (typeof value !== "string") fail(command, `${label} must be text`);
+    encodable(command, value, label);
     if (codePoints(value) > max) fail(command, `${label} exceeds ${max} characters`);
     if (hasControlCharacter(value, "\n\t")) fail(command, `${label} contains control characters`);
     return value;
@@ -381,19 +413,33 @@ export function createFakeActionItemsBackend() {
   /** As action_decision_create_impl: validate everything, then insert. */
   function insertDecision(command: string, args: Record<string, unknown>): ActionDecision {
     rejectExtra(command, args, DECISION_FIELDS["projects.action_decision_create"]);
-    const rawOptions = args.options ?? [];
+    // Type checks first, as the backend's model: only an omitted field takes its default.
+    const rawOptions = args.options === undefined ? [] : args.options;
     if (!Array.isArray(rawOptions)) fail(command, "options: Input should be a valid list");
     for (const option of rawOptions) rejectExtra(command, option, DECISION_OPTION_FIELDS);
-    const title = singleLineText(command, args.title, "decision title", DECISION_BOUNDS.title, true);
-    const context = multilineText(command, args.context ?? "", "decision context", DECISION_BOUNDS.context);
-    const area = singleLineText(command, args.area ?? "", "decision area", DECISION_BOUNDS.area, false);
+    if (args.title === undefined) fail(command, "title: Field required");
+    const rawTitle = strictText(command, args.title, "title");
+    const rawContext = strictText(command, args.context, "context");
+    const rawArea = strictText(command, args.area, "area");
+    const rawRecommendation = strictText(command, args.recommendation, "recommendation");
+    const rawDescriptions = rawOptions.map((raw: Record<string, unknown>) => {
+      if (raw.label === undefined) fail(command, "label: Field required");
+      strictText(command, raw.label, "label");
+      return strictText(command, raw.description, "description");
+    });
+    strictOptionalText(command, args.project_id, "project_id");
+    strictOptionalText(command, args.track_id, "track_id");
+    strictOptionalText(command, args.recommended_key, "recommended_key");
+    const title = singleLineText(command, rawTitle, "decision title", DECISION_BOUNDS.title, true);
+    const context = multilineText(command, rawContext, "decision context", DECISION_BOUNDS.context);
+    const area = singleLineText(command, rawArea, "decision area", DECISION_BOUNDS.area, false);
     if (rawOptions.length > DECISION_BOUNDS.options) fail(command, `decision options exceed ${DECISION_BOUNDS.options}`);
     const options: ActionDecisionOption[] = [];
     rawOptions.forEach((raw: Record<string, unknown>, index: number) => {
       const label = singleLineText(command, raw.label, "decision option label", DECISION_BOUNDS.optionLabel, true);
       const description = multilineText(
         command,
-        raw.description ?? "",
+        rawDescriptions[index],
         "decision option description",
         DECISION_BOUNDS.optionDescription,
       );
@@ -406,7 +452,7 @@ export function createFakeActionItemsBackend() {
     }
     const recommendation = multilineText(
       command,
-      args.recommendation ?? "",
+      rawRecommendation,
       "decision recommendation",
       DECISION_BOUNDS.recommendation,
     );
@@ -725,7 +771,7 @@ export function createFakeActionItemsBackend() {
         const expected = expectedRevision(command, args.expected_revision);
         const via = args.via;
         if (via !== "approve" && via !== "change") fail(command, "via must be approve or change");
-        const note = multilineText(command, args.note ?? "", "decision note", DECISION_BOUNDS.note);
+        const note = multilineText(command, strictText(command, args.note, "note"), "decision note", DECISION_BOUNDS.note);
         let optionKey: string | null = null;
         let text: string | null = null;
         if (via === "approve") {
@@ -769,7 +815,7 @@ export function createFakeActionItemsBackend() {
         rejectExtra(command, args, DECISION_FIELDS[command]);
         const id = entityId(command, args.id, "decision id");
         const expected = expectedRevision(command, args.expected_revision);
-        const note = multilineText(command, args.note ?? "", "decision note", DECISION_BOUNDS.note);
+        const note = multilineText(command, strictText(command, args.note, "note"), "decision note", DECISION_BOUNDS.note);
         const verb = command === "projects.action_decision_reopen" ? "reopen" : "withdraw";
         await heldDecisionWrite();
         return transitionDecision(command, id, expected, (decision) => {

@@ -689,3 +689,116 @@ describe("fake backend parity: decisions", () => {
     await expect(createActionDecision({ title: "again" })).resolves.toMatchObject({ ref: "D-1" });
   });
 });
+
+// The backend's argument models type-check before any rule runs: an explicit
+// null is refused for every StrictStr / list field with a default (only an
+// omitted field takes the default), and text that cannot be encoded as UTF-8
+// (a lone UTF-16 surrogate) is "<label> is not valid text".
+describe("fake backend parity: null fields and lone surrogates", () => {
+  let fake: ReturnType<typeof createFakeActionItemsBackend>;
+  let frames: Array<Record<string, unknown>>;
+
+  beforeEach(() => {
+    fake = createFakeActionItemsBackend();
+    frames = [];
+    fake.channels.set(
+      "agui",
+      new Set([
+        (frame: unknown) => {
+          const value = JSON.parse(String(frame).replace(/^data: /, "")) as { name: string; value: Record<string, unknown> };
+          if (value.name === "action_items_changed") frames.push(value.value);
+        },
+      ]),
+    );
+  });
+
+  it.each([
+    [{ context: null }, "context: Input should be a valid string"],
+    [{ area: null }, "area: Input should be a valid string"],
+    [{ recommendation: null }, "recommendation: Input should be a valid string"],
+    [{ options: null }, "options: Input should be a valid list"],
+    [{ options: [{ label: "A", description: null }] }, "description: Input should be a valid string"],
+    [{ title: null }, "title: Input should be a valid string"],
+  ])("refuses an explicit null on create (%o) with no write and no frame", async (fields, message) => {
+    await expect(fake.invoke("projects.action_decision_create", { title: "t", ...fields })).rejects.toThrow(message);
+    expect(fake.decisions.size).toBe(0);
+    expect(frames).toEqual([]);
+  });
+
+  it("still takes null for the nullable fields, as the backend does", async () => {
+    const created = (await fake.invoke("projects.action_decision_create", {
+      title: "t",
+      project_id: null,
+      track_id: null,
+      recommended_key: null,
+      options: [{ label: "A" }],
+    })) as ActionDecision;
+    expect(created).toMatchObject({ project_id: null, track_id: null, recommended_key: null });
+    await expect(
+      fake.invoke("projects.action_decision_answer", {
+        id: created.id,
+        expected_revision: 1,
+        via: "change",
+        option_key: null,
+        text: "words",
+      }),
+    ).resolves.toMatchObject({ status: "ok" });
+  });
+
+  it.each(["projects.action_decision_answer", "projects.action_decision_reopen", "projects.action_decision_withdraw"])(
+    "refuses an explicit null note on %s with no write and no frame",
+    async (command) => {
+      const created = (await fake.invoke("projects.action_decision_create", {
+        title: "t",
+        options: [{ label: "A" }],
+        recommended_key: "a",
+      })) as ActionDecision;
+      let revision = 1;
+      if (command === "projects.action_decision_reopen") {
+        revision = ((await fake.invoke("projects.action_decision_answer", {
+          id: created.id,
+          expected_revision: 1,
+          via: "approve",
+        })) as { decision: ActionDecision }).decision.revision;
+      }
+      frames.length = 0;
+      const history = fake.decisionEvents.length;
+      const args: Record<string, unknown> = { id: created.id, expected_revision: revision, note: null };
+      if (command === "projects.action_decision_answer") args.via = "approve";
+      await expect(fake.invoke(command, args)).rejects.toThrow("note: Input should be a valid string");
+      expect(fake.decisionEvents.length).toBe(history);
+      expect(fake.decisions.get(created.id)?.revision).toBe(revision);
+      expect(frames).toEqual([]);
+    },
+  );
+
+  it.each([
+    [{ title: "a\ud800b" }, "decision title is not valid text"],
+    [{ title: "t", context: "lone \udc00 low" }, "decision context is not valid text"],
+    [{ title: "t", area: "\ud83d" }, "decision area is not valid text"],
+    [{ title: "t", options: [{ label: "A\udfff" }] }, "decision option label is not valid text"],
+    [{ title: "t", options: [{ label: "A", description: "x\ud800" }] }, "decision option description is not valid text"],
+    [{ title: "t", recommendation: "\udc00\ud800" }, "decision recommendation is not valid text"],
+  ])("refuses a lone surrogate on create (%o) with no write and no frame", async (fields, message) => {
+    await expect(fake.invoke("projects.action_decision_create", fields)).rejects.toThrow(message);
+    expect(fake.decisions.size).toBe(0);
+    expect(frames).toEqual([]);
+  });
+
+  it("refuses a lone surrogate in an answer or a note, and keeps paired surrogates", async () => {
+    const created = (await fake.invoke("projects.action_decision_create", {
+      title: "Paired \u{1F600} is fine",
+      options: [{ label: "A" }],
+    })) as ActionDecision;
+    expect(created.title).toBe("Paired \u{1F600} is fine");
+    frames.length = 0;
+    await expect(
+      fake.invoke("projects.action_decision_answer", { id: created.id, expected_revision: 1, via: "change", text: "x\ud800" }),
+    ).rejects.toThrow("answer text is not valid text");
+    await expect(
+      fake.invoke("projects.action_decision_withdraw", { id: created.id, expected_revision: 1, note: "\udc00" }),
+    ).rejects.toThrow("decision note is not valid text");
+    expect(fake.decisionEvents.length).toBe(0);
+    expect(frames).toEqual([]);
+  });
+});

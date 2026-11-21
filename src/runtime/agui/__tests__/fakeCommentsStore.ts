@@ -5,7 +5,9 @@
 // tombstoned recipients, newest-first thread pages and oldest-first comment
 // pages with exclusive cursors. Every committed write emits
 // `comment_threads_changed` through the shared `emitFrame`. Failures carry the
-// bridge's "<command>: <message>" prefix, as over Electron.
+// bridge's "<command>: <message>" prefix, as over Electron. A refused store
+// (`refuse`) fails every comments command with "comment store unavailable:
+// <reason>", as lens/domains/comments/availability.py does.
 import type {
   CommentEntry,
   CommentReceipt,
@@ -13,6 +15,9 @@ import type {
   CommentThreadRecipient,
   PersistedActionItem,
 } from "../../implementations/tauriDomains";
+
+type StoredEntryInput = Pick<CommentEntry, "kind" | "author" | "source" | "relay" | "body"> &
+  Partial<Pick<CommentEntry, "reply_to_entry_id" | "reply_capability_id">>;
 
 type StoredThread = CommentThread & {
   entries: CommentEntry[];
@@ -35,6 +40,8 @@ export function createFakeCommentsStore({
   /** Optional per-command hold: resolves when released (to stage late pages). */
   const holds = new Map<string, Array<() => void>>();
   const holding = new Set<string>();
+  /** While set, every comments command is refused with this reason. */
+  const refusal = { reason: null as string | null };
 
   function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -116,6 +123,9 @@ export function createFakeCommentsStore({
   }
 
   async function handle(command: string, args: Record<string, unknown>): Promise<unknown> {
+    if (refusal.reason !== null && command.startsWith("comments.")) {
+      fail(command, `comment store unavailable: ${refusal.reason}`);
+    }
     switch (command) {
       case "comments.threads_list": {
         if (args.subject === undefined && args.project_id === undefined) {
@@ -187,7 +197,10 @@ export function createFakeCommentsStore({
         };
         threads.set(thread.id, thread);
         changed(thread, "opened");
-        return publicThread(thread);
+        // Committed already: a hold delays only the answer.
+        const answer = publicThread(thread);
+        await maybeHold(command);
+        return answer;
       }
       case "comments.entry_append": {
         const thread = requireThread(command, args.thread_id);
@@ -257,10 +270,7 @@ export function createFakeCommentsStore({
     return Number(thread.ref.slice(3));
   }
 
-  function appendEntry(
-    thread: StoredThread,
-    input: Pick<CommentEntry, "kind" | "author" | "source" | "relay" | "body">,
-  ): CommentEntry {
+  function appendEntry(thread: StoredThread, input: StoredEntryInput): CommentEntry {
     counters.entry += 1;
     const number = thread.entries.length + 1;
     const entry: CommentEntry = {
@@ -340,15 +350,45 @@ export function createFakeCommentsStore({
       changed(thread, "appended", { entryId: entry.id });
       return clone(entry);
     },
-    /** Write a stored comment directly (a row as storage holds it). */
+    /**
+     * Store a reply accepted by the local reply door (C39 `admit_local_reply`):
+     * an agent-authored `reply` for the capability's captured recipient,
+     * answering `replyTo` (default: the thread's newest comment).
+     */
+    replyDoorEntry(
+      threadId: string,
+      input: { body: string; author: CommentEntry["author"]; replyTo?: string; capabilityId?: string },
+    ): CommentEntry {
+      const thread = requireThread("test.reply_door", threadId);
+      const answered = input.replyTo ?? thread.entries[thread.entries.length - 1]?.id;
+      if (!answered) fail("test.reply_door", "a door reply answers a comment");
+      const entry = appendEntry(thread, {
+        kind: "reply",
+        author: input.author,
+        source: "local_reply_door",
+        relay: null,
+        body: input.body,
+        reply_to_entry_id: answered,
+        reply_capability_id: input.capabilityId ?? `capability-${counters.entry + 1}`,
+      });
+      changed(thread, "reply", { entryId: entry.id });
+      return clone(entry);
+    },
+    /**
+     * Write a stored comment directly (a row as storage holds it, or a
+     * malformed one: reply fields are copied exactly when given).
+     */
     storeEntry(threadId: string, entry: Partial<CommentEntry> & Pick<CommentEntry, "body">): CommentEntry {
       const thread = requireThread("test.store", threadId);
       const stored = appendEntry(thread, {
         kind: entry.kind ?? "note",
         author: entry.author ?? { type: "user", id: "user", label: "User" },
-        source: entry.source ?? "local_user",
+        // A source given as undefined is stored missing (a malformed row).
+        source: "source" in entry ? (entry.source as CommentEntry["source"]) : "local_user",
         relay: entry.relay ?? null,
         body: entry.body,
+        ...("reply_to_entry_id" in entry ? { reply_to_entry_id: entry.reply_to_entry_id } : {}),
+        ...("reply_capability_id" in entry ? { reply_capability_id: entry.reply_capability_id } : {}),
       });
       if (entry.recipients) stored.recipients = clone(entry.recipients);
       return clone(stored);
@@ -384,7 +424,15 @@ export function createFakeCommentsStore({
         changed(thread, "admitted", { entryId });
       }
     },
-    /** Delay answers to a read verb until released. */
+    /** Refuse every comments command, as a comment store refused at open. */
+    refuse(reason: string) {
+      refusal.reason = reason;
+    },
+    /** Answer comments commands again (the store was re-examined and opened). */
+    restore() {
+      refusal.reason = null;
+    },
+    /** Delay answers to a read verb, or to a committed thread open, until released. */
     hold(command: string) {
       holding.add(command);
     },
@@ -414,6 +462,7 @@ export function createFakeCommentsStore({
       for (const queue of holds.values()) for (const resolve of queue) resolve();
       holds.clear();
       holding.clear();
+      refusal.reason = null;
     },
   };
 }

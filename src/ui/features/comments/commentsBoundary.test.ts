@@ -28,7 +28,9 @@ const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
 const HOST_IMPORT =
   /from\s+["'][^"']*(?:action-board|nexus|projects-dashboard|project-wiki|@\/plugin|plugins\/|@\/ui\/extensions)[^"']*["']/;
 const WIRE_FIELD =
-  /\b(?:thread_id|subject_ref|subject_kind|subject_key|entry_count|entries_before|threads_before|created_at|closed_at|removed_at|added_at|target_id|project_id|thread_recipient_id|entry_recipient_id|entry_limit|thread_limit|include_removed|recipient_id)\b/;
+  /\b(?:thread_id|subject_ref|subject_kind|subject_key|entry_count|entries_before|threads_before|created_at|closed_at|removed_at|added_at|target_id|project_id|thread_recipient_id|entry_recipient_id|entry_limit|thread_limit|include_removed|recipient_id|reply_to_entry_id|reply_capability_id|local_reply_door|mention_ordinal|link_id)\b/;
+/** Provenance wire names the adapter must read itself, so no component has to. */
+const ADAPTER_PROVENANCE_FIELDS = ["reply_to_entry_id", "reply_capability_id", "local_reply_door"];
 
 describe("core comments boundary", () => {
   it("imports no Action Board, Nexus, plugin or extension code, tests included", () => {
@@ -64,5 +66,9 @@ describe("core comments boundary", () => {
       .filter((file) => WIRE_FIELD.test(read(file)));
     expect(offenders).toEqual([]);
     expect(WIRE_FIELD.test(read(ADAPTER))).toBe(true);
+    const adapter = read(ADAPTER);
+    expect(ADAPTER_PROVENANCE_FIELDS.filter((name) => !new RegExp(`\\b${name}\\b`).test(adapter))).toEqual(
+      [],
+    );
   });
 });

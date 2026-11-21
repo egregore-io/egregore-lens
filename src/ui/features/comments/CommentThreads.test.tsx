@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import * as domain from "@/runtime/implementations/tauriDomains";
-import type { PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { CommentEntry, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -17,6 +17,7 @@ import {
 import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
+import { NOT_SENT_MARKER, REPLY_DOOR_PROVENANCE_NOTE, STORE_UNAVAILABLE_TEXT } from "./commentFormat";
 import { ReadOnlyCommentThreads } from "./ReadOnlyCommentThreads";
 
 const backend = createFakeActionItemsBackend();
@@ -57,6 +58,25 @@ function threadCard(alias: string, scope: HTMLElement = document.body) {
 function commandsSince(start: number) {
   return backend.state.calls.slice(start).map((call) => call.command);
 }
+
+const WRITE_VERBS = /^comments\.(thread_open|entry_append|thread_close|thread_reopen|recipient_add|recipient_remove)$/;
+
+function writesSince(start: number) {
+  return commandsSince(start).filter((command) => WRITE_VERBS.test(command));
+}
+
+/** A change event for subject a1, as the bridge would deliver it. */
+function refreshA1() {
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("lens:comment-threads-refresh", {
+        detail: { threadId: null, subjectKind: "task", subjectKey: "a1", change: "appended" },
+      }),
+    );
+  });
+}
+
+const REFUSED_REASON = "unknown comment schema; PRAGMA foreign_keys must be off, so it cannot be proven";
 
 beforeEach(() => {
   backend.reset();
@@ -397,6 +417,77 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     expect(within(local).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
   });
 
+  it("shows a door reply for its recipient via the Lens reply command, with an expandable provenance note", async () => {
+    const thread = await openThreadWith("a1", ["Can you check the totals?"]);
+    const asked = backend.comments.threads.get(thread.id)!.entries[0];
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "Checked, they add up",
+      author: { type: "agent", id: "paul", label: "Paul" },
+      replyTo: asked.id,
+      capabilityId: "capability-secret-9",
+    });
+    const view = render(<CommentThreads subject={subjectA} />);
+    const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
+    expect(row.getAttribute("data-author")).toBe("reply_door");
+    expect(within(row).getByText("Reply for Paul via Lens reply command")).toBeTruthy();
+    expect(within(row).getByText("Checked, they add up")).toBeTruthy();
+
+    // The note is a real, focusable button that discloses a controlled region.
+    const toggle = within(row).getByRole("button", { name: "About this reply" });
+    expect(toggle.tagName).toBe("BUTTON");
+    expect(toggle.getAttribute("type")).toBe("button");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const note = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(note).not.toBeNull();
+    expect(row.contains(note)).toBe(true);
+    expect(note!.hidden).toBe(true);
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(note!.hidden).toBe(false);
+    expect(note!.textContent).toBe(REPLY_DOOR_PROVENANCE_NOTE);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(note!.hidden).toBe(true);
+
+    // Neither the user nor an agent, never verified, and no delivery marker.
+    const head = row.querySelector(".lens-comments-entry-head")!;
+    expect(head.textContent).not.toMatch(/\buser\b|\bagent\b|via relay|verified|authenticated/i);
+    expect(row.textContent).not.toMatch(/\bUser\b|\bAgent\b|Agent, via relay|verified|authenticated/);
+    expect(within(row).queryByText(NOT_SENT_MARKER)).toBeNull();
+    // The capability id is a reference, never shown or put in the markup.
+    expect(view.container.innerHTML).not.toContain("capability-secret-9");
+    expect(document.body.innerHTML).not.toContain("capability-secret");
+  });
+
+  it("shows an unknown source or malformed door evidence as unrecognised, never as the user or an agent", async () => {
+    const thread = await openThreadWith("a1", ["Question"]);
+    const asked = backend.comments.threads.get(thread.id)!.entries[0];
+    backend.comments.storeEntry(thread.id, {
+      body: "From somewhere else",
+      source: "imported" as unknown as CommentEntry["source"],
+      author: { type: "user", id: "user", label: "User" },
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "Door without its key",
+      kind: "reply",
+      source: "local_reply_door",
+      author: { type: "agent", id: "mallory", label: "Mallory" },
+      reply_to_entry_id: asked.id,
+    });
+    render(<CommentThreads subject={subjectA} />);
+    for (const alias of ["TH-1#2", "TH-1#3"]) {
+      const row = await screen.findByRole("listitem", { name: `Comment ${alias}` });
+      expect(row.getAttribute("data-author")).toBe("unrecognised");
+      expect(within(row).getByText("Unrecognised source")).toBeTruthy();
+      const head = row.querySelector(".lens-comments-entry-head")!;
+      expect(head.textContent).not.toMatch(/\bUser\b|\bAgent\b|Mallory|via relay|reply command/);
+      expect(within(row).queryByText(NOT_SENT_MARKER)).toBeNull();
+      expect(within(row).queryByRole("button", { name: "About this reply" })).toBeNull();
+    }
+  });
+
   it("shows recipients as the thread's selection only, with no picker", async () => {
     const thread = await openThreadWith("a1", ["Hello"]);
     await domain.addCommentRecipient(thread.id, {
@@ -522,6 +613,24 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
     ).toBeTruthy();
   });
 
+  it("keeps the missing-subject copy for a missing subject only, never for a refused store", async () => {
+    const view = render(
+      <CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />,
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Anyone?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    await screen.findByText("This task is no longer available. Its comments are read-only.");
+    expect(screen.queryByText(STORE_UNAVAILABLE_TEXT)).toBeNull();
+    view.unmount();
+
+    backend.comments.refuse(REFUSED_REASON);
+    render(<CommentThreads subject={subjectA} />);
+    expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(screen.queryByText(/no longer available/)).toBeNull();
+  });
+
   it("isolates a failing port: inline errors, no crash, the host keeps rendering", async () => {
     const throwing = {
       subjectKey: () => "a1",
@@ -638,5 +747,164 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
     expect(
       within(legacy).queryByRole("button", { name: /Send|Close thread|Reopen|New thread/ }),
     ).toBeNull();
+  });
+});
+
+describe("CommentThreads: a refused comment store", () => {
+  it("is read-only with its own copy and reason: no composer or actions, content and drafts kept, nothing written", async () => {
+    for (let index = 0; index < 10; index += 1) await openThreadWith("a1", [`Thread ${index + 1}`]);
+    await openThreadWith(
+      "a1",
+      Array.from({ length: 21 }, (_, index) => `Kept ${index + 1}`),
+    );
+    render(<CommentThreads subject={subjectA} />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-11" });
+    fireEvent.change(box, { target: { value: "Unsent thought" } });
+    fireEvent.click(screen.getByRole("button", { name: "New thread" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "First comment of a new thread" }), {
+      target: { value: "New idea" },
+    });
+    expect(screen.getByRole("button", { name: "Show older threads" })).toBeTruthy();
+    expect(within(threadCard("TH-11")).getByRole("button", { name: "Show earlier comments" })).toBeTruthy();
+
+    backend.comments.refuse(REFUSED_REASON);
+    const before = backend.state.calls.length;
+    refreshA1();
+
+    expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(panel().textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(panel().textContent).not.toMatch(/nothing was changed|no longer available/i);
+    // Loaded content stays.
+    expect(within(threadCard("TH-11")).getByText("Kept 21")).toBeTruthy();
+    expect(within(threadCard("TH-2")).getByText("Thread 2")).toBeTruthy();
+    // No composer and no action.
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: /Send|Close thread|Reopen|New thread|Show older|Show earlier|Cancel|recipient/i,
+      }),
+    ).toBeNull();
+    // The drafts are kept and shown as not sendable now.
+    expect(within(threadCard("TH-11")).getByText("Unsent thought")).toBeTruthy();
+    expect(screen.getByText("New idea")).toBeTruthy();
+    await flush();
+    await flush();
+    // One refused read, no retry, and not one write.
+    expect(commandsSince(before)).toEqual(["comments.threads_list"]);
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("never offers Start a thread when the first read is refused", async () => {
+    backend.comments.refuse(REFUSED_REASON);
+    render(<CommentThreads subject={subjectA} />);
+    expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(panel().textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send|New thread/ })).toBeNull();
+    // It is not known to be empty, so it does not say so.
+    expect(screen.queryByText("No comments.")).toBeNull();
+    expect(screen.queryByText("Loading comments")).toBeNull();
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("does not send a new thread's first comment when the refusal arrives while the open is out", async () => {
+    render(<CommentThreads subject={subjectA} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Kick off" },
+    });
+    backend.comments.hold("comments.thread_open");
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    await flush();
+    expect(backend.comments.heldCount("comments.thread_open")).toBe(1);
+
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await screen.findByText(STORE_UNAVAILABLE_TEXT);
+    backend.comments.stopHolding("comments.thread_open");
+    await act(async () => {
+      backend.comments.release("comments.thread_open");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+
+    // The open was already dispatched and keeps its result; the append was never sent.
+    expect(commandsSince(0).filter((command) => command === "comments.entry_append")).toEqual([]);
+    expect(backend.comments.threads.get("thread-1")?.entries).toEqual([]);
+    const card = await waitFor(() => threadCard("TH-1"));
+    expect(within(card).getByText("Kick off")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("keeps a dispatched write's own result, retries nothing, and recovers on a fresh refresh with the draft intact", async () => {
+    const thread = await openThreadWith("a1", ["Before"]);
+    render(
+      <Bridge>
+        <CommentThreads subject={subjectA} />
+      </Bridge>,
+    );
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "Still mine" } });
+    backend.comments.refuse(REFUSED_REASON);
+    fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
+
+    expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    const alert = within(threadCard("TH-1")).getByRole("alert");
+    expect(alert.textContent).toContain("Not saved.");
+    expect(alert.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(within(threadCard("TH-1")).getByText("Still mine")).toBeTruthy();
+    const settled = backend.state.calls.length;
+    await flush();
+    await flush();
+    expect(commandsSince(settled)).toEqual([]);
+
+    // The store is back; another surface's committed write is the event that
+    // triggers one fresh read for this owner.
+    backend.comments.restore();
+    await act(async () => {
+      await domain.appendComment(thread.id, { kind: "note", body: "From elsewhere" });
+    });
+    await waitFor(() => expect(screen.queryByText(STORE_UNAVAILABLE_TEXT)).toBeNull());
+    expect(within(threadCard("TH-1")).getByText("From elsewhere")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Comment on TH-1" }) as HTMLTextAreaElement).value).toBe(
+      "Still mine",
+    );
+    // The refused comment was not resent.
+    expect(backend.comments.threads.get(thread.id)!.entries.map((entry) => entry.body)).toEqual([
+      "Before",
+      "From elsewhere",
+    ]);
+  });
+
+  it("latches only the panel whose operation was refused; another panel's success never clears it", async () => {
+    await openThreadWith("a1", ["About A"]);
+    await openThreadWith("b1", ["About B"]);
+    render(
+      <>
+        <CommentThreads subject={subjectA} label="A comments" />
+        <CommentThreads subject={subjectB} label="B comments" />
+      </>,
+    );
+    const a = panel("A comments");
+    const b = panel("B comments");
+    const boxA = await within(a).findByRole("textbox", { name: "Comment on TH-1" });
+    await within(b).findByRole("textbox", { name: "Comment on TH-2" });
+
+    backend.comments.refuse(REFUSED_REASON);
+    fireEvent.change(boxA, { target: { value: "For A" } });
+    fireEvent.click(within(a).getByRole("button", { name: "Send comment on TH-1" }));
+    expect(await within(a).findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(within(b).queryByText(STORE_UNAVAILABLE_TEXT)).toBeNull();
+
+    backend.comments.restore();
+    fireEvent.change(within(b).getByRole("textbox", { name: "Comment on TH-2" }), {
+      target: { value: "B works" },
+    });
+    fireEvent.click(within(b).getByRole("button", { name: "Send comment on TH-2" }));
+    await waitFor(() => expect(within(b).getByText("B works")).toBeTruthy());
+    await flush();
+    expect(within(a).getByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(within(a).queryByRole("textbox")).toBeNull();
+    expect(within(a).getByText("For A")).toBeTruthy();
   });
 });

@@ -6,12 +6,13 @@
 // probes, plus the same class of case elsewhere in the hook.
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  CommentEntryView,
-  CommentSubjectInput,
-  CommentThreadView,
-  CommentsChange,
-  CommentsPort,
+import {
+  CommentsPortError,
+  type CommentEntryView,
+  type CommentSubjectInput,
+  type CommentThreadView,
+  type CommentsChange,
+  type CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
 import { useCommentThreads } from "./useCommentThreads";
@@ -243,5 +244,214 @@ describe("useCommentThreads: coalesced refreshes keep the strongest requirement"
     expect(a.port.listRecipients).toHaveBeenCalledTimes(1);
     act(() => a.emit("appended"));
     await waitFor(() => expect(a.port.listRecipients).toHaveBeenCalledTimes(2));
+  });
+});
+
+const REFUSED = "comment store unavailable: unknown comment schema; foreign keys must be off";
+
+function refused() {
+  return new CommentsPortError("store_unavailable", REFUSED);
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+type Hook = { result: { current: ReturnType<typeof useCommentThreads> } };
+
+function expectLatched(hook: Hook) {
+  expect(hook.result.current.state.storeUnavailable).toEqual({ reason: REFUSED });
+}
+
+describe("useCommentThreads: a refused store latches its owner", () => {
+  it("latches from a read and makes retained callbacks write and page nothing, with no polling", async () => {
+    const a = makePort();
+    vi.mocked(a.port.listThreads).mockResolvedValue({
+      threads: [{ thread, entries: [], olderEntries: 3 }],
+      olderThreads: 5,
+    });
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+    const retained = hook.result.current;
+    vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+    act(() => a.emit("appended"));
+    await waitFor(() => expectLatched(hook));
+    const reads = vi.mocked(a.port.listThreads).mock.calls.length;
+
+    let results: unknown[] = [];
+    await act(async () => {
+      results = await Promise.all([
+        retained.appendTo("t1", "late"),
+        retained.startThread("new"),
+        retained.closeThread("t1"),
+        retained.reopenThread("t1"),
+        hook.result.current.appendTo("t1", "current"),
+      ]);
+      await retained.loadOlderThreads();
+      await retained.loadOlderEntries("t1");
+    });
+    expect(results[0]).toMatchObject({ ok: false, threadId: "t1" });
+    expect(results[1]).toMatchObject({ ok: false, threadId: null });
+    expect(results.slice(2, 4)).toEqual([false, false]);
+    for (const verb of ["appendComment", "openThread", "closeThread", "reopenThread", "addRecipient", "removeRecipient", "listEntries"] as const) {
+      expect(vi.mocked(a.port[verb])).not.toHaveBeenCalled();
+    }
+    await settle();
+    await settle();
+    // Nothing polls or retries: no read without an event.
+    expect(vi.mocked(a.port.listThreads).mock.calls.length).toBe(reads);
+    expectLatched(hook);
+    expect(hook.result.current.state.threads).toHaveLength(1);
+  });
+
+  it("latches from a recipient read, a write and an older page too", async () => {
+    for (const operation of ["recipients", "append", "older"] as const) {
+      const a = makePort();
+      vi.mocked(a.port.listThreads).mockResolvedValue({
+        threads: [{ thread, entries: [], olderEntries: null }],
+        olderThreads: operation === "older" ? 5 : null,
+      });
+      if (operation === "recipients") vi.mocked(a.port.listRecipients).mockRejectedValueOnce(refused());
+      const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+      await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+      if (operation === "append") {
+        vi.mocked(a.port.appendComment).mockRejectedValueOnce(refused());
+        await act(async () => {
+          const result = await hook.result.current.appendTo("t1", "body");
+          // The dispatched write keeps its actual result.
+          expect(result).toMatchObject({ ok: false, error: { detail: REFUSED } });
+        });
+      }
+      if (operation === "older") {
+        vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+        await act(async () => {
+          await hook.result.current.loadOlderThreads();
+        });
+      }
+      await waitFor(() => expectLatched(hook));
+      expect(a.port.appendComment).toHaveBeenCalledTimes(operation === "append" ? 1 : 0);
+      hook.unmount();
+    }
+  });
+
+  it("does not send the first comment when the refusal arrives between the open and the append", async () => {
+    const a = makePort();
+    const opened = deferred<CommentThreadView>();
+    vi.mocked(a.port.openThread).mockReturnValueOnce(opened.promise);
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    let pending!: ReturnType<typeof hook.result.current.startThread>;
+    act(() => {
+      pending = hook.result.current.startThread("first comment");
+    });
+    expect(hook.result.current.state.openingThread).toBe(true);
+    vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+    act(() => a.emit("appended"));
+    await waitFor(() => expectLatched(hook));
+
+    let outcome: Awaited<typeof pending> | undefined;
+    await act(async () => {
+      opened.resolve({ ...thread, id: "t2", alias: "TH-2" });
+      outcome = await pending;
+    });
+    expect(a.port.appendComment).not.toHaveBeenCalled();
+    // The thread is the open's actual result; the first comment is not saved.
+    expect(outcome).toMatchObject({ ok: false, threadId: "t2" });
+    expect(hook.result.current.state.threads.map((entry) => entry.thread.id)).toContain("t2");
+    expect(hook.result.current.state.openingThread).toBe(false);
+    expectLatched(hook);
+  });
+
+  it("is not cleared by a success from a read that started before the refusal, only by a fresh one", async () => {
+    const a = makePort();
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+    const stale = deferred<typeof page>();
+    vi.mocked(a.port.listThreads).mockReturnValueOnce(stale.promise);
+    act(() => a.emit("appended"));
+    vi.mocked(a.port.appendComment).mockRejectedValueOnce(refused());
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "refused");
+    });
+    expectLatched(hook);
+    await act(async () => {
+      stale.resolve(page);
+      await stale.promise;
+    });
+    await settle();
+    expectLatched(hook);
+    expect(a.port.appendComment).toHaveBeenCalledTimes(1);
+
+    // A refresh that starts after the refusal and succeeds clears it.
+    act(() => a.emit("appended"));
+    await waitFor(() => expect(hook.result.current.state.storeUnavailable).toBeNull());
+    await act(async () => {
+      await hook.result.current.appendTo("t1", "back");
+    });
+    expect(a.port.appendComment).toHaveBeenLastCalledWith("t1", "back");
+  });
+
+  it("is not cleared by a retired owner's success, for another subject or the same one", async () => {
+    const a = makePort();
+    const b = makePort();
+    const hook = renderHook(({ port, subject }) => useCommentThreads(port, subject), {
+      initialProps: { port: a.port, subject: subjectA },
+    });
+    await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+    // The first owner of A has a read out when the panel moves away.
+    const lateA = deferred<typeof page>();
+    vi.mocked(a.port.listThreads).mockReturnValueOnce(lateA.promise);
+    act(() => a.emit("appended"));
+    // Owner B's first read is out too.
+    const lateB = deferred<typeof page>();
+    vi.mocked(b.port.listThreads).mockReturnValueOnce(lateB.promise);
+    hook.rerender({ port: b.port, subject: subjectB });
+    // Back on A: a new owner whose first read is refused.
+    vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+    hook.rerender({ port: a.port, subject: subjectA });
+    await waitFor(() => expectLatched(hook));
+    await act(async () => {
+      lateA.resolve(page);
+      lateB.resolve(page);
+      await Promise.all([lateA.promise, lateB.promise]);
+    });
+    await settle();
+    expectLatched(hook);
+  });
+
+  it("is not cleared by an older page's success", async () => {
+    const a = makePort();
+    vi.mocked(a.port.listThreads).mockResolvedValue({
+      threads: [{ thread, entries: [entry], olderEntries: 1 }],
+      olderThreads: 5,
+    });
+    const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+    await waitFor(() => expect(hook.result.current.state.olderThreads).toBe(5));
+    const olderThreads = deferred<typeof page>();
+    const olderEntries = deferred<{ threadId: string; entries: CommentEntryView[]; olderEntries: null }>();
+    vi.mocked(a.port.listThreads).mockReturnValueOnce(olderThreads.promise);
+    vi.mocked(a.port.listEntries).mockReturnValueOnce(olderEntries.promise);
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = Promise.all([
+        hook.result.current.loadOlderThreads(),
+        hook.result.current.loadOlderEntries("t1"),
+      ]);
+    });
+    vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+    act(() => a.emit("appended"));
+    await waitFor(() => expectLatched(hook));
+    await act(async () => {
+      olderThreads.resolve({
+        threads: [{ thread: { ...thread, id: "t0", alias: "TH-0" }, entries: [], olderEntries: null }],
+        olderThreads: null,
+      });
+      olderEntries.resolve({ threadId: "t1", entries: [{ ...entry, id: "e0", number: 0 }], olderEntries: null });
+      await pending;
+    });
+    await settle();
+    expectLatched(hook);
   });
 });

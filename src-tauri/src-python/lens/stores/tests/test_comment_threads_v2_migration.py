@@ -56,7 +56,8 @@ def _use(path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def _v1_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "v1.sqlite3") -> Path:
+def _fixture_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
+    """The fixture byte for byte, as the v1 code at main 37891824 left it."""
     path = tmp_path / name
     shutil.copyfile(FIXTURE, path)
     conn = sqlite3.connect(path)
@@ -65,6 +66,27 @@ def _v1_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "v1.s
     finally:
         conn.close()
     return _use(path, monkeypatch)
+
+
+def _v1_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "v1.sqlite3") -> Path:
+    """A v1 store that is current for every OTHER schema step of this tree.
+
+    The fixture predates later additive steps on main (the project manager
+    table). They are independent of the comment tables, so they are applied
+    first, through the real connector with only the comment step disabled.
+    The comment tables stay exactly as the v1 code wrote them, and whatever a
+    test then sees change on open is the comment step's doing: every "no
+    writes" assertion stays whole-database.
+    """
+    path = _fixture_copy(tmp_path, monkeypatch, name)
+    with monkeypatch.context() as patch:
+        patch.setattr(sc, "ensure_comment_threads_schema", lambda conn: None)
+        _open()
+        settled = _schema_version(path)
+        _open()
+    assert _schema_version(path) == settled, "the other schema steps are current"
+    assert _state(path).state == "v1"
+    return path
 
 
 def _absent_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str = "absent.sqlite3") -> Path:
@@ -197,8 +219,12 @@ def _execute(path: Path, *statements: str) -> None:
 # ---------------------------------------------------------------------------
 
 def test_the_generated_fixture_is_exact_v1(tmp_path, monkeypatch):
+    raw = _fixture_copy(tmp_path, monkeypatch, "raw.sqlite3")
+    assert _state(raw).state == "v1"
     path = _v1_store(tmp_path, monkeypatch)
     assert _state(path).state == "v1"
+    assert _comment_objects(path) == _comment_objects(raw)
+    assert {t: _all_rows(path, t) for t in mig.V1_TABLES} == {t: _all_rows(raw, t) for t in mig.V1_TABLES}
     assert _all_rows(path, "comment_entries"), "the fixture holds comments"
 
 
@@ -706,3 +732,115 @@ def test_availability_is_per_store_and_not_retried_on_every_connection(tmp_path,
     assert len(attempts) == 3  # a schema_version change re-examines exactly once
     assert _comments_unavailable()
     assert len(attempts) == 3
+
+
+# ---------------------------------------------------------------------------
+# The connector: the comment step is the last schema step on open
+# ---------------------------------------------------------------------------
+
+def _tables(path: Path) -> set[str]:
+    conn = _raw(path)
+    try:
+        return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    finally:
+        conn.close()
+
+
+def _comment_objects(path: Path) -> list[tuple[Any, ...]]:
+    owned = set(mig.V2_TABLES)
+    return [row for row in _schema(path) if row[2] in owned]
+
+
+def _pre_project_manager_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The fixture exactly as main 37891824 left it: v1 comments and no
+    ``project_manager`` table (that additive step landed on main later)."""
+    path = _fixture_copy(tmp_path, monkeypatch, "older-main.sqlite3")
+    assert "project_manager" not in _tables(path)
+    return path
+
+
+def _record_steps(monkeypatch: pytest.MonkeyPatch, comment_step: Any = None) -> list[tuple[str, Any]]:
+    calls: list[tuple[str, Any]] = []
+    for name in ("ensure_action_board_schema", "ensure_project_manager_schema", "ensure_comment_threads_schema"):
+        real = comment_step if (comment_step and name == "ensure_comment_threads_schema") else getattr(sc, name)
+
+        def step(conn: Any, _real: Any = real, _name: str = name) -> Any:
+            calls.append((_name, conn))
+            return _real(conn)
+
+        monkeypatch.setattr(sc, name, step)
+    return calls
+
+
+def test_an_older_store_refusing_comments_still_gets_its_other_steps_and_is_examined_once(
+    tmp_path, monkeypatch, caplog
+):
+    path = _pre_project_manager_store(tmp_path, monkeypatch)
+    VARIANTS["unknown_index"](path)
+    comment_objects = _comment_objects(path)
+    comment_rows = {table: _all_rows(path, table) for table in mig.V1_TABLES}
+    attempts: list[int] = []
+    real = cts._recognise_in_snapshot
+
+    def counting(conn: Any) -> Any:
+        attempts.append(1)
+        return real(conn)
+
+    monkeypatch.setattr(cts, "_recognise_in_snapshot", counting)
+    with caplog.at_level(logging.ERROR):
+        for _ in range(4):
+            assert _comments_unavailable()
+
+    # Only comments degrade: the independent project manager step still ran.
+    assert "project_manager" in _tables(path)
+    assert _comment_objects(path) == comment_objects
+    assert {table: _all_rows(path, table) for table in mig.V1_TABLES} == comment_rows
+    # The refusal was decided at the open's final schema version: examined and
+    # logged once, not again because a later step changed the version.
+    assert len(attempts) == 1
+    assert len([r for r in caplog.records if "comment store unavailable" in r.getMessage()]) == 1
+
+
+def test_an_older_v1_store_upgrades_and_gains_its_other_steps(tmp_path, monkeypatch):
+    path = _pre_project_manager_store(tmp_path, monkeypatch)
+    entries = _typed_rows(path, "comment_entries", ENTRY_V1_COLUMNS)
+    _open()
+    assert _state(path).state == "v2"
+    assert "project_manager" in _tables(path)
+    assert _typed_rows(path, "comment_entries", ENTRY_V1_COLUMNS) == entries
+    assert not _comments_unavailable()
+
+
+def test_the_comment_step_runs_last_and_nothing_follows_a_refusal(tmp_path, monkeypatch):
+    _fresh_store(tmp_path, monkeypatch)
+    calls = _record_steps(monkeypatch)
+    _open()
+    assert [name for name, _ in calls] == [
+        "ensure_action_board_schema", "ensure_project_manager_schema", "ensure_comment_threads_schema",
+    ]
+
+    def refuse(conn: Any) -> None:
+        raise cts.CommentStoreSchemaRefused("injected refusal")
+
+    calls = _record_steps(monkeypatch, comment_step=refuse)
+    conn = sc._connect_ui_cache_db()
+    try:
+        assert [name for name, _ in calls][-1] == "ensure_comment_threads_schema"
+        assert calls[-1][1] is conn and not conn.in_transaction
+        conn.execute("SELECT COUNT(*) FROM project_manager").fetchone()
+    finally:
+        conn.close()
+
+
+def test_a_propagating_comment_failure_closes_the_connection_and_nothing_follows(tmp_path, monkeypatch):
+    _fresh_store(tmp_path, monkeypatch)
+
+    def broken(conn: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    calls = _record_steps(monkeypatch, comment_step=broken)
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        sc._connect_ui_cache_db()
+    assert [name for name, _ in calls][-1] == "ensure_comment_threads_schema"
+    with pytest.raises(sqlite3.ProgrammingError):
+        calls[-1][1].execute("SELECT 1")

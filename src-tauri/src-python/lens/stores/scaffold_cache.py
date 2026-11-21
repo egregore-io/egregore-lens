@@ -675,6 +675,12 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     )
     # Product tables: non-rebuildable user data, not cache.
     ensure_action_board_schema(conn)
+    ensure_project_manager_schema(conn)
+    # The comment step runs LAST. Its availability decision is cached against
+    # the store's schema_version, so no later step may change the schema in
+    # the same open (that would re-examine and re-log the refusal on the next
+    # connection). Every other step is independent of the comment tables and
+    # has already run, so a refused comment store degrades only comments.
     try:
         ensure_comment_threads_schema(conn)
     except CommentStoreSchemaRefused:
@@ -685,11 +691,10 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
             conn.close()
             raise
     except BaseException:
+        # I/O errors, corruption and a failed rollback propagate; the
+        # connection is never returned.
         conn.close()
         raise
-    # The project manager schema is independent of the comment store: it is
-    # ensured whether or not the comments feature degraded above.
-    ensure_project_manager_schema(conn)
     return conn
 
 

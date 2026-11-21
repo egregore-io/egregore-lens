@@ -69,9 +69,14 @@ into "comments only". While refused, every comments function fails with
 per exact store and profile, keyed by `(profile binding, realpath of the
 database file, st_dev, st_ino)` with the `schema_version` it was decided at,
 logged once with a bounded reason (no row data), and re-examined only when
-that schema version changes or the process restarts. There is no automatic
-reset or repair. This is selective degradation, not a promise that every
-mutation stays available.
+that schema version changes or the process restarts. The comment step is the
+last schema step when the store opens (after the Action Board and project
+manager steps, which do not touch comment tables): every other step has
+already run when comments are refused, nothing runs after a refusal or a
+propagated failure, and the decision is recorded at that open's final schema
+version, so a later step can never cause a second examination or log line.
+There is no automatic reset or repair. This is selective degradation, not a
+promise that every mutation stays available.
 
 Storing or listing a thread never reads a file, sends a message or edits
 anything. The older plan/code comment store (`domains/projects/plan_comments.py`)

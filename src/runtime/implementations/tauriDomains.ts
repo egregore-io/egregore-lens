@@ -176,11 +176,47 @@ export interface ProjectRuntimeLink {
   id: string;
   project_id: string;
   kind: string;
+  /** Where the target lives (e.g. a gateway URL); `null` on legacy rows. */
+  source: string | null;
   target_id: string;
   role: string;
   created_at: number;
   updated_at: number;
   metadata: Record<string, unknown>;
+  /** Host-stamped owner; `null` when the row is unstamped or legacy. */
+  provider_id: string | null;
+  integration_id: string | null;
+}
+
+export type ProjectRuntimeLinkMetadataValue = string | number | boolean | null;
+
+/**
+ * A runtime link write. `source` is a locator stored verbatim, never a
+ * credential: tokens and cookies must not be placed in it. Omitted
+ * `role`/`metadata` leave an existing link's values unchanged.
+ */
+export interface ProjectRuntimeLinkInput {
+  kind: string;
+  source: string;
+  target_id: string;
+  role?: string;
+  metadata?: Record<string, ProjectRuntimeLinkMetadataValue>;
+}
+
+export interface ProjectRuntimeLinkOwner {
+  provider_id: string;
+  integration_id: string;
+}
+
+/** Bounded result of a scoped runtime link write. */
+export interface ProjectRuntimeLinkReceipt {
+  id: string;
+  kind: string;
+  source: string;
+  targetId: string;
+  role: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ProjectWorkLink {
@@ -796,6 +832,63 @@ export async function updateProjectResource(
 
 export async function removeProjectResource(resource_id: string): Promise<boolean> {
   return invokeBackend<boolean>("projects.remove_project_resource", { resource_id });
+}
+
+function runtimeLinkArgs(input: ProjectRuntimeLinkInput): Record<string, unknown> {
+  return {
+    kind: input.kind,
+    source: input.source,
+    target_id: input.target_id,
+    ...(input.role !== undefined ? { role: input.role } : {}),
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+  };
+}
+
+/** Trusted Projects path: the link is stored without an owner stamp. */
+export async function addProjectRuntimeLink(
+  project_id: string,
+  input: ProjectRuntimeLinkInput,
+): Promise<ProjectDetail> {
+  return invokeBackend<ProjectDetail>("projects.add_project_runtime_link", {
+    project_id,
+    ...runtimeLinkArgs(input),
+  });
+}
+
+/** Trusted Projects path: removes any link of the project by id. */
+export async function removeProjectRuntimeLink(
+  project_id: string,
+  link_id: string,
+): Promise<ProjectDetail> {
+  return invokeBackend<ProjectDetail>("projects.remove_project_runtime_link", {
+    project_id,
+    link_id,
+  });
+}
+
+/** Scoped provider path: stamps `owner`; refuses links owned by anyone else. */
+export async function addScopedProjectRuntimeLink(
+  project_id: string,
+  owner: ProjectRuntimeLinkOwner,
+  input: ProjectRuntimeLinkInput,
+): Promise<ProjectRuntimeLinkReceipt> {
+  return invokeBackend<ProjectRuntimeLinkReceipt>("projects.add_scoped_project_runtime_link", {
+    project_id,
+    owner,
+    ...runtimeLinkArgs(input),
+  });
+}
+
+/** Scoped provider path: removes only when project, id and owner all match. */
+export async function removeScopedProjectRuntimeLink(
+  project_id: string,
+  owner: ProjectRuntimeLinkOwner,
+  link_id: string,
+): Promise<ProjectRuntimeLinkReceipt> {
+  return invokeBackend<ProjectRuntimeLinkReceipt>(
+    "projects.remove_scoped_project_runtime_link",
+    { project_id, owner, link_id },
+  );
 }
 
 export async function setSessionProject(

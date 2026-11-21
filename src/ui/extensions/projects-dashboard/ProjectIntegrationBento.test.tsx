@@ -199,10 +199,13 @@ function runtimeLink(kind: string, target_id: string) {
     id: `link-${target_id}`,
     project_id: "project-7",
     kind,
+    source: null,
     target_id,
     role: "related",
     created_at: 1,
     updated_at: 1,
     metadata: {},
+    provider_id: null,
+    integration_id: null,
   };
 }

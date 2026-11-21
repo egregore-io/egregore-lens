@@ -7,6 +7,9 @@ vi.mock("../transports/nativeBackend", () => {
     items: [],
   }));
   return {
+    hasBackendBridge: vi.fn(() => true),
+    hasElectronBridge: vi.fn(() => false),
+    isTauriRuntime: vi.fn(() => false),
     invokeBackend,
     invokeBackendWithDevFallback: vi.fn(
       async (options: { command: string; args?: Record<string, unknown> }) =>
@@ -17,9 +20,12 @@ vi.mock("../transports/nativeBackend", () => {
 });
 
 import { invokeBackend } from "../transports/nativeBackend";
+import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
   addProjectPlanComment,
   addProjectResource,
+  addProjectRuntimeLink,
+  addScopedProjectRuntimeLink,
   createProject,
   createActionItem,
   deleteActionItem,
@@ -37,6 +43,8 @@ import {
   readProjectDashboardLayout,
   readProjectDoc,
   removeProjectResource,
+  removeProjectRuntimeLink,
+  removeScopedProjectRuntimeLink,
   replyProjectPlanComment,
   resolveProjectPlanComment,
   setSessionProject,
@@ -136,6 +144,87 @@ describe("projects runtime domain", () => {
       "projects.update_project_resource",
       "projects.remove_project_resource",
       "projects.set_session_project",
+    ]);
+  });
+
+  it("sends runtime link commands with exact snake_case arguments", async () => {
+    const source = "http://LOCALHOST:8765/";
+    const owner = { provider_id: "lens.example", integration_id: "threads" };
+
+    await addProjectRuntimeLink("project-1", {
+      kind: "example.thread",
+      source,
+      target_id: "#Ops ",
+    });
+    await addProjectRuntimeLink("project-1", {
+      kind: "example.thread",
+      source,
+      target_id: "ops",
+      role: "primary",
+      metadata: { pinned: true, rank: 2, note: null },
+    });
+    await removeProjectRuntimeLink("project-1", "link-1");
+    await addScopedProjectRuntimeLink("project-1", owner, {
+      kind: "example.thread",
+      source,
+      target_id: "ops",
+      metadata: {},
+    });
+    await removeScopedProjectRuntimeLink("project-1", owner, "link-2");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      [
+        "projects.add_project_runtime_link",
+        { project_id: "project-1", kind: "example.thread", source, target_id: "#Ops " },
+      ],
+      [
+        "projects.add_project_runtime_link",
+        {
+          project_id: "project-1",
+          kind: "example.thread",
+          source,
+          target_id: "ops",
+          role: "primary",
+          metadata: { pinned: true, rank: 2, note: null },
+        },
+      ],
+      [
+        "projects.remove_project_runtime_link",
+        { project_id: "project-1", link_id: "link-1" },
+      ],
+      [
+        "projects.add_scoped_project_runtime_link",
+        {
+          project_id: "project-1",
+          owner,
+          kind: "example.thread",
+          source,
+          target_id: "ops",
+          metadata: {},
+        },
+      ],
+      [
+        "projects.remove_scoped_project_runtime_link",
+        { project_id: "project-1", owner, link_id: "link-2" },
+      ],
+    ]);
+  });
+
+  it("routes the runtime contract's link methods to the runtime link wires", async () => {
+    const runtime = createTauriPythonRuntime();
+    const owner = { provider_id: "lens.example", integration_id: "threads" };
+    const input = { kind: "example.thread", source: "http://127.0.0.1:8765", target_id: "ops" };
+
+    await runtime.projects.addRuntimeLink("project-1", input);
+    await runtime.projects.removeRuntimeLink("project-1", "link-1");
+    await runtime.projects.addScopedRuntimeLink("project-1", owner, input);
+    await runtime.projects.removeScopedRuntimeLink("project-1", owner, "link-1");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "projects.add_project_runtime_link",
+      "projects.remove_project_runtime_link",
+      "projects.add_scoped_project_runtime_link",
+      "projects.remove_scoped_project_runtime_link",
     ]);
   });
 });

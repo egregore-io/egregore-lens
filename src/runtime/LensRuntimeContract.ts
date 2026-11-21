@@ -147,6 +147,10 @@ export interface LensProjectsRuntime {
   addResource: typeof Domain.addProjectResource;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
+  addRuntimeLink: typeof Domain.addProjectRuntimeLink;
+  removeRuntimeLink: typeof Domain.removeProjectRuntimeLink;
+  addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
+  removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
   setSessionProject: typeof Domain.setSessionProject;
 }
 

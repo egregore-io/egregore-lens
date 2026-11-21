@@ -171,6 +171,13 @@ export interface LensActionItemsRuntime {
   updateTrack: typeof Domain.updateActionTrack;
   reorderTracks: typeof Domain.reorderActionTracks;
   deleteTrack: typeof Domain.deleteActionTrack;
+  /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
+  listDecisions: typeof Domain.listActionDecisions;
+  createDecision: typeof Domain.createActionDecision;
+  answerDecision: typeof Domain.answerActionDecision;
+  reopenDecision: typeof Domain.reopenActionDecision;
+  withdrawDecision: typeof Domain.withdrawActionDecision;
+  listDecisionEvents: typeof Domain.listActionDecisionEvents;
 }
 
 /** Core comment threads (wire domain `comments`). */

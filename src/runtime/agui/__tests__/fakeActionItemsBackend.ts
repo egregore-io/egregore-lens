@@ -1,15 +1,123 @@
 // Test-only fake of the Lens backend behind `window.lensElectron`, for the
-// action-item and comment thread commands (comments: fakeCommentsStore.ts).
-// It mirrors lens/domains/projects/action_items.py: a
+// action-item, track, decision and comment thread commands (comments:
+// fakeCommentsStore.ts). It mirrors lens/domains/projects/action_items.py,
+// action_tracks.py and action_decisions.py: a
 // write commits, then emit_change sends `action_items_changed` as an AG-UI
 // CUSTOM frame on the global `agui` channel, then the command returns. Like
 // the backend, an update stamps its own `updatedAt` (and `completedAt` when
 // the status becomes done), so an echo of a client save never equals what the
 // client sent byte for byte. Reads can be held to stage stale or late results.
+// Decisions (C43) follow the backend's rules and refusal texts exactly:
+// insert-only create with host-assigned id, alias, keys and asker, unknown
+// fields refused, revision-checked transitions (a stale revision is a
+// `conflict` with the current row, no write, no frame), bounded cursor pages
+// with true totals and the page byte budget, and append-only history.
 import type { LensActionItemsRuntime, LensCommentsRuntime } from "../../LensRuntimeContract";
 import * as domain from "../../implementations/tauriDomains";
-import type { ActionTrack, PersistedActionItem, ProjectMeta } from "../../implementations/tauriDomains";
+import type {
+  ActionDecision,
+  ActionDecisionEvent,
+  ActionDecisionOption,
+  ActionDecisionState,
+  ActionTrack,
+  PersistedActionItem,
+  ProjectMeta,
+} from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
+
+/** As lens/domains/projects/action_decisions.py (C43). */
+const DECISION_BOUNDS = {
+  title: 200,
+  context: 8000,
+  area: 60,
+  options: 8,
+  optionLabel: 300,
+  optionDescription: 2000,
+  recommendation: 2000,
+  answerText: 4000,
+  note: 4000,
+  revisionMax: 2 ** 53 - 1,
+  pageLimitDefault: 50,
+  pageLimitMax: 100,
+  pageBytesMax: 1_048_576,
+} as const;
+const DECISION_OPTION_KEYS = "abcdefgh";
+const DECISION_STATES: ReadonlySet<string> = new Set(["open", "decided", "withdrawn"]);
+const DECISION_LOCAL_USER = { type: "user", id: "user", label: "User" } as const;
+const DECISION_TRANSITION_REFUSALS: Record<string, string> = {
+  "answer:decided": "{ref} is decided; reopen it before answering again",
+  "answer:withdrawn": "{ref} is withdrawn; reopen it before answering",
+  "withdraw:decided": "{ref} is decided; reopen it before withdrawing",
+  "withdraw:withdrawn": "{ref} is already withdrawn",
+  "reopen:open": "{ref} is already open",
+};
+/** Each verb's argument fields; anything else is refused, as `extra="forbid"`. */
+const DECISION_FIELDS: Record<string, ReadonlySet<string>> = {
+  "projects.action_decisions_list": new Set(["project_id", "state", "limit", "cursor"]),
+  "projects.action_decision_create": new Set([
+    "project_id",
+    "track_id",
+    "title",
+    "context",
+    "area",
+    "options",
+    "recommended_key",
+    "recommendation",
+  ]),
+  "projects.action_decision_answer": new Set(["id", "expected_revision", "via", "option_key", "text", "note"]),
+  "projects.action_decision_reopen": new Set(["id", "expected_revision", "note"]),
+  "projects.action_decision_withdraw": new Set(["id", "expected_revision", "note"]),
+  "projects.action_decision_events_list": new Set(["id", "limit", "cursor"]),
+};
+const DECISION_OPTION_FIELDS: ReadonlySet<string> = new Set(["label", "description"]);
+
+/** A stored decision row: the wire record without its joined answer. */
+type StoredDecision = Omit<ActionDecision, "answer"> & { current_answer_id: string | null };
+
+type DecisionChange = {
+  action: ActionDecisionEvent["action"];
+  state: ActionDecisionState;
+  change: "answered" | "reopened" | "withdrawn";
+  note: string;
+  option_key?: string | null;
+  option_label?: string | null;
+  text?: string | null;
+};
+
+function codePoints(text: string): number {
+  return [...text].length;
+}
+
+/** Unicode category Cc, except the allowed characters. */
+function hasControlCharacter(text: string, allowed = ""): boolean {
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if ((code <= 0x1f || (code >= 0x7f && code <= 0x9f)) && !allowed.includes(ch)) return true;
+  }
+  return false;
+}
+
+const utf8 = new TextEncoder();
+
+function utf8Bytes(text: string | null | undefined): number {
+  return text ? utf8.encode(text).length : 0;
+}
+
+function decisionEventTextBytes(event: ActionDecisionEvent): number {
+  return utf8Bytes(event.option_label) + utf8Bytes(event.text) + utf8Bytes(event.note);
+}
+
+function decisionTextBytes(decision: ActionDecision): number {
+  let size = [decision.title, decision.context, decision.area, decision.recommendation]
+    .map(utf8Bytes)
+    .reduce((a, b) => a + b, 0);
+  for (const option of decision.options) size += utf8Bytes(option.label) + utf8Bytes(option.description);
+  return size + (decision.answer ? decisionEventTextBytes(decision.answer) : 0);
+}
+
+function refNumber(decision: { ref: string }): number {
+  return Number(decision.ref.slice(2));
+}
 
 function defaultProjectMeta(): Array<[string, ProjectMeta]> {
   return [
@@ -21,7 +129,7 @@ function defaultProjectMeta(): Array<[string, ProjectMeta]> {
 type Handler = (payload: unknown) => void;
 
 /**
- * The real `actionItems` runtime bindings (every verb, tracks included), so a
+ * The real `actionItems` runtime bindings (every verb, tracks and decisions included), so a
  * test runtime routes through the real domain functions to the fake backend
  * behind `window.lensElectron`.
  */
@@ -36,6 +144,12 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     updateTrack: domain.updateActionTrack,
     reorderTracks: domain.reorderActionTracks,
     deleteTrack: domain.deleteActionTrack,
+    listDecisions: domain.listActionDecisions,
+    createDecision: domain.createActionDecision,
+    answerDecision: domain.answerActionDecision,
+    reopenDecision: domain.reopenActionDecision,
+    withdrawDecision: domain.withdrawActionDecision,
+    listDecisionEvents: domain.listActionDecisionEvents,
   };
 }
 
@@ -65,6 +179,11 @@ export function createFakeActionItemsBackend() {
   /** projects rows as projects.list_projects serves them, in list order. */
   const projectMeta = new Map<string, ProjectMeta>(defaultProjectMeta());
   const trackCounter = { value: 0 };
+  /** action_decisions, as action_decisions.py keeps them. */
+  const decisions = new Map<string, StoredDecision>();
+  /** action_decision_events: append-only, never changed or removed. */
+  const decisionEvents: ActionDecisionEvent[] = [];
+  const decisionCounter = { value: 0 };
   const state = {
     listCalls: 0,
     updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
@@ -88,6 +207,14 @@ export function createFakeActionItemsBackend() {
     heldDeletes: [] as Array<() => void>,
     /** Every command received, in order (to prove what was and was not called). */
     calls: [] as Array<{ command: string; args: Record<string, unknown> }>,
+    /** When set, projects.action_decisions_list rejects with it. */
+    failDecisionList: null as Error | null,
+    /** When set, decision list reads answer with the rows as they were when asked. */
+    holdDecisionReads: false,
+    heldDecisionReads: [] as Array<() => void>,
+    /** When set, decision writes wait (before applying) until released, in release order. */
+    holdDecisionWrites: false,
+    heldDecisionWrites: [] as Array<() => void>,
   };
 
   function clone<T>(value: T): T {
@@ -153,6 +280,222 @@ export function createFakeActionItemsBackend() {
     }
     if (projectId !== (previous.egregoreProjectId ?? "")) return null;
     return requested;
+  }
+
+  // ----- Decisions (C43), as action_decisions.py -----------------------------
+
+  function rejectExtra(command: string, args: unknown, allowed: ReadonlySet<string>) {
+    if (typeof args !== "object" || args === null || Array.isArray(args)) {
+      fail(command, "Input should be a valid dictionary");
+    }
+    for (const key of Object.keys(args as Record<string, unknown>)) {
+      if (!allowed.has(key)) fail(command, `${key}: Extra inputs are not permitted`);
+    }
+  }
+
+  function strictInteger(command: string, value: unknown, field: string): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "number" || !Number.isInteger(value)) {
+      fail(command, `${field}: Input should be a valid integer`);
+    }
+    return value;
+  }
+
+  function singleLineText(command: string, value: unknown, label: string, max: number, required: boolean): string {
+    if (typeof value !== "string") fail(command, `${label} must be text`);
+    if (hasControlCharacter(value)) fail(command, `${label} contains control characters`);
+    const text = value.trim();
+    if (required && !text) fail(command, `${label} cannot be empty`);
+    if (codePoints(text) > max) fail(command, `${label} exceeds ${max} characters`);
+    return text;
+  }
+
+  function multilineText(command: string, value: unknown, label: string, max: number): string {
+    if (typeof value !== "string") fail(command, `${label} must be text`);
+    if (codePoints(value) > max) fail(command, `${label} exceeds ${max} characters`);
+    if (hasControlCharacter(value, "\n\t")) fail(command, `${label} contains control characters`);
+    return value;
+  }
+
+  function entityId(command: string, value: unknown, label: string): string {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text) fail(command, `${label} cannot be empty`);
+    if (codePoints(text) > 128 || hasControlCharacter(text)) fail(command, `invalid ${label}`);
+    return text;
+  }
+
+  function validProjectId(command: string, value: unknown): string {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,96}$/.test(text)) fail(command, "invalid project id");
+    return text;
+  }
+
+  function expectedRevision(command: string, value: unknown): number {
+    const revision = strictInteger(command, value, "expected_revision");
+    if (revision === undefined) fail(command, "expected_revision: Field required");
+    if (revision < 1 || revision > DECISION_BOUNDS.revisionMax) fail(command, "invalid expected_revision");
+    return revision;
+  }
+
+  function pageLimit(command: string, value: unknown): number {
+    const limit = strictInteger(command, value, "limit");
+    if (limit === undefined) return DECISION_BOUNDS.pageLimitDefault;
+    if (limit < 1 || limit > DECISION_BOUNDS.pageLimitMax) fail(command, `limit must be 1-${DECISION_BOUNDS.pageLimitMax}`);
+    return limit;
+  }
+
+  function cursorAfter(command: string, value: unknown): number {
+    if (value === undefined || value === null) return 0;
+    if (typeof value !== "string" || !/^[1-9][0-9]{0,15}$/.test(value)) fail(command, "invalid cursor");
+    return Number(value);
+  }
+
+  /** At most `limit` rows (of up to `limit + 1`) within the byte budget, and whether more remain. */
+  function pageOf<T>(rows: T[], limit: number, sizeOf: (row: T) => number): [T[], boolean] {
+    const page: T[] = [];
+    let used = 0;
+    for (const row of rows.slice(0, limit)) {
+      const size = sizeOf(row);
+      if (page.length > 0 && used + size > DECISION_BOUNDS.pageBytesMax) break;
+      page.push(row);
+      used += size;
+    }
+    return [page, page.length < rows.length];
+  }
+
+  function decisionView(stored: StoredDecision): ActionDecision {
+    const { current_answer_id: answerId, ...decision } = stored;
+    const answer = answerId ? decisionEvents.find((event) => event.id === answerId) ?? null : null;
+    return clone({ ...decision, answer });
+  }
+
+  function decisionEvent(decision: ActionDecision): Record<string, unknown> {
+    return {
+      kind: "decision",
+      decisionId: decision.id,
+      projectId: decision.project_id,
+      revision: decision.revision,
+    };
+  }
+
+  /** As action_decision_create_impl: validate everything, then insert. */
+  function insertDecision(command: string, args: Record<string, unknown>): ActionDecision {
+    rejectExtra(command, args, DECISION_FIELDS["projects.action_decision_create"]);
+    const rawOptions = args.options ?? [];
+    if (!Array.isArray(rawOptions)) fail(command, "options: Input should be a valid list");
+    for (const option of rawOptions) rejectExtra(command, option, DECISION_OPTION_FIELDS);
+    const title = singleLineText(command, args.title, "decision title", DECISION_BOUNDS.title, true);
+    const context = multilineText(command, args.context ?? "", "decision context", DECISION_BOUNDS.context);
+    const area = singleLineText(command, args.area ?? "", "decision area", DECISION_BOUNDS.area, false);
+    if (rawOptions.length > DECISION_BOUNDS.options) fail(command, `decision options exceed ${DECISION_BOUNDS.options}`);
+    const options: ActionDecisionOption[] = [];
+    rawOptions.forEach((raw: Record<string, unknown>, index: number) => {
+      const label = singleLineText(command, raw.label, "decision option label", DECISION_BOUNDS.optionLabel, true);
+      const description = multilineText(
+        command,
+        raw.description ?? "",
+        "decision option description",
+        DECISION_BOUNDS.optionDescription,
+      );
+      if (options.some((option) => option.label === label)) fail(command, "decision option labels must be unique");
+      options.push({ key: DECISION_OPTION_KEYS[index], label, description });
+    });
+    const recommendedKey = args.recommended_key ?? null;
+    if (recommendedKey !== null && !options.some((option) => option.key === recommendedKey)) {
+      fail(command, "recommended_key must be one of the option keys");
+    }
+    const recommendation = multilineText(
+      command,
+      args.recommendation ?? "",
+      "decision recommendation",
+      DECISION_BOUNDS.recommendation,
+    );
+    const projectId = args.project_id == null ? null : validProjectId(command, args.project_id);
+    const trackId = args.track_id == null ? null : entityId(command, args.track_id, "track id");
+    if (trackId !== null && projectId === null) fail(command, "a decision needs a project to have a track");
+    if (projectId !== null && !projects.has(projectId)) fail(command, `project not found: ${projectId}`);
+    if (trackId !== null) {
+      const track = tracks.get(trackId);
+      if (!track) fail(command, `action track not found: ${trackId}`);
+      if (track.project_id !== projectId) fail(command, `action track ${trackId} belongs to another project`);
+    }
+    decisionCounter.value += 1;
+    state.clock += 1000;
+    const stored: StoredDecision = {
+      id: `decision-${decisionCounter.value}`,
+      ref: `D-${decisionCounter.value}`,
+      project_id: projectId,
+      track_id: trackId,
+      title,
+      context,
+      area,
+      options,
+      recommended_key: recommendedKey as string | null,
+      recommendation,
+      state: "open",
+      origin: "local_user",
+      asked_by: { ...DECISION_LOCAL_USER },
+      current_answer_id: null,
+      revision: 1,
+      created_at: state.clock,
+      updated_at: state.clock,
+      decided_at: null,
+    };
+    decisions.set(stored.id, stored);
+    return decisionView(stored);
+  }
+
+  function refuseTransition(command: string, verb: string, decision: ActionDecision) {
+    const refusal = DECISION_TRANSITION_REFUSALS[`${verb}:${decision.state}`];
+    if (refusal) fail(command, refusal.replace("{ref}", decision.ref));
+  }
+
+  /** As _transition: not found, then a stale revision (conflict), then `decide`. */
+  function transitionDecision(
+    command: string,
+    id: string,
+    expected: number,
+    decide: (decision: ActionDecision) => DecisionChange,
+  ) {
+    const stored = decisions.get(id);
+    if (!stored) fail(command, `action decision not found: ${id}`);
+    const current = decisionView(stored);
+    if (current.revision !== expected) return { status: "conflict", decision: current };
+    const change = decide(current);
+    const revision = current.revision + 1;
+    state.clock += 1000;
+    const number = decisionEvents.filter((event) => event.decision_id === id).length + 1;
+    const event: ActionDecisionEvent = {
+      id: `${id}-event-${number}`,
+      decision_id: id,
+      number,
+      action: change.action,
+      option_key: change.option_key ?? null,
+      option_label: change.option_label ?? null,
+      text: change.text ?? null,
+      note: change.note,
+      by: { ...DECISION_LOCAL_USER },
+      source: "local_user",
+      decision_revision: revision,
+      created_at: state.clock,
+    };
+    decisionEvents.push(event);
+    const decided = change.state === "decided";
+    decisions.set(id, {
+      ...stored,
+      state: change.state,
+      current_answer_id: decided ? event.id : null,
+      revision,
+      updated_at: state.clock,
+      decided_at: decided ? state.clock : null,
+    });
+    const updated = decisionView(decisions.get(id)!);
+    emitFrame("action_items_changed", { ...decisionEvent(updated), change: change.change });
+    return { status: "ok", decision: updated };
+  }
+
+  async function heldDecisionWrite() {
+    if (state.holdDecisionWrites) await new Promise<void>((resolve) => state.heldDecisionWrites.push(resolve));
   }
 
   const comments = createFakeCommentsStore({
@@ -322,6 +665,12 @@ export function createFakeActionItemsBackend() {
       case "projects.action_track_delete": {
         const track = tracks.get(String(args.id));
         if (!track) fail(command, `action track not found: ${String(args.id)}`);
+        // As _refuse_if_decisions_name: before any task is detached or any frame.
+        const naming = [...decisions.values()].filter((decision) => decision.track_id === track.id).length;
+        if (naming > 0) {
+          const noun = naming === 1 ? "decision refers" : "decisions refer";
+          fail(command, `action track ${track.ref} cannot be deleted: ${naming} ${noun} to it; archive the track instead`);
+        }
         let cleared = 0;
         for (const [id, item] of table) {
           if (item.trackId === track.id) {
@@ -335,6 +684,120 @@ export function createFakeActionItemsBackend() {
         );
         trackEvent("deleted", track, { clearedTaskCount: cleared });
         return { id: track.id, project_id: track.project_id, cleared_task_count: cleared };
+      }
+      case "projects.action_decisions_list": {
+        rejectExtra(command, args, DECISION_FIELDS[command]);
+        const projectId = args.project_id == null ? null : validProjectId(command, args.project_id);
+        const stateFilter = args.state == null ? null : String(args.state);
+        if (stateFilter !== null && !DECISION_STATES.has(stateFilter)) {
+          fail(command, "invalid decision state: must be open, decided or withdrawn");
+        }
+        const limit = pageLimit(command, args.limit);
+        const after = cursorAfter(command, args.cursor);
+        if (state.failDecisionList) throw state.failDecisionList;
+        const scoped = [...decisions.values()].filter((d) => projectId === null || d.project_id === projectId);
+        const counts = { open: 0, decided: 0, withdrawn: 0 };
+        for (const decision of scoped) counts[decision.state] += 1;
+        const rows = scoped
+          .filter((d) => (stateFilter === null || d.state === stateFilter) && refNumber(d) > after)
+          .sort((a, b) => refNumber(a) - refNumber(b))
+          .slice(0, limit + 1)
+          .map(decisionView);
+        const [page, hasMore] = pageOf(rows, limit, decisionTextBytes);
+        const result = {
+          decisions: page,
+          counts,
+          has_more: hasMore,
+          next_cursor: hasMore ? String(refNumber(page[page.length - 1])) : null,
+        };
+        if (state.holdDecisionReads) await new Promise<void>((resolve) => state.heldDecisionReads.push(resolve));
+        return clone(result);
+      }
+      case "projects.action_decision_create": {
+        await heldDecisionWrite();
+        const created = insertDecision(command, args);
+        emitFrame("action_items_changed", { ...decisionEvent(created), change: "created" });
+        return created;
+      }
+      case "projects.action_decision_answer": {
+        rejectExtra(command, args, DECISION_FIELDS[command]);
+        const id = entityId(command, args.id, "decision id");
+        const expected = expectedRevision(command, args.expected_revision);
+        const via = args.via;
+        if (via !== "approve" && via !== "change") fail(command, "via must be approve or change");
+        const note = multilineText(command, args.note ?? "", "decision note", DECISION_BOUNDS.note);
+        let optionKey: string | null = null;
+        let text: string | null = null;
+        if (via === "approve") {
+          if (args.option_key != null || args.text != null) {
+            fail(command, "approve takes no option_key or text; it selects the stored recommendation");
+          }
+        } else {
+          if ((args.option_key == null) === (args.text == null)) {
+            fail(command, "change takes exactly one of option_key or text");
+          }
+          if (args.option_key != null) {
+            const key = args.option_key;
+            if (typeof key !== "string" || !key || codePoints(key) > 8 || hasControlCharacter(key)) {
+              fail(command, "invalid option_key");
+            }
+            optionKey = key;
+          } else {
+            text = multilineText(command, args.text, "answer text", DECISION_BOUNDS.answerText);
+            if (!text.trim()) fail(command, "answer text cannot be empty");
+          }
+        }
+        await heldDecisionWrite();
+        return transitionDecision(command, id, expected, (decision) => {
+          refuseTransition(command, "answer", decision);
+          let key = optionKey;
+          if (via === "approve") {
+            if (decision.recommended_key === null) fail(command, `${decision.ref} has no recommended option to approve`);
+            key = decision.recommended_key;
+          }
+          let label: string | null = null;
+          if (key !== null) {
+            const option = decision.options.find((candidate) => candidate.key === key);
+            if (!option) fail(command, `${decision.ref} has no option ${key}`);
+            label = option.label;
+          }
+          return { action: via, state: "decided", change: "answered", note, option_key: key, option_label: label, text };
+        });
+      }
+      case "projects.action_decision_reopen":
+      case "projects.action_decision_withdraw": {
+        rejectExtra(command, args, DECISION_FIELDS[command]);
+        const id = entityId(command, args.id, "decision id");
+        const expected = expectedRevision(command, args.expected_revision);
+        const note = multilineText(command, args.note ?? "", "decision note", DECISION_BOUNDS.note);
+        const verb = command === "projects.action_decision_reopen" ? "reopen" : "withdraw";
+        await heldDecisionWrite();
+        return transitionDecision(command, id, expected, (decision) => {
+          refuseTransition(command, verb, decision);
+          return verb === "reopen"
+            ? { action: "reopen", state: "open", change: "reopened", note }
+            : { action: "withdraw", state: "withdrawn", change: "withdrawn", note };
+        });
+      }
+      case "projects.action_decision_events_list": {
+        rejectExtra(command, args, DECISION_FIELDS[command]);
+        const id = entityId(command, args.id, "decision id");
+        const limit = pageLimit(command, args.limit);
+        const after = cursorAfter(command, args.cursor);
+        if (!decisions.has(id)) fail(command, `action decision not found: ${id}`);
+        const all = decisionEvents.filter((event) => event.decision_id === id);
+        const [page, hasMore] = pageOf(
+          all.filter((event) => event.number > after).slice(0, limit + 1),
+          limit,
+          decisionEventTextBytes,
+        );
+        return clone({
+          decision_id: id,
+          events: page,
+          total: all.length,
+          has_more: hasMore,
+          next_cursor: hasMore ? String(page[page.length - 1].number) : null,
+        });
       }
       default: {
         if (command.startsWith("comments.")) {
@@ -351,9 +814,13 @@ export function createFakeActionItemsBackend() {
     table,
     tracks,
     projects,
+    decisions,
+    decisionEvents,
     state,
     comments,
     emitFrame,
+    /** The backend entry point, for tests that route `invokeBackend` here. */
+    invoke,
     install() {
       window.lensElectron = {
         invoke: (command: string, args?: Record<string, unknown>) =>
@@ -377,6 +844,19 @@ export function createFakeActionItemsBackend() {
     },
     releaseHeldProjects(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.heldProjects.splice(0, count)) resolve();
+    },
+    releaseHeldDecisionReads(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldDecisionReads.splice(0, count)) resolve();
+    },
+    releaseHeldDecisionWrites(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldDecisionWrites.splice(0, count)) resolve();
+    },
+    /**
+     * Store a decision as the backend's create would (same rules and refusals),
+     * without a frame or a recorded call. `input` takes the create arguments.
+     */
+    seedDecision(input: Parameters<typeof domain.createActionDecision>[0]): ActionDecision {
+      return insertDecision("seedDecision", { ...input } as Record<string, unknown>);
     },
     projectMeta,
     /** Add a project (appended to the list), as projects.create_project; emits projects_changed when asked. */
@@ -435,6 +915,14 @@ export function createFakeActionItemsBackend() {
       state.holdProjects = false;
       state.heldProjects = [];
       trackCounter.value = 0;
+      decisions.clear();
+      decisionEvents.length = 0;
+      decisionCounter.value = 0;
+      state.failDecisionList = null;
+      state.holdDecisionReads = false;
+      state.heldDecisionReads = [];
+      state.holdDecisionWrites = false;
+      state.heldDecisionWrites = [];
       comments.reset();
     },
   };

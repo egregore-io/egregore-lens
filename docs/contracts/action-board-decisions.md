@@ -1,7 +1,8 @@
 # Action Board decisions
 
-Status: In build. Slice S1: backend storage, verbs and refusals. No UI, no
-import, no agent door, no comments, nothing sent.
+Status: In build. Slice S1: backend storage, verbs and refusals, runtime
+bindings and types, and the shared test fake. No UI, no import, no agent
+door, no comments, nothing sent.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows
 and [C37](./action-board-store.md) the tracks a decision may name.
 Registry: [00-index.md](./00-index.md) (row C43)
@@ -233,7 +234,52 @@ pattern of C37, no new plumbing): `{kind: "decision", change: "created" |
 "answered" | "reopened" | "withdrawn", decisionId, projectId, revision}`
 (`projectId` is `null` for a decision without a project). Refusals and
 conflicts emit nothing. The renderer store does not read the payload
-([C38](./action-board-cache-events.md)).
+([C38](./action-board-cache-events.md)): until the Decisions view (S2)
+caches decisions, such an event is one more coalesced re-read of the items
+and tracks, like any other `action_items_changed`.
+
+## Runtime contract
+
+`LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
+verbs as `listDecisions(input?)`, `createDecision(input)`,
+`answerDecision(id, expected_revision, answer)`, `reopenDecision(id,
+expected_revision, note?)`, `withdrawDecision(id, expected_revision, note?)`
+and `listDecisionEvents(id, {limit?, cursor?})`, bound in `tauriDomains.ts`
+(`listActionDecisions`, `createActionDecision`, `answerActionDecision`,
+`reopenActionDecision`, `withdrawActionDecision`, `listActionDecisionEvents`)
+and in `tauriPythonRuntime.ts`; the types are re-exported from
+`src/runtime/types/projects.ts`. The names stay clear of the direct-caller
+guard of C38 (`actionItemCallers.test.ts`).
+
+- A binding sends only its verb's own fields, in snake_case, and omits what
+  is not given; create sends each option as `{label, description?}` only.
+  No binding can send an id, alias, state, revision, origin, asker or
+  option key. `ActionDecisionAnswerInput` is `{via: "approve", note?}` or
+  `{via: "change", option_key | text, note?}`; an option or text given with
+  approve anyway is passed on, so the backend refuses it instead of
+  approving the stored recommendation in its place.
+- Results are returned as the backend gave them and are checked, never
+  filled with defaults: a decision record needs a non-empty `id`, a `D-<n>`
+  `ref`, a known `state`, an integer `revision >= 1` and an `options` array;
+  a write result is `ok` or `conflict` with such a record; a page carries a
+  `decisions` (or `events`) array of such records, counts (or `total`) that
+  are non-negative integers, and `next_cursor` exactly when `has_more`.
+  Anything else rejects with `invalid action decision result`, `invalid
+  action decisions page` or `invalid action decision events page`; no count
+  is ever fabricated.
+- `RefLookupResult.kind` includes `"decision"` and the result carries
+  `decision` (`null` for the other kinds), as the Python result does.
+
+The shared fake (`src/runtime/agui/__tests__/fakeActionItemsBackend.ts`)
+implements the six commands for the UI slices with the backend's rules and
+refusal texts: insert-only create, unknown fields refused ("Extra inputs
+are not permitted"), the transition order (not found, conflict, state,
+option), pages with true totals, cursors and the byte budget, append-only
+history, the change frames, and the track-delete refusal. It can hold
+decision reads and writes, fail the list, and `seedDecision` without a
+frame. Its errors carry the fake's `<command>: ` prefix and its ids are
+`decision-<n>`, not 32 hex; type errors are worded like, not identical to,
+the backend's validation errors.
 
 ## Not in S1-S3
 
@@ -261,3 +307,8 @@ conflicts emit nothing. The renderer store does not read the payload
   concurrent inserts, racing writers on independent connections.
 - `lens/domains/projects/tests/test_refs.py`: `D-<n>` lookup;
   `test_action_tracks.py`: the track-delete refusal (C37).
+- `src/runtime/implementations/tauriDomains.actionBoard.test.ts`: exact wire
+  arguments, fields never sent, result checks and refusals of malformed
+  results, runtime routing, the `D-<n>` lookup type, and the fake's parity
+  with the backend (create, bounds, membership, approve and change rules,
+  transitions and conflicts, pages, history, the track-delete refusal).

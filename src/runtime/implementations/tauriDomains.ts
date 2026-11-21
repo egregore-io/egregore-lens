@@ -596,14 +596,147 @@ export interface ActionTrackUpdateInput {
   state?: ActionTrackState;
 }
 
+// ----- Action Board decisions (C43) ---------------------------------------
+//
+// A question with frozen options, a state and an append-only answer history.
+// The host assigns every id, alias (`D-<n>`), option key, state, revision and
+// the asker; the bindings below send only their verbs' own fields. Times are
+// epoch milliseconds.
+
+export type ActionDecisionState = "open" | "decided" | "withdrawn";
+/** `import` and `agent_door` are reserved names; only `local_user` is written. */
+export type ActionDecisionOrigin = "local_user" | "import" | "agent_door";
+export type ActionDecisionEventAction = "approve" | "change" | "reopen" | "withdraw" | "imported";
+
+/** `key` is `a`..`h` by position, assigned by the host. */
+export interface ActionDecisionOption {
+  key: string;
+  label: string;
+  description: string;
+}
+
+/** Who asked or answered, stamped by the host. */
+export interface ActionDecisionActor {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+}
+
+/** One immutable history row (an answer, a reopen or a withdrawal). */
+export interface ActionDecisionEvent {
+  id: string;
+  decision_id: string;
+  /** 1-based position in the decision's history. */
+  number: number;
+  action: ActionDecisionEventAction;
+  option_key: string | null;
+  /** A copy of the option's label at answer time. */
+  option_label: string | null;
+  text: string | null;
+  note: string;
+  by: ActionDecisionActor;
+  source: ActionDecisionOrigin;
+  /** The revision the decision reached with this row. */
+  decision_revision: number;
+  created_at: number;
+}
+
+export interface ActionDecision {
+  id: string;
+  /** Display alias `D-<n>`; unique within this Lens data root only, never reused. */
+  ref: string;
+  project_id: string | null;
+  track_id: string | null;
+  title: string;
+  context: string;
+  area: string;
+  options: ActionDecisionOption[];
+  recommended_key: string | null;
+  recommendation: string;
+  state: ActionDecisionState;
+  origin: ActionDecisionOrigin;
+  asked_by: ActionDecisionActor;
+  /** The current answer while `decided`, else `null`. */
+  answer: ActionDecisionEvent | null;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+  decided_at: number | null;
+}
+
+/** True totals per state for the list's project scope (never page sizes). */
+export interface ActionDecisionCounts {
+  open: number;
+  decided: number;
+  withdrawn: number;
+}
+
+/** `project_id` scopes the list; `state` filters the rows, never the counts. */
+export interface ActionDecisionsListInput {
+  project_id?: string;
+  state?: ActionDecisionState;
+  /** 1..100, default 50. */
+  limit?: number;
+  /** A previous page's `next_cursor`, passed back verbatim. */
+  cursor?: string;
+}
+
+/** One page in `D-<n>` order; `next_cursor` is `null` exactly on the last page. */
+export interface ActionDecisionsListResult {
+  decisions: ActionDecision[];
+  counts: ActionDecisionCounts;
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+/** A new open decision, asked by the local user. Option keys are assigned by position. */
+export interface ActionDecisionCreateInput {
+  project_id?: string;
+  track_id?: string;
+  title: string;
+  context?: string;
+  area?: string;
+  options?: Array<{ label: string; description?: string }>;
+  recommended_key?: string;
+  recommendation?: string;
+}
+
+/**
+ * `approve` selects the STORED recommended option and takes no option or
+ * text; `change` takes exactly one stored option key or written text.
+ */
+export type ActionDecisionAnswerInput =
+  | { via: "approve"; note?: string }
+  | { via: "change"; option_key: string; note?: string }
+  | { via: "change"; text: string; note?: string };
+
+/**
+ * `ok`: committed. `conflict`: `expected_revision` was stale; nothing was
+ * written and `decision` is the current row.
+ */
+export interface ActionDecisionWriteResult {
+  status: "ok" | "conflict";
+  decision: ActionDecision;
+}
+
+/** One page of a decision's history in `number` order; `total` is the true count. */
+export interface ActionDecisionEventsListResult {
+  decision_id: string;
+  events: ActionDecisionEvent[];
+  total: number;
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
 /** What a display alias names in this Lens data root. */
 export interface RefLookupResult {
   ref: string;
-  kind: "task" | "track" | "comment_thread" | "comment";
+  kind: "task" | "track" | "comment_thread" | "comment" | "decision";
   task: PersistedActionItem | null;
   track: ActionTrack | null;
   thread: CommentThread | null;
   comment: CommentEntry | null;
+  decision: ActionDecision | null;
 }
 
 // ----- Comment threads (core `comments` domain) ---------------------------
@@ -1217,8 +1350,9 @@ export async function deleteActionItem(
 }
 
 /**
- * Resolve an exact display alias (`T-<n>`, `TR-<n>`); case-sensitive and not
- * trimmed. Rejects with "reference not found" or "invalid reference".
+ * Resolve an exact display alias (`T-<n>`, `TR-<n>`, `TH-<n>`, `TH-<n>#<m>`,
+ * `D-<n>`); case-sensitive and not trimmed. Rejects with "reference not
+ * found" or "invalid reference".
  */
 export async function lookupRef(ref: string): Promise<RefLookupResult> {
   return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
@@ -1277,6 +1411,229 @@ export async function reorderActionTracks(
 
 export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
   return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
+}
+
+const ACTION_DECISION_STATES: ReadonlySet<string> = new Set(["open", "decided", "withdrawn"]);
+const ACTION_DECISION_EVENT_ACTIONS: ReadonlySet<string> = new Set([
+  "approve",
+  "change",
+  "reopen",
+  "withdraw",
+  "imported",
+]);
+const ACTION_DECISION_REF = /^D-[1-9][0-9]*$/;
+
+function decisionRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+/** The key fields a consumer acts on; the record itself is returned as given. */
+function isActionDecision(value: unknown): value is ActionDecision {
+  const record = decisionRecord(value);
+  return (
+    record !== null &&
+    typeof record.id === "string" &&
+    record.id !== "" &&
+    typeof record.ref === "string" &&
+    ACTION_DECISION_REF.test(record.ref) &&
+    typeof record.state === "string" &&
+    ACTION_DECISION_STATES.has(record.state) &&
+    isPositiveInteger(record.revision) &&
+    Array.isArray(record.options)
+  );
+}
+
+function isActionDecisionEvent(value: unknown): value is ActionDecisionEvent {
+  const record = decisionRecord(value);
+  return (
+    record !== null &&
+    typeof record.id === "string" &&
+    record.id !== "" &&
+    isPositiveInteger(record.number) &&
+    typeof record.action === "string" &&
+    ACTION_DECISION_EVENT_ACTIONS.has(record.action)
+  );
+}
+
+/** `has_more` and `next_cursor` agree: a cursor exactly when more rows follow. */
+function isPageEnd(record: Record<string, unknown>): boolean {
+  return record.has_more === true
+    ? typeof record.next_cursor === "string" && record.next_cursor !== ""
+    : record.has_more === false && record.next_cursor === null;
+}
+
+function actionDecisionsPage(raw: unknown): ActionDecisionsListResult {
+  const record = decisionRecord(raw);
+  const counts = decisionRecord(record?.counts);
+  if (
+    record === null ||
+    !Array.isArray(record.decisions) ||
+    !record.decisions.every(isActionDecision) ||
+    counts === null ||
+    !isCount(counts.open) ||
+    !isCount(counts.decided) ||
+    !isCount(counts.withdrawn) ||
+    !isPageEnd(record)
+  ) {
+    throw new Error("invalid action decisions page");
+  }
+  return {
+    decisions: record.decisions,
+    counts: { open: counts.open, decided: counts.decided, withdrawn: counts.withdrawn },
+    has_more: record.has_more as boolean,
+    next_cursor: record.next_cursor as string | null,
+  };
+}
+
+function actionDecisionWriteResult(raw: unknown): ActionDecisionWriteResult {
+  const record = decisionRecord(raw);
+  if (
+    record === null ||
+    (record.status !== "ok" && record.status !== "conflict") ||
+    !isActionDecision(record.decision)
+  ) {
+    throw new Error("invalid action decision result");
+  }
+  return { status: record.status, decision: record.decision };
+}
+
+function actionDecisionEventsPage(raw: unknown): ActionDecisionEventsListResult {
+  const record = decisionRecord(raw);
+  if (
+    record === null ||
+    typeof record.decision_id !== "string" ||
+    !Array.isArray(record.events) ||
+    !record.events.every(isActionDecisionEvent) ||
+    !isCount(record.total) ||
+    !isPageEnd(record)
+  ) {
+    throw new Error("invalid action decision events page");
+  }
+  return {
+    decision_id: record.decision_id,
+    events: record.events,
+    total: record.total,
+    has_more: record.has_more as boolean,
+    next_cursor: record.next_cursor as string | null,
+  };
+}
+
+/** One page of decisions in `D-<n>` order with true per-state totals (C43). */
+export async function listActionDecisions(
+  input: ActionDecisionsListInput = {},
+): Promise<ActionDecisionsListResult> {
+  return actionDecisionsPage(
+    await invokeBackend<unknown>(
+      "projects.action_decisions_list",
+      definedArgs({
+        project_id: input.project_id,
+        state: input.state,
+        limit: input.limit,
+        cursor: input.cursor,
+      }),
+    ),
+  );
+}
+
+/**
+ * Insert one open decision asked by the local user. Insert-only: the host
+ * assigns the id, alias, option keys, state, revision and asker.
+ */
+export async function createActionDecision(input: ActionDecisionCreateInput): Promise<ActionDecision> {
+  const created = await invokeBackend<unknown>(
+    "projects.action_decision_create",
+    definedArgs({
+      project_id: input.project_id,
+      track_id: input.track_id,
+      title: input.title,
+      context: input.context,
+      area: input.area,
+      options: input.options?.map((option) =>
+        definedArgs({ label: option.label, description: option.description }),
+      ),
+      recommended_key: input.recommended_key,
+      recommendation: input.recommendation,
+    }),
+  );
+  if (!isActionDecision(created)) throw new Error("invalid action decision result");
+  return created;
+}
+
+/**
+ * Answer an open decision at `expected_revision`. A stale revision resolves
+ * with `conflict` and the current row; refusals reject with the backend's
+ * words (a decided decision must be reopened first).
+ */
+export async function answerActionDecision(
+  id: string,
+  expected_revision: number,
+  answer: ActionDecisionAnswerInput,
+): Promise<ActionDecisionWriteResult> {
+  const given = answer as { via: string; option_key?: string; text?: string; note?: string };
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_answer",
+      definedArgs({
+        id,
+        expected_revision,
+        via: given.via,
+        option_key: given.option_key,
+        text: given.text,
+        note: given.note,
+      }),
+    ),
+  );
+}
+
+/** Reopen a decided or withdrawn decision; its current answer is cleared, history kept. */
+export async function reopenActionDecision(
+  id: string,
+  expected_revision: number,
+  note?: string,
+): Promise<ActionDecisionWriteResult> {
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_reopen",
+      definedArgs({ id, expected_revision, note }),
+    ),
+  );
+}
+
+/** Withdraw an open decision. */
+export async function withdrawActionDecision(
+  id: string,
+  expected_revision: number,
+  note?: string,
+): Promise<ActionDecisionWriteResult> {
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_withdraw",
+      definedArgs({ id, expected_revision, note }),
+    ),
+  );
+}
+
+/** One page of a decision's history in `number` order, with its true total. */
+export async function listActionDecisionEvents(
+  id: string,
+  options: { limit?: number; cursor?: string } = {},
+): Promise<ActionDecisionEventsListResult> {
+  return actionDecisionEventsPage(
+    await invokeBackend<unknown>(
+      "projects.action_decision_events_list",
+      definedArgs({ id, limit: options.limit, cursor: options.cursor }),
+    ),
+  );
 }
 
 function definedArgs(values: Record<string, unknown>): Record<string, unknown> {

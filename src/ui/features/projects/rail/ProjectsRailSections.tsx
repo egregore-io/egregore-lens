@@ -760,6 +760,10 @@ function FleetLinkRow({
   member: ProjectFleetLinkMember;
   onOpen: () => void;
 }) {
+  // Provider detail (e.g. a harness) when given, else the declared label.
+  // Presence is the dot; a state word appears only when not online.
+  const secondary = member.detail ?? member.kindLabel;
+  const stateWord = member.state === "online" ? null : member.statusLabel;
   return (
     <button
       type="button"
@@ -768,16 +772,18 @@ function FleetLinkRow({
       data-status={member.state}
       data-live={member.live ? "true" : "false"}
       disabled={!member.openable}
-      aria-label={`${member.label}, ${member.kindLabel}, ${member.statusLabel}`}
-      title={member.detail ?? `Open in ${member.providerTitle}`}
+      aria-label={[member.label, secondary, member.statusLabel].join(", ")}
+      title={`Open in ${member.providerTitle}`}
       onClick={onOpen}
     >
-      <span className="lens-rail-lane-dot" data-status={member.state} />
+      <span className="lens-rail-lane-dot" data-status={member.state} aria-hidden="true" />
       <span className="lens-rail-lane-name u-truncate">{member.label}</span>
-      <span className="lens-rail-fleet-link-kind">{member.kindLabel}</span>
-      <span className="lens-rail-lane-status" data-status={member.state}>
-        {member.statusLabel}
-      </span>
+      <span className="lens-rail-fleet-link-kind">{secondary}</span>
+      {stateWord ? (
+        <span className="lens-rail-lane-status" data-status={member.state}>
+          {stateWord}
+        </span>
+      ) : null}
     </button>
   );
 }

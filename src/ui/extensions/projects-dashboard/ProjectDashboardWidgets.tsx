@@ -170,12 +170,14 @@ function FleetWidget({
             title={`Open in ${member.providerTitle}`}
             onClick={() => fleet.openLink(member)}
           >
-            <span className="lens-projects-status-dot" data-status={member.state} />
+            <span className="lens-projects-status-dot" data-status={member.state} aria-hidden="true" />
             <span className="lens-projects-row-title">{member.label}</span>
-            <span className="lens-projects-where">{member.kindLabel}</span>
-            <span className="lens-projects-tail" data-status={member.state}>
-              {member.statusLabel}
-            </span>
+            <span className="lens-projects-where">{member.detail ?? member.kindLabel}</span>
+            {member.state === "online" ? null : (
+              <span className="lens-projects-tail" data-status={member.state}>
+                {member.statusLabel}
+              </span>
+            )}
           </button>
         ) : (
           <button

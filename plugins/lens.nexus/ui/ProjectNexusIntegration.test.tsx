@@ -425,6 +425,7 @@ describe("Nexus project integration: open", () => {
         gatewayUrl: GATEWAY,
         projectId: "project-7",
       },
+      title: "ada-renamed",
     });
   });
 
@@ -524,12 +525,31 @@ describe("Nexus project integration: fleet source", () => {
         runtimeLink("nexus-thread", "thread-one"),
       ]),
     ).toEqual([
-      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "reviewing" },
-      { linkId: "link-a_bo", label: "bo", state: "offline" },
-      { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "Presence stale" },
-      { linkId: "link-a_gone", label: "gone", state: "unavailable", detail: "Not on this Gateway" },
-      { linkId: "link-a_elsewhere", label: "elsewhere", state: "unavailable", detail: "Linked on another Gateway" },
-      { linkId: "link-a_legacy", label: "legacy", state: "unresolved", detail: "Unresolved source — relink required" },
+      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "codex" },
+      { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex" },
+      { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex" },
+      { linkId: "link-a_gone", label: "gone", state: "unavailable" },
+      { linkId: "link-a_elsewhere", label: "elsewhere", state: "unavailable" },
+      { linkId: "link-a_legacy", label: "legacy", state: "unresolved" },
+    ]);
+  });
+
+  it("words the detail like the members list harness chip, and gives none without a harness", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({
+        members: [
+          member({ name: "cl", agentId: "a_cl", sessionId: "s1", agent: "claude" }),
+          member({ name: "odd", agentId: "a_odd", sessionId: "s2", agent: "something-new" }),
+          member({ name: "none", agentId: "a_none", sessionId: "s3", agent: "" }),
+        ],
+      }),
+    );
+    expect(
+      binding.fleet!.getSnapshot([agentLink("a_cl"), agentLink("a_odd"), agentLink("a_none")]),
+    ).toEqual([
+      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude" },
+      { linkId: "link-a_odd", label: "odd", state: "online", detail: "other" },
+      { linkId: "link-a_none", label: "none", state: "online" },
     ]);
   });
 
@@ -541,7 +561,7 @@ describe("Nexus project integration: fleet source", () => {
       }),
     );
     expect(binding.fleet!.getSnapshot([agentLink("a_ada", { metadata: { label: "ada" } })])).toEqual([
-      { linkId: "link-a_ada", label: "ada", state: "unavailable", detail: "Nexus is not connected" },
+      { linkId: "link-a_ada", label: "ada", state: "unavailable" },
     ]);
   });
 
@@ -557,7 +577,7 @@ describe("Nexus project integration: fleet source", () => {
     binding.fleet!.subscribe(listener);
     expect(subscribe).toHaveBeenCalledWith(listener);
     await expect(binding.fleet!.refresh([agentLink("a_ada")])).resolves.toEqual([
-      { linkId: "link-a_ada", label: "ada", state: "online" },
+      { linkId: "link-a_ada", label: "ada", state: "online", detail: "codex" },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });

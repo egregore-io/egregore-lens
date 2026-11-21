@@ -64,6 +64,7 @@ import {
 } from "../project-wiki/projectWikiEvents";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
 import {
   officialProjectIntegration,
@@ -576,14 +577,7 @@ export function ProjectsDashboardSurface({
                   onToggle={(id) =>
                     setExpandedBento((current) => toggleProjectBento(current, id))
                   }
-                  onNavigate={(target) =>
-                    navigation.to({
-                      kind: "extension-surface",
-                      extensionId: target.extensionId,
-                      extensionSurfaceId: target.surfaceId,
-                      params: target.params,
-                    })
-                  }
+                  onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
                 />
                 <section className="lens-projects-reference-grid">
                   <article>

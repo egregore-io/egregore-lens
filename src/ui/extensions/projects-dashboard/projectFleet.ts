@@ -50,7 +50,9 @@ export type ProjectFleetLinkMember = {
   /** Registered provider title (the plugin's registered name). */
   providerTitle: string;
   state: ProjectFleetLinkState;
+  /** The state as a word; rows show it only when the state is not online. */
   statusLabel: string;
+  /** Provider-supplied detail of a live row (rendered instead of kindLabel). */
   detail: string | null;
   /** True only for a row reported by a ready provider. */
   live: boolean;
@@ -156,7 +158,7 @@ export function buildProjectFleetLinkMembers({
           label: stored,
           state: "unresolved",
           statusLabel: "unresolved",
-          detail: "Unresolved source — relink required",
+          detail: null,
           live: false,
           openable: false,
         });
@@ -169,7 +171,7 @@ export function buildProjectFleetLinkMembers({
           label: stored,
           state: "unavailable",
           statusLabel: unavailable,
-          detail: provider.rows === null ? null : `Not reported by ${provider.providerTitle}`,
+          detail: null,
           live: false,
           openable: true,
         });
@@ -178,13 +180,12 @@ export function buildProjectFleetLinkMembers({
       const state: ProjectFleetLinkState = LINK_STATES.has(row.state as string)
         ? row.state
         : "unavailable";
-      const detail = boundedText(row.detail);
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
-        statusLabel: state === "unavailable" ? (detail ?? "unavailable") : state,
-        detail,
+        statusLabel: state,
+        detail: boundedText(row.detail),
         live: true,
         openable: state !== "unresolved",
       });

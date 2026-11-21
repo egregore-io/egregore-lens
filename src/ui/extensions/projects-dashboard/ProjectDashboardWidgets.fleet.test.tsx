@@ -35,6 +35,22 @@ function fleetWidget() {
   return widgets.find((widget) => widget.id === "fleet")!.Render;
 }
 
+it("renders the provider detail when present", () => {
+  fleet.members = [
+    {
+      kind: "link", id: "link:x:nexus:l2", linkId: "l2", extensionId: "lens.nexus", integrationId: "nexus",
+      label: "bo", kindLabel: "Nexus agent", providerTitle: "Nexus", state: "offline", statusLabel: "offline",
+      detail: "codex", live: true, openable: true,
+    },
+  ];
+  fleet.linkedCount = 1;
+  const Fleet = fleetWidget();
+  render(<Fleet detail={null} projects={[]} scope={{ kind: "project", projectId: "p1" }} session={{ available: false }} />);
+  expect(screen.getByText("codex")).toBeTruthy();
+  expect(screen.getByText("offline")).toBeTruthy();
+  expect(screen.queryByText("Nexus agent")).toBeNull();
+});
+
 it("renders linked members with their own state and opens them only through openLink", () => {
   const linkMember: ProjectFleetLinkMember = {
     kind: "link",
@@ -65,6 +81,9 @@ it("renders linked members with their own state and opens them only through open
     />,
   );
   expect(screen.getByText("0 running · 0 idle · 1 linked")).toBeTruthy();
+  // The declared label stands in when the provider gives no detail; online shows no word.
+  expect(screen.getByText("Nexus agent")).toBeTruthy();
+  expect(screen.queryByText("online")).toBeNull();
   fireEvent.click(screen.getByTitle("Open in Nexus"));
   expect(fleet.openLink).toHaveBeenCalledWith(linkMember);
   expect(openProjectProfile).not.toHaveBeenCalled();

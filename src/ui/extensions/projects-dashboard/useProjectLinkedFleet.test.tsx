@@ -204,6 +204,27 @@ describe("useProjectLinkedFleet", () => {
     ).toBe(true);
   });
 
+  it("opens with the provider's title, and with no title when the provider gives none", async () => {
+    const source = fakeSource();
+    const open = vi.fn();
+    register(source, open);
+    const entry = registry.integrations[0] as { integration: { open: (input: unknown) => unknown } };
+    let title: string | undefined = "trisha";
+    entry.integration.open = (input: unknown) => {
+      open(input);
+      return { extensionId: "lens.nexus", surfaceId: "conversation", params: { link: "x" }, ...(title ? { title } : {}) };
+    };
+    const links = [link("l1")];
+    const { result } = renderHook(() => useProjectLinkedFleet({ projectId: "p1", links }));
+    await act(async () => {});
+    act(() => result.current.open(result.current.members[0]!));
+    expect(mockTo).toHaveBeenLastCalledWith(expect.objectContaining({ title: "trisha" }));
+
+    title = undefined;
+    act(() => result.current.open(result.current.members[0]!));
+    expect(mockTo.mock.calls.at(-1)?.[0]).not.toHaveProperty("title");
+  });
+
   it("opens a provider row through the integration seat with its link id, and never an unresolved one", async () => {
     const source = fakeSource();
     const open = register(source);

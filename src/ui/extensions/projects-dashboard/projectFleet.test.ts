@@ -279,7 +279,8 @@ describe("project fleet: provider-linked members", () => {
     expect(members.find((member) => member.linkId === "l2")).toMatchObject({
       state: "unavailable",
       live: false,
-      detail: "Not reported by Provider",
+      detail: null,
+      statusLabel: "Provider unavailable",
     });
   });
 

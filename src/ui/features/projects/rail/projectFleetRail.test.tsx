@@ -140,6 +140,23 @@ it("lists linked agents beside running sessions without changing the running cou
   expect(fleetSection().textContent).toMatch(/Fleet\s*1/);
 });
 
+it("shows the provider detail instead of the declared label, and a state word only when not online", () => {
+  linked.members = [
+    member({ linkId: "l1", label: "trisha", state: "online", statusLabel: "online", detail: "claude" }),
+    member({ linkId: "l2", label: "bo", state: "offline", statusLabel: "offline", detail: "codex" }),
+    member({ linkId: "l3", label: "cy", state: "unavailable", statusLabel: "Nexus unavailable", live: false }),
+  ];
+  renderRail([]);
+  const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "trishaclaude",
+    "bocodexoffline",
+    "cyNexus agentNexus unavailable",
+  ]);
+  expect(rows[0]!.getAttribute("aria-label")).toBe("trisha, claude, online");
+  expect(fleetSection().textContent).toMatch(/Fleet\s*0/);
+});
+
 it("shows linked agents instead of the empty state when nothing native is running", () => {
   linked.members = [member({})];
   renderRail([]);

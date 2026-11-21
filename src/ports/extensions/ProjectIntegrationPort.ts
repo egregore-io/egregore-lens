@@ -160,6 +160,14 @@ export type ProjectIntegrationOpenTarget = {
   extensionId: string;
   surfaceId: string;
   params: Record<string, string>;
+  /**
+   * Optional pane title (for example the opened agent's current name).
+   * Display only: it is not part of the target's identity, source fences,
+   * navigation dedupe or permissions. The host bounds it (plain text, no
+   * control characters, length cap) and passes it to canonical navigation;
+   * absent means the surface's own label, as before.
+   */
+  title?: string;
 };
 
 export type ProjectIntegrationOpenInput = {

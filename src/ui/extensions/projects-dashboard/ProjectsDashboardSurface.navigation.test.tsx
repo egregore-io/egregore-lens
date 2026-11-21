@@ -709,6 +709,37 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     expect(mockTo).not.toHaveBeenCalled();
   });
 
+  it("passes the provider's bounded title through navigation and none for Action Board", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "link-1", "action-board": "action-9" });
+    const nexus = projectIntegrations.find(
+      (entry) => (entry.integration as { id: string }).id === "nexus",
+    ) as { integration: { open: unknown } };
+    nexus.integration.open = (input: { projectId: string }) => ({
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: { projectId: input.projectId },
+      title: "  trisha\u0007 ",
+    });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(mockTo).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { projectId: "project-1" },
+      title: "trisha",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "select action-board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(mockTo.mock.calls.at(-1)?.[0]).not.toHaveProperty("title");
+    expect(mockTo.mock.calls.at(-1)?.[0]).toMatchObject({ extensionId: "lens.action-board" });
+  });
+
   const ADD_INPUT = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
 
   function nexusRender(Render: (props: RenderProps) => React.ReactNode) {

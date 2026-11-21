@@ -236,6 +236,24 @@ compile unchanged.
 The dashboard also passes only links whose `project_id` matches the rendered
 project. This applies to both `Render` and `open`.
 
+## Open target title
+
+`ProjectIntegrationOpenTarget` has an optional `title` (for example the
+opened agent's current name). It is display only. It is not part of the
+target's identity, source fences, navigation dedupe or permissions. Both
+open consumers, the dashboard panel and the Fleet click, turn an `open`
+result into the canonical navigation request through
+`projectIntegrationViewRef`. The host bounds the title to plain text:
+control characters become spaces, whitespace collapses, and it is capped at
+120 code points. A blank or absent title adds nothing, so the surface keeps
+its own label exactly as before. Action Board supplies none. Canonical
+navigation keeps the title out of `viewRefKey`. Like any opened pane title
+it is kept in the pane's layout state, and nothing new stores it. The
+not-ready fallback and every unavailable `open` carry no title. The Nexus
+provider returns `conversationTitle("session", <current name>)`, the same
+formatter as its own open. A mounted pane is not retitled when the agent is
+renamed later, the same as for the plugin's own opens.
+
 ## Legacy links
 
 Legacy unstamped links stay in storage untouched and reach providers through
@@ -373,7 +391,10 @@ links that providers declare as Fleet members (for example linked agents).
   and not live. Native rows are unaffected.
 - **Rows.** `ProjectFleetMember` is a discriminated union of
   `{kind: "session"}` (unchanged native rows) and `{kind: "link"}` rows. A link
-  row has no `SessionMeta`. It never reaches the native focus, launch or
+  row shows the provider's `detail` when given, otherwise the declared label.
+  Presence is the status dot. A state word ("offline", "unavailable",
+  "unresolved", "<provider> unavailable") appears only when the state is not
+  online. A link row has no `SessionMeta`. It never reaches the native focus, launch or
   profile controls. Its click calls the integration's `open` with
   `{projectId, selectedId: linkId, runtimeLinks}`. `online` is presence, not
   work, so link rows never count toward running or idle. Thread links are not
@@ -395,8 +416,11 @@ links that providers declare as Fleet members (for example linked agents).
   "Nexus agent"}`. Its source maps each link through the same resolution as
   its panel. Live presence (online or busy) is `online`. A roster that
   reports `offline` is `offline`. Another presence, another Gateway, no
-  connection, or a missing or ambiguous agent is `unavailable` with the
-  reason. A null source is `unresolved`. `refresh` is the store's own refresh.
+  connection, or a missing or ambiguous agent is `unavailable`. A null source
+  is `unresolved`. `detail` is the EXACT resolved member's harness, worded
+  like the members-list chip (`harnessKind(member.agent)`, e.g. "claude"). It
+  is absent when the member reports no harness or the link does not resolve.
+  `refresh` is the store's own refresh.
 
 ## Not covered
 

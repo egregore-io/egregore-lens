@@ -21,6 +21,7 @@ import {
   officialProjectIntegration,
   type OwnedProjectIntegration,
 } from "./projectDependencyState";
+import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import {
   buildProjectFleetLinkMembers,
   projectFleetLinks,
@@ -255,12 +256,7 @@ export function useProjectLinkedFleet({
         selectedId: member.linkId,
         runtimeLinks: links.filter((link) => link.project_id === projectId),
       });
-      navigation.to({
-        kind: "extension-surface",
-        extensionId: target.extensionId,
-        extensionSurfaceId: target.surfaceId,
-        params: target.params,
-      });
+      navigation.to(projectIntegrationViewRef(target));
     },
     [entries, links, navigation, projectId],
   );

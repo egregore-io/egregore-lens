@@ -10,11 +10,13 @@ import type {
   RuntimeLinkResult,
 } from "./plugin-api";
 import {
+  harnessKind,
   isLivePresence,
   visibleMembers,
   type NexusMember,
 } from "./model";
 import type { NexusSnapshot } from "./store";
+import { conversationTitle } from "./runtime";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -201,6 +203,8 @@ export function openProjectNexusLink(
         gatewayUrl,
         projectId: input.projectId,
       },
+      // The same title the plugin's own open gives the conversation.
+      title: conversationTitle("session", member.name),
     };
   }
 }
@@ -220,28 +224,26 @@ export function projectNexusFleetRows(
     .map((link): ProjectFleetLinkRow => {
       const resolution = resolveNexusLink(link, snapshot);
       if (resolution.state === "unresolved") {
-        return { linkId: link.id, label: storedLabel(link), state: "unresolved", detail: UNRESOLVED_COPY };
+        return { linkId: link.id, label: storedLabel(link), state: "unresolved" };
       }
       if (resolution.state === "unavailable") {
-        return { linkId: link.id, label: storedLabel(link), state: "unavailable", detail: resolution.reason };
+        return { linkId: link.id, label: storedLabel(link), state: "unavailable" };
       }
       if (resolution.kind !== NEXUS_AGENT_LINK_KIND) {
         return { linkId: link.id, label: storedLabel(link), state: "unavailable" };
       }
       const { member } = resolution;
-      const work = member.currentWork?.trim();
+      // Detail = the harness of the EXACT resolved member, worded like the
+      // members list chip; none when the member reports no harness.
+      const harness = member.agent?.trim() ? harnessKind(member.agent) : null;
+      const detail = harness ? { detail: harness } : {};
       if (isLivePresence(member.presence)) {
-        return { linkId: link.id, label: member.name, state: "online", ...(work ? { detail: work } : {}) };
+        return { linkId: link.id, label: member.name, state: "online", ...detail };
       }
       if (member.presence === "offline") {
-        return { linkId: link.id, label: member.name, state: "offline" };
+        return { linkId: link.id, label: member.name, state: "offline", ...detail };
       }
-      return {
-        linkId: link.id,
-        label: member.name,
-        state: "unavailable",
-        detail: `Presence ${member.presence || "unknown"}`,
-      };
+      return { linkId: link.id, label: member.name, state: "unavailable", ...detail };
     });
 }
 

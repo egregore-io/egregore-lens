@@ -94,3 +94,13 @@ export const LENS_PROJECTS_REFRESH_EVENT = "lens:projects-refresh";
  * Action Board store is its one listener.
  */
 export const LENS_ACTION_ITEMS_REFRESH_EVENT = "lens:action-items-refresh";
+
+/**
+ * Window event the app's global AG-UI consumer dispatches when the backend
+ * reports `comment_threads_changed` (an AG-UI CUSTOM event on the global
+ * `agui` channel, sent after every committed comment thread write and when a
+ * task is deleted with its threads; there is no dedicated transport channel).
+ * `detail` is the change payload, e.g. `{threadId, subjectKind, subjectKey,
+ * change}`. The core comments port (`src/ports/comments`) is its listener.
+ */
+export const LENS_COMMENT_THREADS_REFRESH_EVENT = "lens:comment-threads-refresh";

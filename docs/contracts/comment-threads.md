@@ -128,8 +128,9 @@ Writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
 subjectKey, change: opened | appended | closed | reopened | recipient_added |
 recipient_removed | admitted | receipt, entryId?, recipientId?}`; a task
 deleted with its threads emits `{threadId: null, subjectKind: "task",
-subjectKey, change: "subject_deleted", threadCount}`. No frontend listener
-exists yet.
+subjectKey, change: "subject_deleted", threadCount}`. The renderer receives
+it through the global AG-UI bridge as `LENS_COMMENT_THREADS_REFRESH_EVENT`;
+the core comments port is its listener ([C40](./comment-threads-ui.md)).
 
 ## Runtime contract
 

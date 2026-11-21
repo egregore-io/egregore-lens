@@ -1,0 +1,412 @@
+// Test-only fake of the `comments` wire domain, mirroring
+// lens/domains/comments/threads.py: typed subjects keyed like the backend,
+// `TH-<n>` numbers from a counter that is never recycled, append-only
+// comments (local append is always the default user author), close/reopen,
+// tombstoned recipients, newest-first thread pages and oldest-first comment
+// pages with exclusive cursors. Every committed write emits
+// `comment_threads_changed` through the shared `emitFrame`. Failures carry the
+// bridge's "<command>: <message>" prefix, as over Electron.
+import type {
+  CommentEntry,
+  CommentReceipt,
+  CommentThread,
+  CommentThreadRecipient,
+  PersistedActionItem,
+} from "../../implementations/tauriDomains";
+
+type StoredThread = CommentThread & {
+  entries: CommentEntry[];
+  recipients: CommentThreadRecipient[];
+};
+
+export type FakeCommentsStore = ReturnType<typeof createFakeCommentsStore>;
+
+export function createFakeCommentsStore({
+  emitFrame,
+  tasks,
+  now,
+}: {
+  emitFrame: (name: string, value: Record<string, unknown>) => void;
+  tasks: Map<string, PersistedActionItem>;
+  now: () => number;
+}) {
+  const threads = new Map<string, StoredThread>();
+  const counters = { thread: 0, recipient: 0, entry: 0 };
+  /** Optional per-command hold: resolves when released (to stage late pages). */
+  const holds = new Map<string, Array<() => void>>();
+  const holding = new Set<string>();
+
+  function clone<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+
+  function fail(command: string, message: string): never {
+    throw new Error(`${command}: ${message}`);
+  }
+
+  function publicThread(thread: StoredThread): CommentThread {
+    const { entries: _entries, recipients: _recipients, ...rest } = thread;
+    return clone({ ...rest, entry_count: thread.entries.length });
+  }
+
+  function subjectOf(command: string, raw: unknown): {
+    kind: string;
+    key: string;
+    projectId: string | null;
+    subjectRef: string | null;
+    subject: Record<string, unknown>;
+  } {
+    const subject = (raw ?? {}) as Record<string, unknown>;
+    if (subject.kind === "task") {
+      const taskId = String(subject.taskId ?? "");
+      return { kind: "task", key: taskId, projectId: null, subjectRef: null, subject };
+    }
+    if (subject.kind === "file_range") {
+      const path = String(subject.path ?? "");
+      if (!path || path.startsWith("/") || path.includes("..")) {
+        fail(command, "invalid file_range path");
+      }
+      const projectId = typeof subject.projectId === "string" ? subject.projectId : "";
+      return {
+        kind: "file_range",
+        key: `${projectId}:${path}`,
+        projectId: projectId || null,
+        subjectRef: null,
+        subject,
+      };
+    }
+    return fail(command, "invalid comment subject kind");
+  }
+
+  function entryPage(thread: StoredThread, before: number | null, limit: number) {
+    const older = thread.entries
+      .filter((entry) => before === null || entry.number < before)
+      .sort((a, b) => b.number - a.number);
+    const more = older.length > limit;
+    const page = older.slice(0, limit).reverse();
+    return {
+      entries: clone(page),
+      before: more && page.length ? page[0].number : null,
+    };
+  }
+
+  function requireThread(command: string, id: unknown): StoredThread {
+    const thread = threads.get(String(id ?? ""));
+    if (!thread) fail(command, `comment thread not found: ${String(id)}`);
+    return thread;
+  }
+
+  function changed(thread: StoredThread | null, change: string, extra: Record<string, unknown> = {}) {
+    emitFrame("comment_threads_changed", {
+      threadId: thread?.id ?? null,
+      subjectKind: thread?.subject_kind ?? "task",
+      subjectKey: thread?.subject_key ?? "",
+      change,
+      ...extra,
+    });
+  }
+
+  async function maybeHold(command: string) {
+    if (!holding.has(command)) return;
+    await new Promise<void>((resolve) => {
+      const queue = holds.get(command) ?? [];
+      queue.push(resolve);
+      holds.set(command, queue);
+    });
+  }
+
+  async function handle(command: string, args: Record<string, unknown>): Promise<unknown> {
+    switch (command) {
+      case "comments.threads_list": {
+        if (args.subject === undefined && args.project_id === undefined) {
+          fail(command, "list comment threads by subject, project_id or both");
+        }
+        const entryLimit = Number(args.entry_limit ?? 20);
+        const threadLimit = Number(args.thread_limit ?? 10);
+        if (entryLimit < 1 || entryLimit > 100) fail(command, "entry_limit must be between 1 and 100");
+        if (threadLimit < 1 || threadLimit > 50) fail(command, "thread_limit must be between 1 and 50");
+        const before = typeof args.threads_before === "number" ? args.threads_before : null;
+        const filter = args.subject === undefined ? null : subjectOf(command, args.subject);
+        // The page is computed when the call arrives; a hold only delays the
+        // answer, like a slow read of an earlier snapshot.
+        const matching = [...threads.values()]
+          .filter((thread) => !filter || (thread.subject_kind === filter.kind && thread.subject_key === filter.key))
+          .filter((thread) => args.project_id === undefined || thread.project_id === args.project_id)
+          .filter((thread) => before === null || refNumber(thread) < before)
+          .sort((a, b) => refNumber(b) - refNumber(a));
+        const more = matching.length > threadLimit;
+        const page = matching.slice(0, threadLimit);
+        const result = {
+          threads: page.map((thread) => {
+            const entries = entryPage(thread, null, entryLimit);
+            return {
+              thread: publicThread(thread),
+              entries: entries.entries,
+              entries_before: entries.before,
+            };
+          }),
+          threads_before: more && page.length ? refNumber(page[page.length - 1]) : null,
+        };
+        await maybeHold(command);
+        return result;
+      }
+      case "comments.entries_list": {
+        const thread = requireThread(command, args.thread_id);
+        const limit = Number(args.limit ?? 50);
+        if (limit < 1 || limit > 200) fail(command, "limit must be between 1 and 200");
+        const before = typeof args.before === "number" ? args.before : null;
+        const page = entryPage(thread, before, limit);
+        await maybeHold(command);
+        return { thread_id: thread.id, entries: page.entries, before: page.before };
+      }
+      case "comments.thread_open": {
+        const subject = subjectOf(command, args.subject);
+        if (subject.kind === "task") {
+          const task = tasks.get(subject.key);
+          if (!task) fail(command, `action item not found: ${subject.key}`);
+          subject.projectId = task.egregoreProjectId || null;
+          subject.subjectRef = task.ref ?? null;
+        }
+        counters.thread += 1;
+        const number = counters.thread;
+        const thread: StoredThread = {
+          id: `thread-${number}`,
+          ref: `TH-${number}`,
+          subject_kind: subject.kind,
+          subject_key: subject.key,
+          subject: clone(subject.subject) as CommentThread["subject"],
+          subject_ref: subject.subjectRef,
+          project_id: subject.projectId,
+          title: typeof args.title === "string" ? args.title : null,
+          state: "open",
+          created_at: now(),
+          closed_at: null,
+          entry_count: 0,
+          entries: [],
+          recipients: [],
+        };
+        threads.set(thread.id, thread);
+        changed(thread, "opened");
+        return publicThread(thread);
+      }
+      case "comments.entry_append": {
+        const thread = requireThread(command, args.thread_id);
+        const allowed = new Set(["note", "ask", "system"]);
+        if (args.kind === "reply") {
+          fail(command, "reply comments come only from a relay; append accepts note, ask or system");
+        }
+        if (!allowed.has(String(args.kind))) fail(command, "invalid comment kind: must be note, ask or system");
+        const body = String(args.body ?? "");
+        if (!body.trim()) fail(command, "comment body cannot be empty");
+        if (thread.state === "closed" && args.kind !== "system") {
+          fail(command, `comment thread is closed: ${thread.id}`);
+        }
+        const author = (args.author ?? {}) as { id?: string; label?: string };
+        const entry = appendEntry(thread, {
+          kind: args.kind as CommentEntry["kind"],
+          author: { type: "user", id: author.id ?? "user", label: author.label ?? "User" },
+          source: "local_user",
+          relay: null,
+          body,
+        });
+        changed(thread, "appended", { entryId: entry.id });
+        return clone(entry);
+      }
+      case "comments.thread_close":
+      case "comments.thread_reopen": {
+        const thread = requireThread(command, args.thread_id);
+        const next = command === "comments.thread_close" ? "closed" : "open";
+        if (thread.state !== next) {
+          thread.state = next;
+          thread.closed_at = next === "closed" ? now() : null;
+          changed(thread, next === "closed" ? "closed" : "reopened");
+        }
+        return publicThread(thread);
+      }
+      case "comments.recipients_list": {
+        const thread = requireThread(command, args.thread_id);
+        return {
+          thread_id: thread.id,
+          recipients: clone(
+            thread.recipients.filter((recipient) => args.include_removed || recipient.removed_at === null),
+          ),
+        };
+      }
+      case "comments.recipient_add": {
+        const thread = requireThread(command, args.thread_id);
+        const recipient = addRecipient(thread, args.recipient as CommentThreadRecipient["recipient"]);
+        changed(thread, "recipient_added", { recipientId: recipient.id });
+        return clone(recipient);
+      }
+      case "comments.recipient_remove": {
+        const thread = requireThread(command, args.thread_id);
+        const recipient = thread.recipients.find((candidate) => candidate.id === args.recipient_id);
+        if (!recipient) fail(command, `comment thread recipient not found: ${String(args.recipient_id)}`);
+        if (recipient.removed_at === null) {
+          recipient.removed_at = now();
+          changed(thread, "recipient_removed", { recipientId: recipient.id });
+        }
+        return clone(recipient);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  function refNumber(thread: StoredThread): number {
+    return Number(thread.ref.slice(3));
+  }
+
+  function appendEntry(
+    thread: StoredThread,
+    input: Pick<CommentEntry, "kind" | "author" | "source" | "relay" | "body">,
+  ): CommentEntry {
+    counters.entry += 1;
+    const number = thread.entries.length + 1;
+    const entry: CommentEntry = {
+      id: `entry-${counters.entry}`,
+      ref: `${thread.ref}#${number}`,
+      thread_id: thread.id,
+      number,
+      ...input,
+      created_at: now(),
+      recipients: [],
+    };
+    thread.entries.push(entry);
+    return entry;
+  }
+
+  function addRecipient(
+    thread: StoredThread,
+    identity: CommentThreadRecipient["recipient"],
+  ): CommentThreadRecipient {
+    const active = thread.recipients.find(
+      (candidate) =>
+        candidate.removed_at === null &&
+        JSON.stringify(candidate.recipient) === JSON.stringify(identity),
+    );
+    if (active) return active;
+    counters.recipient += 1;
+    const recipient: CommentThreadRecipient = {
+      id: `recipient-${counters.recipient}`,
+      thread_id: thread.id,
+      recipient: clone(identity),
+      added_at: now(),
+      removed_at: null,
+    };
+    thread.recipients.push(recipient);
+    return recipient;
+  }
+
+  /** Threads about a task, for the delete refusal. */
+  function taskThreadCount(taskId: string): number {
+    return [...threads.values()].filter(
+      (thread) => thread.subject_kind === "task" && thread.subject_key === taskId,
+    ).length;
+  }
+
+  function deleteTaskThreads(taskId: string): number {
+    let count = 0;
+    for (const [id, thread] of threads) {
+      if (thread.subject_kind === "task" && thread.subject_key === taskId) {
+        threads.delete(id);
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  return {
+    threads,
+    handle,
+    taskThreadCount,
+    deleteTaskThreads,
+    /** Store a comment that arrived through a relay (verified ingress). */
+    relayEntry(
+      threadId: string,
+      input: { body: string; author: CommentEntry["author"]; providerId?: string; messageId?: string },
+    ): CommentEntry {
+      const thread = requireThread("test.relay", threadId);
+      const entry = appendEntry(thread, {
+        kind: "reply",
+        author: input.author,
+        source: "relay",
+        relay: {
+          provider_id: input.providerId ?? "bus",
+          message_id: input.messageId ?? `message-${counters.entry + 1}`,
+        },
+        body: input.body,
+      });
+      changed(thread, "appended", { entryId: entry.id });
+      return clone(entry);
+    },
+    /** Write a stored comment directly (a row as storage holds it). */
+    storeEntry(threadId: string, entry: Partial<CommentEntry> & Pick<CommentEntry, "body">): CommentEntry {
+      const thread = requireThread("test.store", threadId);
+      const stored = appendEntry(thread, {
+        kind: entry.kind ?? "note",
+        author: entry.author ?? { type: "user", id: "user", label: "User" },
+        source: entry.source ?? "local_user",
+        relay: entry.relay ?? null,
+        body: entry.body,
+      });
+      if (entry.recipients) stored.recipients = clone(entry.recipients);
+      return clone(stored);
+    },
+    /** Freeze a delivery snapshot with the given receipts onto a comment. */
+    admit(
+      entryId: string,
+      receipts: Array<{ target: string; state: CommentReceipt["state"] | string | null }>,
+    ) {
+      for (const thread of threads.values()) {
+        const entry = thread.entries.find((candidate) => candidate.id === entryId);
+        if (!entry) continue;
+        entry.recipients = receipts.map((receipt, index) => ({
+          id: `${entryId}-r${index}`,
+          thread_recipient_id: `tr-${index}`,
+          recipient: { project_id: "p1", kind: "nexus-agent", source: "bus", target_id: receipt.target },
+          agent_id: null,
+          session_id: null,
+          admitted_at: now(),
+          delivery:
+            receipt.state === null
+              ? null
+              : {
+                  id: `${entryId}-receipt-${index}`,
+                  entry_recipient_id: `${entryId}-r${index}`,
+                  state: receipt.state as CommentReceipt["state"],
+                  provider_id: null,
+                  message_id: null,
+                  detail: "",
+                  recorded_at: now(),
+                },
+        }));
+        changed(thread, "admitted", { entryId });
+      }
+    },
+    /** Delay answers to a read verb until released. */
+    hold(command: string) {
+      holding.add(command);
+    },
+    release(command: string, count = Number.POSITIVE_INFINITY) {
+      const queue = holds.get(command) ?? [];
+      for (const resolve of queue.splice(0, count)) resolve();
+      if (!queue.length) holds.delete(command);
+    },
+    stopHolding(command: string) {
+      holding.delete(command);
+    },
+    heldCount(command: string) {
+      return holds.get(command)?.length ?? 0;
+    },
+    reset() {
+      threads.clear();
+      counters.thread = 0;
+      counters.recipient = 0;
+      counters.entry = 0;
+      for (const queue of holds.values()) for (const resolve of queue) resolve();
+      holds.clear();
+      holding.clear();
+    },
+  };
+}

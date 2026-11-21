@@ -24,6 +24,32 @@ describe("decodeRuntimeEvent", () => {
     });
   });
 
+  it("wraps the comment_threads_changed change notification with its payload", () => {
+    const value = {
+      threadId: "th1",
+      subjectKind: "task",
+      subjectKey: "a1",
+      change: "appended",
+      entryId: "e1",
+    };
+    expect(decodeRuntimeEvent(custom("comment_threads_changed", value))).toEqual({
+      kind: "comment_threads.changed",
+      payload: value,
+    });
+    // A task deleted with its threads has no thread id.
+    expect(
+      decodeRuntimeEvent(
+        custom("comment_threads_changed", {
+          threadId: null,
+          subjectKind: "task",
+          subjectKey: "a1",
+          change: "subject_deleted",
+          threadCount: 2,
+        }),
+      ),
+    ).toMatchObject({ kind: "comment_threads.changed", payload: { change: "subject_deleted" } });
+  });
+
   it("keeps decoding sessions_changed and projects_changed beside action_items_changed", () => {
     expect(decodeRuntimeEvent(custom("sessions_changed", { id: "s1" }))).toEqual({
       kind: "sessions.changed",

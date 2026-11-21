@@ -59,10 +59,11 @@ import {
   draftConflicts,
   draftEditorFor,
   editDraft,
+  beginDraftSave,
   isDraftDirty,
   markDraftSaveFailed,
-  markDraftSaved,
   reconcileDraftEditor,
+  settleDraftSave,
   takeOtherDraftValue,
 } from "./actionBoardDraft";
 import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
@@ -606,7 +607,14 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     setEditor((current) => reconcileDraftEditor(current, selected));
   }, [selected]);
 
+  // A visit is one stay on one selected task. Every async answer below is
+  // applied only within the visit, and a save's only while it is the newest
+  // save request, so nothing settles an editor or shows an error for a task
+  // or a draft the user has moved on from.
+  const visitRef = useRef(0);
+  const saveRequestRef = useRef(0);
   useEffect(() => {
+    visitRef.current += 1;
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
   }, [selectedId]);
@@ -636,14 +644,30 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       title: draft.title.trim() || "Untitled action",
     };
     const previousBase = editor.base;
-    setEditor((current) => markDraftSaved(current, saved));
+    const visit = visitRef.current;
+    saveRequestRef.current += 1;
+    const request = saveRequestRef.current;
+    const itemId = selected.id;
+    setEditor((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
-    saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).catch((error: unknown) => {
-      setSaveError(`Not saved: ${backendText(error)}`);
-      setEditor((current) =>
-        current.itemId === selected.id ? markDraftSaveFailed(current, saved, previousBase) : current,
-      );
-    });
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === itemId;
+    saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
+      () => {
+        if (!inVisit()) return;
+        setEditor((current) => (current.itemId === itemId ? settleDraftSave(current, request) : current));
+      },
+      (error: unknown) => {
+        if (!inVisit()) return;
+        // The refused values go back to the user (still "Unsaved"); a newer
+        // save already took them over if it was sent after this one.
+        setEditor((current) =>
+          current.itemId === itemId
+            ? markDraftSaveFailed(settleDraftSave(current, request), saved, previousBase)
+            : current,
+        );
+        if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
+      },
+    );
   }, [draft, editor.base, selected]);
 
   const finishDelete = useCallback(() => {
@@ -661,13 +685,15 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     if (!selected) return;
     const taskId = selected.id;
     const alias = selected.ref ?? null;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === taskId;
     setDeleteState({ phase: "busy", taskId });
     deleteActionBoardItem(taskId).then(
       () => {
-        if (readSelectedActionId() === taskId) finishDelete();
+        if (inVisit()) finishDelete();
       },
       (error: unknown) => {
-        if (readSelectedActionId() !== taskId) return;
+        if (!inVisit()) return;
         const blocking = commentThreadsBlockingDelete(error, taskId);
         setDeleteState(
           blocking
@@ -681,17 +707,19 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   const deleteSelectedWithThreads = useCallback(() => {
     if (deleteState.phase !== "confirm-threads" || deleteState.busy) return;
     const confirmed = deleteState;
-    if (readSelectedActionId() !== confirmed.taskId) {
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === confirmed.taskId;
+    if (!inVisit()) {
       setDeleteState({ phase: "idle", error: null });
       return;
     }
     setDeleteState({ ...confirmed, busy: true, error: null });
     deleteActionBoardItem(confirmed.taskId, { delete_threads: true }).then(
       () => {
-        if (readSelectedActionId() === confirmed.taskId) finishDelete();
+        if (inVisit()) finishDelete();
       },
       (error: unknown) => {
-        if (readSelectedActionId() !== confirmed.taskId) return;
+        if (!inVisit()) return;
         setDeleteState({ ...confirmed, busy: false, error: backendText(error) });
       },
     );

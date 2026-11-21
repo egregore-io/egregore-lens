@@ -148,6 +148,15 @@ for every field, a base: the value it last saved or adopted from the store.
   again (still "Unsaved"), so no refresh replaces the user's values. A cache
   write that fails after the backend accepted a save or a delete is logged
   and never reported as a failed save or delete.
+- Saves may overlap. The editor remembers the saves it sent until the newest
+  settles: while a newer save of a field is out, the store echoing an older
+  sent value of that field never moves it. A refused save gives its values
+  back to the user unless a newer save took them over, so "Save First, Save
+  Second, First lands, Second refused" keeps "Second", unsaved.
+- Every async answer is fenced by the visit (one stay on one selected task)
+  that sent it: a save's or delete's answer after the selection moved
+  settles nothing and shows no error on the task now shown. A save's refusal
+  is shown only while it is the newest save request.
 - When another writer changes a field the user owns, the user's text stays,
   the base takes the other value, and the editor shows "Changed elsewhere"
   with that value and a "Use other version" button. Save writes the user's
@@ -235,6 +244,10 @@ for every field, a base: the value it last saved or adopted from the store.
   with and without comment threads, unknown and foreign refusal texts,
   cancel, a selection change with the confirmation open or the refusal in
   flight, and cache-write failures after a save or delete.
+- `src/runtime/agui/actionBoardDetailRaces.test.tsx`: overlapping saves
+  (newer refused draft kept, older refusal not shown), a refusal answering
+  after the selection moved, and the track editors (ported from the owner's
+  review probes, plus rename and Add track).
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,

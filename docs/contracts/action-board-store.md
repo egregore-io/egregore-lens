@@ -171,7 +171,9 @@ tracks with summary and progress, the No track count and the archived tracks
 full reorder: active tracks in the new order, then archived ones), and
 delete behind a confirmation that names the task count; the notice after a
 delete uses the backend's `cleared_task_count`. Every refusal is shown with
-the backend's message. A board with no project selected reads no tracks.
+the backend's message. The summary editor, rename and Add track settle
+only the submitted text: text typed while the write was out stays in the
+editor (the summary now over the saved value). A board with no project selected reads no tracks.
 
 Task detail: a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is

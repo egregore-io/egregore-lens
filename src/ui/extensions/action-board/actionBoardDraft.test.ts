@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  beginDraftSave,
   draftConflicts,
   draftEditorFor,
   editDraft,
@@ -7,6 +8,7 @@ import {
   markDraftSaveFailed,
   markDraftSaved,
   reconcileDraftEditor,
+  settleDraftSave,
 } from "./actionBoardDraft";
 import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "./actionBoardModel";
 
@@ -78,5 +80,21 @@ describe("a refused save", () => {
     expect(failed.draft.trackId).toBe("t2");
     // The store still holds the old value; a refresh must not replace the user's.
     expect(reconcileDraftEditor(failed, stored).draft.trackId).toBe("t2");
+  });
+});
+
+describe("overlapping saves", () => {
+  it("ignores the store's echo of an older save while a newer one is out", () => {
+    const stored = normalizeActionItem({ id: "a1", title: "Original" })!;
+    let editor = beginDraftSave(editDraft(draftEditorFor(stored), { title: "First" }), { ...draftEditorFor(stored).draft, title: "First" }, 1);
+    editor = beginDraftSave(editDraft(editor, { title: "Second" }), { ...editor.draft, title: "Second" }, 2);
+    // Save 1 lands; its echo must not pull the field back to "First".
+    editor = reconcileDraftEditor(settleDraftSave(editor, 1), { ...stored, title: "First" });
+    expect(editor.draft.title).toBe("Second");
+    // Save 2 is refused: the user keeps "Second", unsaved, over the stored "First".
+    const before = editor;
+    editor = markDraftSaveFailed(settleDraftSave(editor, 2), { ...before.draft }, { ...before.base, title: "First" });
+    expect(editor.draft.title).toBe("Second");
+    expect(isDraftDirty(editor)).toBe(true);
   });
 });

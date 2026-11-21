@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button, Disclosure, Input, Meter, Textarea } from "@/ui/design/primitives";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
@@ -56,17 +56,24 @@ export function ActionBoardTrackBar({
 }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
+  const nameRef = useRef(name);
+  nameRef.current = name;
   const [busy, setBusy] = useState(false);
   const visible = tracks.filter((track) => track.state === "active" || track.id === activeTab);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
+    const submitted = name;
     setBusy(true);
     onError(null);
     try {
-      const created = await api.create(projectId, { name });
-      setName("");
-      setAdding(false);
+      const created = await api.create(projectId, { name: submitted });
+      // Settle only the submitted text: a name typed since stays in the form.
+      if (nameRef.current === submitted) {
+        setName("");
+        setAdding(false);
+      }
       onNotice(null);
       onSelectTab(created.id);
     } catch (failure) {
@@ -356,7 +363,13 @@ export function ActionBoardTrackHeader({
           aria-label="Rename track"
           onSubmit={(event) => {
             event.preventDefault();
-            void run("rename the track", () => api.update(track.id, { name: renaming }), () => setRenaming(null));
+            const submitted = renaming;
+            void run(
+              "rename the track",
+              () => api.update(track.id, { name: submitted }),
+              // Close only if the field still shows what was saved.
+              () => setRenaming((current) => (current === submitted ? null : current)),
+            );
           }}
         >
           <Input aria-label="Track name" value={renaming} autoFocus onChange={(event) => setRenaming(event.target.value)} />
@@ -381,7 +394,19 @@ export function ActionBoardTrackHeader({
           aria-label="Edit track summary"
           onSubmit={(event) => {
             event.preventDefault();
-            void run("save the summary", () => api.update(track.id, { summary: summary.text }), () => setSummary(null));
+            const submitted = summary.text;
+            void run(
+              "save the summary",
+              () => api.update(track.id, { summary: submitted }),
+              // Settle only the submitted text: typing since stays the user's,
+              // now over the saved value.
+              () =>
+                setSummary((current) =>
+                  current === null || current.text === submitted
+                    ? null
+                    : { base: submitted, text: current.text },
+                ),
+            );
           }}
         >
           <Textarea

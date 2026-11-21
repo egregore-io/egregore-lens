@@ -24,6 +24,13 @@ export type DraftEditor = {
   draft: DraftAction;
   base: DraftAction;
   conflicts: ReadonlySet<DraftField>;
+  /**
+   * Saves sent since the editor last had none out, oldest first, settled or
+   * not. While a newer save of a field is still out, the store echoing an
+   * OLDER sent value of that field is not a change by anyone: it never moves
+   * the field. Cleared once every one has settled.
+   */
+  pending?: ReadonlyArray<{ revision: number; saved: DraftAction; settled: boolean }>;
 };
 
 const NO_CONFLICTS: ReadonlySet<DraftField> = new Set();
@@ -44,6 +51,18 @@ export function draftEditorFor(item: ActionItem | null): DraftEditor {
   return { itemId: item.id, draft, base: draft, conflicts: NO_CONFLICTS };
 }
 
+/** An echo of an older save still in flight behind a newer one of the same field. */
+function isOlderPendingEcho(editor: DraftEditor, field: DraftField, value: unknown): boolean {
+  const sent = editor.pending ?? [];
+  const out = sent.filter((entry) => !entry.settled);
+  if (!out.length) return false;
+  const newest = out[out.length - 1];
+  if (sameValue(value, newest.saved[field])) return false;
+  return sent.some(
+    (entry) => entry.revision < newest.revision && sameValue(entry.saved[field], value),
+  );
+}
+
 /** Fold the store's current item into the editor without touching the user's fields. */
 export function reconcileDraftEditor(
   editor: DraftEditor,
@@ -57,6 +76,7 @@ export function reconcileDraftEditor(
   let changed = false;
   for (const field of draftFields(incoming)) {
     const next = incoming[field];
+    if (isOlderPendingEcho(editor, field, next)) continue;
     const owned = !sameValue(editor.draft[field], editor.base[field]);
     if (!owned) {
       if (!sameValue(draft[field], next)) {
@@ -84,6 +104,7 @@ export function reconcileDraftEditor(
     draft: draft as DraftAction,
     base: base as DraftAction,
     conflicts,
+    pending: editor.pending,
   };
 }
 
@@ -100,7 +121,33 @@ export function editDraft(editor: DraftEditor, patch: Partial<DraftAction>): Dra
 
 /** After a save: the saved values are now what the editor last sent. */
 export function markDraftSaved(editor: DraftEditor, saved: DraftAction): DraftEditor {
-  return { itemId: editor.itemId, draft: saved, base: saved, conflicts: NO_CONFLICTS };
+  return {
+    itemId: editor.itemId,
+    draft: saved,
+    base: saved,
+    conflicts: NO_CONFLICTS,
+    pending: editor.pending,
+  };
+}
+
+/** A save is sent: as `markDraftSaved`, and it is pending until settled. */
+export function beginDraftSave(
+  editor: DraftEditor,
+  saved: DraftAction,
+  revision: number,
+): DraftEditor {
+  return {
+    ...markDraftSaved(editor, saved),
+    pending: [...(editor.pending ?? []), { revision, saved, settled: false }],
+  };
+}
+
+/** A save settled (either way): it is no longer pending. */
+export function settleDraftSave(editor: DraftEditor, revision: number): DraftEditor {
+  const sent = editor.pending ?? [];
+  if (!sent.some((entry) => entry.revision === revision && !entry.settled)) return editor;
+  const next = sent.map((entry) => (entry.revision === revision ? { ...entry, settled: true } : entry));
+  return { ...editor, pending: next.every((entry) => entry.settled) ? [] : next };
 }
 
 /**

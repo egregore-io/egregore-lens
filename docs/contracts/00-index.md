@@ -157,6 +157,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C37/C38 editor and error fences (review fixes). Overlapping
+  detail saves lost a newer refused draft to the older save's echo; a save
+  refusal for a task the user had left showed on the next task; the track
+  summary editor, rename and Add track cleared text typed while their write
+  was out. The detail editor now remembers its sent saves until the newest
+  settles, fences every answer by the visit and shows a refusal only for the
+  newest request; the track editors settle only the submitted text.
+
 - 2026-11-21 — C40 operation ownership (review fixes). A new thread's first
   comment re-acquired the current port after the open, so a subject or port
   change sent the original body to the replacement; `openingThread` cleared

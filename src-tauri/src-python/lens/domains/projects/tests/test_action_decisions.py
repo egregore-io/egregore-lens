@@ -802,9 +802,8 @@ def test_list_counts_are_true_totals_not_page_sizes(tmp_path, events):
     assert _list().counts.model_dump() == {"open": 5, "decided": 2, "withdrawn": 2}
 
 
-def _page_through(**fields: Any) -> list[str]:
+def _page_through(cursor: str | None = None, **fields: Any) -> list[str]:
     seen: list[str] = []
-    cursor = None
     while True:
         page = _list(**fields, **({"cursor": cursor} if cursor else {}))
         seen.extend(d.ref for d in page.decisions)

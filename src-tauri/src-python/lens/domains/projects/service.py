@@ -6,6 +6,16 @@ from typing import TYPE_CHECKING
 
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    ActionDecision,
+    ActionDecisionAnswerArgs,
+    ActionDecisionCreateArgs,
+    ActionDecisionEventsListArgs,
+    ActionDecisionEventsListResult,
+    ActionDecisionReopenArgs,
+    ActionDecisionsListArgs,
+    ActionDecisionsListResult,
+    ActionDecisionWithdrawArgs,
+    ActionDecisionWriteResult,
     ActionItem,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
@@ -348,7 +358,48 @@ class ProjectsService(CommandService):
         return await action_track_delete_impl(body, app_handle)
 
     # ------------------------------------------------------------------
-    # Display aliases (T-12, TR-3)
+    # Action Board decisions (C43): insert-only create, revision-checked
+    # transitions, bounded reads. No edit, delete or import verb.
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_decisions_list(self, body: ActionDecisionsListArgs, app_handle: "AppHandle") -> ActionDecisionsListResult:
+        """wire: projects.action_decisions_list"""
+        from lens.domains.projects.action_decisions import action_decisions_list_impl
+        return await action_decisions_list_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_create(self, body: ActionDecisionCreateArgs, app_handle: "AppHandle") -> ActionDecision:
+        """wire: projects.action_decision_create"""
+        from lens.domains.projects.action_decisions import action_decision_create_impl
+        return await action_decision_create_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_answer(self, body: ActionDecisionAnswerArgs, app_handle: "AppHandle") -> ActionDecisionWriteResult:
+        """wire: projects.action_decision_answer"""
+        from lens.domains.projects.action_decisions import action_decision_answer_impl
+        return await action_decision_answer_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_reopen(self, body: ActionDecisionReopenArgs, app_handle: "AppHandle") -> ActionDecisionWriteResult:
+        """wire: projects.action_decision_reopen"""
+        from lens.domains.projects.action_decisions import action_decision_reopen_impl
+        return await action_decision_reopen_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_withdraw(self, body: ActionDecisionWithdrawArgs, app_handle: "AppHandle") -> ActionDecisionWriteResult:
+        """wire: projects.action_decision_withdraw"""
+        from lens.domains.projects.action_decisions import action_decision_withdraw_impl
+        return await action_decision_withdraw_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_events_list(self, body: ActionDecisionEventsListArgs, app_handle: "AppHandle") -> ActionDecisionEventsListResult:
+        """wire: projects.action_decision_events_list"""
+        from lens.domains.projects.action_decisions import action_decision_events_list_impl
+        return await action_decision_events_list_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Display aliases (T-12, TR-3, TH-7, D-4)
     # ------------------------------------------------------------------
 
     @register_command

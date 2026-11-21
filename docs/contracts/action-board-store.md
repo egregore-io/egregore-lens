@@ -64,7 +64,9 @@ milliseconds.
 | `projects.action_track_delete` | `{id}` | `{id, project_id, cleared_task_count}` |
 
 Reorder is atomic: any other list (missing, extra, duplicate or foreign id) is
-refused and nothing is written. Delete never deletes tasks.
+refused and nothing is written. Delete never deletes tasks. Delete is refused
+while any decision ([C43](./action-board-decisions.md)), in any state, names
+the track (below); archiving is always available.
 
 ## The task's track
 
@@ -86,12 +88,19 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   items as patches, so an echoed old track never pins a moved item to the old
   project.
 - An unknown or deleted track id, or a track of another project, is refused
-  and nothing is written. Archived tracks may still be assigned.
+  and nothing is written. Archived tracks may still be assigned, to a task
+  and to a new decision (C43) alike.
 - `projects.action_item_create` (an upsert by id) validates the given track
   against the given project.
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
+- A track that any decision names (C43, any state) is not deleted: the
+  delete transaction checks this first, before any task is detached,
+  anything is written or any event is sent, and refuses with "action track
+  TR-<n> cannot be deleted: <k> decision refers / decisions refer to it;
+  archive the track instead". Nothing detaches the decision and no history
+  is invented for it; archiving the track stays available.
 
 ## Comment threads on tasks
 
@@ -105,7 +114,9 @@ deletes those threads with the task in one transaction.
 
 Every record keeps its immutable opaque primary `id`. Tasks and tracks also
 get a readable display alias, `T-<n>` and `TR-<n>` (`ref` on the wire), for a
-person or agent to type. Aliases are unique within this Lens data root only.
+person or agent to type; decisions get `D-<n>` from their own `decision`
+counter (C43; no backfill, the column is NOT NULL from the start). Aliases
+are unique within this Lens data root only.
 
 - `n` comes from a dedicated counter row (`ref_counters`, one per kind),
   allocated inside the write transaction that inserts the record. It is never
@@ -119,8 +130,10 @@ person or agent to type. Aliases are unique within this Lens data root only.
   `ref_number`; `item_json` and every other column keep their bytes.
 - `projects.ref_lookup {ref}` resolves an exact alias (case-sensitive, no
   trimming, at most 64 characters) to `{ref, kind: "task" | "track", task? ,
-  track?}`. A malformed alias is refused as invalid; an unknown or deleted
-  one is "reference not found".
+  track?}`, and a `D-<n>` alias to `{ref, kind: "decision", decision}`
+  (C43). A malformed alias is refused as invalid ("invalid reference:
+  expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>"); an unknown or
+  deleted one is "reference not found".
 
 ## Runtime contract
 
@@ -272,4 +285,8 @@ Track writes emit `action_items_changed` after commit with
 projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
 their existing `{id, created | updated | deleted}` payloads; a create with a
 track adds `trackId`, and an update that changes the track adds
-`{trackChanged: true, trackId, previousTrackId}`. Failed writes emit nothing.
+`{trackChanged: true, trackId, previousTrackId}`. Decision writes (C43) emit
+`{kind: "decision", change: "created" | "answered" | "reopened" |
+"withdrawn", decisionId, projectId, revision}` on the same channel after
+commit. Failed writes, refused track deletes and decision conflicts emit
+nothing.

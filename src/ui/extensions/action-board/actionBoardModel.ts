@@ -20,7 +20,7 @@ export type ActionOrigin = {
   id: string;
 };
 export type ActionMetadataValue = string | number | boolean | null;
-export type ActionView = "list" | "kanban" | "calendar";
+export type ActionView = "list" | "kanban" | "calendar" | "projects";
 export type CaptureMode = "idle" | "chooser" | "aided";
 export type ActionFilter =
   | "all"
@@ -106,6 +106,28 @@ export const KANBAN_STATUSES: ActionStatus[] = [
   "blocked",
   "done",
 ];
+
+/**
+ * The list view's row order: status groups in this order (cancelled tasks
+ * are in none of them and are not listed), then priority, then the most
+ * recently updated first.
+ */
+export const STATUS_GROUP_ORDER: ActionStatus[] = [
+  "in_progress",
+  "in_review",
+  "blocked",
+  "todo",
+  "backlog",
+  "done",
+];
+
+const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 } as const;
+
+export function byTriageOrder(a: ActionItem, b: ActionItem) {
+  const priorityDelta = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority];
+  if (priorityDelta) return priorityDelta;
+  return b.updatedAt - a.updatedAt;
+}
 
 export const OWNER_LABEL: Record<ActionOwner, string> = {
   unassigned: "Unassigned",
@@ -461,7 +483,7 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
 }
 
 function normalizeActionView(value: string | undefined): ActionView {
-  const views: ActionView[] = ["list", "kanban", "calendar"];
+  const views: ActionView[] = ["list", "kanban", "calendar", "projects"];
   return views.includes(value as ActionView) ? (value as ActionView) : "list";
 }
 

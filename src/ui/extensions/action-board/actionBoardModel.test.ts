@@ -39,6 +39,15 @@ describe("action item track normalisation", () => {
   });
 });
 
+describe("action board views", () => {
+  it("restores the Projects view from its route param and falls back to the list", () => {
+    expect(getActionBoardRouteState({ view: "projects" }).view).toBe("projects");
+    expect(getActionBoardRouteState({ view: "kanban" }).view).toBe("kanban");
+    expect(getActionBoardRouteState({ view: "outline" }).view).toBe("list");
+    expect(getActionBoardRouteState({}).view).toBe("list");
+  });
+});
+
 describe("action board display labels", () => {
   it("derives a visible action title without persisting placeholder copy", () => {
     expect(

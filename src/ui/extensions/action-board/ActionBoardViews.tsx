@@ -19,9 +19,11 @@ import {
   SOURCE_LABEL,
   STATUS_LABEL,
   KANBAN_STATUSES,
+  STATUS_GROUP_ORDER,
   actionDisplayTitle,
   addDays,
   assigneeLabel,
+  byTriageOrder,
   toDateKey,
   waitingOnLabel,
   type ActionItem,
@@ -130,24 +132,8 @@ export function TickTickActionList({
   );
 }
 
-const STATUS_GROUP_ORDER: ActionStatus[] = [
-  "in_progress",
-  "in_review",
-  "blocked",
-  "todo",
-  "backlog",
-  "done",
-];
-
-const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 } as const;
-
-function byTriageOrder(a: ActionItem, b: ActionItem) {
-  const priorityDelta = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority];
-  if (priorityDelta) return priorityDelta;
-  return b.updatedAt - a.updatedAt;
-}
-
-function TriageRow({
+/** One list row; the Projects view renders the same row. */
+export function TriageRow({
   item,
   onMove,
   onSelect,

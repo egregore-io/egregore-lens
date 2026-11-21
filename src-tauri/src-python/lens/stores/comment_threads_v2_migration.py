@@ -669,17 +669,31 @@ def _read_hook(table: str) -> None:
 
 
 def table_state(conn: Any, table: str) -> str:
-    """One table on its own: "absent", "exact" (its v2 definition), or "unknown"."""
+    """One table on its own, proven across main and TEMP:
+
+    - "absent": no object of any type holds the name in main or TEMP (ASCII
+      case-insensitive) and nothing in TEMP is attached to it;
+    - "exact": the name is the v2 table with exactly its owned indexes and
+      triggers (``table_shape``), and nothing in TEMP holds or shadows it;
+    - "unknown": anything else, e.g. a view, index or trigger holding the
+      name in main, or a TEMP object holding, shadowing or watching it.
+    """
     try:
-        temp = conn.execute(
-            "SELECT 1 FROM temp.sqlite_master WHERE lower(tbl_name) = ? LIMIT 1", (table,)
+        shadow = conn.execute(
+            "SELECT 1 FROM temp.sqlite_master WHERE lower(name) = ? OR lower(tbl_name) = ? LIMIT 1",
+            (table, table),
+        ).fetchone()
+        occupant = conn.execute(
+            "SELECT 1 FROM main.sqlite_master WHERE lower(name) = ? LIMIT 1", (table,)
         ).fetchone()
         shape = table_shape(conn, table)
     except _TokenizeError:
         return "unknown"
-    if shape is None:
+    if shadow is not None:
+        return "unknown"
+    if occupant is None:
         return "absent"
-    if temp is not None:
+    if shape is None:  # the name is held by another object type
         return "unknown"
     return "exact" if shape == _reference("v2")[table] else "unknown"
 

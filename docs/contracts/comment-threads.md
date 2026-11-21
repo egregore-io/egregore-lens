@@ -365,6 +365,14 @@ with the count; threads with the flag refuse as unavailable); anything else
 refuses the deletion. "No threads" is never inferred from an unvalidated
 table.
 
+A per-table proof (`table_state`) is made across main and TEMP. **Absent**
+means no object of any type (table, view, index or trigger) holds the name in
+main or TEMP, in any ASCII case, and nothing in TEMP is attached to it.
+**Exact** means the name is the v2 table with exactly its owned indexes and
+triggers, and nothing in TEMP holds, shadows or watches it. Anything else,
+such as a view named like the table or a TEMP table shadowing it, is
+unknown, and the operation that needed the proof is refused.
+
 Writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
 subjectKey, change: opened | appended | closed | reopened | recipient_added |
 recipient_removed | admitted | receipt | reply, entryId?, recipientId?}`; a task

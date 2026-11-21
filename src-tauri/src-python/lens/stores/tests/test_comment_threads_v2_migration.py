@@ -928,3 +928,84 @@ def test_a_propagating_comment_failure_closes_the_connection_and_nothing_follows
     assert [name for name, _ in calls][-1] == "ensure_comment_threads_schema"
     with pytest.raises(sqlite3.ProgrammingError):
         calls[-1][1].execute("SELECT 1")
+
+
+# ---------------------------------------------------------------------------
+# Per-table proofs (table_state): absence and exactness of one table, used by
+# the task-deletion and runtime-link-deletion proofs
+# ---------------------------------------------------------------------------
+
+PROOF_TABLES = ("comment_reply_capabilities", "comment_threads")
+
+#: Another object type holding the table's name in main (any ASCII case).
+MAIN_OCCUPANTS = {
+    "view": "CREATE VIEW {t} AS SELECT 1 AS x",
+    "view_upper_case": 'CREATE VIEW "{T}" AS SELECT 1 AS x',
+    "index": "CREATE INDEX {t} ON projects (id)",
+    "trigger": "CREATE TRIGGER {t} AFTER INSERT ON projects BEGIN SELECT 1; END",
+}
+
+#: A TEMP object on the connection that holds or shadows the name.
+TEMP_SHADOWS = {
+    "temp_table": ("CREATE TEMP TABLE {t} (x)",),
+    "temp_table_upper_case": ('CREATE TEMP TABLE "{T}" (x)',),
+    "temp_view": ("CREATE TEMP VIEW {t} AS SELECT 1 AS x",),
+    "temp_trigger_named": ("CREATE TEMP TRIGGER {t} AFTER INSERT ON projects BEGIN SELECT 1; END",),
+    "temp_index_named": ("CREATE TEMP TABLE scratch (x)", "CREATE INDEX temp.{t} ON scratch (x)"),
+}
+
+
+def _table_state(path: Path, table: str, temp_sql: tuple[str, ...] = ()) -> str:
+    conn = _raw(path)
+    try:
+        for sql in temp_sql:
+            conn.execute(sql.format(t=table, T=table.upper()))
+        return mig.table_state(conn, table)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("table", PROOF_TABLES)
+def test_a_table_is_absent_only_when_its_name_is_free_everywhere(tmp_path, monkeypatch, table):
+    assert _table_state(_absent_store(tmp_path, monkeypatch), table) == "absent"
+    assert _table_state(_fresh_store(tmp_path, monkeypatch), table) == "exact"
+
+
+@pytest.mark.parametrize("form", sorted(MAIN_OCCUPANTS))
+@pytest.mark.parametrize("table", PROOF_TABLES)
+def test_a_name_held_by_another_main_object_is_never_absent(tmp_path, monkeypatch, table, form):
+    path = _absent_store(tmp_path, monkeypatch)
+    _execute(path, MAIN_OCCUPANTS[form].format(t=table, T=table.upper()))
+    assert _table_state(path, table) == "unknown"
+
+
+@pytest.mark.parametrize("form", sorted(TEMP_SHADOWS))
+@pytest.mark.parametrize("store", ["absent", "exact"])
+@pytest.mark.parametrize("table", PROOF_TABLES)
+def test_a_temp_object_holding_or_shadowing_the_name_is_never_absent_or_exact(
+    tmp_path, monkeypatch, table, store, form
+):
+    path = (_absent_store if store == "absent" else _fresh_store)(tmp_path, monkeypatch)
+    assert _table_state(path, table, TEMP_SHADOWS[form]) == "unknown"
+
+
+@pytest.mark.parametrize("table", PROOF_TABLES)
+def test_a_temp_trigger_on_the_main_table_is_not_exact(tmp_path, monkeypatch, table):
+    path = _fresh_store(tmp_path, monkeypatch)
+    temp = (f"CREATE TEMP TRIGGER trg_temp_watch AFTER INSERT ON main.{table} BEGIN SELECT 1; END",)
+    assert _table_state(path, table, temp) == "unknown"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "DROP TRIGGER trg_comment_reply_capabilities_transition",
+        "DROP INDEX idx_comment_reply_capabilities_link",
+        "CREATE INDEX idx_stranger ON comment_reply_capabilities (label)",
+        "CREATE TRIGGER trg_stranger AFTER INSERT ON comment_reply_capabilities BEGIN SELECT 1; END",
+    ],
+)
+def test_exact_requires_the_owned_index_and_trigger_shape(tmp_path, monkeypatch, change):
+    path = _fresh_store(tmp_path, monkeypatch)
+    _execute(path, change)
+    assert _table_state(path, "comment_reply_capabilities") == "unknown"

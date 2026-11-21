@@ -115,6 +115,40 @@
     color: var(--lens-text-secondary);
   }
 
+  /* A refused comment store: the copy, then the backend's reason. */
+  .lens-comments-unavailable[data-reason="store"] {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border-color: var(--lens-status-warning);
+  }
+
+  .lens-comments-unavailable-detail {
+    color: var(--lens-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-comments-draft-kept {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border: 1px dashed var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-draft-kept-label {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-draft-kept-text {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .lens-comments-notice {
     display: flex;
     flex-direction: column;
@@ -237,6 +271,38 @@
 
   .lens-comments-entry[data-author="agent"] {
     border-inline-start-color: var(--lens-accent);
+  }
+
+  /* A reply via the Lens reply command: not the user, not a verified agent. */
+  .lens-comments-entry[data-author="reply_door"] {
+    border-inline-start-color: var(--lens-border-strong);
+  }
+
+  .lens-comments-entry[data-author="unrecognised"] {
+    border-inline-start-style: dashed;
+  }
+
+  .lens-comments-entry[data-author="unrecognised"] .lens-comments-author {
+    color: var(--lens-text-muted);
+    font-weight: var(--lens-font-weight-regular);
+  }
+
+  .lens-comments-provenance-toggle {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-provenance-note {
+    margin: 0;
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-normal);
+  }
+
+  .lens-comments-provenance-note[hidden] {
+    display: none;
   }
 
   .lens-comments-entry-head {

@@ -4,20 +4,23 @@
 import { useMemo } from "react";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
-import type {
-  CommentEntry,
-  CommentEntryRecipient,
-  CommentRecipientIdentity,
-  CommentSubject,
-  CommentSubjectFilter,
-  CommentThread,
-  CommentThreadPage,
-  CommentThreadRecipient,
+import {
+  isCommentStoreUnavailableError,
+  type CommentEntry,
+  type CommentEntryRecipient,
+  type CommentRecipientIdentity,
+  type CommentSubject,
+  type CommentSubjectFilter,
+  type CommentThread,
+  type CommentThreadPage,
+  type CommentThreadRecipient,
 } from "@/runtime/types/comments";
 import {
   CommentsPortError,
+  type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentProvenance,
   type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadPageView,
@@ -169,26 +172,79 @@ function threadPageView(page: CommentThreadPage): CommentThreadPageView {
   };
 }
 
+const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
+  local: "user",
+  relay: "agent",
+  reply_door: "reply_door",
+  unrecognised: "unrecognised",
+};
+
+const FALLBACK_LABEL: Record<CommentProvenance, string> = {
+  local: "User",
+  relay: "Agent",
+  reply_door: "",
+  unrecognised: "",
+};
+
 function entryView(entry: CommentEntry): CommentEntryView {
-  const relay = entry.source === "relay";
-  // Agent authorship is shown only for verified ingress (a relay with its
-  // provider and message ids); a local comment is always the user's.
-  const agent = relay && entry.relay !== null && entry.author?.type === "agent";
-  const fallbackLabel = agent ? "Agent" : "User";
+  const provenance = provenanceOf(entry);
   return {
     id: entry.id,
     alias: entry.ref,
     number: entry.number,
     threadId: entry.thread_id,
     author: {
-      kind: agent ? "agent" : "user",
-      label: entry.author?.label || entry.author?.id || fallbackLabel,
+      kind: AUTHOR_KIND[provenance],
+      label: entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance],
     },
-    provenance: relay ? "relay" : "local",
+    provenance,
     body: String(entry.body ?? ""),
     createdAt: entry.created_at,
     delivery: (Array.isArray(entry.recipients) ? entry.recipients : []).map(deliveryView),
   };
+}
+
+/**
+ * The explicit provenance cases (C40 mapping rule). A comment is the user's
+ * only when its source is `local_user`. A `relay` is an agent's only with its
+ * relay ids and an agent author. A `local_reply_door` reply is the door's only
+ * with its stored evidence: the capability it consumed and the comment it
+ * answers, no relay ids, an agent-authored `reply` for a named recipient. Any
+ * other source (one added later included) or incomplete evidence is
+ * unrecognised: it never falls through to the user or to a verified agent.
+ */
+function provenanceOf(entry: CommentEntry): CommentProvenance {
+  switch (entry.source) {
+    case "local_user":
+      return "local";
+    case "relay":
+      return hasRelayIds(entry.relay) && entry.author?.type === "agent" ? "relay" : "unrecognised";
+    case "local_reply_door":
+      return hasDoorEvidence(entry) ? "reply_door" : "unrecognised";
+    default:
+      return "unrecognised";
+  }
+}
+
+function hasRelayIds(relay: CommentEntry["relay"] | undefined): boolean {
+  return Boolean(relay) && present(relay?.provider_id) && present(relay?.message_id);
+}
+
+// `reply_capability_id` is a provenance reference, read here only to recognise
+// the row. It is never copied into the view, so no component can display it.
+function hasDoorEvidence(entry: CommentEntry): boolean {
+  return (
+    present(entry.reply_capability_id) &&
+    present(entry.reply_to_entry_id) &&
+    (entry.relay === null || entry.relay === undefined) &&
+    entry.kind === "reply" &&
+    entry.author?.type === "agent" &&
+    (present(entry.author.label) || present(entry.author.id))
+  );
+}
+
+function present(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
@@ -280,6 +336,9 @@ export function backendMessage(raw: string): string {
 }
 
 function classify(message: string): CommentsPortErrorCode {
+  // First: a refused comment store, whatever its reason says ("must",
+  // "cannot", "not found" or "is closed" included).
+  if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (

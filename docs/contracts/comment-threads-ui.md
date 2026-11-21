@@ -41,14 +41,33 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   the backend; undefined optional fields are not sent.
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
-- Mapping rules: an entry's author is `agent` only when its stored
-  provenance is `relay` with relay ids and an agent author; every local
-  comment is the user's. A receipt state outside `not_sent`,
-  `accepted_by_bus`, `failed`, `unknown` maps to `unknown`; a missing receipt
-  stays `null`. There is no `delivered` state.
+- Mapping rules: an entry's provenance has four explicit cases, and only the
+  first is the user's.
+  - `local_user`: the user (`author.kind` `user`, provenance `local`).
+  - `relay` with its relay ids (provider and message) and an agent author: a
+    verified agent (`agent`, `relay`).
+  - `local_reply_door` with its stored evidence (a `reply_capability_id` and
+    a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
+    label or id): a reply for that captured recipient (`reply_door`; the
+    label is the captured author label, else its id).
+  - Anything else (an unknown or missing source, a relay without its ids or
+    agent author, malformed or incomplete door evidence): `unrecognised`,
+    never falling through to the user or to a verified agent.
+
+  The capability id is a provenance reference, not a credential: the adapter
+  reads it only to recognise the row and never copies it into the view. A
+  receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
+  maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
+  state.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
-  `not_found | thread_closed | invalid | unavailable | failed`.
+  `store_unavailable | not_found | thread_closed | invalid | unavailable |
+  failed`. `store_unavailable` (the profile's comment store was refused when
+  it opened, C39 "comment store unavailable") is decided first with
+  `isCommentStoreUnavailableError`, whatever the reason says ("must",
+  "cannot", "not found" or "is closed" included). `unavailable` is a missing
+  or failing bridge and `not_found` a missing subject or thread; the three
+  never share a code.
 - The port has no send, admit, relay or receipt verb. Appending stores a
   comment; it never sends one.
 
@@ -97,8 +116,18 @@ It must behave as follows; each line is tested.
    proof of delivery. There is no recipient picker.
 6. No pending send and no replay: reopening a thread sends nothing and
    queues nothing; nothing in the UI calls a send, admit or relay verb.
-7. Agent-authored rows appear only when storage says the comment came in
-   through a relay (verified ingress). The UI has no way to create one.
+7. Provenance is shown by the port's four cases and nothing else. Agent rows
+   ("Agent, via relay") appear only for verified relay ingress; the UI has
+   no way to create one. A reply accepted by the local reply command reads
+   "Reply for <label> via Lens reply command", with "About this reply": a
+   real button (`aria-expanded`, `aria-controls`) that discloses the
+   provenance note (possession of the comment's reply key and local-user
+   access in this profile, not which process or agent wrote it). It is
+   never shown as the user, never as "Agent, via relay", never as verified
+   or authenticated, has no delivery marker, and never shows the capability
+   id. Any other provenance reads "Unrecognised source"; no stored label is
+   shown for it as an identity. The note's copy is provisional, in one
+   constant (`REPLY_DOOR_PROVENANCE_NOTE`, `commentFormat.ts`).
 8. Drafts belong to the user, per subject and thread (or per subject for a
    new thread). A draft typed in one thread or subject never appears in
    another; refreshes, change events and thread list changes never write over
@@ -109,9 +138,30 @@ It must behave as follows; each line is tested.
    arrives after the subject or thread changed, or after a newer request for
    the same list, is dropped. A refresh keeps older comments already loaded
    when they join up with the refreshed page.
-10. An unavailable subject (the host says so, the backend answers "not
-    found", or the subject was deleted with its threads) shows a clear
-    unavailable state and is read-only. Nothing crashes.
+10. Two unavailable states, never confused, and nothing crashes in either.
+    - An unavailable subject (the host says so, the backend answers "not
+      found", or the subject was deleted with its threads) shows "This task
+      is no longer available" (or the file range's line) and is read-only.
+    - A refused comment store (`store_unavailable` from any operation:
+      first, replacement or change-event read, older page, recipient read,
+      open, append, close, reopen) latches the owner that started it (the
+      `useCommentThreads` controller). The panel shows its copy (provisional,
+      one constant: `STORE_UNAVAILABLE_TEXT`, `commentFormat.ts`; it never
+      claims nothing was changed) with the backend's reason as a detail
+      line. While latched, the new-thread and reply composers, Send,
+      Close/Reopen, New thread, the "Start a thread" empty state, "Show
+      older threads" and "Show earlier comments" are hidden (the panel has
+      no recipient actions), and the hook itself refuses append, start,
+      close, reopen and older pages, so a retained callback writes nothing.
+      A new thread's first comment re-checks the latch when the open
+      returns: a refusal that arrived meanwhile means it is never sent (the
+      open's result stands). Writes already dispatched keep their actual
+      result; nothing is resent, retried or polled. Loaded threads and
+      comments stay; drafts stay in memory, shown read-only as kept text.
+      Only a successful full refresh of the same current owner that started
+      after the latest refusal clears it (a change event or a replacement
+      read); a read that started earlier, a retired or other owner's answer
+      and an older page never do.
 11. Failure isolation: a failing port call shows an inline error in the
     panel; the panel never throws into its host surface.
 12. A read-only thread list (`ReadOnlyCommentThreads`) renders threads an
@@ -142,16 +192,29 @@ It must behave as follows; each line is tested.
   after close and focus; plain-text bodies; relay-only agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
-  ports; the read-only list.
+  ports; the read-only list. Provenance: the door reply's wording and
+  disclosed note, no capability id in the markup, unrecognised rows. A
+  refused store: its copy and reason, no composer, actions or paging, content
+  and drafts kept, zero writes and no retry; the missing-subject copy kept
+  distinct; an open in flight when the refusal arrives never sends its first
+  comment; recovery on a change event with the draft intact; two panels
+  isolated.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
 - `src/ui/features/comments/useCommentThreads.test.tsx`: operation ownership
   across a port and subject change (new thread, append, close), busy through
   open plus first comment (no duplicate thread or append), coalesced
   recipient requirements, including after a failed read. Ported from the
-  owner's review probes.
+  owner's review probes. The store-unavailable latch: from a read, a
+  recipient read, a write and an older page; retained callbacks write and
+  page nothing, with no polling; a refusal between the open and the first
+  append; a stale, retired-owner or older-page success never clears it, a
+  fresh refresh does.
 - `src/ui/features/comments/commentsBoundary.test.ts`: no host imports (tests
-  included); wire field names only in the adapter; the host door's exact
-  named exports and no Action Board import of core comments around it.
+  included); wire field names (reply and snapshot names included:
+  `reply_to_entry_id`, `reply_capability_id`, `local_reply_door`,
+  `mention_ordinal`, `link_id`) only in the adapter, which reads the reply
+  provenance names itself; the host door's exact named exports and no Action
+  Board import of core comments around it.
 - `src/runtime/agui/actionBoardDetailComments.test.tsx`: the real mounted
   consumer (the Action Board detail importing through `host.ts`, the door not
   mocked): the selected task's threads, switching tasks, the editor's draft
@@ -159,8 +222,11 @@ It must behave as follows; each line is tested.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
-  aliases, relay authorship and receipts; typed errors; subject keys; only
-  comment verbs called.
+  aliases, relay authorship and receipts; the four provenance cases (door
+  replies with their label, malformed door evidence, unknown sources and
+  relays without evidence as unrecognised); typed errors, `store_unavailable`
+  first whatever its reason says, a missing bridge still `unavailable`;
+  subject keys; only comment verbs called.
 - `src/runtime/agui/commentThreadsChangedDelivery.test.tsx`: real frame →
   decoder → bridge → port path, beside the three existing change events;
   `subject_deleted`; idempotent unsubscribe.
@@ -190,3 +256,6 @@ It must behave as follows; each line is tested.
 
 - Verified by TypeScript tests through a fake Electron backend; not in the
   running app or over Tauri.
+- The door reply's provenance note and the store-unavailable copy are
+  provisional, awaiting the owner's wording: one constant each in
+  `commentFormat.ts` (`REPLY_DOOR_PROVENANCE_NOTE`, `STORE_UNAVAILABLE_TEXT`).

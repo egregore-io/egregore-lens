@@ -1,6 +1,7 @@
 import {
   forwardRef,
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
@@ -15,12 +16,16 @@ import type {
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
 import {
+  KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
+  REPLY_DOOR_PROVENANCE_NOTE,
+  UNRECOGNISED_SOURCE_TEXT,
   deliveryWords,
   fullTime,
   hasRecordedReceipt,
   isoTime,
   lineRangeLabel,
+  replyDoorAuthorText,
 } from "./commentFormat";
 import type { CommentNotice } from "./useCommentThreads";
 
@@ -98,13 +103,40 @@ export function CommentNoticeLine({
   );
 }
 
+/**
+ * One comment. Its author line follows the port's explicit provenance cases:
+ * the user, a verified relay agent, a reply for a recipient via the Lens reply
+ * command (with its provenance note), or an unrecognised source (no stored
+ * label is shown as an identity).
+ */
 export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
-  const agent = entry.author.kind === "agent";
+  const kind = entry.author.kind;
+  const [noteOpen, setNoteOpen] = useState(false);
+  const noteId = useId();
+  const door = kind === "reply_door";
   return (
-    <li className="lens-comments-entry" data-author={entry.author.kind} aria-label={`Comment ${entry.alias}`}>
+    <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
-        <span className="lens-comments-author">{entry.author.label}</span>
-        {agent ? <span className="lens-comments-badge">Agent, via relay</span> : null}
+        <span className="lens-comments-author">
+          {door
+            ? replyDoorAuthorText(entry.author.label)
+            : kind === "unrecognised"
+              ? UNRECOGNISED_SOURCE_TEXT
+              : entry.author.label}
+        </span>
+        {kind === "agent" ? <span className="lens-comments-badge">Agent, via relay</span> : null}
+        {door ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="lens-comments-provenance-toggle"
+            aria-expanded={noteOpen}
+            aria-controls={noteId}
+            onClick={() => setNoteOpen((open) => !open)}
+          >
+            About this reply
+          </Button>
+        ) : null}
         <time
           className="lens-comments-time"
           dateTime={isoTime(entry.createdAt)}
@@ -114,9 +146,25 @@ export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
         </time>
         <span className="lens-comments-entry-alias">{entry.alias}</span>
       </div>
+      {door ? (
+        <p id={noteId} className="lens-comments-provenance-note" hidden={!noteOpen}>
+          {REPLY_DOOR_PROVENANCE_NOTE}
+        </p>
+      ) : null}
       <p className="lens-comments-body">{entry.body}</p>
       {entry.provenance === "local" ? <CommentDeliveryNote entry={entry} /> : null}
     </li>
+  );
+}
+
+/** A draft kept while comments are read-only: shown, never sendable from here. */
+export function CommentKeptDraft({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  return (
+    <div className="lens-comments-draft-kept" role="note" aria-label={KEPT_DRAFT_LABEL}>
+      <span className="lens-comments-draft-kept-label">{KEPT_DRAFT_LABEL}</span>
+      <p className="lens-comments-draft-kept-text">{text}</p>
+    </div>
   );
 }
 

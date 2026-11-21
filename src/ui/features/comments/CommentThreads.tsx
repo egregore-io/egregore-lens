@@ -16,9 +16,10 @@ import {
   settleCommentDraft,
   type CommentDrafts,
 } from "./commentDrafts";
-import { NOT_SENT_MARKER, unavailableText } from "./commentFormat";
+import { NOT_SENT_MARKER, STORE_UNAVAILABLE_TEXT, unavailableText } from "./commentFormat";
 import {
   CommentComposer,
+  CommentKeptDraft,
   CommentNoticeLine,
   CommentSubjectChip,
   CommentThreadCard,
@@ -69,7 +70,11 @@ function CommentThreadsPanel({
   const focus = useFocusRequest();
 
   const unavailable = Boolean(unavailableReason) || state.unavailable;
-  const canWrite = !readOnly && !unavailable && port !== null;
+  // A refused comment store (latched in the hook, which also refuses these
+  // actions itself): no write and no older page until it recovers.
+  const storeRefused = state.storeUnavailable;
+  const canPage = storeRefused === null;
+  const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
   const showNewComposer =
     canWrite &&
@@ -148,7 +153,7 @@ function CommentThreadsPanel({
       )
     ) : null;
     const earlier =
-      entry.olderEntries !== null ? (
+      canPage && entry.olderEntries !== null ? (
         <Button
           variant="ghost"
           size="xs"
@@ -171,6 +176,8 @@ function CommentThreadsPanel({
           onChange={(text) => edit(key, text)}
           onSend={() => void sendTo(thread)}
         />
+      ) : storeRefused ? (
+        <CommentKeptDraft text={readCommentDraft(drafts, key)} />
       ) : null;
     return (
       <li key={thread.id} className="lens-comments-thread-item">
@@ -212,6 +219,12 @@ function CommentThreadsPanel({
         ) : null}
       </header>
       <CommentSubjectChip subject={subject} />
+      {storeRefused ? (
+        <div className="lens-comments-unavailable" data-reason="store" role="status">
+          <span>{STORE_UNAVAILABLE_TEXT}</span>
+          <span className="lens-comments-unavailable-detail">{storeRefused.reason}</span>
+        </div>
+      ) : null}
       {unavailable ? (
         <p className="lens-comments-unavailable" role="status">
           {unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
@@ -236,6 +249,8 @@ function CommentThreadsPanel({
             }
           />
         </div>
+      ) : storeRefused ? (
+        <CommentKeptDraft text={readCommentDraft(drafts, newKey)} />
       ) : null}
       {state.newThreadError ? <CommentNoticeLine notice={state.newThreadError} /> : null}
       {state.phase === "loading" && !state.threads.length ? (
@@ -243,13 +258,13 @@ function CommentThreadsPanel({
           Loading comments
         </p>
       ) : null}
-      {state.phase === "ready" && !state.threads.length && !state.loadError && !canWrite ? (
+      {state.phase === "ready" && !state.threads.length && !state.loadError && !canWrite && !storeRefused ? (
         <p className="lens-comments-empty">No comments.</p>
       ) : null}
       {state.threads.length ? (
         <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
       ) : null}
-      {state.olderThreads !== null ? (
+      {canPage && state.olderThreads !== null ? (
         <Button
           variant="ghost"
           size="xs"

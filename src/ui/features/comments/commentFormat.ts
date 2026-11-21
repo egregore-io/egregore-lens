@@ -7,6 +7,34 @@ import type {
 /** The quiet marker for a user comment with no recorded receipt. */
 export const NOT_SENT_MARKER = "Saved here. Not sent to an agent yet.";
 
+/**
+ * PROVISIONAL copy (the product owner may reword it; this is the one place).
+ * The provenance note of a reply accepted by the local reply command: honest
+ * about possession of the reply key and local-user access, never claiming
+ * which process or agent wrote it.
+ */
+export const REPLY_DOOR_PROVENANCE_NOTE =
+  "Accepted from a local reply command that held this comment's reply key, run under your user account in this Lens profile. Lens cannot verify which process or agent wrote it.";
+
+/**
+ * PROVISIONAL copy (the product owner may reword it; this is the one place).
+ * The panel while this profile's comment store is refused. It does not say
+ * "nothing was changed": a write already out may have committed.
+ */
+export const STORE_UNAVAILABLE_TEXT =
+  "Comments are unavailable in this Lens profile right now. The comment store could not be opened safely, so comments are read-only. Other features keep working.";
+
+/** A comment whose stored provenance is not one Lens recognises. */
+export const UNRECOGNISED_SOURCE_TEXT = "Unrecognised source";
+
+/** Label of a draft kept, not sendable, while the comment store is refused. */
+export const KEPT_DRAFT_LABEL = "Unsent text, kept while comments are unavailable";
+
+/** The author line of a reply accepted by the local reply command. */
+export function replyDoorAuthorText(label: string): string {
+  return `Reply for ${label} via Lens reply command`;
+}
+
 /** Lines only: 1-based and inclusive, as the editor shows them. */
 export function lineRangeLabel(range: CommentRange): string {
   const start = Math.max(1, Math.floor(range.startLine));

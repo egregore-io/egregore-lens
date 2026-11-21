@@ -52,6 +52,21 @@ export type CommentDeliveryView = {
   detail: string;
 };
 
+/**
+ * Who a comment is from, as its stored provenance shows (C40 mapping rule):
+ * - `user`: typed here; the only kind that is the user's.
+ * - `agent`: verified relay ingress (relay ids and an agent author).
+ * - `reply_door`: a reply the local reply command delivered for a captured
+ *   recipient, with its stored evidence. Possession of the comment's reply
+ *   key, not authenticated authorship.
+ * - `unrecognised`: any other source, or a relay or door reply whose stored
+ *   evidence is missing or malformed. Never the user, never an agent.
+ */
+export type CommentAuthorKind = "user" | "agent" | "reply_door" | "unrecognised";
+
+/** One to one with `CommentAuthorKind`: `local` is `user`, `relay` is `agent`. */
+export type CommentProvenance = "local" | "relay" | "reply_door" | "unrecognised";
+
 export type CommentEntryView = {
   id: string;
   /** Display alias `TH-<n>#<m>`. */
@@ -59,11 +74,11 @@ export type CommentEntryView = {
   number: number;
   threadId: string;
   /**
-   * `agent` only when storage says the comment came in through a relay
-   * (verified ingress); a locally typed comment is always the user's.
+   * `label` is the stored author label (for `reply_door`, the captured
+   * recipient's label, or its id). For `unrecognised` it is not an identity.
    */
-  author: { kind: "user" | "agent"; label: string };
-  provenance: "local" | "relay";
+  author: { kind: CommentAuthorKind; label: string };
+  provenance: CommentProvenance;
   body: string;
   createdAt: number;
   /** Empty until the comment is admitted for delivery (never, in this build). */
@@ -130,7 +145,14 @@ export type CommentsChange = {
   change: string | null;
 };
 
+/**
+ * `unavailable`: no bridge or runtime answered. `store_unavailable`: this
+ * profile's comment store was refused when it opened, so every comments call
+ * fails (other Lens features keep working); it is decided before any other
+ * code, whatever the reason says.
+ */
 export type CommentsPortErrorCode =
+  | "store_unavailable"
   | "not_found"
   | "thread_closed"
   | "invalid"

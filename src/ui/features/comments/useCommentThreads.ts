@@ -11,6 +11,14 @@
 // port's change events for this subject, and never apply a read that started
 // before a local write landed. Every port call is contained: a rejection or a
 // synchronous throw becomes an inline error, never an exception in the host.
+//
+// Store-unavailable latch: a `store_unavailable` refusal of ANY operation
+// latches the owner that started it. While latched the owner starts no write
+// and no older page (checked here, not only in the UI, and again right before
+// a chained dispatch such as a new thread's first comment); writes already
+// dispatched keep their actual result; nothing is retried or polled. Reads
+// that replace the list (initial, change events) still run, and only one
+// that started after the latest refusal and succeeded clears it.
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import {
   CommentsPortError,
@@ -51,7 +59,13 @@ export type CommentPanelState = {
   threads: CommentThreadState[];
   olderThreads: CommentCursor;
   loadingOlderThreads: boolean;
+  /** No port, or the subject is gone (not found, deleted with its threads). */
   unavailable: boolean;
+  /**
+   * The comment store refused this owner (`store_unavailable`), with the
+   * backend's reason: read-only until a fresh successful refresh.
+   */
+  storeUnavailable: { reason: string } | null;
   newThreadError: CommentNotice | null;
   openingThread: boolean;
 };
@@ -73,6 +87,10 @@ type Controller = {
   pendingRecipients: "missing" | "all";
   /** A new thread is being started (open plus its first comment). */
   starting: boolean;
+  /** Latched by a `store_unavailable` refusal of any of this owner's operations. */
+  refused: boolean;
+  /** Counts refusals, so a read knows whether one arrived after it started. */
+  refusalSeq: number;
   localRevision: number;
   olderThreadsSeq: number;
   olderEntriesSeq: Map<string, number>;
@@ -99,9 +117,20 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
     olderThreads: null,
     loadingOlderThreads: false,
     unavailable: !port,
+    storeUnavailable: null,
     newThreadError: null,
     openingThread: false,
   };
+}
+
+/** What a write that was not dispatched because of the latch answers. */
+const READ_ONLY: CommentNotice = {
+  message: "Not saved: comments are read-only right now.",
+  detail: null,
+};
+
+function isStoreRefusal(problem: CommentsPortError): boolean {
+  return problem.code === "store_unavailable";
 }
 
 function freshThread(thread: CommentThreadView, page?: CommentThreadPageView): CommentThreadState {
@@ -200,6 +229,21 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     [],
   );
 
+  // Latch the owner that started the refused operation (never the current
+  // owner re-read): it stays latched until a fresh successful refresh.
+  const latch = useCallback(
+    (controller: Controller, problem: CommentsPortError) => {
+      controller.refused = true;
+      controller.refusalSeq += 1;
+      apply(controller, (state) => ({
+        ...state,
+        phase: "ready",
+        storeUnavailable: { reason: problem.message },
+      }));
+    },
+    [apply],
+  );
+
   const updateThread = useCallback(
     (
       controller: Controller,
@@ -239,16 +283,18 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           },
           (error: unknown) => {
             if (controller.recipientsSeq.get(threadId) !== seq) return;
+            const problem = failure(error);
+            if (isStoreRefusal(problem)) latch(controller, problem);
             updateThread(controller, threadId, (thread) => ({
               ...thread,
               recipientsLoaded: true,
-              recipientsError: failure(error).message,
+              recipientsError: problem.message,
             }));
           },
         );
       }
     },
-    [updateThread],
+    [latch, updateThread],
   );
 
   const runRefresh = useCallback(
@@ -272,6 +318,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             if (recipientsFor === "all") controller.pendingRecipients = "all";
           };
           const startedAt = controller.localRevision;
+          // Only a read that starts after the latest refusal may clear it.
+          const refusalAtStart = controller.refused ? controller.refusalSeq : null;
           const loaded = storeRef.current.threads.length;
           let page;
           try {
@@ -286,6 +334,11 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             keep();
             if (controller.disposed) return;
             const problem = failure(error);
+            if (isStoreRefusal(problem)) {
+              // Latched; the next change event may recover it. No retry here.
+              latch(controller, problem);
+              continue;
+            }
             apply(controller, (state) => ({
               ...state,
               phase: "ready",
@@ -303,12 +356,19 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             continue;
           }
           const result = page;
+          // A fresh, authoritative success for this same owner: the store
+          // answered after the refusal, so the latch clears. A read that
+          // started before it (or before a newer refusal) leaves it.
+          const recovered =
+            controller.refused && refusalAtStart !== null && refusalAtStart === controller.refusalSeq;
+          if (recovered) controller.refused = false;
           apply(controller, (state) => {
             const previous = new Map(state.threads.map((thread) => [thread.thread.id, thread]));
             return {
               ...state,
               phase: "ready",
               loadError: null,
+              storeUnavailable: recovered ? null : state.storeUnavailable,
               olderThreads: result.olderThreads,
               threads: result.threads.map((threadPage) => {
                 const before = previous.get(threadPage.thread.id);
@@ -328,7 +388,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         controller.inFlight = false;
       }
     },
-    [apply, loadRecipients],
+    [apply, latch, loadRecipients],
   );
 
   useEffect(() => {
@@ -347,6 +407,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       again: false,
       pendingRecipients: "missing",
       starting: false,
+      refused: false,
+      refusalSeq: 0,
       localRevision: 0,
       olderThreadsSeq: 0,
       olderEntriesSeq: new Map(),
@@ -392,7 +454,9 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   const loadOlderThreads = useCallback(async () => {
     const controller = controllerRef.current;
     const cursor = storeRef.current.olderThreads;
-    if (!controller || cursor === null || storeRef.current.loadingOlderThreads) return;
+    if (!controller || controller.refused || cursor === null || storeRef.current.loadingOlderThreads) {
+      return;
+    }
     const current = controller.port;
     controller.olderThreadsSeq += 1;
     const seq = controller.olderThreadsSeq;
@@ -430,20 +494,23 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     } catch (error) {
       if (seq !== controller.olderThreadsSeq) return;
       const problem = failure(error);
+      if (isStoreRefusal(problem)) latch(controller, problem);
       apply(controller, (state) => ({
         ...state,
         loadingOlderThreads: false,
-        loadError: notice("Could not load older threads.", problem),
+        loadError: isStoreRefusal(problem)
+          ? state.loadError
+          : notice("Could not load older threads.", problem),
       }));
     }
-  }, [apply, loadRecipients]);
+  }, [apply, latch, loadRecipients]);
 
   const loadOlderEntries = useCallback(
     async (threadId: string) => {
       const controller = controllerRef.current;
       const thread = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
       const cursor = thread?.olderEntries ?? null;
-      if (!controller || !thread || cursor === null || thread.loadingOlder) return;
+      if (!controller || controller.refused || !thread || cursor === null || thread.loadingOlder) return;
       const current = controller.port;
       const seq = (controller.olderEntriesSeq.get(threadId) ?? 0) + 1;
       controller.olderEntriesSeq.set(threadId, seq);
@@ -468,19 +535,24 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       } catch (error) {
         if (controller.olderEntriesSeq.get(threadId) !== seq) return;
         const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
         updateThread(controller, threadId, (state) => ({
           ...state,
           loadingOlder: false,
-          error: notice("Could not load earlier comments.", problem),
+          error: isStoreRefusal(problem)
+            ? state.error
+            : notice("Could not load earlier comments.", problem),
         }));
       }
     },
-    [updateThread],
+    [latch, updateThread],
   );
 
   // One append, bound to `controller` from its call to its follow-up refresh.
+  // A latched owner dispatches nothing (a retained callback included).
   const appendWith = useCallback(
     async (controller: Controller, threadId: string, body: string): Promise<CommentWriteResult> => {
+      if (controller.refused) return { ok: false, threadId, error: READ_ONLY };
       const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: "append", error: null }));
       try {
@@ -499,13 +571,14 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
               : "Not saved.";
         const result: CommentNotice = notice(message, problem);
         updateThread(controller, threadId, (state) => ({ ...state, busy: null, error: result }));
+        if (isStoreRefusal(problem)) latch(controller, problem);
         if (problem.code === "thread_closed" || problem.code === "not_found") {
           void runRefresh(controller);
         }
         return { ok: false, threadId, error: result };
       }
     },
-    [runRefresh, updateThread],
+    [latch, runRefresh, updateThread],
   );
 
   const appendTo = useCallback(
@@ -533,6 +606,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       if (!controller || controller.disposed) {
         return { ok: false, threadId: null, error: { message: "Comments are not available.", detail: null } };
       }
+      if (controller.refused) return { ok: false, threadId: null, error: READ_ONLY };
       if (controller.starting) {
         return {
           ok: false,
@@ -561,8 +635,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             newThreadError: result,
             unavailable: state.unavailable || problem.code === "not_found",
           }));
+          if (isStoreRefusal(problem)) latch(controller, problem);
           return { ok: false, threadId: null, error: result };
         }
+        // The open was dispatched, so its result stands.
         controller.localRevision += 1;
         apply(controller, (state) => ({
           ...state,
@@ -571,19 +647,25 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             ...state.threads.filter((thread) => thread.thread.id !== opened.id),
           ],
         }));
+        // Re-check before the chained dispatch: a refusal that arrived while
+        // the open was out means the first comment is never sent.
+        if (controller.refused) {
+          updateThread(controller, opened.id, (state) => ({ ...state, error: READ_ONLY }));
+          return { ok: false, threadId: opened.id, error: READ_ONLY };
+        }
         return await appendWith(controller, opened.id, body);
       } finally {
         controller.starting = false;
         apply(controller, (state) => ({ ...state, openingThread: false }));
       }
     },
-    [appendWith, apply],
+    [appendWith, apply, latch, updateThread],
   );
 
   const setThreadState = useCallback(
     async (threadId: string, next: "close" | "reopen"): Promise<boolean> => {
       const controller = controllerRef.current;
-      if (!controller || controller.disposed) return false;
+      if (!controller || controller.disposed || controller.refused) return false;
       const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: next, error: null }));
       try {
@@ -601,10 +683,11 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           busy: null,
           error: notice(next === "close" ? "Could not close the thread." : "Could not reopen the thread.", problem),
         }));
+        if (isStoreRefusal(problem)) latch(controller, problem);
         return false;
       }
     },
-    [runRefresh, updateThread],
+    [latch, runRefresh, updateThread],
   );
 
   const state =

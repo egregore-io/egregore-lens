@@ -2,14 +2,24 @@
  * THE provider-interaction rule of the C36 header seat
  * (docs/contracts/surface-header-descriptor.md), in one place.
  *
- * Every interaction with provider code is ONE external step: a property read
- * (a getter is code), a call, and the reading of what it returned (descriptor
- * fields, a returned handle's methods). Provider code can retire the very
- * owner that is calling it (a registry change, an activation retry). So after
- * EVERY step the exact captured owner is re-checked, and only while it is
- * still current may anything be adopted, stored, returned or followed by
- * another provider interaction. A resource that arrives after retirement is
- * cleaned up exactly once (`cleanUpOnce`) and never adopted.
+ * Provider code (calls, and getters on the objects it returns) can retire the
+ * very owner that is using it (a registry change, an activation retry). Each
+ * interaction runs inside ONE contained step (`providerStep`): throws are
+ * caught, and when the step finishes the exact captured owner is checked for
+ * currency.
+ *
+ * A step is a call (the factory, `subscribe`, `getSnapshot`) or a contained
+ * read TRANSACTION: `captureHeaderHandle` reads a handle's `getSnapshot`,
+ * `subscribe` and `dispose` (and descriptor validation reads a descriptor's
+ * fields), each property once, into plain values, all inside one step. The
+ * reads inside a transaction are not checked one by one; the check runs once,
+ * after the whole transaction.
+ *
+ * That check runs BEFORE anything the step produced is adopted, stored or
+ * returned, and before the next ordinary provider call. If the owner retired,
+ * the only provider code that may still run is cleanup of what arrived late:
+ * a late handle's `dispose` or a late unsubscriber, called once
+ * (`cleanUpOnce`), never adopted.
  */
 
 export type ProviderStepResult<T> =
@@ -50,8 +60,9 @@ export function cleanUpOnce(cleanup: unknown, receiver?: unknown): void {
 }
 
 /**
- * A provider handle with its methods read ONCE (each property read is a
- * provider step); later calls never re-read the provider object.
+ * A provider handle with its methods read ONCE, in one contained transaction
+ * (run it inside a single `providerStep`; currency is checked after the
+ * whole capture); later calls never re-read the provider object.
  */
 export type CapturedHeaderHandle = Readonly<{
   /** False when `getSnapshot` / `subscribe` are not both functions. */

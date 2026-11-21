@@ -1025,8 +1025,8 @@ function makeLazySurfaceHeader(
     const emit = () => {
       for (const listener of [...listeners]) listener();
     };
-    // The exact captured record of THIS activation; re-checked after every
-    // provider step (surfaceHeaderProviderStep.ts).
+    // The exact captured record of THIS activation; checked after each
+    // contained provider step (surfaceHeaderProviderStep.ts).
     const liveFor = (record: Inner) => () =>
       inner === record && !disposed && isCurrentActivation(manifest.id, record.activation);
     const retireInner = () => {
@@ -1060,10 +1060,12 @@ function makeLazySurfaceHeader(
         };
         inner = record;
         const live = liveFor(record);
-        // Retirement-safe acquisition: a provider step (the factory, a
-        // getter on its handle, subscribe) can retire this record, e.g. by an
-        // activation retry. Late resources are cleaned once and never
-        // attached; the successor record is never touched.
+        // Retirement-safe acquisition: a contained step (the factory call,
+        // the capture transaction reading the handle's methods once, the
+        // subscribe call) can retire this record, e.g. by an activation
+        // retry. The record is checked after each step, before adoption and
+        // before the next ordinary call; late resources are cleaned once and
+        // never attached; the successor record is never touched.
         const made = providerStep(live, () => bound(instance));
         if (!made.current) {
           disposeLateHeaderHandle(made.value);
@@ -1125,10 +1127,12 @@ function makeLazySurfaceHeader(
       throw error;
     }
     return {
-      // The provider's snapshot and the validation of what it returned are
-      // provider steps: a value produced while (or after) its activation
-      // retired is never returned. The result is a frozen plain descriptor,
-      // so the host's own validation runs no provider code.
+      // Two contained steps, each checked before its result is used: the
+      // provider's getSnapshot call, then the validation transaction (each
+      // field of the returned descriptor read once into a frozen copy). A
+      // value produced while its activation retired is never returned. The
+      // result is a frozen plain descriptor, so the host's own validation
+      // runs no provider code.
       getSnapshot: () => {
         const record = inner;
         if (!record || record.failed || !record.handle?.usable) return null;

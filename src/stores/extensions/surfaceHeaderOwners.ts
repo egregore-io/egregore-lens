@@ -11,10 +11,11 @@
  * new generation, StrictMode's simulated unmount). Retirement runs the
  * provider's unsubscribe and `dispose` once each, fences later notifications
  * and makes the descriptor read as absent; a retired registration is never
- * acquired again. Every provider interaction (property reads included) is
- * isolated and followed by a re-check of the owner: a throw from the factory,
- * a getter, `getSnapshot`, `subscribe`, the unsubscribe function or `dispose`
- * means "descriptor absent" for that owner only.
+ * acquired again. Every provider interaction runs in a contained step
+ * (surfaceHeaderProviderStep.ts) whose currency is checked before its result
+ * is used: a throw from the factory, a getter, `getSnapshot`, `subscribe`, the
+ * unsubscribe function or `dispose` means "descriptor absent" for that owner
+ * only.
  *
  * Nothing here reads or writes layout, surface params or any title store.
  */
@@ -134,8 +135,9 @@ function subscribeKey(key: string, listener: () => void): () => void {
 
 /**
  * Re-read the provider snapshot; true when the validated descriptor changed.
- * The snapshot call and the validation (which reads the returned descriptor's
- * fields) are each a provider step, re-checked before anything is adopted.
+ * Two contained steps: the `getSnapshot` call, then the validation
+ * transaction (every field of the returned descriptor read once into a frozen
+ * copy). The owner's currency is checked after each, before adoption.
  */
 function read(owner: Owner): boolean {
   const live = () => !owner.retired;
@@ -207,11 +209,12 @@ function create(
   };
   owners.set(key, owner);
   // Retirement-safe acquisition (surfaceHeaderProviderStep.ts): the owner can
-  // retire synchronously DURING any provider interaction below (the factory,
-  // a getter on the returned handle, subscribe, getSnapshot, a getter on the
-  // returned descriptor). Each is one `providerStep`, after which the owner is
-  // re-checked; a resource returned after retirement is cleaned up exactly
-  // once and never adopted, and no later provider interaction runs.
+  // retire synchronously DURING any provider interaction below. Contained
+  // steps: the factory call; the capture transaction (the handle's three
+  // methods read once); the subscribe call; the snapshot call and the
+  // validation transaction (in `read`). Currency is checked after each step,
+  // before its result is adopted and before the next ordinary provider call;
+  // after retirement only cleanup of late resources runs, once.
   if (registration) {
     // Registry-owned lifetime: removal or replacement of the contribution
     // retires this owner synchronously, before any UI re-render.
@@ -244,7 +247,8 @@ function create(
   }
   if (!made.ok) return owner;
   const produced = made.value;
-  // Reading the handle's methods runs provider getters: one more step.
+  // Capture transaction: the handle's methods are read once, together, in
+  // one contained step (getters are provider code); checked after it.
   const captured = providerStep(live, () => captureHeaderHandle(produced));
   if (!captured.current) {
     cleanUpOnce(captured.value?.dispose);

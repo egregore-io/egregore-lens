@@ -158,11 +158,21 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 documentation correction (no runtime change): the
+  provider-interaction rule is described as it runs. A step is one provider
+  call or one contained read transaction (`captureHeaderHandle` reads a
+  handle's three methods, descriptor validation reads a descriptor's fields,
+  each property once into plain values, inside one step). Currency is checked
+  once per step, after the transaction, not after each getter, and always
+  before adoption and before the next ordinary provider call. After
+  retirement only cleanup of late resources runs, once each.
+
 - 2026-11-21 — C36 correction (lifetime, third pass): one provider-interaction
   rule, `providerStep`, applied to the generic owner and the manifest lazy
-  handle. Property reads (getters), calls and returned values are each a step
-  followed by a re-check of the exact owner or captured record and activation
-  before anything is adopted, stored or returned. Handle methods are captured
+  handle. Provider calls and contained read transactions are steps, each
+  followed by a currency check of the exact owner or captured record and
+  activation before anything is adopted, stored or returned (wording
+  corrected in the newer entry above). Handle methods are captured
   once; a late handle is disposed once with no subscription or read; a lazy
   snapshot produced while its activation retried is never returned (the lazy
   handle returns a validated frozen descriptor); seat and gate contribution

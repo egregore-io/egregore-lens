@@ -473,12 +473,14 @@ retried.
 Selection is a link id. `open` reads the link from the `runtimeLinks` passed
 to it. For an agent link it captures the matching member's current session
 and returns `nexus-conversation` with `{mode: "session", target: <current
-name>, agentId, sessionId, gatewayUrl, projectId}`. Thread links open in thread
-mode by their exact name, on the same source only. In every other case `open`
-returns the Nexus home (`nexus`, `{projectId}`). It never opens a substitute,
-and opening never launches, revives, attaches a terminal or sends. The panel
-has no Link thread control yet: thread conversations are not source-fenced end
-to end.
+name>, agentId, sessionId, gatewayUrl, projectId}`. That pane stays on the
+captured Gateway: every request carries it, and while a different Gateway is
+connected the pane shows that it is linked elsewhere instead of loading.
+Stored thread links are listed, but they are not opened or previewed until
+thread routes are source-fenced. In every other case `open` returns the Nexus
+home (`nexus`, `{projectId}`). It never opens a substitute, and opening never
+launches, revives, attaches a terminal or sends. There is no Link thread
+control.
 
 #### Linked members in the project Fleet
 

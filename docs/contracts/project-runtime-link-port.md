@@ -265,22 +265,55 @@ types in this note.
   open input. It must belong to `projectId` and be a Nexus kind. An agent link
   captures the member's current `sessionId` and returns
   `nexus-conversation` with `{mode: "session", target: <current name>,
-  agentId, sessionId, gatewayUrl, projectId}`. A thread link with a matching
-  source and an existing thread of that exact name returns thread mode,
-  `{mode: "thread", target, projectId}`. In any other case, `open` returns
-  `nexus` with `{projectId}` only. A pane that is already open keeps its
-  session. Opening never launches, revives, attaches a terminal or sends. The
-  first-thread fallback for unmatched selections is removed.
-- **Receiver.** The session paths fence by Gateway in the backend:
-  `expectedGatewayUrl` is checked against the configured Gateway for history
-  (`session_transcript`), prompt, steer and the observe reader. The
-  conversation surface still fills `expectedGatewayUrl` from the CURRENT store
-  status rather than from `params.gatewayUrl`. A pane opened on Gateway A and
-  later shown while the store is on Gateway B is therefore held by its exact
-  `agentId`/`sessionId`, not by the captured URL.
-- **Threads.** Thread links are displayed and opened only on a matching
-  source. Thread history and posting still read by name against the current
-  Gateway, so the panel offers no Link thread control in this slice.
+  agentId, sessionId, gatewayUrl, projectId}`. In any other case, including
+  every thread link, `open` returns `nexus` with `{projectId}` only. A pane
+  that is already open keeps its session. Opening never launches, revives,
+  attaches a terminal or sends. The first-thread fallback for unmatched
+  selections is removed.
+- **Receiver (requirement, implemented).** A session conversation whose
+  surface params carry a non-empty `gatewayUrl` is bound to the CAPTURED
+  `{gatewayUrl, agentId, sessionId}`, for the pane, its history, composer and
+  every control, including after the connected Gateway changes.
+  - The captured URL travels on the lane authority
+    (`NexusSessionLaneAuthority.gatewayUrl`, kept by normalisation). The same
+    value is validated and sent: `expectedGatewayUrl` on `session_transcript`,
+    prompt, steer, interrupt, queue mutations and command execution
+    (`captureSessionMutation`), `gateway` on `queue_dismiss`,
+    `submission_recovery`, `queue_snapshot` and `observe_tail`
+    (`sessionBackendArgs`), and `gatewayUrl` on `runtime_watch`. The lane key,
+    conversation identity, observer, recording-gap lane and the brief opened
+    from the lane use the captured URL too.
+  - The pane works only while the store is connected to exactly that URL.
+    Otherwise it renders "This conversation is linked on another Gateway
+    (<url>). Reconnect to that Gateway to use it." (or a not-connected
+    variant) with no history read, no observer, no composer, no controls and
+    no lane claim. It never resolves an agent by name on the connected
+    roster. Runtime reads and mutations for such a lane refuse before
+    dispatch. A source-named read whose connection moves meanwhile is
+    discarded, and history results are fenced by the captured source.
+  - When the Gateway changes while the pane is open, the observer is
+    released (`observe_stop` with the captured Gateway), late results are
+    dropped, the composer goes and a pending send cannot reach the new
+    Gateway. Reconnecting to the captured Gateway reloads the pane. It never
+    rebinds to another source. The pane stays on its captured session.
+  - Panes without a `gatewayUrl` param behave as before and follow the
+    connected Gateway.
+  - Backend fences: `session_transcript`, prompt, steer, interrupt, queue
+    mutations, `command` (execution), `queue_dismiss`, `submission_recovery`,
+    `queue_snapshot` and `runtime_watch` refuse a mismatched source.
+    `observe_tail`, `models` and `commands` (the catalog read) have no
+    Gateway check in the backend. The frontend calls them only while
+    connected to the captured Gateway and discards their results if it
+    moves, but they still need a backend fence.
+- **Threads.** Thread links can be stored and listed. Opening or previewing
+  them from a project is refused until thread routes have a source fence.
+  Thread history, posts and the thread conversation currently read by name
+  against whatever Gateway is connected. A stored thread link with a source
+  reads "Linked thread — opening is unavailable until this Gateway check is
+  supported". It has no open or selection, no history is read, and `open`
+  returns the Nexus home. A thread link with a null source stays unresolved.
+  The plugin's own thread experience outside projects is unchanged. There is
+  no Link thread control.
 
 ## Fleet source
 
@@ -351,9 +384,10 @@ links that providers declare as Fleet members (for example linked agents).
 
 ## Not covered
 
-- Thread linking from the panel, and source fencing of thread history and
-  posts end to end (needs the Python backend).
-- Enforcing `params.gatewayUrl` inside the conversation surface.
+- Thread linking, and opening or previewing linked threads, until thread
+  history and posts are source-fenced end to end (needs the Python backend).
+- Backend Gateway checks for `observe_tail`, `models` and the `commands`
+  catalog read (frontend-fenced only).
 - Linking from the chat surface (a project picker on a conversation) and the
   embedded full chat inside a project.
 - Storage enforcement of declared kinds.

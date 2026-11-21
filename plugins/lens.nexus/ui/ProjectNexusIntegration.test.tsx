@@ -15,6 +15,7 @@ import {
   dedupeProjectThreadMessages,
   gatewaySourceProblem,
   projectNexusLinks,
+  THREAD_LINK_UNAVAILABLE,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import nexusManifest from "../lens-plugin.json";
@@ -25,7 +26,9 @@ const GATEWAY = "http://127.0.0.1:7777";
 const OTHER_GATEWAY = "http://localhost:7777";
 
 describe("Nexus project integration: threads", () => {
-  it("lists source-matching thread links newest first and never matches a legacy link by name", () => {
+  // Changed: thread links no longer resolve (thread routes are not source-
+  // fenced), so they list in stored order as unavailable, never "resolved".
+  it("lists stored thread links as refused and never matches a legacy link by name", () => {
     const threads: NexusThread[] = [
       { name: "older", members: [], lastAt: 2 },
       { name: "other", members: [], lastAt: 10 },
@@ -43,13 +46,10 @@ describe("Nexus project integration: threads", () => {
       "project-7",
     );
     expect(
-      listed.threads.map((entry) => [
-        entry.link.target_id,
-        entry.resolution.state,
-      ]),
+      listed.threads.map((entry) => [entry.link.target_id, entry.resolution.state]),
     ).toEqual([
-      ["newer", "resolved"],
-      ["older", "resolved"],
+      ["older", "unavailable"],
+      ["newer", "unavailable"],
       ["legacy", "unresolved"],
     ]);
   });
@@ -71,52 +71,48 @@ describe("Nexus project integration: threads", () => {
     ).toEqual(["first", "second"]);
   });
 
-  it("renders title-only summary and the selected link's conversation when expanded", async () => {
-    const ui = fakeUi();
-    const links = [runtimeLink("nexus-thread", "thread-one")];
-    const { rerender } = render(view({ ui, runtimeLinks: links }));
-    expect(screen.getByRole("button", { name: "thread-one" })).toBeTruthy();
-    expect(screen.queryByText("message body")).toBeNull();
-
-    rerender(view({ ui, mode: "expanded", runtimeLinks: links, selectedId: "link-thread-one" }));
-    expect(screen.getByRole("button", { name: "thread-one1" })).toBeTruthy();
-    await waitFor(() => expect(screen.getByText("message body")).toBeTruthy());
-    expect(ui.conversationRows).toHaveBeenCalledWith("thread", "thread-one");
-  });
-
-  // Replaces "syncs derived selection through onSelect": Amendment 5 removes
-  // the fallback that replaced an unmatched selection with the first thread.
-  it.each([null, "missing-link", "thread-one"])(
-    "never substitutes the first thread when the selection is %s",
-    async (selectedId) => {
+  // Changed (was "renders title-only summary and the selected link's
+  // conversation when expanded"): a source-matching linked thread is listed
+  // with the refusal text and has no button, selection or history preview.
+  it.each(["summary", "expanded"] as const)(
+    "lists a source-matching linked thread as refused, with no open and no history in %s mode",
+    async (mode) => {
       const ui = fakeUi();
       const onSelect = vi.fn();
       render(
         view({
           ui,
-          mode: "expanded",
+          mode,
           runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
-          selectedId,
+          selectedId: "link-thread-one",
           onSelect,
         }),
       );
       await act(async () => {});
-      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.getByText(THREAD_LINK_UNAVAILABLE)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /thread-one/ })).toBeNull();
       expect(ui.conversationRows).not.toHaveBeenCalled();
-      expect(
-        screen.getByRole("button", { name: "thread-one1" }).getAttribute("aria-pressed"),
-      ).toBe("false");
+      expect(screen.queryByText("message body")).toBeNull();
+      expect(onSelect).not.toHaveBeenCalled();
     },
   );
 
-  it("selects a thread by its link id", () => {
+  // Kept from "never substitutes the first thread" (Amendment 5): no
+  // selection, null or unknown, ever loads a thread.
+  it.each([null, "missing-link"])("never substitutes a thread when the selection is %s", async (selectedId) => {
+    const ui = fakeUi();
     const onSelect = vi.fn();
-    render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], onSelect }));
-    fireEvent.click(screen.getByRole("button", { name: "thread-one" }));
-    expect(onSelect).toHaveBeenCalledWith("link-thread-one");
+    render(
+      view({ ui, mode: "expanded", runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], selectedId, onSelect }),
+    );
+    await act(async () => {});
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(ui.conversationRows).not.toHaveBeenCalled();
   });
 
-  it("reloads an expanded conversation when its store revision changes", async () => {
+  // Changed (was "reloads an expanded conversation when its store revision
+  // changes"): a store revision for the thread never triggers a history read.
+  it("never reads linked thread history, even when the thread's store revision changes", async () => {
     const harness = mutableUi();
     render(
       view({
@@ -126,11 +122,9 @@ describe("Nexus project integration: threads", () => {
         selectedId: "link-thread-one",
       }),
     );
-    await waitFor(() => expect(harness.ui.conversationRows).toHaveBeenCalledTimes(1));
-
     act(() => harness.bumpConversation("thread:thread-one"));
-
-    await waitFor(() => expect(harness.ui.conversationRows).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(harness.ui.conversationRows).not.toHaveBeenCalled();
   });
 
   it("shows a legacy thread link as unresolved, with no preview and no selection", async () => {
@@ -481,7 +475,9 @@ describe("Nexus project integration: open", () => {
     expect(binding.open(input)).toEqual(HOME);
   });
 
-  it("opens a source-matching thread link by its exact name and nothing for a legacy one", () => {
+  // Changed (was "opens a source-matching thread link by its exact name"):
+  // a stored thread link opens no thread conversation, only the Nexus home.
+  it("opens no thread conversation for a stored thread link, matching or legacy", () => {
     const binding = createProjectNexusIntegrationBinding(fakeUi());
     expect(
       binding.open({
@@ -489,11 +485,7 @@ describe("Nexus project integration: open", () => {
         selectedId: "link-thread-one",
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
       }),
-    ).toEqual({
-      extensionId: "lens.nexus",
-      surfaceId: "nexus-conversation",
-      params: { mode: "thread", target: "thread-one", projectId: "project-7" },
-    });
+    ).toEqual(HOME);
     expect(
       binding.open({
         projectId: "project-7",

@@ -44,6 +44,13 @@ export type ConversationMode = "thread" | "session" | "dm";
 export type NexusSessionLaneAuthority = Readonly<{
   agentId: string;
   sessionId: string;
+  /**
+   * The Gateway captured when the lane was opened (a surface whose params
+   * carry `gatewayUrl`). When present, every request for the lane carries
+   * THIS value as its source, and the lane is usable only while the store is
+   * connected to exactly this Gateway; it never follows a newer connection.
+   */
+  gatewayUrl?: string;
 }>;
 
 export type NexusConversationIdentity = Readonly<{
@@ -95,6 +102,7 @@ type NexusActiveLane = Readonly<{
   target: string;
   agentId?: string;
   sessionId?: string;
+  gatewayUrl?: string;
 }>;
 
 /** One bus message resolved by id (read_message verb) — the data behind the
@@ -315,6 +323,13 @@ export class NexusUi {
       throw new Error("Session authentication is changing");
     const epoch = this.sessionSourceEpoch;
     const gateway = this.store.getSnapshot().status?.gatewayUrl;
+    // A read that names its source (a captured lane, or a mutation lane's
+    // captured Gateway) runs only while connected to exactly that source, and
+    // its result is discarded if the connection moved meanwhile.
+    const named = (args as { gateway?: unknown }).gateway;
+    const expected = typeof named === "string" && named ? named : undefined;
+    if (expected && expected !== gateway)
+      throw new Error("Session source is linked on another Gateway");
     const result = await this.ctx.backend.invoke<T>(verb, args);
     if (this.disposed)
       throw new Error("Session runtime was disposed during read");
@@ -577,13 +592,31 @@ export class NexusUi {
     }
   }
 
+  /** The Gateway a lane's requests carry: its captured source, else the connected one. */
+  private laneGateway(authority?: NexusSessionLaneAuthority | null): string | undefined {
+    const captured = normalizeSessionLaneAuthority(authority ?? undefined)?.gatewayUrl;
+    return captured ?? (this.store.getSnapshot().status?.gatewayUrl || undefined);
+  }
+
+  /**
+   * A lane with a captured Gateway is usable only while the store is
+   * connected to exactly that Gateway. Lanes without one are unchanged.
+   */
+  laneSourceCurrent(authority?: NexusSessionLaneAuthority | null): boolean {
+    const captured = normalizeSessionLaneAuthority(authority ?? undefined)?.gatewayUrl;
+    if (!captured) return true;
+    const status = this.store.getSnapshot().status;
+    return status?.connected === true && status.gatewayUrl === captured;
+  }
+
   sessionLaneKey(
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): string {
     const exact = normalizeSessionLaneAuthority(authority);
     if (!exact) return target;
-    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    const gateway =
+      (exact.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl)?.trim() ?? "";
     return sessionModelBindingKey({
       gateway,
       agentId: exact.agentId,
@@ -602,7 +635,8 @@ export class NexusUi {
     const exact =
       authority === undefined ? null : normalizeSessionLaneAuthority(authority);
     if (authority !== undefined && !exact) return null;
-    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    const gateway =
+      (exact?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl)?.trim() ?? "";
     if (!gateway) return null;
     const member = exact ? null : this.memberForAgent(target);
     const agentId = exact?.agentId ?? member?.agentId?.trim() ?? "";
@@ -685,6 +719,7 @@ export class NexusUi {
       mode,
       target,
       ...(exact ? { agentId: exact.agentId, sessionId: exact.sessionId } : {}),
+      ...(exact?.gatewayUrl ? { gatewayUrl: exact.gatewayUrl } : {}),
     };
     for (const listener of this.laneListeners) listener();
   }
@@ -698,11 +733,13 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): void {
+    const exact =
+      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    // A captured lane on another Gateway claims nothing.
+    if (exact && !this.laneSourceCurrent(exact)) return;
     // Session bind is the catalog moment (spec §13.6): warm the command
     // catalog so slash routing is catalog-driven by the first send.
     if (mode === "session") this.ensureCommandCatalog(target);
-    const exact =
-      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
     if (sameActiveLane(this.lane, mode, target, exact)) return;
     this.setLane(mode, target, exact ?? undefined);
   }
@@ -764,8 +801,10 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): () => void {
     const exact = normalizeSessionLaneAuthority(authority);
+    // A captured lane observes only its own source, and only while connected to it.
+    if (exact && !this.laneSourceCurrent(exact)) return () => undefined;
     const gateway =
-      this.store.getSnapshot().status?.gatewayUrl?.trim() || undefined;
+      (exact?.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl)?.trim() || undefined;
     const key = exact
       ? this.sessionLaneKey(target, exact)
       : sessionObserverKey(target, sessionId);
@@ -1083,8 +1122,11 @@ export class NexusUi {
     if (runtimeSessionId) {
       this.bindRuntimeSession(target, runtimeSessionId, authority);
     }
+    if (exact && !this.laneSourceCurrent(exact)) {
+      return Promise.reject(new Error("This conversation is linked on another Gateway"));
+    }
     if (verifyRuntime) {
-      const gateway = this.store.getSnapshot().status?.gatewayUrl;
+      const gateway = this.laneGateway(exact);
       const sourceEpoch = this.sessionSourceEpoch;
       // Explicit entry/retry must discover an activated backend, not keep
       // rejecting history from a cached capability. Timer refreshes do not
@@ -2284,7 +2326,18 @@ export class NexusUi {
     const member = this.memberForAgent(target, authority);
     const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
       ? { agentId: member.agentId, sessionId: member.sessionId } : undefined));
-    const params = { target, ...(exact ?? {}), gatewayUrl: this.store.getSnapshot().status?.gatewayUrl ?? "" };
+    // The brief of a captured lane (the ⓘ gesture passes the active lane's
+    // ids) stays on that lane's captured Gateway.
+    const lane = this.lane;
+    const laneGateway =
+      lane?.gatewayUrl && lane.target === target && exact &&
+      lane.agentId === exact.agentId && lane.sessionId === exact.sessionId
+        ? lane.gatewayUrl : undefined;
+    const params = {
+      target,
+      ...(exact ?? {}),
+      gatewayUrl: exact?.gatewayUrl ?? laneGateway ?? this.store.getSnapshot().status?.gatewayUrl ?? "",
+    };
     this.ctx.nav.openSurface(
       "nexus-agent-brief",
       params,
@@ -3062,7 +3115,8 @@ export class NexusUi {
       // History may outlive the roster. An explicit retained identity is still
       // read authority; display names never replace a missing exact binding.
       ...(authority ? { agentId: authority.agentId, sessionId: authority.sessionId } : {}),
-      expectedGatewayUrl: this.store.getSnapshot().status?.gatewayUrl,
+      // A captured lane reads from its captured Gateway, never the newest one.
+      expectedGatewayUrl: this.laneGateway(authority),
     };
   }
 
@@ -3076,6 +3130,9 @@ export class NexusUi {
     if (this.store.getSnapshot().status?.recordingMode !== "gateway") {
       return Promise.reject(new Error("Gateway recording unavailable: this backend does not advertise Gateway-owned recording"));
     }
+    if (!this.laneSourceCurrent(authority)) {
+      return Promise.reject(new Error("This conversation is linked on another Gateway"));
+    }
     const args = this.sessionHistoryArgs(target, authority);
     if (!args.expectedGatewayUrl || !args.agentId || !args.sessionId) {
       return Promise.reject(new Error("Gateway recording unavailable: history requires exact Gateway, agentId and sessionId"));
@@ -3087,6 +3144,7 @@ export class NexusUi {
     const epoch = this.historySourceEpoch;
     const scope = JSON.stringify(this.sessionHistoryArgs(target, authority));
     return () => !this.disposed && epoch === this.historySourceEpoch &&
+      this.laneSourceCurrent(authority) &&
       scope === JSON.stringify(this.sessionHistoryArgs(target, authority));
   }
 
@@ -3112,10 +3170,14 @@ export class NexusUi {
     const sessionId = authority
       ? member?.sessionId
       : (this.sessionBindings.get(target) ?? member?.sessionId ?? null);
+    const captured = normalizeSessionLaneAuthority(authority)?.gatewayUrl;
     return {
       name: target,
       ...(member?.agentId ? { agentId: member.agentId } : {}),
       ...(sessionId ? { sessionId } : {}),
+      // Lets the observe/queue routes scope by source; readSessionSource
+      // refuses such a read while connected elsewhere.
+      ...(captured ? { gateway: captured } : {}),
     };
   }
 
@@ -3125,7 +3187,12 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ) {
     const member = this.memberForAgent(target, authority);
-    const gateway = this.store.getSnapshot().status?.gatewayUrl;
+    // The captured source of the lane is both what is validated and what is
+    // sent; a lane linked on another Gateway cannot mutate at all.
+    if (!this.laneSourceCurrent(authority)) {
+      throw new Error("This conversation is linked on another Gateway; reconnect to that Gateway to use it");
+    }
+    const gateway = this.laneGateway(authority);
     const agentId = member?.agentId;
     const sessionId = member?.sessionId;
     if (!agentId?.trim() || !sessionId?.trim() || !gateway?.trim()) {
@@ -3407,7 +3474,13 @@ function normalizeSessionLaneAuthority(
 ): NexusSessionLaneAuthority | null {
   const agentId = value?.agentId?.trim() ?? "";
   const sessionId = value?.sessionId?.trim() ?? "";
-  return agentId && sessionId ? { agentId, sessionId } : null;
+  // The captured Gateway is kept verbatim: it is compared exactly with the
+  // connected status and sent as given.
+  const gatewayUrl =
+    typeof value?.gatewayUrl === "string" && value.gatewayUrl.trim() ? value.gatewayUrl : undefined;
+  return agentId && sessionId
+    ? { agentId, sessionId, ...(gatewayUrl ? { gatewayUrl } : {}) }
+    : null;
 }
 
 function sameActiveLane(

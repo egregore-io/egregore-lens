@@ -22,10 +22,12 @@ paths that delete rows from this file (`_delete_cached_scaffolds_sql`,
 ## Migration rules
 
 The store migrates on every connection
-(`lens.stores.action_board_schema.ensure_action_board_schema`).
+(`lens.stores.action_board_schema.ensure_action_board_schema`, using the
+shared step engine `lens.stores.additive_schema`).
 
 - Additive only: new tables and indexes, nullable added columns. Existing rows
-  keep their ids and exact stored bytes. No backfill, no rewrite.
+  keep their ids and exact stored bytes. The one data step numbers rows that
+  have no display alias yet (below); it writes only that new column.
 - Transactional: the whole step set runs in one `BEGIN IMMEDIATE` transaction
   and re-checks under that lock. A failure at any step rolls back every step
   and leaves the previous schema readable. The next open retries.
@@ -85,6 +87,27 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
+
+## Display aliases
+
+Every record keeps its immutable opaque primary `id`. Tasks and tracks also
+get a readable display alias, `T-<n>` and `TR-<n>` (`ref` on the wire), for a
+person or agent to type. Aliases are unique within this Lens data root only.
+
+- `n` comes from a dedicated counter row (`ref_counters`, one per kind),
+  allocated inside the write transaction that inserts the record. It is never
+  derived from `COUNT`/`MAX`, never changed and never recycled after a delete.
+- Stored in the nullable `ref_number` columns (unique indexes) of
+  `action_items` and `action_tracks`, never in `item_json`. A `ref` sent by a
+  caller is ignored. Upserting an existing item id keeps its number.
+- Rows that exist without a number (stored before the column, or by older
+  code) are numbered by the migration in `(created_at, id)` order, so two
+  copies of the same store number identically. This writes only
+  `ref_number`; `item_json` and every other column keep their bytes.
+- `projects.ref_lookup {ref}` resolves an exact alias (case-sensitive, no
+  trimming, at most 64 characters) to `{ref, kind: "task" | "track", task? ,
+  track?}`. A malformed alias is refused as invalid; an unknown or deleted
+  one is "reference not found".
 
 ## Runtime contract
 

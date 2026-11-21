@@ -381,6 +381,10 @@ class ActionItemOrigin(BaseModel):
 
 class ActionItem(BaseModel):
     id: str
+    # Display alias ``T-<n>`` of ``id`` (the immutable primary id). Unique
+    # within this Lens data root only; allocated by the store, never changed
+    # or recycled. Ignored on input; served from the ``ref_number`` column.
+    ref: str | None = None
     title: str
     description: str = ""
     status: str = "todo"
@@ -448,6 +452,9 @@ class ActionTrack(BaseModel):
     """
 
     id: str
+    # Display alias ``TR-<n>`` of ``id``; unique within this Lens data root
+    # only, never changed or recycled.
+    ref: str
     project_id: str
     name: str
     summary: str = ""
@@ -593,3 +600,21 @@ class ProjectRuntimeLinkReceipt(BaseModel):
     role: str
     createdAt: int
     updatedAt: int
+
+
+class RefLookupArgs(BaseModel):
+    """``ref`` is a display alias, matched exactly: ``T-<n>`` or ``TR-<n>``."""
+
+    ref: str
+
+
+class RefLookupResult(BaseModel):
+    """The record a display alias names in this Lens data root.
+
+    ``kind`` is ``task`` or ``track``; exactly that field is set.
+    """
+
+    ref: str
+    kind: str
+    task: ActionItem | None = None
+    track: ActionTrack | None = None

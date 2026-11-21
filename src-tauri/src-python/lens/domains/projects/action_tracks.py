@@ -36,6 +36,7 @@ from lens.schemas import (
     ActionTracksReorderArgs,
     ActionTrackUpdateArgs,
 )
+from lens.stores.ref_counters import allocate_ref_number
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -44,14 +45,21 @@ _MAX_TRACKS_PER_PROJECT = 200
 _TRACK_NAME_MAX = 120
 _TRACK_SUMMARY_MAX = 2000
 _TRACK_STATES = ("active", "archived")
-_TRACK_COLUMNS = "id, project_id, name, summary, position, state, created_at, updated_at"
+_TRACK_COLUMNS = (
+    "id, project_id, name, summary, position, state, created_at, updated_at, ref_number"
+)
 _CHANGE_CHANNEL = "action_items_changed"
 
 
+def track_ref(ref_number: Any) -> str:
+    return f"TR-{int(ref_number)}"
+
+
 def _track_from_row(row: Any) -> ActionTrack:
-    track_id, project_id, name, summary, position, state, created_at, updated_at = row
+    track_id, project_id, name, summary, position, state, created_at, updated_at, ref_number = row
     return ActionTrack(
         id=str(track_id),
+        ref=track_ref(ref_number),
         project_id=str(project_id),
         name=str(name),
         summary=str(summary or ""),
@@ -154,7 +162,7 @@ async def action_track_create_impl(
             raise RuntimeError(f"project already has {_MAX_TRACKS_PER_PROJECT} tracks")
         track_id = uuid.uuid4().hex
         conn.execute(
-            f"INSERT INTO action_tracks ({_TRACK_COLUMNS}) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
+            f"INSERT INTO action_tracks ({_TRACK_COLUMNS}) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)",
             (
                 track_id,
                 project_id,
@@ -163,6 +171,7 @@ async def action_track_create_impl(
                 0 if max_position is None else int(max_position) + 1,
                 now,
                 now,
+                allocate_ref_number(conn, "track"),
             ),
         )
         track = _require_track(conn, track_id)

@@ -22,10 +22,16 @@ from typing import Any
 import pytest
 
 import lens.stores.action_board_schema as abs_mod
+import lens.stores.additive_schema as additive_mod
 import lens.stores.scaffold_cache as sc
 
-_NEW_TABLES = ("action_tracks",)
-_NEW_INDEXES = ("idx_action_tracks_project_position", "idx_action_items_track")
+_NEW_TABLES = ("action_tracks", "ref_counters")
+_NEW_INDEXES = (
+    "idx_action_tracks_project_position",
+    "idx_action_items_track",
+    "idx_action_items_ref_number",
+    "idx_action_tracks_ref_number",
+)
 _PREVIOUS_ACTION_ITEM_COLUMNS = [
     "id", "title", "description", "status", "priority", "assignee_json",
     "acceptance_criteria", "origin_json", "parent_id", "project_id", "repo",
@@ -222,15 +228,18 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
     columns = [row[1] for row in _columns(db_path, "action_tracks")]
     assert columns == [
         "id", "project_id", "name", "summary", "position", "state", "created_at", "updated_at",
+        "ref_number",
     ]
 
 
 def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
     _open_store()
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id"]
-    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number"]
+    _cid, _name, col_type, notnull, default, pk = columns[-2]
     assert (col_type, notnull, default, pk) == ("TEXT", 0, None, 0)
+    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
     conn = _raw(db_path)
     try:
         info = conn.execute("PRAGMA index_info(idx_action_items_track)").fetchall()
@@ -287,15 +296,122 @@ def test_upgrade_keeps_previous_rows_ids_and_bytes(db_path: Path, monkeypatch: p
     for name in _NEW_TABLES + _NEW_INDEXES:
         assert name in after_schema
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id"]
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number"]
     conn = _raw(db_path)
     try:
-        assert conn.execute("SELECT id, track_id FROM action_items ORDER BY id").fetchall() == [
-            ("item-a", None),
-            ("item-b", None),
+        assert conn.execute(
+            "SELECT id, track_id, ref_number FROM action_items ORDER BY id"
+        ).fetchall() == [("item-a", None, 1), ("item-b", None, 2)]
+        assert conn.execute("SELECT name, value FROM ref_counters ORDER BY name").fetchall() == [
+            ("task", 2),
         ]
     finally:
         conn.close()
+
+
+def _add_legacy_items(path: Path, rows: list[tuple[str, float]]) -> None:
+    conn = _raw(path)
+    try:
+        for item_id, created_at in rows:
+            item = {"id": item_id, "title": item_id, "createdAt": int(created_at * 1000)}
+            conn.execute(
+                "INSERT INTO action_items (id, title, status, priority, item_json, created_at, updated_at)"
+                " VALUES (?, ?, 'todo', 'medium', ?, ?, ?)",
+                (item_id, item_id, _item_json(item), created_at, created_at),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_alias_backfill_is_deterministic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Existing items get T-numbers by (created_at, id); identical stores agree."""
+    extra = [("item-0", 3.0), ("item-z", 0.5), ("item-c", 3.0)]
+    numbered = []
+    for name in ("one", "two"):
+        path = tmp_path / f"{name}.sqlite3"
+        monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
+        _make_previous_store(path, monkeypatch)
+        _add_legacy_items(path, extra)
+        before = _item_json_bytes(path)
+        _open_store()
+        _open_store()
+        assert _item_json_bytes(path) == before
+        conn = _raw(path)
+        try:
+            numbered.append(conn.execute("SELECT ref_number, id FROM action_items ORDER BY ref_number").fetchall())
+        finally:
+            conn.close()
+    assert numbered[0] == numbered[1] == [
+        (1, "item-z"), (2, "item-a"), (3, "item-0"), (4, "item-b"), (5, "item-c"),
+    ]
+
+
+def test_rows_written_without_an_alias_are_numbered_on_the_next_open(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row inserted by code that predates aliases gets the next number."""
+    _make_previous_store(db_path, monkeypatch)
+    _open_store()
+    _add_legacy_items(db_path, [("late-b", 9.0), ("late-a", 9.0)])
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        assert conn.execute(
+            "SELECT id, ref_number FROM action_items WHERE id LIKE 'late-%' ORDER BY ref_number"
+        ).fetchall() == [("late-a", 3), ("late-b", 4)]
+        assert conn.execute("SELECT value FROM ref_counters WHERE name = 'task'").fetchone() == (4,)
+    finally:
+        conn.close()
+
+
+def test_tracks_from_before_aliases_are_numbered_deterministically(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_previous_store(db_path, monkeypatch)
+    names = [step[1] for step in abs_mod._ACTION_BOARD_OBJECTS]
+    with monkeypatch.context() as patch:
+        patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", abs_mod._ACTION_BOARD_OBJECTS[: names.index("ref_counters")])
+        _open_store()
+    conn = _raw(db_path)
+    try:
+        conn.executemany(
+            "INSERT INTO action_tracks (id, project_id, name, position, created_at, updated_at)"
+            " VALUES (?, 'proj-1', ?, 0, ?, ?)",
+            [("tr-b", "b", 2.0, 2.0), ("tr-a", "a", 2.0, 2.0), ("tr-0", "0", 1.0, 1.0)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        assert conn.execute("SELECT id, ref_number FROM action_tracks ORDER BY ref_number").fetchall() == [
+            ("tr-0", 1), ("tr-a", 2), ("tr-b", 3),
+        ]
+    finally:
+        conn.close()
+
+
+def test_a_failing_backfill_rolls_back_every_step(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _make_previous_store(db_path, monkeypatch)
+    before_schema = _schema(db_path)
+    before_rows = _preserved(db_path)
+    real = additive_mod.backfill_refs
+    calls = {"n": 0}
+
+    def failing(conn: Any, table: str, counter: str) -> None:
+        calls["n"] += 1
+        real(conn, table, counter)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(additive_mod, "backfill_refs", failing)
+        with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+            _open_store()
+    assert calls["n"] == 1
+    assert _schema(db_path) == before_schema
+    assert _preserved(db_path) == before_rows
 
 
 def test_previous_action_items_read_back_with_no_track(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,6 +470,26 @@ def test_current_schema_check_writes_nothing(db_path: Path) -> None:
     ), statements
 
 
+@pytest.mark.parametrize("applied", range(1, len(abs_mod._ACTION_BOARD_OBJECTS)))
+def test_a_partially_migrated_store_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, applied: int
+) -> None:
+    """A store left by an earlier step set (fewer objects) finishes migrating."""
+    fresh = tmp_path / "fresh.sqlite3"
+    partial = tmp_path / "partial.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", fresh)
+    _open_store()
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", partial)
+    _make_previous_store(partial, monkeypatch)
+    rows = _preserved(partial)
+    with monkeypatch.context() as patch:
+        patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", abs_mod._ACTION_BOARD_OBJECTS[:applied])
+        _open_store()
+    _open_store()
+    assert _schema(partial) == _schema(fresh)
+    assert _preserved(partial) == rows
+
+
 # ---------------------------------------------------------------------------
 # Failure midway rolls back completely
 # ---------------------------------------------------------------------------
@@ -388,11 +524,11 @@ def test_failure_midway_rolls_back_and_previous_schema_stays_readable(
 
 
 class _ConnProxy:
-    """Delegates to a real connection; raises on statements matching a prefix."""
+    """Delegates to a real connection; raises on the CREATE of one named object."""
 
-    def __init__(self, conn: sqlite3.Connection, fail_prefix: str) -> None:
+    def __init__(self, conn: sqlite3.Connection, fail_name: str) -> None:
         self._conn = conn
-        self._fail_prefix = fail_prefix.upper()
+        self._fail_name = fail_name.upper()
         self.executed: list[str] = []
 
     @property
@@ -402,7 +538,7 @@ class _ConnProxy:
     def execute(self, sql: str, params: Any = ()) -> Any:
         normalized = " ".join(sql.split()).upper()
         self.executed.append(normalized)
-        if normalized.startswith(self._fail_prefix):
+        if normalized.startswith("CREATE") and f" {self._fail_name} " in f"{normalized} ":
             raise sqlite3.OperationalError("database disk image is malformed")
         return self._conn.execute(sql, params)
 
@@ -416,10 +552,12 @@ class _ConnProxy:
 def test_error_on_the_last_step_undoes_earlier_steps(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _make_previous_store(db_path, monkeypatch)
     before_schema = _schema(db_path)
-    last_kind, last_name, _sql = abs_mod._ACTION_BOARD_OBJECTS[-1]
+    _kind, last_name, _sql = next(
+        step for step in reversed(abs_mod._ACTION_BOARD_OBJECTS) if step[0] in ("table", "index", "trigger")
+    )
     conn = _raw(db_path)
     try:
-        proxy = _ConnProxy(conn, f"CREATE {last_kind.upper()} IF NOT EXISTS {last_name}")
+        proxy = _ConnProxy(conn, last_name)
         with pytest.raises(sqlite3.OperationalError, match="malformed"):
             abs_mod.ensure_action_board_schema(proxy)
         assert not conn.in_transaction
@@ -490,8 +628,8 @@ def test_session_cache_cleanup_leaves_product_rows_intact(
     conn = _raw(db_path)
     try:
         conn.execute(
-            "INSERT INTO action_tracks (id, project_id, name, summary, position, state, created_at, updated_at)"
-            " VALUES ('track-1', 'proj-1', 'Daemon', '', 0, 'active', 5, 5)"
+            "INSERT INTO action_tracks (id, project_id, name, summary, position, state, created_at,"
+            " updated_at, ref_number) VALUES ('track-1', 'proj-1', 'Daemon', '', 0, 'active', 5, 5, 1)"
         )
         conn.execute(
             "INSERT INTO session_ui (session_id, title, project_id, archived_at, created_at, updated_at)"

@@ -26,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
@@ -168,6 +169,8 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["createdAt"] = item.get("createdAt") if isinstance(item.get("createdAt"), int) else now
     item["updatedAt"] = item.get("updatedAt") if isinstance(item.get("updatedAt"), int) else now
     item["completedAt"] = item.get("completedAt") if isinstance(item.get("completedAt"), int) else None
+    # The display alias lives only in the ref_number column, never in item_json.
+    item.pop("ref", None)
     return item
 
 
@@ -225,7 +228,7 @@ def _resolve_update_track(
 def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
     """Make every item of a track track-less, in the caller's transaction."""
     rows = conn.execute(
-        "SELECT item_json FROM action_items WHERE track_id = ? ORDER BY id",
+        "SELECT item_json, ref_number FROM action_items WHERE track_id = ? ORDER BY id",
         (track_id,),
     ).fetchall()
     for row in rows:
@@ -246,15 +249,37 @@ def _action_item_json(item: ActionItem) -> dict[str, Any]:
     return _normalize_action_item_dict(item.model_dump())
 
 
+def task_ref(ref_number: Any) -> str | None:
+    return None if ref_number is None else f"T-{int(ref_number)}"
+
+
+def _action_item_model(item: dict[str, Any], ref_number: Any) -> ActionItem:
+    return ActionItem(**item, ref=task_ref(ref_number))
+
+
 def _action_item_from_row(row: Any) -> ActionItem:
+    """``row`` is ``(item_json, ref_number)``."""
     try:
         payload = json.loads(str(row[0] or "{}"))
     except Exception:
         payload = {}
-    return ActionItem(**_normalize_action_item_dict(payload))
+    return _action_item_model(_normalize_action_item_dict(payload), row[1])
 
 
-def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
+def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
+    """Insert or update one item; returns its ``ref_number``.
+
+    A new row takes the next task number in the caller's transaction. An
+    existing row keeps its number: the update never touches the column.
+    """
+    existing = conn.execute(
+        "SELECT ref_number FROM action_items WHERE id = ?",
+        (item["id"],),
+    ).fetchone()
+    if existing is None:
+        ref_number: int | None = allocate_ref_number(conn, "task")
+    else:
+        ref_number = None if existing[0] is None else int(existing[0])
     now_s = float(item["updatedAt"]) / 1000
     created_s = float(item["createdAt"]) / 1000
     completed = item.get("completedAt")
@@ -264,9 +289,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             id, title, description, status, priority,
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
-            created_at, updated_at, completed_at, track_id
+            created_at, updated_at, completed_at, track_id, ref_number
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -302,8 +327,10 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             now_s,
             float(completed) / 1000 if isinstance(completed, int) else None,
             item["trackId"],
+            ref_number,
         ),
     )
+    return ref_number
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +340,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
     with _read_connection() as conn:
         rows = conn.execute(
-            "SELECT item_json FROM action_items ORDER BY updated_at DESC, created_at DESC"
+            "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
     return ActionItemsListResult(items=[_action_item_from_row(row) for row in rows])
 
@@ -329,12 +356,12 @@ async def action_item_create_impl(
     with _write_transaction() as conn:
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
-        _upsert_action_item(conn, item)
+        ref_number = _upsert_action_item(conn, item)
     payload: dict[str, Any] = {"id": item["id"], "created": True}
     if track_id is not None:
         payload["trackId"] = track_id
     emit_change(app_handle, "action_items_changed", payload)
-    return ActionItem(**item)
+    return _action_item_model(item, ref_number)
 
 
 async def action_item_update_impl(
@@ -346,7 +373,7 @@ async def action_item_update_impl(
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
         row = conn.execute(
-            "SELECT item_json FROM action_items WHERE id = ?",
+            "SELECT item_json, ref_number FROM action_items WHERE id = ?",
             (action_id,),
         ).fetchone()
         if row is None:
@@ -361,7 +388,7 @@ async def action_item_update_impl(
             patch.setdefault("completedAt", None)
         item = _normalize_action_item_dict({**previous, **patch})
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
-        _upsert_action_item(conn, item)
+        ref_number = _upsert_action_item(conn, item)
     emit_change(
         app_handle,
         "action_items_changed",
@@ -371,7 +398,7 @@ async def action_item_update_impl(
             **_track_change_payload(previous.get("trackId"), item["trackId"]),
         },
     )
-    return ActionItem(**item)
+    return _action_item_model(item, ref_number)
 
 
 async def action_item_delete_impl(

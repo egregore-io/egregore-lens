@@ -1,7 +1,7 @@
 """Action Board product tables in the Lens store (``ui-cache.sqlite3``).
 
 NON-REBUILDABLE PRODUCT DATA. The tables and columns created here hold user
-data (tracks, the task's track). They live in the same SQLite file as
+data (tracks, the task's track, the display-alias numbers). They live in the same SQLite file as
 ``projects`` and ``action_items`` so that every write which spans them is one
 transaction, but they are not a cache projection: nothing can rebuild them.
 Never drop, rebuild, reset or move them, and never treat the file as
@@ -10,8 +10,9 @@ disposable.
 Migration rules:
 
 - Additive only: ``CREATE TABLE``/``CREATE INDEX IF NOT EXISTS`` and nullable
-  ``ALTER TABLE ... ADD COLUMN``. Existing rows keep their ids and bytes; no
-  backfill, no rewrite.
+  ``ALTER TABLE ... ADD COLUMN``. Existing rows keep their ids and bytes. The
+  one data step numbers rows that have no display alias yet; it writes only
+  that new column and never renumbers a row.
 - Transactional: the whole step set runs inside one ``BEGIN IMMEDIATE`` (the
   store's write lock) and either commits completely or rolls back
   completely, leaving the previous schema readable.
@@ -27,11 +28,12 @@ without touching the cache code that opens the connection.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
-# (kind, name, sql), applied in order; each is skipped when already present.
-# kind is "table", "index" or "column"; a column's name is "table.column".
+from lens.stores.additive_schema import ensure_steps
+from lens.stores.ref_counters import REF_COUNTERS_STEP
+
+# Steps for ``lens.stores.additive_schema.ensure_steps``, applied in order.
 _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     (
         "table",
@@ -73,43 +75,31 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
         ON action_items (track_id)
         """,
     ),
+    # Display aliases: task ``T-<n>`` and track ``TR-<n>`` take ``n`` from a
+    # dedicated counter (see ``lens.stores.ref_counters``). Rows stored before
+    # the column existed are numbered once, in ``(created_at, id)`` order.
+    REF_COUNTERS_STEP,
+    ("column", "action_items.ref_number", "ALTER TABLE action_items ADD COLUMN ref_number INTEGER"),
+    (
+        "index",
+        "idx_action_items_ref_number",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_items_ref_number
+        ON action_items (ref_number)
+        """,
+    ),
+    ("column", "action_tracks.ref_number", "ALTER TABLE action_tracks ADD COLUMN ref_number INTEGER"),
+    (
+        "index",
+        "idx_action_tracks_ref_number",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_tracks_ref_number
+        ON action_tracks (ref_number)
+        """,
+    ),
+    ("backfill", "action_items.ref_number", "task"),
+    ("backfill", "action_tracks.ref_number", "track"),
 )
-
-
-def _present(conn: Any) -> set[tuple[str, str]]:
-    present = {
-        (str(row[0]), str(row[1]))
-        for row in conn.execute(
-            "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')"
-        ).fetchall()
-    }
-    tables = {name.split(".", 1)[0] for kind, name, _sql in _ACTION_BOARD_OBJECTS if kind == "column"}
-    for table in sorted(tables):
-        for row in conn.execute(f"PRAGMA table_info({table})").fetchall():
-            present.add(("column", f"{table}.{row[1]}"))
-    return present
-
-
-def _schema_is_current(conn: Any) -> bool:
-    present = _present(conn)
-    return all((kind, name) in present for kind, name, _sql in _ACTION_BOARD_OBJECTS)
-
-
-def _apply_missing(conn: Any) -> None:
-    present = _present(conn)
-    for kind, name, sql in _ACTION_BOARD_OBJECTS:
-        if (kind, name) in present:
-            continue
-        if kind != "column":
-            conn.execute(sql)
-            continue
-        column = name.split(".", 1)[1]
-        try:
-            conn.execute(sql)
-        except sqlite3.OperationalError as exc:
-            # The one benign race: another connection added it first.
-            if str(exc).strip().lower() != f"duplicate column name: {column}":
-                raise
 
 
 def ensure_action_board_schema(conn: Any) -> None:
@@ -119,12 +109,4 @@ def ensure_action_board_schema(conn: Any) -> None:
     work runs inside ``BEGIN IMMEDIATE`` and re-checks under that lock. Any
     error rolls the whole step set back and propagates.
     """
-    if _schema_is_current(conn):
-        return
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        _apply_missing(conn)
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
+    ensure_steps(conn, _ACTION_BOARD_OBJECTS)

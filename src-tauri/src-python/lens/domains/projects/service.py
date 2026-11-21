@@ -52,6 +52,8 @@ from lens.schemas import (
     SessionMeta,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
+    RefLookupArgs,
+    RefLookupResult,
     RemoveProjectResourceArgs,
     RemoveProjectRuntimeLinkArgs,
     RemoveScopedProjectRuntimeLinkArgs,
@@ -304,3 +306,13 @@ class ProjectsService(CommandService):
         """wire: projects.action_track_delete"""
         from lens.domains.projects.action_tracks import action_track_delete_impl
         return await action_track_delete_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Display aliases (T-12, TR-3)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def ref_lookup(self, body: RefLookupArgs, app_handle: "AppHandle") -> RefLookupResult:
+        """wire: projects.ref_lookup"""
+        from lens.domains.projects.refs import ref_lookup_impl
+        return await ref_lookup_impl(body, app_handle)

@@ -146,6 +146,14 @@ type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHa
   same pane in more than one place shares one owner. Unmount, plugin
   deactivation and retry retire the handle the same way. Correct under React
   StrictMode (one live owner).
+- Registration-owned lifetime: a handle never outlives the contribution
+  registration its factory came from. Removing the extension or replacing the
+  contribution (including re-registering the same factory) retires every owner
+  of that registration synchronously, through the extension registry, with the
+  seat still mounted and no UI event; unsubscribe and `dispose` run once, late
+  provider notifications are ignored, the seat shows the fallback, and the
+  retired registration is never acquired again. A replacement renders through
+  its own seat the next time the header resolves the contribution.
 - Isolation: throws from the factory, `getSnapshot`, `subscribe`, the
   unsubscribe function and `dispose` are caught for that instance and mean
   "descriptor absent"; they never break the header or another pane.
@@ -207,10 +215,14 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   by the surface registry in `src/stores/extensions/extensionHost.ts` for
   bundled and manifest surfaces alike).
 - Handle host: `src/stores/extensions/surfaceHeaderOwners.ts`. Owners are
-  keyed by (factory, surface instance id, string params) and reference
-  counted; `acquireSurfaceHeaderOwner` runs only from the seat's committed
-  effect; release on the last consumer retires (unsubscribe, then `dispose`,
-  once each); a retired or failed owner ignores notifications.
+  keyed by (registration, factory, surface instance id, string params) and
+  reference counted; `acquireSurfaceHeaderOwner` runs only from the seat's
+  committed effect and refuses a registration that is no longer current;
+  each owner subscribes to its registration and retires when it stops being
+  current, or when the last consumer releases (unsubscribe, then `dispose`,
+  once each); a retired or failed owner ignores notifications. The seat's
+  registration (`extensionPaneContributions.tsx`) is current while the
+  registry still holds that exact contribution object.
 - Renderer: `src/stores/extensions/ExtensionTitleSeat.tsx`
   (`chooseExtensionTitleSeat`, `ExtensionFallbackTitle`,
   `ExtensionDescriptorTitle`), used by the synthesized `HeaderControls` in

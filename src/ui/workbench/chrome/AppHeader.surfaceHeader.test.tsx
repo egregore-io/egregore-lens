@@ -3,7 +3,7 @@
 // the title pill; the right-region tab of the same surface kind keeps its
 // instance title; nothing reaches the layout.
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension, SurfaceHeaderFactory } from "@/ports";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
@@ -150,5 +150,129 @@ describe("C36 descriptor through AppHeader", () => {
     const mainId = state.regions.main.activeSurfaceId!;
     expect(state.surfaces[mainId]?.title).toBe("Stored main title");
     expect(state.surfaces[mainId]?.params).toEqual({ target: "bob" });
+  });
+
+  it("retires the descriptor with the registration: no extra UI event, once, late calls fenced", async () => {
+    const dispose = vi.fn();
+    const unsubscribe = vi.fn();
+    let notify: () => void = () => undefined;
+    let snapshot: { title: string } = { title: "live header" };
+    const factory: SurfaceHeaderFactory = vi.fn(() => ({
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        notify = listener;
+        return unsubscribe;
+      },
+      dispose,
+    }));
+    const register = (headerFactory: SurfaceHeaderFactory) => {
+      const extension = registerBundledExtension(
+        { id: "lens.c36.lifetime", name: "Lifetime", description: "d", status: "installed", Icon },
+        (host) => host.surfaces.register({
+          id: "conversation",
+          label: "Lifetime",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          header: "descriptor",
+          headerFactory,
+          Render: () => null,
+        }),
+        { source: "manifest" },
+      );
+      registered.push(extension);
+      return extension;
+    };
+    const extension = register(factory);
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    act(() => {
+      probe!.navigation.to({
+        kind: "extension-surface",
+        extensionId: extension.id,
+        extensionSurfaceId: "conversation",
+        params: {},
+        title: "Stored",
+      });
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("live header"));
+    await act(async () => {
+      await registered.pop()!.dispose();
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).not.toContain("live header");
+    act(() => {
+      snapshot = { title: "late removed provider" };
+      notify();
+    });
+    expect(view.container.textContent).not.toContain("late removed provider");
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires the previous registration's descriptor when the contribution is replaced", async () => {
+    const firstDispose = vi.fn();
+    let firstNotify: () => void = () => undefined;
+    let firstSnapshot = { title: "first provider" };
+    const register = (headerFactory: SurfaceHeaderFactory) => {
+      const extension = registerBundledExtension(
+        { id: "lens.c36.replaced", name: "Replaced", description: "d", status: "installed", Icon },
+        (host) => host.surfaces.register({
+          id: "conversation",
+          label: "Replaced",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          header: "descriptor",
+          headerFactory,
+          Render: () => null,
+        }),
+        { source: "manifest" },
+      );
+      registered.push(extension);
+      return extension;
+    };
+    const extension = register(() => ({
+      getSnapshot: () => firstSnapshot,
+      subscribe: (listener: () => void) => {
+        firstNotify = listener;
+        return () => undefined;
+      },
+      dispose: firstDispose,
+    }));
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    act(() => {
+      probe!.navigation.to({
+        kind: "extension-surface",
+        extensionId: extension.id,
+        extensionSurfaceId: "conversation",
+        params: {},
+        title: "Stored",
+      });
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("first provider"));
+    act(() => {
+      register(() => ({ getSnapshot: () => ({ title: "second provider" }), subscribe: () => () => undefined }));
+    });
+    expect(firstDispose).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).not.toContain("first provider");
+    act(() => {
+      firstSnapshot = { title: "late first provider" };
+      firstNotify();
+    });
+    expect(view.container.textContent).not.toContain("late first provider");
+    expect(firstDispose).toHaveBeenCalledTimes(1);
   });
 });

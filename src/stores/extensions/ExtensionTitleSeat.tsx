@@ -16,7 +16,10 @@ import type {
   SurfaceHeaderStatusTone,
 } from "@/ports";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
-import { useSurfaceHeaderDescriptor } from "./surfaceHeaderOwners";
+import {
+  useSurfaceHeaderDescriptor,
+  type SurfaceHeaderRegistration,
+} from "./surfaceHeaderOwners";
 
 export type ExtensionTitleSeatKind = "explicit" | "descriptor" | "fallback";
 
@@ -84,14 +87,22 @@ export function ExtensionDescriptorTitle({
   Icon,
   Avatar,
   pane,
+  registration,
 }: {
   factory: SurfaceHeaderFactory;
+  /** The contribution's registration; removal or replacement retires the owner. */
+  registration: SurfaceHeaderRegistration;
   fallbackTitle: string;
   Icon: ComponentType<{ className?: string }>;
   Avatar: SurfaceHeaderAvatar;
   pane: Pick<WorkbenchPane, "id" | "surfaceId" | "params">;
 }) {
-  const descriptor = useSurfaceHeaderDescriptor(factory, pane.surfaceId ?? pane.id, pane.params);
+  const descriptor = useSurfaceHeaderDescriptor(
+    factory,
+    pane.surfaceId ?? pane.id,
+    pane.params,
+    registration,
+  );
   if (!descriptor) return <ExtensionFallbackTitle title={fallbackTitle} Icon={Icon} />;
   const title = descriptor.title ?? fallbackTitle;
   const leading = descriptor.leading;

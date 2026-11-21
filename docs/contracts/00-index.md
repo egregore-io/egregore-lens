@@ -158,6 +158,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction: header owners are registration-owned. Each
+  owner follows the exact contribution registration its factory came from;
+  removing the extension or replacing the contribution retires it through the
+  extension registry with the seat still mounted (unsubscribe and dispose once,
+  late notifications fenced, fallback shown), and a retired registration is
+  never acquired again. Before, retirement waited for the header to unmount the
+  seat, which the real AppHeader does not do on registry changes.
+
 - 2026-11-21 — C36 first consumer. `lens.nexus` declares `"header":
   "descriptor"` on `nexus-conversation` and binds `makeConversationHeader`
   beside its unchanged `HeaderRightControls`. Session panes show the exact

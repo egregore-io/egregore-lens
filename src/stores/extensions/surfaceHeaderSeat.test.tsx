@@ -428,20 +428,10 @@ describe("C36 instance-bound handle lifetime", () => {
     expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
   });
 
-  it("retires on extension deactivation and creates a fresh handle on re-registration", async () => {
-    const provider = fakeProvider(() => ({ title: "bob" }));
-    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
-    const target = pane(extension, "s-deact");
-    const view = render(<Header target={target} />);
-    await act(async () => {
-      await registered.pop()!.dispose();
-    });
-    // The seat is gone with its contribution; the chrome unmounts it.
-    expect(resolvePaneContribution(target)).toBeUndefined();
-    view.unmount();
-    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+  function reRegister(extensionId: string, factory: SurfaceHeaderFactory): RegisteredExtension {
+    // Same extension id: the registry REPLACES the previous registration.
     const again = registerBundledExtension(
-      { id: extension.id, name: "C36 Seat", description: "again", status: "installed", Icon },
+      { id: extensionId, name: "C36 Seat", description: "again", status: "installed", Icon },
       (host) => host.surfaces.register({
         id: "conversation",
         label: "Plain label",
@@ -450,15 +440,94 @@ describe("C36 instance-bound handle lifetime", () => {
         preferredSlot: "main",
         headerInset: "offset",
         header: "descriptor",
-        headerFactory: provider.factory,
+        headerFactory: factory,
         Render: () => <div />,
       }),
       { source: "manifest" },
     );
     registered.push(again);
-    const next = render(<Header target={target} />);
+    return again;
+  }
+
+  it("retires on registry removal with the seat still mounted and fences late notifications", async () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const target = pane(extension, "s-removed");
+    // The chrome keeps rendering the seat it resolved; nothing re-resolves it.
+    const Seat = headerFor(target);
+    const view = render(<Seat pane={target} paneId={target.id} slot="main" />);
+    expect(chipText(view.container)).toBe("bob");
+    const handle = provider.handles[0]!;
+    // Real removal; the seat is NOT unmounted and no other UI event happens.
+    await act(async () => {
+      await registered.pop()!.dispose();
+    });
+    expect([handle.unsubscribed, handle.disposed]).toEqual([1, 1]);
+    expect(chipText(view.container)).toBe("# Team <Leaders> & co");
+    const reads = handle.getSnapshotCalls;
+    act(() => {
+      handle.snapshot = { title: "late removed provider" };
+      handle.captured[0]!();
+    });
+    expect(handle.getSnapshotCalls).toBe(reads);
+    expect(chipText(view.container)).toBe("# Team <Leaders> & co");
+    // The stale seat never re-acquires the removed registration.
+    const retargeted = { ...target, params: { target: "other" } };
+    view.rerender(<Seat pane={retargeted} paneId={target.id} slot="main" />);
+    expect(provider.factory).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect([handle.unsubscribed, handle.disposed]).toEqual([1, 1]);
+  });
+
+  it("retires on registry replacement and binds the replacement only through its own seat", () => {
+    const first = fakeProvider(() => ({ title: "first registration" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: first.factory });
+    const target = pane(extension, "s-replaced");
+    const stale = render(<Header target={target} />);
+    expect(chipText(stale.container)).toBe("first registration");
+    const second = fakeProvider(() => ({ title: "second registration" }));
+    act(() => {
+      reRegister(extension.id, second.factory);
+    });
+    expect([first.handles[0]!.unsubscribed, first.handles[0]!.disposed]).toEqual([1, 1]);
+    expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
+    act(() => first.handles[0]!.captured[0]!());
+    expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
+    const fresh = render(<Header target={target} />);
+    expect(chipText(fresh.container)).toBe("second registration");
+    expect(second.factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires on replacement even when the SAME factory is registered again", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const target = pane(extension, "s-same-factory");
+    const stale = render(<Header target={target} />);
+    act(() => {
+      reRegister(extension.id, provider.factory);
+    });
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+    expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
+    const fresh = render(<Header target={target} />);
     expect(provider.factory).toHaveBeenCalledTimes(2);
-    expect(chipText(next.container)).toBe("bob");
+    expect(chipText(fresh.container)).toBe("bob");
+  });
+
+  it("contains a synchronous notification followed by a subscribe throw", () => {
+    const provider = fakeProvider(() => ({ title: "must disappear" }), {
+      subscribe: (handle, listener) => {
+        handle.captured.push(listener);
+        listener();
+        throw new Error("subscribe failed");
+      },
+    });
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-sync-throw")} />);
+    expect(view.container.innerHTML).toBe(mountedFallback());
+    act(() => provider.handles[0]!.captured[0]!());
+    expect(view.container.innerHTML).toBe(mountedFallback());
+    view.unmount();
+    expect(provider.handles[0]!.disposed).toBe(1);
   });
 });
 

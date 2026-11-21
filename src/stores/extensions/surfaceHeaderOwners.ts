@@ -1,14 +1,17 @@
 /**
  * C36 instance-bound header handle host (docs/contracts/surface-header-descriptor.md).
  *
- * One OWNER per (factory, surface instance, params generation). Owners are
- * created ONLY from a committed effect (`acquire`), never during render, and
- * are reference counted so the same pane rendered in several places in the
- * chrome shares one provider handle. When the last consumer releases (unmount,
- * retarget to a new generation, deactivation unmounting the seat, StrictMode's
- * simulated unmount), the owner is retired exactly once: the provider's
- * unsubscribe and `dispose` each run once, its later notifications are fenced,
- * and its descriptor reads as absent. Every provider call is isolated: a throw
+ * One OWNER per (registration, factory, surface instance, params generation).
+ * Owners are created ONLY from a committed effect (`acquire`), never during
+ * render, and are reference counted so the same pane rendered in several
+ * places in the chrome shares one provider handle. An owner is retired exactly
+ * once, by whichever comes first: its registration stops being current (the
+ * contribution was removed or replaced; followed through the registry, so no
+ * UI event is needed), or the last consumer releases (unmount, retarget to a
+ * new generation, StrictMode's simulated unmount). Retirement runs the
+ * provider's unsubscribe and `dispose` once each, fences later notifications
+ * and makes the descriptor read as absent; a retired registration is never
+ * acquired again. Every provider call is isolated: a throw
  * from the factory, `getSnapshot`, `subscribe`, the unsubscribe function or
  * `dispose` means "descriptor absent" for that owner only.
  *
@@ -26,8 +29,21 @@ import {
   validateSurfaceHeaderDescriptor,
 } from "./surfaceHeaderDescriptor";
 
+/**
+ * The registration a seat's factory came from. `isCurrent` is true while that
+ * exact contribution is still registered; `subscribe` notifies on registry
+ * changes. An owner retires itself the moment its registration stops being
+ * current (removal or replacement), with no UI event needed.
+ */
+export type SurfaceHeaderRegistration = Readonly<{
+  isCurrent(): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
 type Owner = {
   readonly key: string;
+  readonly registration: SurfaceHeaderRegistration | null;
+  unsubscribeRegistration: (() => void) | null;
   refs: number;
   retired: boolean;
   /** Provider handle; null when the factory threw or returned a non-handle. */
@@ -42,17 +58,27 @@ type Owner = {
 
 const owners = new Map<string, Owner>();
 const keyListeners = new Map<string, Set<() => void>>();
-const factoryIds = new WeakMap<SurfaceHeaderFactory, number>();
-let nextFactoryId = 1;
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
 const UNREAD = Symbol("unread");
 
-function factoryId(factory: SurfaceHeaderFactory): number {
-  let id = factoryIds.get(factory);
+function objectId(value: object | null): number {
+  if (!value) return 0;
+  let id = objectIds.get(value);
   if (id === undefined) {
-    id = nextFactoryId++;
-    factoryIds.set(factory, id);
+    id = nextObjectId++;
+    objectIds.set(value, id);
   }
   return id;
+}
+
+function registrationCurrent(registration: SurfaceHeaderRegistration | null): boolean {
+  if (!registration) return true;
+  try {
+    return registration.isCurrent() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Frozen instance for one generation: string-valued params only. */
@@ -68,8 +94,17 @@ export function surfaceHeaderInstance(
   return Object.freeze({ surfaceInstanceId, params: Object.freeze(strings) });
 }
 
-function generationKey(factory: SurfaceHeaderFactory, instance: SurfaceHeaderInstance): string {
-  return JSON.stringify([factoryId(factory), instance.surfaceInstanceId, instance.params]);
+function generationKey(
+  factory: SurfaceHeaderFactory,
+  instance: SurfaceHeaderInstance,
+  registration: SurfaceHeaderRegistration | null,
+): string {
+  return JSON.stringify([
+    objectId(registration),
+    objectId(factory),
+    instance.surfaceInstanceId,
+    instance.params,
+  ]);
 }
 
 function notify(key: string): void {
@@ -125,6 +160,15 @@ function retire(owner: Owner): void {
   if (owner.retired) return;
   owner.retired = true;
   if (owners.get(owner.key) === owner) owners.delete(owner.key);
+  const unsubscribeRegistration = owner.unsubscribeRegistration;
+  owner.unsubscribeRegistration = null;
+  if (unsubscribeRegistration) {
+    try {
+      unsubscribeRegistration();
+    } catch {
+      // The registry's cleanup cannot keep a retired owner alive.
+    }
+  }
   const unsubscribe = owner.unsubscribe;
   owner.unsubscribe = null;
   const handle = owner.handle;
@@ -148,9 +192,16 @@ function retire(owner: Owner): void {
   if (hadSnapshot) notify(owner.key);
 }
 
-function create(key: string, factory: SurfaceHeaderFactory, instance: SurfaceHeaderInstance): Owner {
+function create(
+  key: string,
+  factory: SurfaceHeaderFactory,
+  instance: SurfaceHeaderInstance,
+  registration: SurfaceHeaderRegistration | null,
+): Owner {
   const owner: Owner = {
     key,
+    registration,
+    unsubscribeRegistration: null,
     refs: 1,
     retired: false,
     handle: null,
@@ -160,6 +211,20 @@ function create(key: string, factory: SurfaceHeaderFactory, instance: SurfaceHea
     snapshot: null,
   };
   owners.set(key, owner);
+  if (registration) {
+    // Registry-owned lifetime: removal or replacement of the contribution
+    // retires this owner synchronously, before any UI re-render.
+    try {
+      const unsubscribe = registration.subscribe(() => {
+        if (!owner.retired && !registrationCurrent(registration)) retire(owner);
+      });
+      owner.unsubscribeRegistration = typeof unsubscribe === "function" ? unsubscribe : null;
+    } catch {
+      // Cannot follow the registration: do not create a provider handle.
+      retire(owner);
+      return owner;
+    }
+  }
   let produced: unknown = null;
   try {
     produced = factory(instance);
@@ -185,6 +250,10 @@ function create(key: string, factory: SurfaceHeaderFactory, instance: SurfaceHea
       owner.failed = true;
     }
   }
+  if (owner.retired) {
+    // The registration (or the provider) retired the owner during setup.
+    return owner;
+  }
   read(owner);
   return owner;
 }
@@ -196,13 +265,16 @@ function create(key: string, factory: SurfaceHeaderFactory, instance: SurfaceHea
 export function acquireSurfaceHeaderOwner(
   factory: SurfaceHeaderFactory,
   instance: SurfaceHeaderInstance,
+  registration: SurfaceHeaderRegistration | null = null,
 ): () => void {
-  const key = generationKey(factory, instance);
+  // A removed or replaced registration never gets a provider handle again.
+  if (!registrationCurrent(registration)) return () => undefined;
+  const key = generationKey(factory, instance, registration);
   let owner = owners.get(key);
   if (owner && !owner.retired) {
     owner.refs += 1;
   } else {
-    owner = create(key, factory, instance);
+    owner = create(key, factory, instance, registration);
     notify(key);
   }
   const held = owner;
@@ -226,6 +298,7 @@ export function useSurfaceHeaderDescriptor(
   factory: SurfaceHeaderFactory | undefined,
   surfaceInstanceId: string,
   params: Readonly<Record<string, unknown>> | undefined,
+  registration: SurfaceHeaderRegistration | null = null,
 ): SurfaceHeaderDescriptor | null {
   const instanceKey = JSON.stringify(
     factory ? [surfaceInstanceId, surfaceHeaderInstance(surfaceInstanceId, params).params] : null,
@@ -235,11 +308,11 @@ export function useSurfaceHeaderDescriptor(
     // The instance IS the generation: same id and string params, same instance.
     [instanceKey],
   );
-  const key = factory ? generationKey(factory, instance) : null;
+  const key = factory ? generationKey(factory, instance, registration) : null;
   useEffect(() => {
     if (!factory) return undefined;
-    return acquireSurfaceHeaderOwner(factory, instance);
-  }, [factory, instance]);
+    return acquireSurfaceHeaderOwner(factory, instance, registration);
+  }, [factory, instance, registration]);
   const subscribe = useCallback(
     (listener: () => void) => (key ? subscribeKey(key, listener) : () => undefined),
     [key],

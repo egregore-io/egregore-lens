@@ -13,7 +13,9 @@ import type {
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { Identicon } from "@/plugin/presentation/identicon";
+import { subscribeRegisteredExtensions } from "./extensionHost";
 import { getExtensionSurface } from "./extensionStore";
+import type { SurfaceHeaderRegistration } from "./surfaceHeaderOwners";
 import {
   chooseExtensionTitleSeat,
   ExtensionDescriptorTitle,
@@ -69,6 +71,13 @@ function resolveExtensionPaneContribution(
   const SurfaceHeaderControls = match.surface.HeaderControls;
   const SurfaceHeaderRightControls = match.surface.HeaderRightControls;
   const SurfaceHeaderFactory = match.surface.headerFactory;
+  // C36: header owners live exactly as long as THIS registration. Removal or
+  // replacement of the contribution retires them through the registry.
+  const headerRegistration: SurfaceHeaderRegistration = Object.freeze({
+    isCurrent: () =>
+      getExtensionSurface(match.extension.id, match.surface.id)?.surface === match.surface,
+    subscribe: subscribeRegisteredExtensions,
+  });
   const Icon = match.extension.Icon ?? Blocks;
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
@@ -150,6 +159,7 @@ function resolveExtensionPaneContribution(
             Icon={Icon}
             Avatar={HeaderAvatar}
             pane={activePane}
+            registration={headerRegistration}
           />
         );
       }

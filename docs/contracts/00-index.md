@@ -157,6 +157,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C38 accepted results in the save history (review fix). An
+  older save accepted while a newer one held its fields dropped the
+  backend's values; when the newer save was refused, the editor restored
+  what the older one had sent, so a retry sent `completedAt: null` and the
+  backend restamped completion. Each save now keeps its accepted result, and
+  a refusal restores the nearest earlier accepted result.
+
 - 2026-11-21 — C37/C38 review fixes. The track editors' edit revision
   restarted at 0 on every open, so after Cancel and reopen an earlier
   visit's answer closed the new editor and its unsaved text; each opening now

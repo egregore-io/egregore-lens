@@ -20,6 +20,12 @@ type SaveRecord = {
   edited: ReadonlySet<DraftField>;
   /** Each field's base and its owner just before this save took it. */
   previous: Readonly<Record<string, { value: unknown; owner: number }>>;
+  /**
+   * The backend's accepted result (its values, normalised and assigned
+   * fields included), kept even when newer saves or the user hold every
+   * field, so a newer refusal can restore it instead of what was sent.
+   */
+  accepted?: DraftAction;
 };
 
 /**
@@ -175,11 +181,13 @@ export function beginDraftSave(
 }
 
 /**
- * Save request `revision` settled. Accepted: the fields it still owns take
- * the backend's accepted values from `accepted` (the save's own result, not
- * a cache that may be stale); a field the user edited since keeps the
- * user's text over that base. Refused: each field it still owns goes back to the
- * base it replaced, past any earlier saves that were refused too; a field
+ * Save request `revision` settled. Accepted: the result is kept in the
+ * history, and the fields it still owns take the backend's accepted values
+ * from `accepted` (the save's own result, not a cache that may be stale); a
+ * field the user edited since keeps the user's text over that base.
+ * Refused: each field it still owns goes back past any earlier saves that
+ * were refused too, to the nearest earlier accepted result (its values, not
+ * what it sent), a pending save's sent value, or the store's; a field
  * the user had edited in this save or one of those refused earlier saves is
  * the user's again (still "Unsaved"). A field a newer save took is not
  * touched either way.
@@ -192,15 +200,19 @@ export function settleDraftSave(
 ): DraftEditor {
   const record = editor.saves.find((save) => save.revision === revision);
   if (!record || record.state !== "pending") return editor;
+  const acceptedValues =
+    outcome === "accepted" && accepted && accepted.id === editor.itemId ? actionToDraft(accepted) : undefined;
   const saves = editor.saves.map((save) =>
-    save.revision === revision ? { ...save, state: outcome } : save,
+    save.revision === revision
+      ? { ...save, state: outcome, ...(acceptedValues ? { accepted: acceptedValues } : {}) }
+      : save,
   );
   let draft = editor.draft;
   let base = editor.base;
   let owners = editor.owners;
   let edited = editor.edited;
-  if (outcome === "accepted" && accepted && accepted.id === editor.itemId) {
-    const stored = actionToDraft(accepted) as Record<DraftField, unknown>;
+  if (acceptedValues) {
+    const stored = acceptedValues as Record<DraftField, unknown>;
     const nextDraft = { ...editor.draft } as Record<DraftField, unknown>;
     const nextBase = { ...editor.base } as Record<DraftField, unknown>;
     for (const field of draftFields(editor.draft)) {
@@ -221,13 +233,23 @@ export function settleDraftSave(
       if (ownerOf(editor, field) !== revision) continue;
       let previous = record.previous[field];
       let usersEdit = record.edited.has(field);
+      let restoring: SaveRecord | undefined;
       while (previous && previous.owner !== 0) {
         const earlier = saves.find((save) => save.revision === previous.owner);
-        if (!earlier || earlier.state !== "refused") break;
+        if (!earlier || earlier.state !== "refused") {
+          restoring = earlier;
+          break;
+        }
         usersEdit = usersEdit || earlier.edited.has(field);
         previous = earlier.previous[field];
       }
-      nextBase[field] = previous?.value;
+      // An accepted predecessor restores its canonical accepted result; a
+      // pending one keeps what it sent (its own answer will settle it); the
+      // store's base is the value adopted then.
+      nextBase[field] =
+        restoring?.state === "accepted" && restoring.accepted
+          ? (restoring.accepted as Record<DraftField, unknown>)[field]
+          : previous?.value;
       if (previous && previous.owner !== 0) nextOwners[field] = previous.owner;
       else delete nextOwners[field];
       if (usersEdit) nextEdited.add(field);

@@ -140,3 +140,59 @@ describe("overlapping saves", () => {
     expect(editor.saves).toEqual([]);
   });
 });
+
+describe("three-save rollback restores the nearest accepted result", () => {
+  // The backend normalises what it accepts: a title gains a "*" and the
+  // completion time is its own, so an accepted result never equals what was sent.
+  const stored = normalizeActionItem({ id: "a1", title: "Original", completedAt: null })!;
+  const acceptedAs = (title: string, completedAt: number) => ({ ...stored, title: `${title}*`, completedAt });
+
+  function threeSaves() {
+    let editor = draftEditorFor(stored);
+    for (const [index, text] of ["A", "B", "C"].entries()) {
+      editor = editDraft(editor, { title: text });
+      editor = beginDraftSave(editor, editor.draft, index + 1);
+    }
+    return editor;
+  }
+
+  it("accept 1, accept 2, refuse 3: the base is save 2's accepted result", () => {
+    let editor = threeSaves();
+    editor = settleDraftSave(editor, 1, "accepted", acceptedAs("A", 101));
+    editor = settleDraftSave(editor, 2, "accepted", acceptedAs("B", 102));
+    editor = settleDraftSave(editor, 3, "refused");
+    expect(editor.base).toMatchObject({ title: "B*", completedAt: 102 });
+    expect(editor.draft).toMatchObject({ title: "C", completedAt: 102 });
+    expect(isDraftDirty(editor)).toBe(true);
+  });
+
+  it("accept 1, refuse 2, refuse 3: the base is save 1's accepted result", () => {
+    let editor = threeSaves();
+    editor = settleDraftSave(editor, 1, "accepted", acceptedAs("A", 101));
+    editor = settleDraftSave(editor, 2, "refused");
+    editor = settleDraftSave(editor, 3, "refused");
+    expect(editor.base).toMatchObject({ title: "A*", completedAt: 101 });
+    expect(editor.draft).toMatchObject({ title: "C", completedAt: 101 });
+    expect(isDraftDirty(editor)).toBe(true);
+  });
+
+  it("refuse 1, accept 2, refuse 3: the base is save 2's accepted result", () => {
+    let editor = threeSaves();
+    editor = settleDraftSave(editor, 1, "refused");
+    editor = settleDraftSave(editor, 2, "accepted", acceptedAs("B", 102));
+    editor = settleDraftSave(editor, 3, "refused");
+    expect(editor.base).toMatchObject({ title: "B*", completedAt: 102 });
+    expect(editor.draft).toMatchObject({ title: "C", completedAt: 102 });
+    expect(isDraftDirty(editor)).toBe(true);
+  });
+
+  it("keeps newer ownership: an older accepted result never moves a field a newer save holds", () => {
+    let editor = threeSaves();
+    editor = settleDraftSave(editor, 1, "accepted", acceptedAs("A", 101));
+    expect(editor.base).toMatchObject({ title: "C", completedAt: null });
+    editor = settleDraftSave(editor, 3, "accepted", acceptedAs("C", 103));
+    editor = settleDraftSave(editor, 2, "refused");
+    expect(editor.base).toMatchObject({ title: "C*", completedAt: 103 });
+    expect(isDraftDirty(editor)).toBe(false);
+  });
+});

@@ -429,6 +429,82 @@ describe("an accepted save settles from its own result, never from a stale cache
   });
 });
 
+describe("a refusal restores its predecessor's accepted result, not what it sent", () => {
+  const description = () => screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
+
+  /** Hold every update; the test lets the fake backend apply one when it wants. */
+  function holdUpdatesWithArgs() {
+    const apply = window.lensElectron!.invoke;
+    const pending: Array<{
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      args: Record<string, unknown>;
+    }> = [];
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) =>
+      command === "projects.action_item_update"
+        ? new Promise<unknown>((resolve, reject) => {
+            const held = { resolve, reject, args };
+            pending.push(held);
+            allHeld.push(held);
+          })
+        : apply(command, args)) as typeof apply;
+    const commit = async (index: number) => {
+      await act(async () => {
+        pending[index].resolve(await apply("projects.action_item_update", pending[index].args));
+      });
+    };
+    return { pending, commit };
+  }
+
+  it("keeps the backend's completion time from an older accepted save when the newer one is refused (owner's witness)", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const { pending, commit } = holdUpdatesWithArgs();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "done" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(description(), { target: { value: "Second request" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await commit(0);
+    const completedAt = backend.table.get("a")!.completedAt;
+    expect(completedAt).toBeTypeOf("number");
+    await act(async () => {
+      pending[1].reject(new Error("Second request refused"));
+    });
+    expect(description().value).toBe("Second request");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(3));
+    expect((pending[2].args.patch as Record<string, unknown>).completedAt).toBe(completedAt);
+    await commit(2);
+    expect(backend.table.get("a")!.completedAt).toBe(completedAt);
+    expect(backend.table.get("a")!.description).toBe("Second request");
+  });
+
+  it("takes a field the backend set on its own from the accepted result (control)", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const { pending, commit } = holdUpdatesWithArgs();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "done" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    // Sent without a completion time; the backend assigns one.
+    expect((pending[0].args.patch as Record<string, unknown>).completedAt).toBeNull();
+    await commit(0);
+    const completedAt = backend.table.get("a")!.completedAt;
+    expect(screen.queryByText("Unsaved")).toBeNull();
+    fireEvent.change(description(), { target: { value: "Later" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect((pending[1].args.patch as Record<string, unknown>).completedAt).toBe(completedAt);
+  });
+});
+
 describe("track editors settle only their own visit and submit", () => {
   const original = { ...track, name: "Original name", summary: "Original summary" };
 

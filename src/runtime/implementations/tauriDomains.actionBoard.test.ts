@@ -19,18 +19,28 @@ vi.mock("../transports/nativeBackend", () => {
 });
 
 import { invokeBackend } from "../transports/nativeBackend";
+import { createFakeActionItemsBackend } from "../agui/__tests__/fakeActionItemsBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
+  answerActionDecision,
+  createActionDecision,
   createActionItem,
   createActionTrack,
   deleteActionTrack,
+  listActionDecisionEvents,
+  listActionDecisions,
   listActionTracks,
   lookupRef,
+  reopenActionDecision,
   reorderActionTracks,
   updateActionItem,
   updateActionTrack,
+  withdrawActionDecision,
+  type ActionDecision,
+  type ActionDecisionEvent,
   type ActionTrack,
   type PersistedActionItem,
+  type RefLookupResult,
 } from "./tauriDomains";
 
 const track: ActionTrack = {
@@ -160,5 +170,522 @@ describe("display alias lookup", () => {
   it("routes the projects runtime lookupRef to the lookup wire", async () => {
     await createTauriPythonRuntime().projects.lookupRef("T-1");
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual(["projects.ref_lookup"]);
+  });
+});
+
+// ----- Decisions (C43) --------------------------------------------------------
+
+const USER = { type: "user", id: "user", label: "User" } as const;
+
+const answerEvent: ActionDecisionEvent = {
+  id: "event-1",
+  decision_id: "decision-1",
+  number: 1,
+  action: "approve",
+  option_key: "a",
+  option_label: "Ship now",
+  text: null,
+  note: "",
+  by: USER,
+  source: "local_user",
+  decision_revision: 2,
+  created_at: 2,
+};
+
+const decision: ActionDecision = {
+  id: "decision-1",
+  ref: "D-1",
+  project_id: "project-1",
+  track_id: null,
+  title: "Ship?",
+  context: "",
+  area: "",
+  options: [{ key: "a", label: "Ship now", description: "" }],
+  recommended_key: "a",
+  recommendation: "",
+  state: "decided",
+  origin: "local_user",
+  asked_by: USER,
+  answer: answerEvent,
+  revision: 2,
+  created_at: 1,
+  updated_at: 2,
+  decided_at: 2,
+};
+
+const page = {
+  decisions: [decision],
+  counts: { open: 0, decided: 1, withdrawn: 0 },
+  has_more: false,
+  next_cursor: null,
+};
+
+function validResults(command: string): unknown {
+  if (command === "projects.action_decisions_list") return page;
+  if (command === "projects.action_decision_create") return decision;
+  if (command === "projects.action_decision_events_list") {
+    return { decision_id: "decision-1", events: [answerEvent], total: 1, has_more: false, next_cursor: null };
+  }
+  return { status: "ok", decision };
+}
+
+describe("action board runtime domain: decisions", () => {
+  beforeEach(() => {
+    vi.mocked(invokeBackend).mockReset();
+    vi.mocked(invokeBackend).mockImplementation(async (command: string) => validResults(command) as never);
+  });
+
+  it("sends decision commands with exact snake_case arguments and omits what is not given", async () => {
+    await listActionDecisions();
+    await listActionDecisions({ project_id: "project-1", state: "open", limit: 10, cursor: "4" });
+    await createActionDecision({ title: "Ship?" });
+    await createActionDecision({
+      project_id: "project-1",
+      track_id: "track-1",
+      title: "Ship?",
+      context: "Why\nnow",
+      area: "release",
+      options: [{ label: "Now" }, { label: "Later", description: "after QA" }],
+      recommended_key: "b",
+      recommendation: "Later is safer",
+    });
+    await answerActionDecision("decision-1", 1, { via: "approve" });
+    await answerActionDecision("decision-1", 1, { via: "approve", note: "ok" });
+    await answerActionDecision("decision-1", 3, { via: "change", option_key: "b" });
+    await answerActionDecision("decision-1", 3, { via: "change", text: "Neither", note: "" });
+    await reopenActionDecision("decision-1", 4);
+    await reopenActionDecision("decision-1", 4, "new facts");
+    await withdrawActionDecision("decision-1", 5);
+    await withdrawActionDecision("decision-1", 5, "moot");
+    await listActionDecisionEvents("decision-1");
+    await listActionDecisionEvents("decision-1", { limit: 5, cursor: "2" });
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["projects.action_decisions_list", {}],
+      ["projects.action_decisions_list", { project_id: "project-1", state: "open", limit: 10, cursor: "4" }],
+      ["projects.action_decision_create", { title: "Ship?" }],
+      [
+        "projects.action_decision_create",
+        {
+          project_id: "project-1",
+          track_id: "track-1",
+          title: "Ship?",
+          context: "Why\nnow",
+          area: "release",
+          options: [{ label: "Now" }, { label: "Later", description: "after QA" }],
+          recommended_key: "b",
+          recommendation: "Later is safer",
+        },
+      ],
+      ["projects.action_decision_answer", { id: "decision-1", expected_revision: 1, via: "approve" }],
+      ["projects.action_decision_answer", { id: "decision-1", expected_revision: 1, via: "approve", note: "ok" }],
+      ["projects.action_decision_answer", { id: "decision-1", expected_revision: 3, via: "change", option_key: "b" }],
+      [
+        "projects.action_decision_answer",
+        { id: "decision-1", expected_revision: 3, via: "change", text: "Neither", note: "" },
+      ],
+      ["projects.action_decision_reopen", { id: "decision-1", expected_revision: 4 }],
+      ["projects.action_decision_reopen", { id: "decision-1", expected_revision: 4, note: "new facts" }],
+      ["projects.action_decision_withdraw", { id: "decision-1", expected_revision: 5 }],
+      ["projects.action_decision_withdraw", { id: "decision-1", expected_revision: 5, note: "moot" }],
+      ["projects.action_decision_events_list", { id: "decision-1" }],
+      ["projects.action_decision_events_list", { id: "decision-1", limit: 5, cursor: "2" }],
+    ]);
+  });
+
+  it("sends only the verbs' own fields: never an id, state, revision, origin, asker or option key", async () => {
+    const sneaky = {
+      title: "Ship?",
+      options: [{ label: "Now", key: "z" }],
+      id: "mine",
+      state: "decided",
+      revision: 9,
+      origin: "agent_door",
+      asked_by: { type: "agent", id: "x", label: "x" },
+    } as unknown as Parameters<typeof createActionDecision>[0];
+    await createActionDecision(sneaky);
+    const answer = { via: "approve", option_key: "z", text: "t", by: USER } as unknown as Parameters<
+      typeof answerActionDecision
+    >[2];
+    await answerActionDecision("decision-1", 1, answer);
+
+    // An option or text given with approve is sent, so the backend refuses it
+    // rather than approving the stored recommendation in its place.
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["projects.action_decision_create", { title: "Ship?", options: [{ label: "Now" }] }],
+      [
+        "projects.action_decision_answer",
+        { id: "decision-1", expected_revision: 1, via: "approve", option_key: "z", text: "t" },
+      ],
+    ]);
+  });
+
+  it("returns records and results as the backend gave them", async () => {
+    await expect(createActionDecision({ title: "Ship?" })).resolves.toBe(decision);
+    await expect(listActionDecisions()).resolves.toStrictEqual(page);
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ status: "conflict", decision });
+    await expect(reopenActionDecision("decision-1", 1)).resolves.toStrictEqual({ status: "conflict", decision });
+    await expect(withdrawActionDecision("decision-1", 2)).resolves.toStrictEqual({ status: "ok", decision });
+    await expect(listActionDecisionEvents("decision-1")).resolves.toStrictEqual({
+      decision_id: "decision-1",
+      events: [answerEvent],
+      total: 1,
+      has_more: false,
+      next_cursor: null,
+    });
+  });
+
+  it.each([
+    ["a missing page", null],
+    ["no decision array", { ...page, decisions: null }],
+    ["counts that are not totals", { ...page, counts: { open: 1, decided: -1, withdrawn: 0 } }],
+    ["no counts", { ...page, counts: undefined }],
+    ["more rows without a cursor", { ...page, has_more: true, next_cursor: null }],
+    ["a cursor on the last page", { ...page, has_more: false, next_cursor: "1" }],
+    ["a malformed decision", { ...page, decisions: [{ ...decision, revision: 0 }] }],
+    ["an unknown state", { ...page, decisions: [{ ...decision, state: "closed" }] }],
+    ["a foreign alias", { ...page, decisions: [{ ...decision, ref: "T-1" }] }],
+  ])("refuses a decisions page with %s", async (_label, raw) => {
+    vi.mocked(invokeBackend).mockResolvedValueOnce(raw as never);
+    await expect(listActionDecisions()).rejects.toThrow("invalid action decisions page");
+  });
+
+  it.each([
+    ["an unknown status", { status: "committed", decision }],
+    ["no decision", { status: "ok" }],
+    ["a malformed decision", { status: "conflict", decision: { ...decision, id: "" } }],
+  ])("refuses a write result with %s", async (_label, raw) => {
+    vi.mocked(invokeBackend).mockResolvedValueOnce(raw as never);
+    await expect(answerActionDecision("decision-1", 1, { via: "approve" })).rejects.toThrow(
+      "invalid action decision result",
+    );
+  });
+
+  it("refuses a history page whose total is not a count or whose cursor is inconsistent", async () => {
+    vi.mocked(invokeBackend).mockResolvedValueOnce({
+      decision_id: "decision-1",
+      events: [answerEvent],
+      total: 0.5,
+      has_more: false,
+      next_cursor: null,
+    } as never);
+    await expect(listActionDecisionEvents("decision-1")).rejects.toThrow("invalid action decision events page");
+    vi.mocked(invokeBackend).mockResolvedValueOnce({
+      decision_id: "decision-1",
+      events: [{ ...answerEvent, number: 0 }],
+      total: 1,
+      has_more: false,
+      next_cursor: null,
+    } as never);
+    await expect(listActionDecisionEvents("decision-1")).rejects.toThrow("invalid action decision events page");
+  });
+
+  it("routes the runtime contract's decision methods to the decision wires", async () => {
+    const runtime = createTauriPythonRuntime();
+
+    await runtime.actionItems.listDecisions({ project_id: "project-1" });
+    await runtime.actionItems.createDecision({ title: "Ship?" });
+    await runtime.actionItems.answerDecision("decision-1", 1, { via: "approve" });
+    await runtime.actionItems.reopenDecision("decision-1", 2);
+    await runtime.actionItems.withdrawDecision("decision-1", 3);
+    await runtime.actionItems.listDecisionEvents("decision-1");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "projects.action_decisions_list",
+      "projects.action_decision_create",
+      "projects.action_decision_answer",
+      "projects.action_decision_reopen",
+      "projects.action_decision_withdraw",
+      "projects.action_decision_events_list",
+    ]);
+  });
+
+  it("types a D-<n> lookup as a decision", async () => {
+    const found: RefLookupResult = {
+      ref: "D-1",
+      kind: "decision",
+      task: null,
+      track: null,
+      thread: null,
+      comment: null,
+      decision,
+    };
+    vi.mocked(invokeBackend).mockResolvedValueOnce(found as never);
+    await expect(lookupRef("D-1")).resolves.toBe(found);
+  });
+});
+
+// The shared fake backend (used by the UI slices) follows the same rules as
+// lens/domains/projects/action_decisions.py: same refusal texts, conflicts,
+// pagination and events. Parity is pinned here through the real domain
+// functions.
+describe("fake backend parity: decisions", () => {
+  let fake: ReturnType<typeof createFakeActionItemsBackend>;
+  let frames: Array<Record<string, unknown>>;
+
+  beforeEach(() => {
+    fake = createFakeActionItemsBackend();
+    frames = [];
+    fake.channels.set(
+      "agui",
+      new Set([
+        (frame: unknown) => {
+          const value = JSON.parse(String(frame).replace(/^data: /, "")) as { name: string; value: Record<string, unknown> };
+          if (value.name === "action_items_changed") frames.push(value.value);
+        },
+      ]),
+    );
+    vi.mocked(invokeBackend).mockReset();
+    vi.mocked(invokeBackend).mockImplementation(
+      (command: string, args?: Record<string, unknown>) => fake.invoke(command, args ?? {}) as never,
+    );
+  });
+
+  const refused = (message: string) =>
+    expect.objectContaining({ message: expect.stringMatching(new RegExp(`: ${message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)) });
+
+  it("creates insert-only with host-assigned id, alias, keys, state and asker", async () => {
+    fake.seedTrack({ project_id: "p1", name: "Seeded" });
+    const first = await createActionDecision({
+      project_id: "p1",
+      title: "  Ship?  ",
+      options: [{ label: " Now " }, { label: "Later", description: "after QA" }],
+      recommended_key: "b",
+    });
+    expect(first).toMatchObject({
+      ref: "D-1",
+      title: "Ship?",
+      options: [
+        { key: "a", label: "Now", description: "" },
+        { key: "b", label: "Later", description: "after QA" },
+      ],
+      state: "open",
+      origin: "local_user",
+      asked_by: USER,
+      answer: null,
+      revision: 1,
+      decided_at: null,
+      track_id: null,
+    });
+    const second = await createActionDecision({ title: "Ship?" });
+    expect(second.ref).toBe("D-2");
+    expect(second.id).not.toBe(first.id);
+    expect(frames).toEqual([
+      { kind: "decision", change: "created", decisionId: first.id, projectId: "p1", revision: 1 },
+      { kind: "decision", change: "created", decisionId: second.id, projectId: null, revision: 1 },
+    ]);
+    await expect(fake.invoke("projects.action_decision_create", { title: "x", state: "decided" })).rejects.toThrow(
+      "Extra inputs are not permitted",
+    );
+    await expect(
+      fake.invoke("projects.action_decision_create", { title: "x", options: [{ key: "z", label: "Mine" }] }),
+    ).rejects.toThrow("Extra inputs are not permitted");
+  });
+
+  it.each([
+    [{ title: " " }, "decision title cannot be empty"],
+    [{ title: "x".repeat(201) }, "decision title exceeds 200 characters"],
+    [{ title: "two\nlines" }, "decision title contains control characters"],
+    [{ title: "t", context: "c".repeat(8001) }, "decision context exceeds 8000 characters"],
+    [{ title: "t", area: "a".repeat(61) }, "decision area exceeds 60 characters"],
+    [{ title: "t", options: "abcdefghi".split("").map((label) => ({ label })) }, "decision options exceed 8"],
+    [{ title: "t", options: [{ label: "" }] }, "decision option label cannot be empty"],
+    [{ title: "t", options: [{ label: "l".repeat(301) }] }, "decision option label exceeds 300 characters"],
+    [{ title: "t", options: [{ label: "x", description: "d".repeat(2001) }] }, "decision option description exceeds 2000 characters"],
+    [{ title: "t", options: [{ label: "Same" }, { label: " Same " }] }, "decision option labels must be unique"],
+    [{ title: "t", recommendation: "r".repeat(2001) }, "decision recommendation exceeds 2000 characters"],
+    [{ title: "t", recommended_key: "a" }, "recommended_key must be one of the option keys"],
+    [{ title: "t", project_id: "../x" }, "invalid project id"],
+    [{ title: "t", project_id: "nope" }, "project not found: nope"],
+    [{ title: "t", track_id: "track-1" }, "a decision needs a project to have a track"],
+    [{ title: "t", project_id: "p1", track_id: "missing" }, "action track not found: missing"],
+  ])("refuses create input %# like the backend", async (input, message) => {
+    await expect(createActionDecision(input as Parameters<typeof createActionDecision>[0])).rejects.toEqual(
+      refused(message),
+    );
+    expect(fake.decisions.size).toBe(0);
+    expect(frames).toEqual([]);
+  });
+
+  it("checks track membership and keeps archived tracks eligible", async () => {
+    const foreign = fake.seedTrack({ project_id: "p2", name: "Other" });
+    await expect(createActionDecision({ title: "t", project_id: "p1", track_id: foreign.id })).rejects.toEqual(
+      refused(`action track ${foreign.id} belongs to another project`),
+    );
+    const archived = fake.seedTrack({ project_id: "p1", name: "Old", state: "archived" });
+    await expect(createActionDecision({ title: "t", project_id: "p1", track_id: archived.id })).resolves.toMatchObject({
+      track_id: archived.id,
+    });
+  });
+
+  it("refuses approve options, missing recommendations and bad changes with the backend's words", async () => {
+    const d = await createActionDecision({ title: "t", options: [{ label: "A" }, { label: "B" }], recommended_key: "b" });
+    const bare = await createActionDecision({ title: "t", options: [{ label: "A" }] });
+    frames.length = 0;
+    const calls: Array<[Record<string, unknown>, string]> = [
+      [{ id: d.id, expected_revision: 1, via: "approve", option_key: "a" }, "approve takes no option_key or text; it selects the stored recommendation"],
+      [{ id: d.id, expected_revision: 1, via: "approve", text: "mine" }, "approve takes no option_key or text; it selects the stored recommendation"],
+      [{ id: bare.id, expected_revision: 1, via: "approve" }, "D-2 has no recommended option to approve"],
+      [{ id: d.id, expected_revision: 1, via: "change" }, "change takes exactly one of option_key or text"],
+      [{ id: d.id, expected_revision: 1, via: "change", option_key: "a", text: "t" }, "change takes exactly one of option_key or text"],
+      [{ id: d.id, expected_revision: 1, via: "change", option_key: "z" }, "D-1 has no option z"],
+      [{ id: d.id, expected_revision: 1, via: "change", text: "  " }, "answer text cannot be empty"],
+      [{ id: d.id, expected_revision: 1, via: "change", text: "t".repeat(4001) }, "answer text exceeds 4000 characters"],
+      [{ id: d.id, expected_revision: 1, via: "change", text: "ok", note: "n".repeat(4001) }, "decision note exceeds 4000 characters"],
+      [{ id: d.id, expected_revision: 1, via: "choose" }, "via must be approve or change"],
+      [{ id: d.id, expected_revision: 0, via: "approve" }, "invalid expected_revision"],
+      [{ id: "nope", expected_revision: 1, via: "approve" }, "action decision not found: nope"],
+      [{ id: " ", expected_revision: 1, via: "approve" }, "decision id cannot be empty"],
+    ];
+    for (const [args, message] of calls) {
+      await expect(fake.invoke("projects.action_decision_answer", args)).rejects.toEqual(refused(message));
+    }
+    expect(fake.decisionEvents.length).toBe(0);
+    expect(frames).toEqual([]);
+
+    const approved = await answerActionDecision(d.id, 1, { via: "approve", note: "go" });
+    expect(approved.status).toBe("ok");
+    expect(approved.decision).toMatchObject({ state: "decided", revision: 2 });
+    expect(approved.decision.answer).toMatchObject({
+      action: "approve",
+      option_key: "b",
+      option_label: "B",
+      text: null,
+      note: "go",
+      number: 1,
+      decision_revision: 2,
+      by: USER,
+      source: "local_user",
+    });
+    const written = await answerActionDecision(bare.id, 1, { via: "change", text: "Neither" });
+    expect(written.decision.answer).toMatchObject({ action: "change", option_key: null, option_label: null, text: "Neither" });
+    expect(frames.map((frame) => frame.change)).toEqual(["answered", "answered"]);
+  });
+
+  it("refuses every illegal transition and returns the current row on a stale revision", async () => {
+    const d = await createActionDecision({ title: "t", options: [{ label: "A" }], recommended_key: "a" });
+    await expect(reopenActionDecision(d.id, 1)).rejects.toEqual(refused("D-1 is already open"));
+    const decided = (await answerActionDecision(d.id, 1, { via: "approve" })).decision;
+    await expect(answerActionDecision(d.id, 2, { via: "approve" })).rejects.toEqual(
+      refused("D-1 is decided; reopen it before answering again"),
+    );
+    await expect(withdrawActionDecision(d.id, 2)).rejects.toEqual(refused("D-1 is decided; reopen it before withdrawing"));
+    frames.length = 0;
+    const history = fake.decisionEvents.length;
+    // The revision is compared before the state.
+    for (const result of [
+      await answerActionDecision(d.id, 1, { via: "change", text: "mine" }),
+      await reopenActionDecision(d.id, 1),
+      await withdrawActionDecision(d.id, 1),
+    ]) {
+      expect(result).toStrictEqual({ status: "conflict", decision: decided });
+    }
+    expect(frames).toEqual([]);
+    expect(fake.decisionEvents.length).toBe(history);
+
+    const reopened = (await reopenActionDecision(d.id, 2, "new facts")).decision;
+    expect(reopened).toMatchObject({ state: "open", revision: 3, answer: null, decided_at: null });
+    const withdrawn = (await withdrawActionDecision(d.id, 3)).decision;
+    expect(withdrawn.state).toBe("withdrawn");
+    await expect(withdrawActionDecision(d.id, 4)).rejects.toEqual(refused("D-1 is already withdrawn"));
+    await expect(answerActionDecision(d.id, 4, { via: "approve" })).rejects.toEqual(
+      refused("D-1 is withdrawn; reopen it before answering"),
+    );
+    expect((await reopenActionDecision(d.id, 4)).decision.state).toBe("open");
+    expect(frames.map((frame) => frame.change)).toEqual(["reopened", "withdrawn", "reopened"]);
+    const events = await listActionDecisionEvents(d.id);
+    expect(events.events.map((event) => [event.number, event.action])).toEqual([
+      [1, "approve"],
+      [2, "reopen"],
+      [3, "withdraw"],
+      [4, "reopen"],
+    ]);
+    expect(events.events[0]).toStrictEqual(decided.answer);
+  });
+
+  it("pages in D-<n> order with true totals, cursors and the same bounds", async () => {
+    for (let i = 0; i < 5; i += 1) await createActionDecision({ title: `d${i}`, project_id: i < 4 ? "p1" : "p2" });
+    const list = await listActionDecisions({ project_id: "p1", limit: 2 });
+    expect(list.decisions.map((d) => d.ref)).toEqual(["D-1", "D-2"]);
+    expect(list).toMatchObject({ has_more: true, next_cursor: "2", counts: { open: 4, decided: 0, withdrawn: 0 } });
+    await createActionDecision({ title: "late", project_id: "p1" });
+    const next = await listActionDecisions({ project_id: "p1", limit: 2, cursor: list.next_cursor! });
+    expect(next.decisions.map((d) => d.ref)).toEqual(["D-3", "D-4"]);
+    const last = await listActionDecisions({ project_id: "p1", limit: 2, cursor: next.next_cursor! });
+    expect(last).toMatchObject({ has_more: false, next_cursor: null, counts: { open: 5 } });
+    expect(last.decisions.map((d) => d.ref)).toEqual(["D-6"]);
+    expect((await listActionDecisions({ state: "decided" })).decisions).toEqual([]);
+    expect((await listActionDecisions()).counts).toEqual({ open: 6, decided: 0, withdrawn: 0 });
+    for (const [args, message] of [
+      [{ limit: 0 }, "limit must be 1-100"],
+      [{ limit: 101 }, "limit must be 1-100"],
+      [{ cursor: "01" }, "invalid cursor"],
+      [{ state: "closed" }, "invalid decision state: must be open, decided or withdrawn"],
+    ] as const) {
+      await expect(fake.invoke("projects.action_decisions_list", args)).rejects.toEqual(refused(message));
+    }
+    const defaults = await listActionDecisions();
+    expect(defaults.decisions).toHaveLength(6);
+  });
+
+  it("stops a page at the byte budget and pages history with a true total", async () => {
+    const wide = "\u{1F600}";
+    for (let i = 0; i < 10; i += 1) {
+      await createActionDecision({
+        title: wide.repeat(200),
+        context: wide.repeat(8000),
+        options: Array.from({ length: 8 }, (_v, k) => ({ label: `${k}${wide.repeat(299)}`, description: wide.repeat(2000) })),
+        recommendation: wide.repeat(2000),
+      });
+    }
+    const first = await listActionDecisions({ limit: 100 });
+    expect(first.decisions.length).toBeGreaterThan(0);
+    expect(first.decisions.length).toBeLessThan(10);
+    expect(first.has_more).toBe(true);
+    const rest = await listActionDecisions({ limit: 100, cursor: first.next_cursor! });
+    expect([...first.decisions, ...rest.decisions].map((d) => d.ref)).toEqual(
+      Array.from({ length: 10 }, (_v, i) => `D-${i + 1}`),
+    );
+
+    const d = await createActionDecision({ title: "h", options: [{ label: "A" }], recommended_key: "a" });
+    let revision = 1;
+    for (let i = 0; i < 3; i += 1) {
+      revision = (await answerActionDecision(d.id, revision, { via: "approve" })).decision.revision;
+      revision = (await reopenActionDecision(d.id, revision)).decision.revision;
+    }
+    const page1 = await listActionDecisionEvents(d.id, { limit: 4 });
+    expect(page1).toMatchObject({ decision_id: d.id, total: 6, has_more: true, next_cursor: "4" });
+    const page2 = await listActionDecisionEvents(d.id, { limit: 4, cursor: page1.next_cursor! });
+    expect(page2.events.map((event) => event.number)).toEqual([5, 6]);
+    expect(page2).toMatchObject({ has_more: false, next_cursor: null, total: 6 });
+    await expect(listActionDecisionEvents("nope")).rejects.toEqual(refused("action decision not found: nope"));
+  });
+
+  it("refuses deleting a track a decision names, before detaching any task", async () => {
+    const track = fake.seedTrack({ project_id: "p1", name: "Used" });
+    fake.table.set("task-1", { id: "task-1", title: "T", egregoreProjectId: "p1", trackId: track.id, updatedAt: 1 } as PersistedActionItem);
+    await createActionDecision({ title: "t", project_id: "p1", track_id: track.id });
+    frames.length = 0;
+    await expect(deleteActionTrack(track.id)).rejects.toEqual(
+      refused(`action track ${track.ref} cannot be deleted: 1 decision refers to it; archive the track instead`),
+    );
+    expect(fake.table.get("task-1")?.trackId).toBe(track.id);
+    expect(fake.tracks.has(track.id)).toBe(true);
+    expect(frames).toEqual([]);
+    await createActionDecision({ title: "t2", project_id: "p1", track_id: track.id });
+    await expect(deleteActionTrack(track.id)).rejects.toEqual(
+      refused(`action track ${track.ref} cannot be deleted: 2 decisions refer to it; archive the track instead`),
+    );
+    await expect(updateActionTrack(track.id, { state: "archived" })).resolves.toMatchObject({ state: "archived" });
+  });
+
+  it("forgets decisions on reset", async () => {
+    await createActionDecision({ title: "t" });
+    fake.reset();
+    expect(fake.decisions.size).toBe(0);
+    vi.mocked(invokeBackend).mockImplementation(
+      (command: string, args?: Record<string, unknown>) => fake.invoke(command, args ?? {}) as never,
+    );
+    await expect(createActionDecision({ title: "again" })).resolves.toMatchObject({ ref: "D-1" });
   });
 });

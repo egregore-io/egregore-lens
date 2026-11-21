@@ -60,6 +60,25 @@ _PROJECT_MANAGER_OBJECTS: tuple[tuple[str, str, str], ...] = (
         )
         """,
     ),
+    # ``vacated_*`` records the link removal that left the designation without
+    # a reference (no valid promotion). It tells "a removal left this unset",
+    # which cannot initialise, apart from "never initialised or reset", which
+    # can. Added as columns (not in the CREATE above) so fresh and upgraded
+    # stores end with the same table definition; SQLite checks the column
+    # constraints against existing rows, which hold NULL.
+    (
+        "column",
+        "project_manager.vacated_from_row_id",
+        "ALTER TABLE project_manager ADD COLUMN vacated_from_row_id TEXT"
+        " CHECK (vacated_from_row_id IS NULL"
+        " OR (link_row_id IS NULL AND policy <> 'cleared'))",
+    ),
+    (
+        "column",
+        "project_manager.vacated_at",
+        "ALTER TABLE project_manager ADD COLUMN vacated_at REAL"
+        " CHECK ((vacated_at IS NULL) = (vacated_from_row_id IS NULL))",
+    ),
 )
 
 

@@ -139,6 +139,8 @@ def test_fresh_store_creates_the_project_manager_table(db_path: Path) -> None:
         "promoted_from_row_id",
         "promoted_at",
         "updated_at",
+        "vacated_from_row_id",
+        "vacated_at",
     ]
     assert pk == ["project_id"]
 
@@ -174,6 +176,123 @@ def test_upgrade_keeps_rows_and_bytes_and_rerun_is_a_noop(
         conn.close()
     assert _schema(db_path) == snapshot
     assert _rows(db_path) == after
+
+
+def _make_slice_one_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """A store whose ``project_manager`` table predates the vacated columns."""
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", pms_mod._PROJECT_MANAGER_OBJECTS[:1])
+        _open_store()
+    conn = _raw(path)
+    try:
+        conn.execute(
+            _PM_INSERT,
+            ("p1", "explicit", "link-1", "nexus-agent", _GW, "trisha", 1700, _GW, 3, None, None, 9.5),
+        )
+        conn.execute(_PM_INSERT, ("p2", "auto", None, None, None, None, None, None, 2, None, None, 9.0))
+        conn.execute(_PM_INSERT, ("p3", "cleared", None, None, None, None, None, None, 1, None, None, 8.0))
+        conn.commit()
+        rows = conn.execute(f"SELECT * FROM {_TABLE} ORDER BY project_id").fetchall()
+    finally:
+        conn.close()
+    assert "vacated_from_row_id" not in _columns(path)
+    return rows
+
+
+def _columns(path: Path) -> list[str]:
+    conn = _raw(path)
+    try:
+        return [str(row[1]) for row in conn.execute(f"PRAGMA table_info({_TABLE})")]
+    finally:
+        conn.close()
+
+
+def _table_sql(path: Path) -> str:
+    conn = _raw(path)
+    try:
+        return str(conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (_TABLE,)
+        ).fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_upgrade_adds_the_vacated_columns_keeping_rows_and_bytes(
+    tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _make_slice_one_store(db_path, monkeypatch)
+    others = {table: rows for table, rows in _rows(db_path).items() if table != _TABLE}
+
+    _open_store()
+
+    after = _rows(db_path)
+    assert [row[:12] for row in after[_TABLE]] == before
+    assert [row[12:] for row in after[_TABLE]] == [(None, None)] * 3
+    assert {table: rows for table, rows in after.items() if table != _TABLE} == others
+    snapshot = _schema(db_path)
+    _open_store()
+    assert _schema(db_path) == snapshot
+    assert _rows(db_path) == after
+
+    # A fresh store and an upgraded store end with the same table definition.
+    fresh = tmp_path / "fresh.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", fresh)
+    _open_store()
+    assert _table_sql(fresh) == _table_sql(db_path)
+
+
+def test_failure_while_adding_the_vacated_columns_rolls_back(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _make_slice_one_store(db_path, monkeypatch)
+    before_schema = _schema(db_path)
+    failing = ("index", "idx_project_manager_failing_step", "CREATE INDEX idx_project_manager_failing_step ON no_such_table (x)")
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", (*pms_mod._PROJECT_MANAGER_OBJECTS, failing))
+        with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+            _open_store()
+    assert _schema(db_path) == before_schema
+    assert _rows(db_path)[_TABLE] == before
+    assert "vacated_from_row_id" not in _columns(db_path)
+
+
+_PM_INSERT_VACATED = (
+    "INSERT INTO project_manager (project_id, policy, link_row_id, link_kind, link_source,"
+    " link_target_id, evidence_observed_at, evidence_source, revision, updated_at,"
+    " vacated_from_row_id, vacated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, 1.0, ?, ?)"
+)
+
+
+@pytest.mark.parametrize("upgraded", [False, True])
+@pytest.mark.parametrize(
+    ("row", "valid"),
+    [
+        (("p9", "auto", None, None, None, None, None, None, "old", 5.0), True),
+        (("p9", "explicit", None, None, None, None, None, None, "old", 5.0), True),
+        # vacated only beside no reference
+        (("p9", "auto", "l", "k", "s", "t", 1, "s", "old", 5.0), False),
+        # cleared is never vacated
+        (("p9", "cleared", None, None, None, None, None, None, "old", 5.0), False),
+        # the pair is both fields or neither
+        (("p9", "auto", None, None, None, None, None, None, "old", None), False),
+        (("p9", "auto", None, None, None, None, None, None, None, 5.0), False),
+    ],
+)
+def test_vacated_checks_hold_on_fresh_and_upgraded_stores(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, upgraded: bool, row: tuple[Any, ...], valid: bool
+) -> None:
+    if upgraded:
+        _make_slice_one_store(db_path, monkeypatch)
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        if valid:
+            conn.execute(_PM_INSERT_VACATED, row)
+        else:
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(_PM_INSERT_VACATED, row)
+    finally:
+        conn.close()
 
 
 def test_designation_rows_survive_a_reopen(db_path: Path) -> None:

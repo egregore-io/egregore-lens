@@ -32,9 +32,17 @@ delete and the designation change it causes commit together.
 | `revision` | monotonic, starts at 1, bumps by one on every change |
 | `promoted_from_row_id`, `promoted_at` | the removed link whose deletion promoted the stored reference (both or neither, only beside a reference) |
 | `updated_at` | time of the last change |
+| `vacated_from_row_id`, `vacated_at` | the link removal that left the designation without a reference because no valid promotion was supplied (both or neither, only with no reference and never with `cleared`) |
 
 Table checks: `cleared` never holds a reference; a promotion record never
-stands without a reference; `revision >= 1`.
+stands without a reference; a vacated record never stands beside a reference
+or with `cleared`; `revision >= 1`.
+
+The vacated pair tells "a link removal left this unset" (which cannot be
+initialised, see Verbs) apart from "never initialised or reset to auto"
+(which can). It is added by two `column` steps after the `CREATE TABLE`, so a
+fresh store and an upgraded store end with the same table definition; SQLite
+checks the column constraints against existing rows, which hold `NULL`.
 
 - A project without a row reads as `auto`, no reference, revision 0.
   Existing projects are not backfilled.

@@ -158,6 +158,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C35 wording corrections after review of pairing gate 1 (no
+  behaviour change): the delete core's order is stated exactly (authorise,
+  read-only capability proof, project manager step, revocation, delete and
+  timestamp, commit, best-effort cleanup, one event), so the proof, not the
+  revocation, precedes the project manager step; and texts that only partly
+  match the proof-refusal sentence are described as not qualifying for the
+  new `unavailable` mapping, with the other existing classifiers unchanged.
 - 2026-11-22 — C39/C41/C35 pairing gate 1: deleting a runtime link revokes
   its reply capabilities. In `crud._delete_runtime_link`, for both remove
   paths and in the one writer transaction: find and authorise the link (a

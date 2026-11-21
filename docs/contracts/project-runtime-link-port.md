@@ -49,13 +49,15 @@ the provider door always leaves it unset (recorded as vacated). Owner and not-fo
 and refusal texts are unchanged.
 
 The same delete core revokes the removed link's unused reply capabilities
-([C39](./comment-threads.md), `target_deleted`) in the same transaction, after
-the row is found and authorised and before the project manager step: when
-the reply capabilities table cannot be proven, the remove is refused with
-`comment store unavailable: reply capabilities cannot be proven, so the
-runtime link was not removed` before any write. Credential files are tidied
-after commit, best effort; the one `projects_changed` and the result shapes
-are unchanged.
+([C39](./comment-threads.md), `target_deleted`) in the same transaction. The
+order is: find and authorise the row; a read-only proof of the reply
+capabilities table; the project manager step; the revocation; the row delete
+and the project timestamp; commit; best-effort credential-file cleanup; the
+one `projects_changed`. The proof, not the revocation, comes before the
+project manager step: when the reply capabilities table cannot be proven, the
+remove is refused with `comment store unavailable: reply capabilities cannot
+be proven, so the runtime link was not removed` before any write. The result
+shapes are unchanged.
 
 A scoped add that collides on identity with another owner's row or an
 unstamped row writes nothing and is refused. A duplicate of the provider's own
@@ -189,7 +191,10 @@ the runtime link was not removed`, after the bridge's envelope prefixes are
 stripped from a bridge-carried error, maps to `unavailable` with its own
 message, checked before the generic invalid texts; a partial or embedded
 match, any other comments text, a transport failure and a failed readback
-after a commit are never read as "not committed". It maps any other failure
+after a commit do not qualify for this `unavailable` mapping. The other
+existing stable classifiers are unchanged and still apply to such texts (for
+example, a text the generic classifier already reads as invalid stays
+invalid). It maps any other failure
 after dispatch to `unknown`. `unknown` is never reported as committed or as not
 committed, and the host never retries it.
 

@@ -674,9 +674,13 @@ def table_state(conn: Any, table: str) -> str:
     - "absent": no object of any type holds the name in main or TEMP (ASCII
       case-insensitive) and nothing in TEMP is attached to it;
     - "exact": the name is the v2 table with exactly its owned indexes and
-      triggers (``table_shape``), and nothing in TEMP holds or shadows it;
+      triggers (``table_shape``), and nothing in TEMP holds or shadows it.
+      Exactness is about the table and its owned dependencies: an unrelated
+      main trigger that merely shares the name while attached to another
+      table does not change it;
     - "unknown": anything else, e.g. a view, index or trigger holding the
-      name in main, or a TEMP object holding, shadowing or watching it.
+      name in main WITHOUT the canonical table (a non-table occupant), or a
+      TEMP object holding, shadowing or watching it.
     """
     try:
         shadow = conn.execute(

@@ -7,14 +7,18 @@ open databases. Nothing inside pytest can redirect that in time, so the tests
 must start inside an environment that is isolated before Python starts:
 ``scripts/test-python`` builds one.
 
-This module is used two ways:
+This module is used three ways:
 
 * ``conftest.py`` at the repository root loads it by file path and calls
   :func:`enforce` before any other conftest or test module is imported. It
   refuses unless the process really is isolated: it measures the network
   namespace and the roots instead of trusting the launcher's markers.
 * ``scripts/test-python`` runs it as a script, already inside the isolated
-  namespace, to validate the models catalog (``--check-catalog``).
+  namespace, under ``python -I -S -B`` to validate the models catalog
+  (``--check-catalog``): no ``site``, so no .pth code runs before that check.
+* ``scripts/test-python`` also copies it into the sandbox and loads it as a
+  pytest plugin (``-p``), whose hooks check that pytest's basetemp, which
+  pytest deletes before use, is the sandbox's own.
 
 It guards against running the tests by accident. It is not a security sandbox:
 code running as the same user can still reach anything that user can.
@@ -164,13 +168,53 @@ def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
 # --- models catalog ---------------------------------------------------------
 
 
-def bundled_catalog() -> Path:
-    """Egregore's bundled models.dev snapshot, located without importing Egregore."""
+def _site_package_dirs() -> list[Path]:
+    """The interpreter's own site-packages, found without running ``site``.
 
-    spec = importlib.machinery.PathFinder.find_spec("egregore")
-    if spec is None or not spec.origin:
-        raise LookupError("the egregore package is not on sys.path")
-    return Path(spec.origin).parent / "providers" / "catalog" / "models-snapshot.json"
+    ``sys.prefix`` already names the virtualenv under ``python -S``: the
+    interpreter reads pyvenv.cfg itself, before and without ``site``.
+    """
+
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    found: list[Path] = []
+    for lib in ("lib", "lib64"):
+        path = Path(sys.prefix) / lib / version / "site-packages"
+        if path.is_dir() and all(not os.path.samefile(path, seen) for seen in found):
+            found.append(path)
+    return found
+
+
+def _pth_path_entries(site_dir: Path) -> list[Path]:
+    """Directory lines of the .pth files in ``site_dir``, read as text.
+
+    Lines starting with ``import`` are code; they are skipped, never run.
+    """
+
+    entries: list[Path] = []
+    for pth in sorted(site_dir.glob("*.pth")):
+        for raw in pth.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith(("import ", "import\t")):
+                continue
+            entries.append(Path(line) if os.path.isabs(line) else site_dir / line)
+    return entries
+
+
+def bundled_catalog() -> Path:
+    """Egregore's bundled models.dev snapshot, located without executing anything.
+
+    Runs under ``python -I -S``: no ``site``, so no .pth code. It looks for the
+    egregore package in site-packages and in the directories .pth files list.
+    """
+
+    for site_dir in _site_package_dirs():
+        for base in (site_dir, *_pth_path_entries(site_dir)):
+            if (base / "egregore" / "__init__.py").is_file():
+                return base / "egregore" / "providers" / "catalog" / "models-snapshot.json"
+    raise LookupError(
+        f"the egregore package was not found in {sys.prefix}'s site-packages or the directories "
+        "its .pth files list (searched without running site or any .pth code)"
+    )
 
 
 def catalog_problems(path: str | os.PathLike[str]) -> list[str]:
@@ -226,6 +270,58 @@ def source_problems(tree: str | os.PathLike[str]) -> list[str]:
 def imported_lens_problems(tree: str | os.PathLike[str]) -> list[str]:
     module = sys.modules.get("lens")
     return [] if module is None else lens_file_problems(tree, getattr(module, "__file__", None))
+
+
+# --- pytest's basetemp ------------------------------------------------------
+
+BASETEMP_DIR = "p"
+
+
+def basetemp_problems(config, env: os._Environ[str] | dict[str, str] | None = None) -> list[str]:
+    """pytest deletes its basetemp before use: it must be the sandbox's own.
+
+    Checks the effective option after every config, addopts, ``-o``, ``@file``
+    and conftest has been applied, and the tmp_path factory that will do the
+    deleting, before any fixture runs.
+    """
+
+    env = os.environ if env is None else env
+    sandbox = env.get(SANDBOX_ENV, "")
+    if not sandbox:
+        return [f"{SANDBOX_ENV} is not set, so pytest's basetemp cannot be checked"]
+    owned = os.path.realpath(Path(sandbox) / BASETEMP_DIR)
+    problems: list[str] = []
+    given = getattr(config.option, "basetemp", None)
+    if not given or os.path.realpath(given) != owned:
+        problems.append(f"pytest's basetemp is {given!r}, not the launcher's {owned}")
+    factory = getattr(config, "_tmp_path_factory", None)
+    if factory is not None:
+        factory_given = getattr(factory, "_given_basetemp", None)
+        if factory_given is None or os.path.realpath(factory_given) != owned:
+            problems.append(f"tmp_path would be created under {factory_given}, not {owned}")
+    return problems
+
+
+def refuse_unowned_basetemp(config) -> None:
+    found = basetemp_problems(config)
+    if found:
+        import pytest
+
+        raise pytest.UsageError(
+            "lens: refusing to run: pytest removes its basetemp before use, so only the launcher's "
+            "private one may be used: " + "; ".join(found)
+        )
+
+
+# Hooks for when scripts/test-python loads this module as a plugin (-p), which
+# happens before any conftest, so they hold even if a run's config or conftest
+# discovery is redirected. The root conftest's own copy registers no hooks.
+def pytest_configure(config):
+    refuse_unowned_basetemp(config)
+
+
+def pytest_sessionstart(session):
+    refuse_unowned_basetemp(session.config)
 
 
 # --- enforcement ------------------------------------------------------------

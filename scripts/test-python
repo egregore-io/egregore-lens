@@ -13,15 +13,22 @@
 #      and points HOME, TMPDIR and every Lens/XDG/Egregore/Nexus root and the
 #      Egregore debug log inside it;
 #   3. inside a fresh user+network namespace with an environment built from
-#      scratch (env -i), validates Egregore's bundled models.dev snapshot with
-#      the stdlib-only guard (or LENS_TEST_MODELS_PATH); no remote catalog;
-#   4. runs `python -P -B -m pytest -p no:cacheprovider --basetemp <sandbox>/p "$@"`
-#      in another fresh namespace with that environment: the repository .env is disabled, the
-#      catalog URL is a dead loopback port, and this worktree's
-#      src-tauri/src-python is the first sys.path entry. The caller's cwd is
-#      kept, so relative test paths mean what they always meant;
+#      scratch (env -i), validates Egregore's bundled models.dev snapshot (or
+#      LENS_TEST_MODELS_PATH) with the stdlib-only guard under
+#      `python -I -S -B`: no site and no .pth code run before that check, and
+#      the snapshot is found by reading .pth path lines as text. No remote
+#      catalog;
+#   4. runs `python -P -B -m pytest -p no:cacheprovider -p <guard plugin>
+#      --basetemp <sandbox>/p "$@"` in another fresh namespace with that
+#      environment: the repository .env is disabled, the catalog URL is a dead
+#      loopback port, and this worktree's src-tauri/src-python is the first
+#      sys.path entry. The caller's cwd is kept, so relative test paths mean
+#      what they always meant. pytest deletes its basetemp before use, so a
+#      caller --basetemp is refused, and the guard plugin (a copy of the guard
+#      loaded before any conftest) refuses the run if any config, addopts,
+#      @file or conftest moved the effective basetemp out of the sandbox;
 #   5. deletes the sandbox when it exits: success, failure, Ctrl-C, TERM or
-#      HUP. LENS_TEST_KEEP_SANDBOX=1 keeps it and prints its path.
+#      HUP. Its path is printed at start. LENS_TEST_KEEP_SANDBOX=1 keeps it.
 #
 # Interpreter: LENS_TEST_PYTHON (absolute, executable), else the main
 # checkout's .venv/bin/python. Exit status: pytest's, or 3 when the launcher
@@ -41,6 +48,15 @@ tree=${self%/scripts/test-python}
   || refuse "the launcher must be <worktree>/scripts/test-python, found $self"
 guard="$tree/scripts/pytest_sandbox_guard.py"
 [[ -f "$guard" ]] || refuse "missing $guard"
+
+# --- pytest deletes its basetemp before use: only the sandbox's may be used ---
+for arg in "$@"; do
+  case "$arg" in
+    --basetemp | --basetemp=*)
+      refuse "a caller --basetemp is not allowed: pytest deletes its basetemp before use, and the launcher reserves its own inside the sandbox"
+      ;;
+  esac
+done
 
 # --- platform ---------------------------------------------------------------
 platform=$(uname -s)
@@ -91,7 +107,10 @@ trap 'exit 129' HUP
 
 made=$(mktemp -d "${TMPDIR:-/tmp}/lens-pytest.XXXXXXXX") || refuse "cannot create a sandbox under ${TMPDIR:-/tmp}"
 sandbox=$(readlink -f -- "$made")
-mkdir -m 700 "$sandbox/home" "$sandbox/tmp" "$sandbox/roots"
+printf 'test-python: sandbox %s (deleted on exit)\n' "$sandbox" >&2
+mkdir -m 700 "$sandbox/home" "$sandbox/tmp" "$sandbox/roots" "$sandbox/lib"
+# The guard, loaded as a pytest plugin from a private copy of this checkout's file.
+cp -- "$guard" "$sandbox/lib/lens_test_sandbox_guard.py"
 roots="$sandbox/roots"
 lens_data="$roots/lens-data"
 
@@ -102,7 +121,7 @@ safe_env=(
   LANG=C.UTF-8
   PYTHON_DOTENV_DISABLED=1
   PYTHONDONTWRITEBYTECODE=1
-  PYTHONPATH="$tree/src-tauri/src-python"
+  PYTHONPATH="$tree/src-tauri/src-python:$sandbox/lib"
   LENS_DATA_HOME="$lens_data"
   EGREGORE_LENS_DATA_HOME="$lens_data"
   XDG_DATA_HOME="$roots/xdg/data"
@@ -126,16 +145,19 @@ if [[ -n "${TERM:-}" ]]; then safe_env+=(TERM="$TERM"); fi
 # --- the models catalog, checked inside the isolation -------------------------
 catalog_args=()
 if [[ -n "${LENS_TEST_MODELS_PATH:-}" ]]; then catalog_args=("$LENS_TEST_MODELS_PATH"); fi
-if ! models=$("${ns[@]}" env -i "${safe_env[@]}" "$python" -I -B "$guard" --check-catalog "${catalog_args[@]}" 2>"$sandbox/tmp/catalog-check.err"); then
+# -I -S: no site, so no .pth file in the interpreter's site-packages runs first.
+if ! models=$("${ns[@]}" env -i "${safe_env[@]}" "$python" -I -S -B "$guard" --check-catalog "${catalog_args[@]}" 2>"$sandbox/tmp/catalog-check.err"); then
   refuse "$(<"$sandbox/tmp/catalog-check.err")"
 fi
 
 # --- pytest -------------------------------------------------------------------
-# A short --basetemp keeps tmp_path-based AF_UNIX socket paths under the
-# 108-byte limit however long TMPDIR is. Caller arguments come last and win.
+# The launcher's --basetemp precedes the caller's arguments and so outranks
+# addopts from any config, -o or PYTEST_ADDOPTS (all applied before the
+# command line); a short path also keeps tmp_path-based AF_UNIX socket paths
+# under 108 bytes. The guard plugin checks the effective value regardless.
 set +e
 "${ns[@]}" env -i "${safe_env[@]}" EGREGORE_MODELS_PATH="$models" \
-  "$python" -P -B -m pytest -p no:cacheprovider --basetemp "$sandbox/p" "$@"
+  "$python" -P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard --basetemp "$sandbox/p" "$@"
 status=$?
 set -e
 exit "$status"

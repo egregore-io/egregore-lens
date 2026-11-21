@@ -259,6 +259,130 @@ def test_launcher_refuses_without_fallback(tmp_path, caller, case, expect):
     assert _sandboxes(tmp) == []  # nothing left behind
 
 
+def _minimal_env() -> dict[str, str]:
+    return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
+
+
+@pytest.mark.parametrize("catalog", ["invalid", "undiscoverable"])
+def test_catalog_check_runs_no_interpreter_startup_hooks(tmp_path, caller, catalog):
+    # A throwaway venv whose site-packages holds a .pth that leaves a witness.
+    home, tmp = caller
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)],
+        check=True, capture_output=True, timeout=120, env=_minimal_env(),
+    )
+    site_packages = next((venv / "lib").glob("python*/site-packages"))
+    witness = tmp_path / "startup-witness"
+    (site_packages / "startup_probe.pth").write_text(
+        f"import pathlib; pathlib.Path({str(witness)!r}).open('a').write('pth ran\\n')\n"
+    )
+    # Control: an ordinary start of this interpreter does run the hook (once per
+    # site directory: the venv's lib64 -> lib symlink makes that twice).
+    subprocess.run([str(venv / "bin" / "python"), "-c", "pass"], check=True, env=_minimal_env(), timeout=60)
+    assert witness.read_text().startswith("pth ran\n")
+    witness.unlink()
+
+    env = _caller_env(home, tmp, LENS_TEST_PYTHON=str(venv / "bin" / "python"))
+    if catalog == "invalid":
+        bad = tmp_path / "invalid-models.json"
+        bad.write_text("not a models catalog\n")
+        env["LENS_TEST_MODELS_PATH"] = str(bad)
+    proc = _launch([str(SAFE_TARGET)], cwd=tmp_path, env=env)
+
+    assert not witness.exists()  # no .pth code ran before the catalog was validated
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert ("models catalog" if catalog == "invalid" else "egregore") in proc.stderr
+    assert _sandboxes(tmp) == []
+
+
+# --- the launcher owns pytest's basetemp --------------------------------------
+
+_BASETEMP_PROBE = """
+import json, os
+from pathlib import Path
+
+def test_owned(tmp_path):
+    Path({report!r}).write_text(json.dumps({{
+        "tmp_path": str(tmp_path),
+        "sandbox": os.environ["LENS_PYTEST_SANDBOX"],
+        "pytest_addopts": os.environ.get("PYTEST_ADDOPTS"),
+    }}))
+"""
+
+
+def _user_basetemp(tmp_path: Path) -> Path:
+    victim = tmp_path / "user-basetemp"
+    victim.mkdir()
+    (victim / "user-marker.txt").write_text("synthetic user data: must survive\n")
+    return victim
+
+
+@pytest.mark.parametrize("form", ["separate", "equals"])
+def test_launcher_refuses_a_caller_basetemp(tmp_path, caller, form):
+    home, tmp = caller
+    victim = _user_basetemp(tmp_path)
+    report = tmp_path / "report.json"
+    probe = _write_probe(tmp_path / "probe", _BASETEMP_PROBE.format(report=str(report)))
+    flag = ["--basetemp", str(victim)] if form == "separate" else [f"--basetemp={victim}"]
+    before = _state(victim)
+
+    proc = _launch([str(probe), *flag], cwd=tmp_path, env=_caller_env(home, tmp))
+
+    assert _state(victim) == before  # zero deletion
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert "--basetemp" in proc.stderr
+    assert not report.exists()
+    assert _sandboxes(tmp) == []
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["override-ini-addopts", "config-file-addopts", "rootdir-ini-addopts", "pytest-addopts-env", "argfile", "conftest-option"],
+)
+def test_config_routes_cannot_move_basetemp(tmp_path, caller, route):
+    home, tmp = caller
+    victim = _user_basetemp(tmp_path)
+    report = tmp_path / "report.json"
+    probe_dir = tmp_path / "probe"
+    probe = _write_probe(probe_dir, _BASETEMP_PROBE.format(report=str(report)))
+    env = _caller_env(home, tmp)
+    args = [str(probe)]
+    if route == "override-ini-addopts":
+        args += ["-o", f"addopts=--basetemp={victim}"]
+    elif route == "config-file-addopts":
+        config = tmp_path / "other.ini"
+        config.write_text(f"[pytest]\naddopts = --basetemp={victim}\n")
+        args += ["-c", str(config)]
+    elif route == "rootdir-ini-addopts":
+        (probe_dir / "pytest.ini").write_text(f"[pytest]\naddopts = --basetemp={victim}\n")
+        args += ["--rootdir", str(probe_dir)]
+    elif route == "pytest-addopts-env":
+        env["PYTEST_ADDOPTS"] = f"--basetemp={victim}"
+    elif route == "argfile":
+        argfile = tmp_path / "args.txt"
+        argfile.write_text(f"--basetemp={victim}\n")
+        args.append(f"@{argfile}")
+    elif route == "conftest-option":
+        (probe_dir / "conftest.py").write_text(
+            f"def pytest_configure(config):\n    config.option.basetemp = {str(victim)!r}\n"
+        )
+    before = _state(victim)
+
+    proc = _launch(args, cwd=tmp_path, env=env)
+
+    assert _state(victim) == before  # zero deletion, whatever the route
+    if proc.returncode == 0:  # the launcher's basetemp stayed in force
+        seen = json.loads(report.read_text())
+        assert Path(seen["tmp_path"]).is_relative_to(Path(seen["sandbox"]) / "p")
+        assert seen["pytest_addopts"] is None
+    else:  # or the effective basetemp was checked and the run refused
+        assert proc.returncode == GUARD_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+        assert "basetemp" in proc.stdout + proc.stderr
+        assert not report.exists()
+    assert _sandboxes(tmp) == []
+
+
 def test_guard_refuses_markers_without_real_isolation(tmp_path, caller):
     # The launcher's markers copied into an ordinary process: same network
     # namespace, real routes, HOME outside the sandbox. Markers are not proof.

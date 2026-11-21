@@ -37,6 +37,7 @@ def _refuse_foreign_lens():
 
 def pytest_sessionstart(session):
     _refuse_foreign_lens()
+    _guard.refuse_unowned_basetemp(session.config)  # before any fixture deletes it
 
 
 def pytest_collection_finish(session):

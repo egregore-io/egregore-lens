@@ -152,6 +152,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C35 review fixes (Fleet and write door). Fleet providers are
+  isolated per provider: synchronous `subscribe` or `refresh` throws, rejected
+  refreshes, `getSnapshot` throws and throwing cleanups fall back to stored
+  labels for that provider only, in the hook and in the lazy adapter source
+  across activations. A refreshed label reaches the provider and the fallback
+  without a resubscribe. The fenced writer reads caller fields once into a
+  snapshot before its activation check, so the activation and project-view
+  checks both run after extraction and synchronously before dispatch.
+
 - 2026-11-21 — C35 receiver source rule, now a requirement and implemented. A
   Nexus session pane opened with `params.gatewayUrl` stays on its captured
   `{gatewayUrl, agentId, sessionId}`. Every request carries the captured URL.

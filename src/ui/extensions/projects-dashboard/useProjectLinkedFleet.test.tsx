@@ -240,6 +240,105 @@ describe("useProjectLinkedFleet", () => {
   });
 });
 
+describe("useProjectLinkedFleet: provider isolation and current link values", () => {
+  function registerTwo(nexus: unknown, board: unknown) {
+    registry.integrations = [
+      ...(register(nexus as ProjectFleetSource), registry.integrations),
+      {
+        extension: { id: "lens.action-board", name: "Board" },
+        integration: {
+          id: "action-board",
+          contract: "lens.project-action-board",
+          version: 1,
+          title: "Action Board",
+          goToLabel: "Go",
+          fleetDeclaration: { kinds: ["board-agent"], label: "Board agent" },
+          fleet: board,
+          Render: () => null,
+          open: () => ({ extensionId: "lens.action-board", surfaceId: "board", params: {} }),
+        },
+      },
+    ];
+  }
+  const throwing = (where: "subscribe" | "refresh") => ({
+    getSnapshot: () => [],
+    subscribe: () => {
+      if (where === "subscribe") throw new Error("provider subscribe broke");
+      return () => undefined;
+    },
+    refresh: (() => {
+      if (where === "refresh") throw new Error("provider refresh broke");
+      return Promise.resolve([]);
+    }) as ProjectFleetSource["refresh"],
+  });
+
+  it.each(["subscribe", "refresh"] as const)(
+    "isolates a provider whose %s throws synchronously and keeps its links as unavailable",
+    async (where) => {
+      register(throwing(where));
+      let result: ReturnType<typeof renderHook<ReturnType<typeof useProjectLinkedFleet>, unknown>>["result"] | undefined;
+      expect(() => {
+        result = renderHook(() => useProjectLinkedFleet({ projectId: "p1", links: [link("l1")] })).result;
+      }).not.toThrow();
+      await act(async () => {});
+      expect(result!.current.members).toMatchObject([
+        { label: "stored-l1", state: "unavailable", statusLabel: "Provider unavailable", live: false },
+      ]);
+    },
+  );
+
+  it("survives a provider whose unsubscribe throws on cleanup", async () => {
+    register({ ...fakeSource(), subscribe: () => () => { throw new Error("cleanup broke"); } });
+    const view = renderHook(({ id }) => useProjectLinkedFleet({ projectId: id, links: [link("l1", { project_id: id })] }), {
+      initialProps: { id: "p1" },
+    });
+    await act(async () => {});
+    expect(() => view.rerender({ id: "p2" })).not.toThrow();
+    expect(() => view.unmount()).not.toThrow();
+  });
+
+  it("keeps the other provider's rows live when one provider throws", async () => {
+    const live = fakeSource((links) =>
+      links.map((item) => ({ linkId: item.id, label: `live-${item.id}`, state: "online" as const })),
+    );
+    registerTwo(throwing("subscribe"), live);
+    const { result } = renderHook(() =>
+      useProjectLinkedFleet({ projectId: "p1", links: [link("l1"), link("b1", { kind: "board-agent" })] }),
+    );
+    await act(async () => {});
+    expect(result.current.members.map((member) => [member.linkId, member.label, member.live])).toEqual([
+      ["b1", "live-b1", true],
+      ["l1", "stored-l1", false],
+    ]);
+  });
+
+  it("feeds the current link values to the provider and the fallback without resubscribing", async () => {
+    const source = fakeSource((links) =>
+      links.map((item) => ({ linkId: item.id, label: String(item.metadata.label), state: "offline" as const })),
+    );
+    const subscribe = vi.spyOn(source, "subscribe");
+    register(source);
+    const view = renderHook(({ links }) => useProjectLinkedFleet({ projectId: "p1", links }), {
+      initialProps: { links: [link("l1", { metadata: { label: "old" } })] },
+    });
+    await act(async () => {});
+    expect(view.result.current.members[0]?.label).toBe("old");
+
+    view.rerender({ links: [link("l1", { metadata: { label: "new" } })] });
+    expect(view.result.current.members[0]?.label).toBe("new");
+    expect(source.getSnapshot.mock.calls.at(-1)?.[0]?.[0]?.metadata).toEqual({ label: "new" });
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    // The stored-label fallback uses the current value too.
+    source.rows = () => null;
+    act(() => source.notify());
+    expect(view.result.current.members[0]).toMatchObject({ label: "new", live: false });
+    view.rerender({ links: [link("l1", { metadata: { label: "newer" } })] });
+    expect(view.result.current.members[0]).toMatchObject({ label: "newer", live: false });
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("useProjectLinkedFleetForProject", () => {
   function detail(projectId: string, links: ProjectRuntimeLink[]) {
     return { project: { id: projectId }, runtime_links: links, sessions: [], resources: [] };

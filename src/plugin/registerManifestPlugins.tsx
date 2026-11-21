@@ -50,6 +50,8 @@ import type {
   ProjectIntegrationContribution,
   ProjectIntegrationRenderProps,
   ProjectRuntimeLinkActions,
+  ProjectRuntimeLinkAddInput,
+  ProjectRuntimeLinkRemoveInput,
   RuntimeLinkRefusal,
   RuntimeLinkResult,
 } from "@/ports";
@@ -965,13 +967,30 @@ function fenceRuntimeLinkActions(
   actions: ProjectRuntimeLinkActions,
   isCurrent: () => boolean,
 ): ProjectRuntimeLinkActions {
-  const run = async (
-    call: () => Promise<RuntimeLinkResult>,
+  // Caller-supplied fields are read exactly once, HERE, into a plain
+  // getter-free snapshot; only then is the activation checked. The host reads
+  // that snapshot, checks its project visit and dispatches to storage in the
+  // same synchronous turn (`call` runs before this function's first await),
+  // so no plugin code can retire the activation between the last check and
+  // the storage call.
+  const run = async <T,>(
+    extract: () => T,
+    call: (snapshot: T) => Promise<RuntimeLinkResult>,
   ): Promise<RuntimeLinkResult> => {
+    let snapshot: T;
+    try {
+      snapshot = extract();
+    } catch {
+      return Object.freeze({
+        status: "refused",
+        code: "invalid",
+        message: "The link request could not be read.",
+      });
+    }
     if (!isCurrent()) return retiredRuntimeLinkCall(false);
     let result: RuntimeLinkResult;
     try {
-      result = await call();
+      result = await call(snapshot);
     } catch {
       result = Object.freeze({
         status: "refused",
@@ -985,9 +1004,36 @@ function fenceRuntimeLinkActions(
     return retiredRuntimeLinkCall(false);
   };
   return Object.freeze({
-    add: (input) => run(() => actions.add(input)),
-    remove: (input) => run(() => actions.remove(input)),
+    add: (input) => run(() => snapshotAddInput(input), (snapshot) => actions.add(snapshot)),
+    remove: (input) => run(() => snapshotRemoveInput(input), (snapshot) => actions.remove(snapshot)),
   });
+}
+
+/** Reads each known add field once; anything that is not an object passes through for the host to refuse. */
+function snapshotAddInput(raw: unknown): ProjectRuntimeLinkAddInput {
+  if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkAddInput;
+  const input = raw as Record<string, unknown>;
+  const kind = input.kind;
+  const source = input.source;
+  const targetId = input.targetId;
+  const role = input.role;
+  const metadata = input.metadata;
+  const metadataCopy =
+    typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
+      ? Object.freeze(Object.fromEntries(Object.entries(metadata)))
+      : metadata;
+  return Object.freeze({
+    kind,
+    source,
+    targetId,
+    ...(role !== undefined ? { role } : {}),
+    ...(metadata !== undefined ? { metadata: metadataCopy } : {}),
+  }) as unknown as ProjectRuntimeLinkAddInput;
+}
+
+function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
+  if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkRemoveInput;
+  return Object.freeze({ id: (raw as Record<string, unknown>).id }) as ProjectRuntimeLinkRemoveInput;
 }
 
 function makeLazyProjectIntegration(
@@ -1165,33 +1211,64 @@ function makeLazyProjectFleet(
   integrationId: string,
   entries: PluginEntries,
 ): ProjectFleetSource {
+  // A bound source whose subscribe threw cannot be trusted to notify: it
+  // projects nothing (null) until a later activation binds a new source.
+  const failedSources = new WeakSet<ProjectFleetSource>();
+  const usable = () => {
+    const source = boundProjectFleet(manifest.id, integrationId);
+    return source && !failedSources.has(source) ? source : undefined;
+  };
+  const safeSnapshot = (
+    source: ProjectFleetSource | undefined,
+    links: Parameters<ProjectFleetSource["getSnapshot"]>[0],
+  ) => {
+    try {
+      return source?.getSnapshot(links) ?? null;
+    } catch {
+      return null;
+    }
+  };
   return {
-    getSnapshot: (links) =>
-      boundProjectFleet(manifest.id, integrationId)?.getSnapshot(links) ?? null,
+    getSnapshot: (links) => safeSnapshot(usable(), links),
     refresh: async (links) => {
       await ensureActivated(manifest, entries);
       const activation = getActivation(manifest.id);
-      const source = boundProjectFleet(manifest.id, integrationId);
+      const source = usable();
       if (!source) return null;
       const rows = await source.refresh(links);
       if (isCurrentActivation(manifest.id, activation)) return rows;
-      return boundProjectFleet(manifest.id, integrationId)?.getSnapshot(links) ?? null;
+      return safeSnapshot(usable(), links);
     },
     subscribe: (listener) => {
       let source: ProjectFleetSource | undefined;
       let unsubscribeSource: () => void = () => undefined;
+      const release = () => {
+        try {
+          unsubscribeSource();
+        } catch {
+          // A provider's failing cleanup stays inside the provider.
+        }
+        unsubscribeSource = () => undefined;
+      };
       const bindSource = () => {
         const next = boundProjectFleet(manifest.id, integrationId);
         if (next === source) return;
-        unsubscribeSource();
+        release();
         source = next;
-        unsubscribeSource = next?.subscribe(listener) ?? (() => undefined);
+        if (next) {
+          try {
+            const unsubscribe = next.subscribe(listener);
+            unsubscribeSource = typeof unsubscribe === "function" ? unsubscribe : () => undefined;
+          } catch {
+            failedSources.add(next);
+          }
+        }
         listener();
       };
       const unsubscribeActivation = subscribePluginActivation(manifest.id, bindSource);
       bindSource();
       return () => {
-        unsubscribeSource();
+        release();
         unsubscribeActivation();
       };
     },

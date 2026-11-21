@@ -36,6 +36,7 @@ import {
   listPanePickerContributions,
   panePickerOpenInput,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { createProjectRuntimeLinkActions } from "@/ui/extensions/projects-dashboard/projectRuntimeLinkActions";
 import { loadManifests, promoteManifest } from "../loadManifests";
 import type { PluginManifest } from "../manifest";
 import {
@@ -1854,6 +1855,64 @@ describe("project integration runtime link write door", () => {
     expect(seen.nexus.every((props) => !("runtimeLinkActions" in props))).toBe(true);
   });
 
+  it.each(["add", "remove"] as const)(
+    "retires a %s whose input getter unregisters the plugin: no write, no refresh, each field read once",
+    async (op) => {
+      const seen: Seen = { nexus: [], "action-board": [] };
+      registerManifestPlugins({
+        manifests: loadManifests(() => [
+          { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+        ]),
+        entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+      });
+      const storage = {
+        addScopedRuntimeLink: vi.fn(async () => WRITER_RECEIPT),
+        removeScopedRuntimeLink: vi.fn(async () => WRITER_RECEIPT),
+      };
+      const refreshDetail = vi.fn(async () => null);
+      const host = createProjectRuntimeLinkActions({
+        owned: {
+          extension: listRegisteredExtensions().find((extension) => extension.id === "lens.testnexus")!,
+          integration: contribution("nexus"),
+        },
+        projectId: "project-7",
+        storage,
+        isCurrent: () => true,
+        refreshDetail,
+      })!;
+      renderIntegration("nexus", host);
+      await screen.findByText("nexus:writer");
+      const actions = lastActions(seen);
+      let unloading: Promise<unknown> | undefined;
+      let reads = 0;
+      const retire = () => {
+        reads += 1;
+        unloading = unregisterExtension("lens.testnexus");
+      };
+      const result = await (op === "add"
+        ? actions.add({
+            kind: "nexus-thread",
+            source: "s",
+            get targetId() {
+              retire();
+              return "t";
+            },
+          })
+        : actions.remove({
+            get id() {
+              retire();
+              return "link-1";
+            },
+          }));
+      await unloading;
+      expect(result).toMatchObject({ status: "refused", code: "retired", committed: false });
+      expect(storage.addScopedRuntimeLink).not.toHaveBeenCalled();
+      expect(storage.removeScopedRuntimeLink).not.toHaveBeenCalled();
+      expect(refreshDetail).not.toHaveBeenCalled();
+      expect(reads).toBe(1);
+    },
+  );
+
   it("passes the host's runtime links through to a ready provider's open", async () => {
     const open = vi.fn((input: { projectId: string }) => ({
       extensionId: "lens.testnexus",
@@ -1973,6 +2032,54 @@ describe("project integration fleet source", () => {
     await nexusContribution().actionItems!.refresh();
     expect(nexusContribution().fleetDeclaration).toBeUndefined();
     expect(nexusContribution().fleet).toBeUndefined();
+  });
+
+  it("isolates a provider whose subscribe throws, falling back to null across activations", async () => {
+    let broken = true;
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        const failNow = broken;
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          fleet: {
+            getSnapshot: rows,
+            subscribe: (listener: () => void) => {
+              if (failNow) throw new Error("provider subscribe broke");
+              listeners.add(listener);
+              return () => {
+                throw new Error("provider cleanup broke");
+              };
+            },
+            refresh: async (links) => rows(links),
+          },
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }) },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const fleet = nexusContribution().fleet!;
+    const listener = vi.fn();
+    let unsubscribe: () => void = () => undefined;
+    expect(() => {
+      unsubscribe = fleet.subscribe(listener);
+    }).not.toThrow();
+    await fleet.refresh([FLEET_LINK]);
+    // The failing binding cannot project: the host falls back.
+    expect(fleet.getSnapshot([FLEET_LINK])).toBeNull();
+    await expect(fleet.refresh([FLEET_LINK])).resolves.toBeNull();
+
+    broken = false;
+    nexusContribution().activation!.retry();
+    await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).toEqual(rows([FLEET_LINK])));
+    expect(listeners.size).toBe(1);
+    expect(() => unsubscribe()).not.toThrow();
   });
 
   it("re-binds subscribers across activation and drops a refresh that outlived its activation", async () => {

@@ -197,7 +197,14 @@ returning:
   render that never commits runs no effect and retires nothing.
 - **Activation.** The adapter captures the ready activation. Retry and
   deactivation replace or drop it. Deactivation counts from the moment it
-  starts.
+  starts. The adapter's fenced writer first reads every caller-supplied field
+  exactly once into a plain, getter-free snapshot. Only then does it check
+  the activation, and it calls the host with the snapshot. The host reads the
+  snapshot, checks the project view and dispatches to storage in the same
+  synchronous turn. Both fences are therefore confirmed after extraction and
+  with no await before the storage call. A getter that unregisters the plugin
+  gets `retired` with `committed: false`, and there is no write and no
+  refresh.
 
 Disposition:
 
@@ -345,7 +352,16 @@ links that providers declare as Fleet members (for example linked agents).
   fixed order. It never names a provider. It reads `getSnapshot(links)` during
   render and re-reads after a notification or a settled refresh. It refreshes
   once per capture of (project, link identity fields, registry revision), and
-  it retires notifications and refreshes from an earlier capture.
+  it retires notifications and refreshes from an earlier capture. A change to
+  only non-identity fields (a label or a role) keeps the capture, so there is
+  no resubscribe and no refresh. The provider and the stored-label fallback
+  always receive the CURRENT link values. Each provider is isolated: a
+  synchronous throw from `subscribe` or `refresh`, a rejected refresh, a throw
+  from `getSnapshot` or a throwing cleanup marks only that provider as
+  failing. Its links fall back to stored labels, and other providers and the
+  native rows are unaffected. The adapter's lazy source applies the same
+  isolation across activations: a binding whose `subscribe` threw projects
+  `null` until a later activation binds a new source.
   `buildProjectFleetLinkMembers` admits only rows whose `linkId` is a link of
   the rendered project with a declared kind. Foreign and unknown ids are
   ignored, and a link claimed by an earlier integration is not listed twice.

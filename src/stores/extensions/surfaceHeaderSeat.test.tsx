@@ -673,7 +673,7 @@ describe("C36 status tone colours resolve to shipped theme tokens", () => {
       resolvePath(process.cwd(), "src/ui/design/foundations/tokens.css"),
       "utf8",
     );
-    const block = (selector: string) => {
+    const scopeTokens = (selector: string) => {
       const start = css.indexOf(`${selector} {`);
       if (start < 0) throw new Error(`missing ${selector}`);
       const body = css.slice(start, css.indexOf("\n  }", start));
@@ -681,8 +681,8 @@ describe("C36 status tone colours resolve to shipped theme tokens", () => {
         [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map((match) => [match[1]!, match[2]!.trim()]),
       );
     };
-    const dark = block(":root");
-    const light = new Map([...dark, ...block(':root[data-theme="light"]')]);
+    const dark = scopeTokens(":root");
+    const light = new Map([...dark, ...scopeTokens(':root[data-theme="light"]')]);
     return { dark, light };
   }
 

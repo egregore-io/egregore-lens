@@ -642,9 +642,16 @@ class _IntegrationTransport:
         anonymous: bool = False,
     ) -> Any:
         await self._check_control_auth()
-        if path == "/api/conversation/prompt" and params and (
+        parts = path.split("/")
+        exact_session_models = (
+            len(parts) == 6
+            and parts[:4] == ["", "api", "v1", "sessions"]
+            and bool(parts[4])
+            and parts[5] == "models"
+        )
+        if exact_session_models or (path == "/api/conversation/prompt" and params and (
             "expectedSessionId" in params or "eventsAfter" in params
-        ):
+        )):
             return await self._backend._get(path, params=params, anonymous=anonymous, captured_scope=(self.gateway, self._auth))
         return await self._backend._get(
             path, params=params, anonymous=anonymous,
@@ -1860,6 +1867,13 @@ class NexusBackend:
     ) -> NexusSessionModelCatalogResult:
         """Read the exact bound session catalog through the portable client."""
         client = await self._nexus()
+        if (
+            body.expected_gateway_url is not None
+            and body.expected_gateway_url.rstrip("/") != client.configured_gateway.rstrip("/")
+        ):
+            raise PluginCommandError(
+                "session gateway no longer matches the captured gateway", kind="user"
+            )
         bound = client.sessions.bind(
             agent_id=body.agent_id,
             session_id=body.session_id,
@@ -2381,7 +2395,8 @@ class NexusBackend:
         and the composer stays pure passthrough (§13.6)."""
         self._bind_session_stream_emitter(app_handle)
         reader = await self._session_reader(
-            body.name, body.session_id, body.agent_id
+            body.name, body.session_id, body.agent_id,
+            **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
         cached = reader.catalog()
         if cached is not None:
@@ -2535,9 +2550,16 @@ class NexusBackend:
     ) -> NexusObserveTailResult:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
-        self._bind_session_stream_emitter(app_handle)
         client = await self._nexus()
         url = client.configured_gateway
+        if (
+            body.expected_gateway_url is not None
+            and body.expected_gateway_url.rstrip("/") != url.rstrip("/")
+        ):
+            raise PluginCommandError(
+                "session gateway no longer matches the captured gateway", kind="user"
+            )
+        self._bind_session_stream_emitter(app_handle)
         _assert_loopback(url)
         headers = {}
         bearer = self._scoped_bearer(url)

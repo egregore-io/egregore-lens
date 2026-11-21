@@ -326,10 +326,20 @@ types in this note.
   - Backend fences: `session_transcript`, prompt, steer, interrupt, queue
     mutations, `command` (execution), `queue_dismiss`, `submission_recovery`,
     `queue_snapshot` and `runtime_watch` refuse a mismatched source.
-    `observe_tail`, `models` and `commands` (the catalog read) have no
-    Gateway check in the backend. The frontend calls them only while
-    connected to the captured Gateway and discards their results if it
-    moves, but they still need a backend fence.
+    `observe_tail`, `models` and `commands` (the catalog read) accept
+    `expectedGatewayUrl` too. Each compares that selector against the one
+    resolved portable client before model binding, observer acquisition or
+    catalog access. Observer/catalog readers use that checked URL. The model
+    HTTP adapter carries the captured Gateway and auth into the existing
+    outgoing-request check: a later HTTP-client resolution to another URL or
+    credential refuses before sending. The inspected request is sent without
+    redirects. Omission preserves legacy callers;
+    explicit null, blank and non-string selectors are rejected. Trailing
+    slashes compare as in the existing session mutation routes. Linked
+    callers must send the selector: frontend currency checks and the older
+    `gateway` argument are not substitutes. Wiring those callers and fencing
+    command catalogs by exact source/session remain integration gates until
+    their companion frontend change is verified.
 - **Threads.** Thread links can be stored and listed. Opening or previewing
   them from a project is refused until thread routes have a source fence.
   Thread history, posts and the thread conversation currently read by name

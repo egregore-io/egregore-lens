@@ -152,6 +152,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C35 backend read fences: `models`, `observe_tail` and
+  `commands` accept optional `expectedGatewayUrl`, validate it against the
+  single resolved portable client, and refuse a mismatch before downstream
+  work. Strict selector and held-resolution regression tests cover these
+  routes. Legacy omission is preserved; linked frontend selector forwarding
+  and exact-source/session catalog ownership remain a companion integration
+  gate, not cleared by backend-only tests.
 - 2026-11-21 — C35 features: `ProjectIntegrationOpenTarget.title?` (display
   only, host-bounded, through canonical navigation from the dashboard panel
   and the Fleet; absent keeps the surface label; Action Board unchanged). The

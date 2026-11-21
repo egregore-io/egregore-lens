@@ -749,6 +749,227 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
     ]
 
 
+def _session_read_fence_backend(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = {
+        "agentId": "a_otto", "sessionId": "s_otto", "runtimeId": "rt-otto",
+        "adapterGeneration": "gen-1", "catalogRevision": "rev-1",
+        "availability": "selectable",
+        "models": [{"id": "target-model", "displayName": "Target Model"}],
+    }
+
+    def record(name, result):
+        def call(*args, **kwargs):
+            calls.append((name, args, kwargs))
+            return result
+        return call
+
+    async def models():
+        calls.append(("models", (), {}))
+        return catalog
+
+    reader = SimpleNamespace(
+        live=True, turn_active=False,
+        tail=record("tail", []), queue_snapshot=record("queue_snapshot", None),
+        catalog=record("catalog", {"catalogVersion": "v1", "commands": []}),
+        send_commands_list=record("send_commands_list", None),
+    )
+    sessions = SimpleNamespace(
+        source_generation=backend._session_source_generation,
+        bind=record("bind", SimpleNamespace(models=models)),
+    )
+    monkeypatch.setattr(backend._observers, "ensure", record("ensure", reader))
+    monkeypatch.setattr(backend, "_scoped_bearer", record("bearer", "operator"))
+    monkeypatch.setattr(backend, "_scoped_pair", record("pair", (None, None)))
+    return backend, sessions, calls
+
+
+def _session_read_args(route, **selectors):
+    model = (
+        bridge_models_module.NexusSessionModelsArgs
+        if route == "models" else NexusObserveArgs
+    )
+    return model(name="otto", agentId="a_otto", sessionId="s_otto", **selectors)
+
+
+@pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
+def test_session_reads_reject_foreign_gateway_before_downstream_work(monkeypatch, route):
+    backend, sessions, calls = _session_read_fence_backend(monkeypatch)
+    resolves = []
+
+    async def portable():
+        resolves.append(True)
+        return SimpleNamespace(configured_gateway="http://localhost:20000", sessions=sessions)
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+    with pytest.raises(backend_module.PluginCommandError, match="gateway"):
+        _run(getattr(backend, route)(
+            _session_read_args(route, expectedGatewayUrl="http://localhost:19999"),
+            SimpleNamespace(emit=lambda *_args: None),
+        ))
+    assert resolves == [True]
+    assert calls == []
+
+
+@pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
+@pytest.mark.parametrize("selector", [None, "http://localhost:19999", "http://localhost:19999///"])
+def test_session_reads_accept_matching_or_omitted_gateway_once(monkeypatch, route, selector):
+    backend, sessions, calls = _session_read_fence_backend(monkeypatch)
+    resolves = []
+
+    async def portable():
+        resolves.append(True)
+        return SimpleNamespace(configured_gateway="http://localhost:19999", sessions=sessions)
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+    result = _run(getattr(backend, route)(
+        _session_read_args(route, **({"expectedGatewayUrl": selector} if selector is not None else {})),
+        SimpleNamespace(emit=lambda *_args: None),
+    ))
+    assert resolves == [True]
+    if route == "models":
+        assert result.agent_id == "a_otto"
+        assert [call[0] for call in calls] == ["bind", "models"]
+        assert calls[0][2] == {"agent_id": "a_otto", "session_id": "s_otto", "name": "otto"}
+    else:
+        assert [call[0] for call in calls] == [
+            "bearer", "pair", "ensure",
+            *(["catalog"] if route == "commands" else ["tail", "queue_snapshot"]),
+        ]
+        assert calls[2][1] == (
+            "http://localhost:19999", {"Authorization": "Bearer operator"}, "otto", "s_otto",
+        )
+        assert calls[2][2] == {"protocols": (), "expected_agent_id": "a_otto"}
+
+
+@pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
+@pytest.mark.parametrize("selector", [None, "", " \t", 3, False, {}])
+def test_session_read_gateway_selector_rejects_malformed_values(route, selector):
+    with pytest.raises(ValueError):
+        _session_read_args(route, expectedGatewayUrl=selector)
+
+
+@pytest.mark.parametrize("route", ["models", "commands", "observe_tail"])
+def test_session_reads_reject_gateway_changed_during_single_resolution(monkeypatch, route):
+    backend, sessions, calls = _session_read_fence_backend(monkeypatch)
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        selected_gateway = "http://localhost:19999"
+        resolves = []
+
+        async def portable():
+            resolves.append(True)
+            entered.set()
+            await release.wait()
+            return SimpleNamespace(configured_gateway=selected_gateway, sessions=sessions)
+
+        monkeypatch.setattr(backend, "_nexus", portable)
+        pending = asyncio.create_task(getattr(backend, route)(
+            _session_read_args(route, expectedGatewayUrl=selected_gateway),
+            SimpleNamespace(emit=lambda *_args: None),
+        ))
+        await asyncio.wait_for(entered.wait(), 1)
+        selected_gateway = "http://localhost:20000"
+        release.set()
+        with pytest.raises(backend_module.PluginCommandError, match="gateway"):
+            await asyncio.wait_for(pending, 1)
+        assert resolves == [True]
+        assert calls == []
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("changed", [None, "gateway", "auth"])
+def test_models_checks_real_http_request_against_captured_portable_scope(monkeypatch, tmp_path, auth_kind, changed):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    credentials = (
+        {"bearer": "test-only", "bearerGatewayUrl": gateway}
+        if auth_kind == "bearer" else
+        {"humanCookie": "human", "csrfToken": "csrf", "authGatewayUrl": gateway}
+    )
+    backend._host.storage = SimpleNamespace(get=credentials.get)
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    resolutions = []
+
+    async def resolve_gateway():
+        resolutions.append(True)
+        if len(resolutions) > 1:
+            if changed == "gateway":
+                return "http://localhost:20000", "test"
+            if changed == "auth":
+                credentials["bearer" if auth_kind == "bearer" else "csrfToken"] = "replacement"
+        return gateway, "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    requests = []
+
+    def receive(request):
+        requests.append(request)
+        return httpx.Response(200, json={
+            "agentId": "a_otto", "sessionId": "s_otto", "runtimeId": "rt-otto",
+            "adapterGeneration": "gen-1", "catalogRevision": "rev-1",
+            "availability": "selectable",
+            "models": [{"id": "target-model", "displayName": "Target Model"}],
+        })
+
+    _mock_async_client(monkeypatch, receive)
+    pending = backend.models(_session_read_args("models", expectedGatewayUrl=gateway), object())
+    if changed:
+        with pytest.raises(backend_module.PluginCommandError, match="scope"):
+            _run(pending)
+        assert requests == []
+    else:
+        result = _run(pending)
+        assert result.catalog_revision == "rev-1"
+        assert len(requests) == 1
+        assert str(requests[0].url) == gateway + "/api/v1/sessions/s_otto/models?agentId=a_otto"
+        if auth_kind == "bearer":
+            assert requests[0].headers["authorization"] == "Bearer test-only"
+            assert "cookie" not in requests[0].headers
+        else:
+            assert requests[0].headers["cookie"] == "nexus_human=human; nexus_csrf=csrf"
+            assert requests[0].headers["x-nexus-csrf"] == "csrf"
+            assert "authorization" not in requests[0].headers
+    assert backend._portable_scope[0] == gateway
+    assert len(resolutions) == 2
+
+
+@pytest.mark.parametrize("path,params,captured", [
+    ("/api/v1/sessions/s_otto/models", {"agentId": "a_otto"}, True),
+    ("/api/v1/sessions/s%2Fotto/models", {"agentId": "a_otto"}, True),
+    ("/api/v1/sessions//models", None, False),
+    ("/api/v1/sessions/s_otto/nested/models", None, False),
+    ("/api/v1/sessions/s_otto/models/extra", None, False),
+    ("/api/v1/health", None, False),
+    ("/api/v1/threads/models", None, False),
+    ("/api/conversation/prompt", {"name": "otto"}, False),
+    ("/api/conversation/prompt", {"expectedSessionId": "s_otto"}, True),
+    ("/api/conversation/prompt", {"eventsAfter": 1}, True),
+])
+def test_model_transport_capture_preserves_other_read_route_policies(monkeypatch, path, params, captured):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    auth = backend_module.NexusAuth(bearer="test-only", gateway=gateway)
+    transport = backend_module._IntegrationTransport(backend, gateway, auth)
+    calls = []
+
+    async def get(path, **kwargs):
+        calls.append((path, kwargs))
+        return {"result": "unchanged"}
+
+    monkeypatch.setattr(backend, "_get", get)
+    assert _run(transport.get(path, params=params)) == {"result": "unchanged"}
+    assert calls == [(path, {
+        "params": params, "anonymous": False,
+        **({"captured_scope": (gateway, auth)} if captured else {}),
+    })]
+
+
 def test_catalog_bridge_preserves_omitted_and_explicit_empty_models():
     base = {
         "agentId": "a_otto",
@@ -1353,7 +1574,8 @@ def test_queue_read_checks_actual_httpx_scope_after_client_construction(monkeypa
     ("human", "csrf", None),
     ("stale-human", None, "operator"),
 ])
-def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cookie, csrf, bearer):
+@pytest.mark.parametrize("selector_present", [False, True])
+def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cookie, csrf, bearer, selector_present):
     """Opening history must not replace the recorder/command reader's buffer."""
     backend = _backend(monkeypatch)
     registry = observe_module.ObserveRegistry()
@@ -1378,7 +1600,10 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
         })
         original.live = True
         result = await backend.observe_tail(
-            NexusObserveArgs(name="otto", agentId="a_otto", sessionId="s_otto"),
+            NexusObserveArgs(
+                name="otto", agentId="a_otto", sessionId="s_otto",
+                **({"expectedGatewayUrl": "http://localhost:19999"} if selector_present else {}),
+            ),
             SimpleNamespace(emit=lambda *_args: None),
         )
         assert registry.lookup("http://localhost:19999", "a_otto", "s_otto") is original

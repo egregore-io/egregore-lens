@@ -23,6 +23,11 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
+import type {
+  ProjectIntegrationRenderProps,
+  ProjectRuntimeLinkActions,
+  RuntimeLinkResult,
+} from "@/ports/extensions/ProjectIntegrationPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import {
   clearPanePickerContributionsForTest,
@@ -584,6 +589,38 @@ describe("registerManifestPlugins", () => {
     );
 
     expect((await screen.findByRole("alert")).textContent).toContain("never bound");
+  });
+
+  it("opens the provider home without forwarding selectedId while the provider is not ready", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    const integration = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!.projectIntegrations[0]!;
+
+    expect(
+      integration.open({
+        projectId: "project-7",
+        selectedId: "link-1",
+        runtimeLinks: [writerLink("link-1")],
+      }),
+    ).toEqual({
+      extensionId: "lens.testnexus",
+      surfaceId: "home",
+      params: { projectId: "project-7" },
+    });
   });
 
   it("registers static contributions BEFORE any plugin code loads", () => {
@@ -1542,6 +1579,307 @@ describe("registerManifestPlugins", () => {
     render(<Render {...paneProps()} />);
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('Declare capability "kernel:chat-plane"');
+  });
+});
+
+const WRITER_RECEIPT = {
+  id: "link-1",
+  kind: "nexus-thread",
+  source: "http://127.0.0.1:8765",
+  targetId: "ops",
+  role: "related",
+  createdAt: 1,
+  updatedAt: 2,
+} as const;
+
+function writerLink(id: string) {
+  return {
+    id,
+    project_id: "project-7",
+    kind: "nexus-thread",
+    source: "http://127.0.0.1:8765",
+    target_id: "ops",
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: {},
+    provider_id: "lens.testnexus",
+    integration_id: "nexus",
+  };
+}
+
+describe("project integration runtime link write door", () => {
+  type Seen = Record<"nexus" | "action-board", ProjectIntegrationRenderProps[]>;
+
+  function manifestWith(nexusRuntimeLinks: unknown, withActionBoard = true) {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        ...(nexusRuntimeLinks ? { runtimeLinks: nexusRuntimeLinks } : {}),
+      },
+      ...(withActionBoard
+        ? [
+            {
+              id: "action-board",
+              contract: "lens.project-action-board",
+              version: 1,
+              title: "Action Board",
+              goToLabel: "Go to Action Board",
+            },
+          ]
+        : []),
+    ];
+    return raw;
+  }
+
+  function recordingPlugin(seen: Seen, ids: Array<"nexus" | "action-board">): LensPlugin {
+    return {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        for (const id of ids) {
+          ctx.projectIntegrations.bind(id, {
+            Render: (props) => {
+              seen[id].push(props);
+              return (
+                <div>
+                  {id}:{props.runtimeLinkActions ? "writer" : "read-only"}
+                </div>
+              );
+            },
+            open: ({ projectId }) => ({
+              extensionId: "lens.testnexus",
+              surfaceId: "home",
+              params: { projectId },
+            }),
+          });
+        }
+      },
+    };
+  }
+
+  function hostActions() {
+    return {
+      add: vi.fn(async (): Promise<RuntimeLinkResult> => ({
+        status: "committed",
+        receipt: WRITER_RECEIPT,
+      })),
+      remove: vi.fn(async (): Promise<RuntimeLinkResult> => ({
+        status: "committed",
+        receipt: WRITER_RECEIPT,
+      })),
+    };
+  }
+
+  function contribution(id: "nexus" | "action-board") {
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === id)!;
+  }
+
+  function renderIntegration(id: "nexus" | "action-board", actions: ProjectRuntimeLinkActions) {
+    const { Render } = contribution(id);
+    return render(
+      <Render
+        mode="summary"
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        runtimeLinkActions={actions}
+      />,
+    );
+  }
+
+  function lastActions(seen: Seen): ProjectRuntimeLinkActions {
+    const actions = seen.nexus.at(-1)?.runtimeLinkActions;
+    expect(actions).toBeTruthy();
+    return actions!;
+  }
+
+  it("never forwards host actions to an integration whose manifest does not declare writes", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith(undefined, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    expect(contribution("nexus").runtimeLinkWrite).toBeUndefined();
+
+    renderIntegration("nexus", hostActions());
+
+    expect(await screen.findByText("nexus:read-only")).toBeTruthy();
+    expect(seen.nexus.length).toBeGreaterThan(0);
+    expect(seen.nexus.every((props) => !("runtimeLinkActions" in props))).toBe(true);
+  });
+
+  it("gives only the declaring integration a fenced writer, never its non-declaring sibling", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus", "action-board"])),
+    });
+    expect(contribution("nexus").runtimeLinkWrite).toEqual({ kinds: ["nexus-thread"] });
+    expect(contribution("action-board").runtimeLinkWrite).toBeUndefined();
+
+    renderIntegration("action-board", host);
+    renderIntegration("nexus", host);
+    expect(await screen.findByText("nexus:writer")).toBeTruthy();
+    expect(screen.getByText("action-board:read-only")).toBeTruthy();
+    expect(seen["action-board"].every((props) => !("runtimeLinkActions" in props))).toBe(true);
+
+    const actions = lastActions(seen);
+    expect(actions).not.toBe(host);
+    const input = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
+    await expect(actions.add(input)).resolves.toEqual({
+      status: "committed",
+      receipt: WRITER_RECEIPT,
+    });
+    await expect(actions.remove({ id: "link-1" })).resolves.toEqual({
+      status: "committed",
+      receipt: WRITER_RECEIPT,
+    });
+    expect(host.add).toHaveBeenCalledWith(input);
+    expect(host.remove).toHaveBeenCalledWith({ id: "link-1" });
+  });
+
+  it("retires a writer retained across retry or deactivation without calling the host", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    renderIntegration("nexus", host);
+    await screen.findByText("nexus:writer");
+    const beforeRetry = lastActions(seen);
+
+    contribution("nexus").activation!.retry();
+    await expect(
+      beforeRetry.add({ kind: "nexus-thread", source: "s", targetId: "t" }),
+    ).resolves.toMatchObject({ status: "refused", code: "retired", committed: false });
+
+    await waitFor(() => expect(lastActions(seen)).not.toBe(beforeRetry));
+    const afterRetry = lastActions(seen);
+    await expect(afterRetry.remove({ id: "link-1" })).resolves.toMatchObject({
+      status: "committed",
+    });
+    expect(host.remove).toHaveBeenCalledOnce();
+
+    // Retired from the moment deactivation starts, not only once it finishes.
+    const unloading = unregisterExtension("lens.testnexus");
+    await expect(afterRetry.remove({ id: "link-1" })).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    await unloading;
+    expect(host.add).not.toHaveBeenCalled();
+    expect(host.remove).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the honest commit disposition when the activation retires mid-call", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    const settle: Array<(result: RuntimeLinkResult) => void> = [];
+    host.add.mockImplementation(
+      () => new Promise<RuntimeLinkResult>((resolve) => settle.push(resolve)),
+    );
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    renderIntegration("nexus", host);
+    await screen.findByText("nexus:writer");
+    const actions = lastActions(seen);
+    const input = { kind: "nexus-thread", source: "s", targetId: "t" };
+
+    const committed = actions.add(input);
+    const conflict = actions.add(input);
+    const unknown = actions.add(input);
+    contribution("nexus").activation!.retry();
+    settle[0]!({ status: "committed", receipt: WRITER_RECEIPT });
+    settle[1]!({ status: "refused", code: "owner_conflict", message: "taken" });
+    settle[2]!({ status: "refused", code: "unknown", message: "lost" });
+
+    await expect(committed).resolves.toMatchObject({ code: "retired", committed: true });
+    await expect(conflict).resolves.toMatchObject({ code: "retired", committed: false });
+    await expect(unknown).resolves.toMatchObject({ code: "unknown" });
+  });
+
+  it("ignores a runtimeLinkWrite a plugin tries to set through its binding", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: (props) => {
+            seen.nexus.push(props);
+            return <div>{props.runtimeLinkActions ? "writer" : "read-only"}</div>;
+          },
+          open: ({ projectId }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+          // @ts-expect-error the write capability is read from the manifest, never bound
+          runtimeLinkWrite: { kinds: ["nexus-thread"] },
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith(undefined, false) },
+      ]),
+      entries: entriesWith(plugin),
+    });
+
+    renderIntegration("nexus", hostActions());
+
+    expect(await screen.findByText("read-only")).toBeTruthy();
+    expect(contribution("nexus").runtimeLinkWrite).toBeUndefined();
+    expect(seen.nexus.every((props) => !("runtimeLinkActions" in props))).toBe(true);
+  });
+
+  it("passes the host's runtime links through to a ready provider's open", async () => {
+    const open = vi.fn((input: { projectId: string }) => ({
+      extensionId: "lens.testnexus",
+      surfaceId: "home",
+      params: { projectId: input.projectId },
+    }));
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith({
+        activate(ctx) {
+          GOOD_PLUGIN.activate(ctx);
+          ctx.projectIntegrations.bind("nexus", { Render: () => <div>ready</div>, open });
+        },
+      }),
+    });
+    renderIntegration("nexus", hostActions());
+    await screen.findByText("ready");
+    const input = {
+      projectId: "project-7",
+      selectedId: "link-1",
+      runtimeLinks: [writerLink("link-1")],
+    };
+
+    contribution("nexus").open(input);
+
+    expect(open).toHaveBeenCalledWith(input);
   });
 });
 

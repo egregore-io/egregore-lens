@@ -1,0 +1,245 @@
+# Project runtime-link write port
+
+Status: Implemented in source; running-app verification pending.
+Owner: Projects (storage, host door, dashboard). Providers own the targets and
+sources they link.
+Registry: [00-index.md](./00-index.md) (row C35)
+
+A project integration can declare that it writes runtime links (for example a
+Nexus thread or agent linked to a project). Projects owns persistence. The
+provider owns choosing and validating a target and its source. This contract
+defines the door between the two: the manifest declaration, the host-built
+writer handed to the integration's `Render`, the identity stamped on every
+write, bounded results, retirement, and the widened `open` seat.
+
+## Storage identity
+
+A runtime link row is
+`{id, project_id, kind, source, target_id, role, metadata, created_at,
+updated_at, provider_id, integration_id}`.
+
+- `kind` and `role` are tokens matching `[a-z0-9][a-z0-9._-]{0,63}`.
+- `source` and `target_id` are opaque locators of 1 to 512 Unicode code points,
+  not blank, with no control characters (Unicode category Cc). Storage keeps
+  them exactly as given. It never trims, case-folds or rewrites them. A
+  `source` locates a target, such as a Gateway URL. It is never a credential
+  and never proof of authorization.
+- `metadata` is a bounded flat map of primitive values. It cannot carry owner
+  fields.
+- The identity of a scoped link is `(project_id, kind, source, target_id)`. A
+  partial unique index enforces it where `source IS NOT NULL`.
+- Legacy rows have `source`, `provider_id` and `integration_id` set to `NULL`.
+  They are never backfilled, deduplicated or rewritten.
+
+## Two write paths
+
+| Path | Runtime verbs | Stamp | Remove scope | Result |
+|---|---|---|---|---|
+| Trusted Projects API | `projects.addRuntimeLink`, `projects.removeRuntimeLink` | none (rows stay unstamped) | any row of the project, by `(project_id, id)` | `ProjectDetail` |
+| Scoped provider door | `projects.addScopedRuntimeLink`, `projects.removeScopedRuntimeLink` | `{provider_id, integration_id}` | only a row with the same project, id and owner | bounded receipt |
+
+A scoped add that collides on identity with another owner's row or an
+unstamped row writes nothing and is refused. A duplicate of the provider's own
+row keeps `id` and `created_at`, refreshes `updated_at`, and replaces `role` or
+`metadata` only when the request supplies them.
+
+Plugins never call either verb. The only door a plugin gets is the
+`runtimeLinkActions` prop described below. No window event, backend namespace
+call or `ctx` member reaches runtime link storage.
+
+## Declared gate
+
+A `contributes.projectIntegrations[]` entry declares the capability in its
+manifest:
+
+```json
+{ "id": "nexus", "contract": "lens.project-nexus", "version": 1,
+  "title": "Project threads", "goToLabel": "Go to thread",
+  "runtimeLinks": { "write": ["nexus-thread", "nexus-agent"] } }
+```
+
+`write` is non-empty and unique, and every kind follows the storage token
+rule. Both manifest gates (TypeScript and Python) reject any other
+`runtimeLinks` field. Without `runtimeLinks` the integration stays read-only.
+
+## Adapter filtering
+
+The kernel adapter (`src/plugin/registerManifestPlugins.tsx`,
+`makeLazyProjectIntegration`) is the single place where render props reach a
+manifest integration.
+
+- It reads the declared kinds from the validated manifest closure, never from
+  the plugin's binding. It carries them on the registered contribution as
+  `runtimeLinkWrite: { kinds }`.
+- `ProjectIntegrationBinding` omits `runtimeLinkWrite`, so `bind()` cannot
+  declare it. A value smuggled in at runtime is ignored, because the adapter
+  builds the contribution itself.
+- It strips `runtimeLinkActions` from the props of every integration that did
+  not declare the capability, even when the host passes one.
+- For a declaring integration it passes a fenced wrapper, never the host's
+  object (see Retirement).
+
+The Projects Bento adds a second check. It forwards `runtimeLinkActions` only
+when the contribution carries `runtimeLinkWrite`. Bundled integrations
+registered without a manifest, such as Action Board, never declare the
+capability and stay read-only.
+
+## Provider stamp
+
+The host stamps every scoped write with
+`{provider_id: <plugin id>, integration_id: <integration id>}`. It takes both
+from the extension registry entry of the rendered integration, never from the
+caller. The add and remove inputs have no owner, project or kind-list fields.
+Extra properties on the argument objects are ignored and never reach storage.
+
+The stamp records durable product-data ownership. It is not installation
+identity: it survives a reinstall of the same plugin. It is not an
+authorization grant either. A provider gets the door only while its manifest
+declares the capability, its activation is current, and the project view it
+was built for is still showing.
+
+## Kind fence
+
+`add` refuses a kind outside the declared `write` list with
+`kind_not_declared`, before anything is sent. Storage stays generic and does not
+know which kinds a provider declared. The fence is host-side, which is
+acceptable under the C34 trusted-process model.
+
+## Requests
+
+```ts
+type ProjectRuntimeLinkActions = Readonly<{
+  add(input: { kind: string; source: string; targetId: string;
+               role?: string; metadata?: Record<string, string | number | boolean | null> }):
+    Promise<RuntimeLinkResult>;
+  remove(input: { id: string }): Promise<RuntimeLinkResult>;
+}>;
+```
+
+The host reads each known field once. It checks `source` and `targetId` on the
+raw strings: non-blank, at most 512 code points, no Cc control characters. It
+does not parse or normalise them. A Gateway URL is stored exactly as the
+provider sent it. Checks that belong to the provider stay with the provider.
+For example, Nexus rejects a decorated Gateway URL (userinfo, query or
+fragment) before it calls `add`. `role` must be a token, and `metadata` must be
+a flat object of finite primitives with no owner keys. `remove` takes a link id
+(1 to 128 characters, no surrounding whitespace, no control characters).
+
+## Bounded results
+
+Results are a discriminated union. Nothing is thrown for an expected outcome.
+
+```ts
+type RuntimeLinkResult =
+  | { status: "committed"; receipt: RuntimeLinkReceipt }
+  | RuntimeLinkRefusal;
+type RuntimeLinkReceipt = {
+  id: string; kind: string; source: string; targetId: string;
+  role: string; createdAt: number; updatedAt: number;
+};
+type RuntimeLinkRefusal =
+  | { status: "refused"; code: "retired"; committed: boolean; message: string }
+  | { status: "refused";
+      code: "kind_not_declared" | "invalid" | "owner_conflict" | "not_found"
+          | "unavailable" | "unknown";
+      message: string };
+```
+
+| Code | Meaning | Committed |
+|---|---|---|
+| `kind_not_declared` | Kind outside the manifest list | no, nothing sent |
+| `invalid` | Host or storage validation refused the request | no |
+| `owner_conflict` | Identity held by another owner or an unstamped row | no |
+| `not_found` | Remove matched no row of this project and owner (another provider's row, a legacy row, another project's row or an unknown id) | no |
+| `retired` | Project view or activation no longer current | `committed` field |
+| `unavailable` | The host could not send (no backend bridge) | no, nothing sent |
+| `unknown` | Timeout or transport loss after dispatch | unknown |
+
+A committed add or remove returns exactly the seven receipt fields. A removal
+returns the receipt of the removed link. The bridge carries errors as messages,
+so the host recognises the stable storage refusal texts, for example the
+`runtime_link_owner_conflict` message. It maps any other failure after
+dispatch to `unknown`. `unknown` is never reported as committed or as not
+committed, and the host never retries it.
+
+After a commit, while the project view is still current, the host reads the
+project detail again through its own host API and applies it. The provider sees
+the change through the existing `runtimeLinks` read prop.
+
+## Retirement
+
+Two fences apply, and each one checks before the call and again before
+returning:
+
+- **Project view.** The dashboard creates a generation token per project view
+  and publishes it from the effect that resets the surface on a project change.
+  Writers built for an earlier view compare against the current token.
+- **Activation.** The adapter captures the ready activation. Retry and
+  deactivation replace or drop it. Deactivation counts from the moment it
+  starts.
+
+Disposition:
+
+- A fence that fails before dispatch returns `retired` with `committed: false`
+  and makes no storage call.
+- A storage receipt that arrives after retirement returns `retired` with
+  `committed: true`. The host does not refresh or apply the stale project and
+  drops the provider data in the receipt.
+- A definite non-commit refusal that arrives after retirement becomes
+  `retired` with `committed: false`.
+- `unknown` stays `unknown`.
+
+## Open seat
+
+`open(input)` now takes
+`{ projectId, selectedId, runtimeLinks? }`. The host passes its current
+`runtimeLinks` for `projectId`. The field is optional, so existing providers
+compile unchanged.
+
+- **Runtime link selection (the Nexus slot).** `selectedId` is a link id. The
+  host calls `open` only when that id belongs to a link of the rendered
+  project. Otherwise Go-to is disabled and nothing opens.
+- **Item selection (the Action Board slot).** This is unchanged: `selectedId`
+  is an item id and Action Board's `open` behaves as before.
+- **Provider not ready.** The adapter opens the provider's first declared
+  surface with `{projectId}` only. It never forwards `selectedId` as a target,
+  so an unavailable provider never opens a substitute.
+
+The dashboard also passes only links whose `project_id` matches the rendered
+project. This applies to both `Render` and `open`.
+
+## Legacy links
+
+Legacy unstamped links stay in storage untouched and reach providers through
+`runtimeLinks`. Providers show them as unresolved (relink required). The
+Nexus provider gains that rendering in the provider slice; this deliverable
+does not change it. This deliverable has no removal control for them. The scoped `remove` refuses them
+as `not_found`, and the dashboard has no trusted Projects control for removing
+links yet.
+
+## Not covered
+
+- Provider-side matching and open: the Nexus declaration, choosing `source`
+  from the connected Gateway, matching by `(source, target)`, source-scoped
+  thread and agent open, and the unresolved/mismatch/unavailable states.
+  Those belong to the provider slice, together with updating its local port
+  types.
+- Linking from the chat surface (a project picker on a conversation) and the
+  embedded full chat inside a project.
+- Storage enforcement of declared kinds.
+- Verification in the running desktop app. Unit and component tests cover the
+  behaviour in this note.
+
+## Enforcement
+
+- Manifest gate: `src/plugin/schema/lens-plugin-manifest.v1.schema.json`
+  (`projectIntegrationRuntimeLinks`, `runtimeLinkKind`), the generated TS/Python
+  validators, and shared fixtures `src/plugin/schema/fixtures/*runtime-links*`.
+  A Python test pins the kind pattern to the storage rule.
+- Adapter: `src/plugin/registerManifestPlugins.tsx` (`fenceRuntimeLinkActions`,
+  `isCurrentActivation`, `makeLazyProjectIntegration`), tested in
+  `src/plugin/__tests__/registerManifestPlugins.test.tsx`.
+- Host: `src/ui/extensions/projects-dashboard/projectRuntimeLinkActions.ts`
+  (+ test), `ProjectIntegrationBento.tsx` (+ test) and
+  `ProjectsDashboardSurface.tsx` (`ProjectsDashboardSurface.navigation.test.tsx`).
+- Types: `src/ports/extensions/ProjectIntegrationPort.ts`.

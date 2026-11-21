@@ -1542,6 +1542,10 @@
     font-size: var(--lens-text-xs);
   }
 
+  .lens-project-integration-goto:disabled {
+    cursor: default;
+  }
+
   .lens-project-integration-body {
     min-width: 0;
     padding: var(--lens-space-3);

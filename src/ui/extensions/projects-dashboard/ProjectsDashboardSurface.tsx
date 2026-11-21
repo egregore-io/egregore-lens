@@ -63,6 +63,7 @@ import {
 } from "../project-wiki/projectWikiEvents";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
 import {
   officialProjectIntegration,
   officialProjectPluginId,
@@ -162,13 +163,23 @@ export function ProjectsDashboardSurface({
     useState<ExpandedProjectBento>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  // One generation token per project visit. Runtime link writes captured for
+  // an earlier visit no longer match the current one and retire.
+  const projectGeneration = useMemo(() => ({ projectId }), [projectId]);
+  const currentProjectGeneration = useRef<object | null>(null);
 
   useEffect(() => {
+    currentProjectGeneration.current = projectGeneration;
     setDashboardTab(projectDashboardTabForScopeChange());
     setExpandedBento(null);
     setSelectedActionId(null);
     setSelectedThreadId(null);
-  }, [projectId]);
+    return () => {
+      if (currentProjectGeneration.current === projectGeneration) {
+        currentProjectGeneration.current = null;
+      }
+    };
+  }, [projectGeneration]);
 
   useEffect(() => {
     let cancelled = false;
@@ -557,6 +568,9 @@ export function ProjectsDashboardSurface({
                 <ProjectIntegrationArea
                   integrations={projectIntegrations}
                   projectId={scope.projectId}
+                  projectGeneration={projectGeneration}
+                  currentProjectGeneration={currentProjectGeneration}
+                  onProjectDetail={setProjectDetail}
                   runtimeLinks={projectDetail?.runtime_links ?? []}
                   expanded={expandedBento}
                   selectedActionId={selectedActionId}
@@ -900,6 +914,9 @@ function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
 function ProjectIntegrationArea({
   integrations,
   projectId,
+  projectGeneration,
+  currentProjectGeneration,
+  onProjectDetail,
   runtimeLinks,
   expanded,
   selectedActionId,
@@ -911,6 +928,9 @@ function ProjectIntegrationArea({
 }: {
   integrations: readonly OwnedProjectIntegration[];
   projectId: string;
+  projectGeneration: object;
+  currentProjectGeneration: MutableRefObject<object | null>;
+  onProjectDetail(detail: ProjectDetail): void;
   runtimeLinks: readonly ProjectDetail["runtime_links"][number][];
   expanded: ExpandedProjectBento;
   selectedActionId: string | null;
@@ -922,6 +942,21 @@ function ProjectIntegrationArea({
 }) {
   const actionBoard = useProjectDependency(integrations, "action-board");
   const nexus = useProjectDependency(integrations, "nexus");
+  // Built from the registry entry; undefined unless its manifest declared writes.
+  const actionBoardWriter = useProjectRuntimeLinkActions({
+    owned: officialProjectIntegration(integrations, "action-board"),
+    projectId,
+    visit: projectGeneration,
+    currentVisit: currentProjectGeneration,
+    applyDetail: onProjectDetail,
+  });
+  const nexusWriter = useProjectRuntimeLinkActions({
+    owned: officialProjectIntegration(integrations, "nexus"),
+    projectId,
+    visit: projectGeneration,
+    currentVisit: currentProjectGeneration,
+    applyDetail: onProjectDetail,
+  });
   return (
     <section className="lens-projects-integration-grid" aria-label="Project integrations">
       <ProjectIntegrationBento
@@ -930,6 +965,7 @@ function ProjectIntegrationArea({
         projectId={projectId}
         runtimeLinks={runtimeLinks}
         selectedId={selectedActionId}
+        runtimeLinkActions={actionBoardWriter}
         onSelect={onSelectAction}
         onToggle={() => onToggle("action-board")}
         onNavigate={onNavigate}
@@ -940,6 +976,8 @@ function ProjectIntegrationArea({
         projectId={projectId}
         runtimeLinks={runtimeLinks}
         selectedId={selectedThreadId}
+        selection="runtime-link"
+        runtimeLinkActions={nexusWriter}
         onSelect={onSelectThread}
         onToggle={() => onToggle("nexus")}
         onNavigate={onNavigate}

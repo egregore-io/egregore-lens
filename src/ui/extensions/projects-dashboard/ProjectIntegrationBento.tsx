@@ -1,8 +1,10 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import type {
+  ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRuntimeLink,
+  ProjectRuntimeLinkActions,
 } from "@/ports";
 import type { ProjectDependencyState } from "./projectDependencyState";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
@@ -13,10 +15,33 @@ export type ProjectIntegrationBentoProps = {
   projectId: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
+  /**
+   * How `selectedId` is read: an item id the provider owns (default), or a
+   * runtime link id that must belong to `projectId` before open is called.
+   */
+  selection?: "item" | "runtime-link";
+  /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
+  runtimeLinkActions?: ProjectRuntimeLinkActions;
   onSelect(id: string): void;
   onToggle(): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
 };
+
+function projectOpenInput(
+  selection: "item" | "runtime-link",
+  projectId: string,
+  selectedId: string | null,
+  runtimeLinks: readonly ProjectIntegrationRuntimeLink[],
+): ProjectIntegrationOpenInput | null {
+  if (
+    selection === "runtime-link" &&
+    selectedId !== null &&
+    !runtimeLinks.some((link) => link.id === selectedId)
+  ) {
+    return null;
+  }
+  return { projectId, selectedId, runtimeLinks };
+}
 
 export function ProjectIntegrationBento({
   state,
@@ -24,11 +49,23 @@ export function ProjectIntegrationBento({
   projectId,
   runtimeLinks,
   selectedId,
+  selection = "item",
+  runtimeLinkActions,
   onSelect,
   onToggle,
   onNavigate,
 }: ProjectIntegrationBentoProps) {
   const expandRef = useRef<HTMLButtonElement | null>(null);
+  // Only this project's links reach the provider, for display and for open.
+  const projectLinks = useMemo(
+    () => runtimeLinks.filter((link) => link.project_id === projectId),
+    [projectId, runtimeLinks],
+  );
+  const openInput = projectOpenInput(selection, projectId, selectedId, projectLinks);
+  const writer =
+    state.status === "ready" && state.contract.runtimeLinkWrite
+      ? runtimeLinkActions
+      : undefined;
   const title =
     state.status === "ready"
       ? state.contract.title
@@ -67,9 +104,10 @@ export function ProjectIntegrationBento({
           <button
             type="button"
             className="lens-project-integration-goto"
-            onClick={() =>
-              onNavigate(state.contract.open({ projectId, selectedId }))
-            }
+            disabled={openInput === null}
+            onClick={() => {
+              if (openInput) onNavigate(state.contract.open(openInput));
+            }}
           >
             {state.contract.goToLabel}
             <ArrowUpRight aria-hidden="true" />
@@ -85,9 +123,10 @@ export function ProjectIntegrationBento({
             <state.contract.Render
               mode={expanded ? "expanded" : "summary"}
               projectId={projectId}
-              runtimeLinks={runtimeLinks}
+              runtimeLinks={projectLinks}
               selectedId={selectedId}
               onSelect={onSelect}
+              {...(writer ? { runtimeLinkActions: writer } : {})}
             />
           </RegionErrorBoundary>
         ) : (

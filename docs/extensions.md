@@ -374,17 +374,78 @@ Plugin code binds behavior during activation:
 ```tsx
 ctx.projectIntegrations.bind("nexus", {
   Render: ProjectThreads,
-  open: ({ projectId, selectedId }) => ({
-    extensionId: "lens.nexus",
-    surfaceId: "nexus-conversation",
-    params: {
-      mode: "thread",
-      projectId,
-      ...(selectedId ? { target: selectedId } : {}),
-    },
-  }),
+  // selectedId is a runtime link id here. The host only calls open for a link
+  // of projectId and passes the project's current links.
+  open: ({ projectId, selectedId, runtimeLinks = [] }) => {
+    const link = runtimeLinks.find((item) => item.id === selectedId);
+    return {
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: {
+        mode: "thread",
+        projectId,
+        ...(link ? { target: link.target_id } : {}),
+      },
+    };
+  },
 });
 ```
+
+The `open` input is `{ projectId, selectedId, runtimeLinks? }`. Each Projects
+slot defines what `selectedId` means. For Action Board it is an item id, and
+the host passes it through unchanged. For Nexus it is a runtime link id: the
+host disables Go-to unless that id is a link of the rendered project. When the
+provider is not ready, Projects opens the provider's first surface with
+`projectId` only and never forwards `selectedId` as a target. The provider
+still checks a link's `source` against its own current source before opening
+it.
+
+### Writing runtime links
+
+An integration that links its own targets to a project declares the kinds it
+writes in its manifest entry:
+
+```json
+{
+  "id": "nexus",
+  "contract": "lens.project-nexus",
+  "version": 1,
+  "title": "Project threads",
+  "goToLabel": "Go to thread",
+  "runtimeLinks": { "write": ["nexus-thread"] }
+}
+```
+
+Only then does its `Render` receive `runtimeLinkActions`:
+
+```tsx
+const result = await props.runtimeLinkActions?.add({
+  kind: "nexus-thread",
+  source: gatewayUrl, // stored verbatim; a locator, never a credential
+  targetId: thread.name,
+});
+if (result?.status === "committed") {
+  // result.receipt: {id, kind, source, targetId, role, createdAt, updatedAt}
+} else if (result?.code === "retired" && result.committed) {
+  // written, but this project view or activation is gone: do not apply
+}
+await props.runtimeLinkActions?.remove({ id: link.id });
+```
+
+The host captures the rendered project and stamps each write with the plugin
+id and integration id from its registry. This stamp records ownership, not an
+installation identity or an authorization. A plugin cannot supply a project,
+an owner or extra kinds, and `bind()` cannot declare the capability. `remove`
+only matches links that this integration wrote in this project; any other link
+id returns `not_found`. Results are a committed receipt or a typed refusal
+(`kind_not_declared`, `invalid`, `owner_conflict`, `not_found`, `retired`,
+`unavailable`, `unknown`). A callback kept past a project switch, plugin retry
+or deactivation returns `retired`, with `committed` true only if the write
+landed. After a write the host refreshes the project, and the provider sees the
+change through `runtimeLinks`. Legacy links without a source or owner are
+passed through for display as unresolved, and the provider cannot remove them.
+See
+[project-runtime-link-port.md](./contracts/project-runtime-link-port.md).
 
 Projects resolves through the host. It never imports Action Board or Nexus
 stores, routes, or backend adapters. Resolution is explicit: missing, disabled,

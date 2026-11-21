@@ -13,6 +13,9 @@ const {
   projectIntegrations,
   mockActionSourceRefresh,
   extensionRegistry,
+  mockAddScopedRuntimeLink,
+  mockRemoveScopedRuntimeLink,
+  runtimeStub,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -26,15 +29,23 @@ const {
     revision: 0,
     listeners: new Set<() => void>(),
   },
+  mockAddScopedRuntimeLink: vi.fn(),
+  mockRemoveScopedRuntimeLink: vi.fn(),
+  runtimeStub: { current: null as unknown },
 }));
 
 vi.mock("@/runtime", () => ({
-  useLensRuntime: () => ({
-    projects: {
-      addResource: vi.fn(),
-      removeResource: vi.fn(),
-    },
-  }),
+  useLensRuntime: () => {
+    runtimeStub.current ??= {
+      projects: {
+        addResource: vi.fn(),
+        removeResource: vi.fn(),
+        addScopedRuntimeLink: mockAddScopedRuntimeLink,
+        removeScopedRuntimeLink: mockRemoveScopedRuntimeLink,
+      },
+    };
+    return runtimeStub.current;
+  },
 }));
 
 vi.mock("@/ui/design/primitives", () => ({
@@ -447,5 +458,254 @@ describe("ProjectsDashboardSurface navigation", () => {
       ),
     );
     expect(storageState.get("project-wiki:closed:v1")).toEqual({});
+  });
+});
+
+describe("ProjectsDashboardSurface runtime link door", () => {
+  type RenderProps = {
+    projectId: string;
+    runtimeLinks: Array<{ id: string; project_id: string }>;
+    selectedId: string | null;
+    onSelect(id: string): void;
+    runtimeLinkActions?: {
+      add(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+      remove(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+    };
+  };
+
+  const RECEIPT = {
+    id: "link-1",
+    kind: "nexus-thread",
+    source: "http://127.0.0.1:8765",
+    targetId: "ops",
+    role: "related",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+
+  function link(id: string, projectId: string) {
+    return {
+      id,
+      project_id: projectId,
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      target_id: "ops",
+      role: "related",
+      created_at: 1,
+      updated_at: 2,
+      metadata: {},
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+  }
+
+  function projectDetail(projectId: string, runtimeLinks: unknown[] = []) {
+    return {
+      project: {
+        id: projectId,
+        name: projectId,
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: runtimeLinks,
+      sessions: [],
+    };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  const seen = { nexus: [] as RenderProps[], "action-board": [] as RenderProps[] };
+  const opens = { nexus: vi.fn(), "action-board": vi.fn() };
+
+  function registerIntegrations(select: { nexus?: string; "action-board"?: string } = {}) {
+    for (const [id, title, contract, pluginId] of [
+      ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
+      ["nexus", "Project threads", "lens.project-nexus", "lens.nexus"],
+    ] as const) {
+      projectIntegrations.push({
+        extension: { id: pluginId },
+        integration: {
+          id,
+          title,
+          contract,
+          version: 1,
+          goToLabel: id === "nexus" ? "Go to thread" : "Go to Action Board",
+          ...(id === "nexus" ? { runtimeLinkWrite: { kinds: ["nexus-thread"] } } : {}),
+          Render: (props: RenderProps) => {
+            seen[id].push(props);
+            const choice = select[id];
+            return React.createElement(
+              "button",
+              { type: "button", onClick: () => choice && props.onSelect(choice) },
+              `select ${id}`,
+            );
+          },
+          open: (input: { projectId: string }) => {
+            opens[id](input);
+            return { extensionId: pluginId, surfaceId: id, params: { projectId: input.projectId } };
+          },
+        },
+      });
+    }
+  }
+
+  function surfaceFor(projectId: string) {
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    return (
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId },
+            session: { available: false },
+          },
+          params: { projectId },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId } } as any}
+        updateParams={mockUpdateParams}
+      />
+    );
+  }
+
+  function latest(id: "nexus" | "action-board"): RenderProps {
+    return seen[id].at(-1)!;
+  }
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    mockGetProject.mockReset();
+    mockListProjects.mockReset();
+    mockListProjects.mockResolvedValue({ projects: [] });
+    mockTo.mockReset();
+    mockAddScopedRuntimeLink.mockReset();
+    mockRemoveScopedRuntimeLink.mockReset();
+    storageState.clear();
+    projectIntegrations.splice(0);
+    seen.nexus.length = 0;
+    seen["action-board"].length = 0;
+    opens.nexus.mockReset();
+    opens["action-board"].mockReset();
+  });
+
+  it("writes through the declared integration's scoped door and refreshes its links", async () => {
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1"))
+      .mockResolvedValueOnce(projectDetail("project-1", [link("link-1", "project-1")]));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    render(surfaceFor("project-1"));
+
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    expect(seen["action-board"].length).toBeGreaterThan(0);
+    expect(seen["action-board"].every((props) => !("runtimeLinkActions" in props))).toBe(true);
+
+    let result: unknown;
+    await act(async () => {
+      result = await latest("nexus").runtimeLinkActions!.add({
+        kind: "nexus-thread",
+        source: "http://127.0.0.1:8765",
+        targetId: "ops",
+      });
+    });
+
+    expect(result).toEqual({ status: "committed", receipt: RECEIPT });
+    expect(mockAddScopedRuntimeLink).toHaveBeenCalledWith(
+      "project-1",
+      { provider_id: "lens.nexus", integration_id: "nexus" },
+      { kind: "nexus-thread", source: "http://127.0.0.1:8765", target_id: "ops" },
+    );
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-1", "project-1")]),
+    );
+  });
+
+  it("retires a write whose project was switched away and applies nothing to the new project", async () => {
+    const pending = deferred<typeof RECEIPT>();
+    mockAddScopedRuntimeLink.mockReturnValueOnce(pending.promise);
+    mockGetProject.mockImplementation(async (projectId: string) =>
+      projectId === "project-2"
+        ? projectDetail("project-2", [link("link-2", "project-2")])
+        : projectDetail("project-1", [link("link-1", "project-1")]),
+    );
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+    const projectOneActions = latest("nexus").runtimeLinkActions!;
+
+    const result = projectOneActions.add({
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      targetId: "ops",
+    });
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]),
+    );
+    const projectOneReads = mockGetProject.mock.calls.filter(([id]) => id === "project-1").length;
+    await act(async () => {
+      pending.resolve(RECEIPT);
+    });
+
+    await expect(result).resolves.toMatchObject({
+      status: "refused",
+      code: "retired",
+      committed: true,
+    });
+    expect(mockGetProject.mock.calls.filter(([id]) => id === "project-1")).toHaveLength(
+      projectOneReads,
+    );
+    expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
+    expect(latest("nexus").runtimeLinkActions).not.toBe(projectOneActions);
+  });
+
+  it("opens with the project's runtime links and only for a selected link of this project", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "link-1", "action-board": "action-9" });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to thread" }));
+    expect(opens.nexus).toHaveBeenCalledWith({
+      projectId: "project-1",
+      selectedId: "link-1",
+      runtimeLinks: [link("link-1", "project-1")],
+    });
+    expect(mockTo).toHaveBeenCalledWith(
+      expect.objectContaining({ extensionId: "lens.nexus", extensionSurfaceId: "nexus" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "select action-board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(opens["action-board"]).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "project-1", selectedId: "action-9" }),
+    );
+  });
+
+  it("does not open a Nexus selection that is not a link of the rendered project", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "ops" });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    const goTo = screen.getByRole("button", { name: "Go to thread" }) as HTMLButtonElement;
+    expect(goTo.disabled).toBe(true);
+    fireEvent.click(goTo);
+    expect(opens.nexus).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
   });
 });

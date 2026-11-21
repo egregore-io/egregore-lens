@@ -17,7 +17,7 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -48,6 +48,9 @@ import type {
   ProjectActionItemsSource,
   ProjectIntegrationContribution,
   ProjectIntegrationRenderProps,
+  ProjectRuntimeLinkActions,
+  RuntimeLinkRefusal,
+  RuntimeLinkResult,
 } from "@/ports";
 import type { PluginStorage } from "./storage";
 import {
@@ -934,22 +937,98 @@ function makeLazyRail(
   };
 }
 
+// --- runtime link write fence -------------------------------------------------
+// A ready activation is current while it is still the plugin's published
+// activation and its generation has not been dropped by deactivation.
+function isCurrentActivation(pluginId: string, activation: Activation): boolean {
+  return getActivation(pluginId) === activation && activationGenerations.has(pluginId);
+}
+
+function retiredRuntimeLinkCall(committed: boolean): RuntimeLinkRefusal {
+  return Object.freeze({
+    status: "refused",
+    code: "retired",
+    committed,
+    message: committed
+      ? "The link was written, but the plugin was reloaded or turned off before the result returned."
+      : "The plugin was reloaded or turned off; this link action is no longer valid.",
+  });
+}
+
+/**
+ * Wraps the host's writer for one ready activation. Checked before the call
+ * and again before returning: a stale callback never reaches the host, and a
+ * late result keeps only its commit disposition, not its provider data.
+ */
+function fenceRuntimeLinkActions(
+  actions: ProjectRuntimeLinkActions,
+  isCurrent: () => boolean,
+): ProjectRuntimeLinkActions {
+  const run = async (
+    call: () => Promise<RuntimeLinkResult>,
+  ): Promise<RuntimeLinkResult> => {
+    if (!isCurrent()) return retiredRuntimeLinkCall(false);
+    let result: RuntimeLinkResult;
+    try {
+      result = await call();
+    } catch {
+      result = Object.freeze({
+        status: "refused",
+        code: "unknown",
+        message: "The outcome of the link request is unknown.",
+      });
+    }
+    if (isCurrent()) return result;
+    if (result.status === "committed") return retiredRuntimeLinkCall(true);
+    if (result.code === "retired" || result.code === "unknown") return result;
+    return retiredRuntimeLinkCall(false);
+  };
+  return Object.freeze({
+    add: (input) => run(() => actions.add(input)),
+    remove: (input) => run(() => actions.remove(input)),
+  });
+}
+
 function makeLazyProjectIntegration(
   manifest: PluginManifest,
   integration: NonNullable<PluginManifest["contributes"]["projectIntegrations"]>[number],
   entries: PluginEntries,
 ): ProjectIntegrationContribution {
   const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+  // The write capability comes from the validated manifest closure only; a
+  // binding cannot add or widen it.
+  const declaredWriteKinds = integration.runtimeLinks?.write;
+  const runtimeLinkWrite = declaredWriteKinds
+    ? Object.freeze({ kinds: Object.freeze([...declaredWriteKinds]) })
+    : undefined;
 
-  function ManifestProjectIntegration(props: ProjectIntegrationRenderProps) {
+  function ManifestProjectIntegration({
+    runtimeLinkActions,
+    ...props
+  }: ProjectIntegrationRenderProps) {
     const activation = useActivation(manifest, entries);
+    // Stripped for every integration that did not declare the capability.
+    const fencedActions = useMemo(
+      () =>
+        runtimeLinkWrite && runtimeLinkActions && activation.status === "ready"
+          ? fenceRuntimeLinkActions(runtimeLinkActions, () =>
+              isCurrentActivation(manifest.id, activation),
+            )
+          : undefined,
+      [activation, runtimeLinkActions],
+    );
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
     if (activation.status !== "ready") return null;
     const binding = activation.binds.projectIntegrations.get(integration.id);
     if (!binding) return null;
-    return <binding.Render {...props} />;
+    return (
+      <binding.Render
+        {...props}
+        {...(fencedActions ? { runtimeLinkActions: fencedActions } : {})}
+      />
+    );
   }
 
   return {
@@ -958,6 +1037,7 @@ function makeLazyProjectIntegration(
     version: integration.version,
     title: integration.title,
     goToLabel: integration.goToLabel,
+    ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
@@ -978,13 +1058,12 @@ function makeLazyProjectIntegration(
           ?.open(input);
         if (target) return target;
       }
+      // Not ready: open the provider's own home. The opaque selectedId is
+      // never forwarded as a target, so nothing substitutes for the provider.
       return {
         extensionId: manifest.id,
         surfaceId: firstSurfaceId,
-        params: {
-          projectId: input.projectId,
-          ...(input.selectedId ? { target: input.selectedId } : {}),
-        },
+        params: { projectId: input.projectId },
       };
     },
     sessionProvenance: (sessionIds) => {

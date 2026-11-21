@@ -1,10 +1,11 @@
 """Action Board product tables in the Lens store (``ui-cache.sqlite3``).
 
-NON-REBUILDABLE PRODUCT DATA. The tables created here hold user data (tracks,
-the task's track). They live in the same SQLite file as ``projects`` and
-``action_items`` so that every write which spans them is one transaction, but
-they are not a cache projection: nothing can rebuild them. Never drop,
-rebuild, reset or move them, and never treat the file as disposable.
+NON-REBUILDABLE PRODUCT DATA. The tables and columns created here hold user
+data (tracks, the task's track). They live in the same SQLite file as
+``projects`` and ``action_items`` so that every write which spans them is one
+transaction, but they are not a cache projection: nothing can rebuild them.
+Never drop, rebuild, reset or move them, and never treat the file as
+disposable.
 
 Migration rules:
 
@@ -26,9 +27,11 @@ without touching the cache code that opens the connection.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
-# (kind, name, sql). Applied in order; each is skipped when already present.
+# (kind, name, sql), applied in order; each is skipped when already present.
+# kind is "table", "index" or "column"; a column's name is "table.column".
 _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     (
         "table",
@@ -55,28 +58,58 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
         ON action_tracks (project_id, position)
         """,
     ),
+    # The task's optional track. Mirrors ``trackId`` in ``item_json``; NULL on
+    # every row written before it existed (those rows are never rewritten).
+    (
+        "column",
+        "action_items.track_id",
+        "ALTER TABLE action_items ADD COLUMN track_id TEXT",
+    ),
+    (
+        "index",
+        "idx_action_items_track",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_items_track
+        ON action_items (track_id)
+        """,
+    ),
 )
 
 
-def _object_names(conn: Any) -> set[tuple[str, str]]:
-    return {
+def _present(conn: Any) -> set[tuple[str, str]]:
+    present = {
         (str(row[0]), str(row[1]))
         for row in conn.execute(
             "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')"
         ).fetchall()
     }
+    tables = {name.split(".", 1)[0] for kind, name, _sql in _ACTION_BOARD_OBJECTS if kind == "column"}
+    for table in sorted(tables):
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall():
+            present.add(("column", f"{table}.{row[1]}"))
+    return present
 
 
 def _schema_is_current(conn: Any) -> bool:
-    present = _object_names(conn)
+    present = _present(conn)
     return all((kind, name) in present for kind, name, _sql in _ACTION_BOARD_OBJECTS)
 
 
 def _apply_missing(conn: Any) -> None:
-    present = _object_names(conn)
+    present = _present(conn)
     for kind, name, sql in _ACTION_BOARD_OBJECTS:
-        if (kind, name) not in present:
+        if (kind, name) in present:
+            continue
+        if kind != "column":
             conn.execute(sql)
+            continue
+        column = name.split(".", 1)[1]
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError as exc:
+            # The one benign race: another connection added it first.
+            if str(exc).strip().lower() != f"duplicate column name: {column}":
+                raise
 
 
 def ensure_action_board_schema(conn: Any) -> None:

@@ -21,7 +21,11 @@ from lens.domains.projects.action_board_rules import (
     multiline_text,
     single_line_text,
 )
-from lens.domains.projects.action_items import _read_connection, _write_transaction
+from lens.domains.projects.action_items import (
+    _clear_track_from_items,
+    _read_connection,
+    _write_transaction,
+)
 from lens.schemas import (
     ActionTrack,
     ActionTrackCreateArgs,
@@ -243,12 +247,13 @@ async def action_track_delete_impl(
     body: ActionTrackDeleteArgs,
     app_handle: "AppHandle",
 ) -> ActionTrackDeleteResult:
-    """Delete one track. Never deletes tasks."""
+    """Delete one track. Never deletes tasks: in the same transaction its
+    tasks become track-less and stay in their project."""
     track_id = entity_id(body.id, "track id")
     with _write_transaction() as conn:
         track = _require_track(conn, track_id)
+        cleared = _clear_track_from_items(conn, track_id, int(time.time() * 1000))
         conn.execute("DELETE FROM action_tracks WHERE id = ?", (track_id,))
-    cleared = 0
     emit_change(
         app_handle,
         _CHANGE_CHANNEL,

@@ -25,7 +25,12 @@ import lens.stores.action_board_schema as abs_mod
 import lens.stores.scaffold_cache as sc
 
 _NEW_TABLES = ("action_tracks",)
-_NEW_INDEXES = ("idx_action_tracks_project_position",)
+_NEW_INDEXES = ("idx_action_tracks_project_position", "idx_action_items_track")
+_PREVIOUS_ACTION_ITEM_COLUMNS = [
+    "id", "title", "description", "status", "priority", "assignee_json",
+    "acceptance_criteria", "origin_json", "parent_id", "project_id", "repo",
+    "metadata_json", "item_json", "created_at", "updated_at", "completed_at",
+]
 
 # item_json exactly as the previous code serialised it (sorted keys, compact).
 _LEGACY_ITEM_A = {
@@ -220,6 +225,20 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
     ]
 
 
+def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
+    _open_store()
+    columns = _columns(db_path, "action_items")
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id"]
+    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    assert (col_type, notnull, default, pk) == ("TEXT", 0, None, 0)
+    conn = _raw(db_path)
+    try:
+        info = conn.execute("PRAGMA index_info(idx_action_items_track)").fetchall()
+    finally:
+        conn.close()
+    assert [row[2] for row in info] == ["track_id"]
+
+
 def test_track_state_is_checked_by_the_table(db_path: Path) -> None:
     _open_store()
     conn = _raw(db_path)
@@ -267,6 +286,42 @@ def test_upgrade_keeps_previous_rows_ids_and_bytes(db_path: Path, monkeypatch: p
         assert after_schema[name] == row, f"{name} changed"
     for name in _NEW_TABLES + _NEW_INDEXES:
         assert name in after_schema
+    columns = _columns(db_path, "action_items")
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id"]
+    conn = _raw(db_path)
+    try:
+        assert conn.execute("SELECT id, track_id FROM action_items ORDER BY id").fetchall() == [
+            ("item-a", None),
+            ("item-b", None),
+        ]
+    finally:
+        conn.close()
+
+
+def test_previous_action_items_read_back_with_no_track(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from lens.domains.projects.action_items import action_items_list_impl
+
+    _make_previous_store(db_path, monkeypatch)
+    before_bytes = _item_json_bytes(db_path)
+
+    loop = asyncio.new_event_loop()
+    try:
+        items = loop.run_until_complete(action_items_list_impl(object())).items
+    finally:
+        loop.close()
+
+    by_id = {item.id: item for item in items}
+    assert set(by_id) == {"item-a", "item-b"}
+    assert by_id["item-a"].trackId is None
+    assert by_id["item-a"].egregoreProjectId == ""
+    assert by_id["item-a"].metadata == {"waiting_on": "Earl"}
+    assert by_id["item-b"].trackId is None
+    assert by_id["item-b"].egregoreProjectId == "proj-1"
+    assert by_id["item-b"].description == "line one\nline two"
+    # Reading never rewrites a stored row.
+    assert _item_json_bytes(db_path) == before_bytes
 
 
 def test_reopening_a_migrated_store_is_a_noop(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

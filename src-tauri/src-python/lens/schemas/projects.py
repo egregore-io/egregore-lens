@@ -390,6 +390,9 @@ class ActionItem(BaseModel):
     source: str = "lens"
     project: str = ""
     egregoreProjectId: str = ""
+    # Optional track of ``egregoreProjectId``; ``None`` = no track. Items
+    # stored before tracks existed carry no key and read back as ``None``.
+    trackId: str | None = None
     assignee: ActionItemAssignee = ActionItemAssignee()
     acceptance_criteria: str = ""
     origin: ActionItemOrigin = ActionItemOrigin()

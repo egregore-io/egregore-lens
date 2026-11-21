@@ -1,6 +1,17 @@
 """Action item persistence commands for the projects domain.
 
 Portable — only SQLite + schemas. No runtime/session_manager coupling.
+
+Action items are non-rebuildable product data in the Lens store. An item may
+carry an optional ``trackId`` (``item_json``) mirrored in the ``track_id``
+column. The task/track/project invariant is checked inside each write
+transaction (the store does not enforce foreign keys):
+
+- a track set on an item belongs to the item's project (an item with no
+  project cannot have a track);
+- moving an item to another project clears its track unless the same write
+  names a track of the new project; echoing the old track does not count;
+- an unknown (or deleted) track id is refused.
 """
 from __future__ import annotations
 
@@ -14,6 +25,7 @@ from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
+from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
 from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
@@ -127,6 +139,8 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     parent_id = item.get("parent_id")
     item["parent_id"] = str(parent_id) if parent_id else None
     item["egregoreProjectId"] = str(item.get("egregoreProjectId") or item.get("project_id") or "")
+    track_id = item.get("trackId")
+    item["trackId"] = (track_id.strip() or None) if isinstance(track_id, str) else None
     item["repo"] = str(item.get("repo") or "")
     item["metadata"] = _flat_primitive_metadata(item.get("metadata"))
     item["owner"] = str(item.get("owner") or "unassigned")
@@ -157,6 +171,77 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _requested_track_id(value: Any) -> str | None:
+    """A ``trackId`` from a caller: ``None``/empty means no track."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RuntimeError("invalid trackId")
+    track_id = value.strip()
+    if not track_id:
+        return None
+    if len(track_id) > ID_MAX or has_control_character(track_id):
+        raise RuntimeError("invalid trackId")
+    return track_id
+
+
+def _require_track_of_project(conn: Any, track_id: str, project_id: str) -> None:
+    if not project_id:
+        raise RuntimeError("an action item needs a project to have a track")
+    row = conn.execute(
+        "SELECT project_id FROM action_tracks WHERE id = ?",
+        (track_id,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError(f"action track not found: {track_id}")
+    if str(row[0]) != project_id:
+        raise RuntimeError(f"action track {track_id} belongs to another project")
+
+
+def _resolve_update_track(
+    conn: Any,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    project_id: str,
+) -> str | None:
+    """The item's track after an update, per the module invariant.
+
+    A ``trackId`` equal to the stored one is an echo (the board sends whole
+    items as patches), not a request, so it never pins a moved item to the
+    old project's track.
+    """
+    old_track = previous.get("trackId")
+    supplied = "trackId" in patch
+    requested = _requested_track_id(patch.get("trackId")) if supplied else old_track
+    is_request = supplied and requested != old_track
+    if is_request and requested is not None:
+        _require_track_of_project(conn, requested, project_id)
+        return requested
+    if project_id != previous.get("egregoreProjectId", ""):
+        return None
+    return requested
+
+
+def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
+    """Make every item of a track track-less, in the caller's transaction."""
+    rows = conn.execute(
+        "SELECT item_json FROM action_items WHERE track_id = ? ORDER BY id",
+        (track_id,),
+    ).fetchall()
+    for row in rows:
+        item = _action_item_from_row(row).model_dump()
+        item["trackId"] = None
+        item["updatedAt"] = now_ms
+        _upsert_action_item(conn, _normalize_action_item_dict(item))
+    return len(rows)
+
+
+def _track_change_payload(previous_track: str | None, track: str | None) -> dict[str, Any]:
+    if previous_track == track:
+        return {}
+    return {"trackChanged": True, "trackId": track, "previousTrackId": previous_track}
+
+
 def _action_item_json(item: ActionItem) -> dict[str, Any]:
     return _normalize_action_item_dict(item.model_dump())
 
@@ -179,9 +264,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             id, title, description, status, priority,
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
-            created_at, updated_at, completed_at
+            created_at, updated_at, completed_at, track_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -196,7 +281,8 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             metadata_json = excluded.metadata_json,
             item_json = excluded.item_json,
             updated_at = excluded.updated_at,
-            completed_at = excluded.completed_at
+            completed_at = excluded.completed_at,
+            track_id = excluded.track_id
         """,
         (
             item["id"],
@@ -215,6 +301,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             created_s,
             now_s,
             float(completed) / 1000 if isinstance(completed, int) else None,
+            item["trackId"],
         ),
     )
 
@@ -224,7 +311,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    with _connect_ui_cache_db() as conn:
+    with _read_connection() as conn:
         rows = conn.execute(
             "SELECT item_json FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
@@ -235,10 +322,18 @@ async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
+    """Create (or replace, by id) an item. A given track must be of its project."""
+    track_id = _requested_track_id(body.item.trackId)
     item = _action_item_json(body.item)
-    with _connect_ui_cache_db() as conn:
+    item["trackId"] = track_id
+    with _write_transaction() as conn:
+        if track_id is not None:
+            _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         _upsert_action_item(conn, item)
-    emit_change(app_handle, "action_items_changed", {"id": item["id"], "created": True})
+    payload: dict[str, Any] = {"id": item["id"], "created": True}
+    if track_id is not None:
+        payload["trackId"] = track_id
+    emit_change(app_handle, "action_items_changed", payload)
     return ActionItem(**item)
 
 
@@ -249,7 +344,7 @@ async def action_item_update_impl(
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
-    with _connect_ui_cache_db() as conn:
+    with _write_transaction() as conn:
         row = conn.execute(
             "SELECT item_json FROM action_items WHERE id = ?",
             (action_id,),
@@ -265,8 +360,17 @@ async def action_item_update_impl(
         if patch.get("status") and patch.get("status") != "done":
             patch.setdefault("completedAt", None)
         item = _normalize_action_item_dict({**previous, **patch})
+        item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
         _upsert_action_item(conn, item)
-    emit_change(app_handle, "action_items_changed", {"id": item["id"], "updated": True})
+    emit_change(
+        app_handle,
+        "action_items_changed",
+        {
+            "id": item["id"],
+            "updated": True,
+            **_track_change_payload(previous.get("trackId"), item["trackId"]),
+        },
+    )
     return ActionItem(**item)
 
 

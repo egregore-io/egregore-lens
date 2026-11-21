@@ -454,7 +454,8 @@ Current implementation status:
   `projects.action_item*` IPC verbs; legacy localStorage items are migrated once
   and localStorage is only a fallback read cache. Despite the file name these
   tables are non-rebuildable product data. Tracks (`action_tracks`, per project)
-  have backend storage and verbs; no UI uses them yet.
+  and an item's optional `trackId` (`action_items.track_id`) have backend
+  storage and verbs; no UI uses them yet.
 - Not done: TickTick API sync, Linear API sync,
   true drag/reorder operations, extension pin persistence, selected-item context
   contribution, durable action event log/pub-sub dispatch, background Egregore run

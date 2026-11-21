@@ -1116,3 +1116,94 @@ def test_link_delete_and_designation_change_commit_together(db: Path, events: _E
     assert _pm_rows(db) == rows
     assert a.id in _link_ids(project_id)
     assert events.calls == []
+
+
+# ---------------------------------------------------------------------------
+# automatic promotion preserves the designation's source
+# ---------------------------------------------------------------------------
+
+_GW_B = "http://127.0.0.1:8766"  # a second Gateway: same kind, different source
+
+
+def test_promotion_target_refuses_a_successor_from_another_source() -> None:
+    """Ported review witness: a PM on gateway-a, the next same-kind link on
+    gateway-b and evidence that matches gateway-b must not promote."""
+    from lens.domains.projects.project_manager import (
+        _Candidate,
+        _Expected,
+        _Link,
+        _Promotion,
+        _promotion_target,
+        _Row,
+    )
+
+    a = _Link("a", "example.agent", "gateway-a", "agent-a", 1.0)
+    b = _Link("b", "example.agent", "gateway-b", "agent-b", 2.0)
+    c = _Link("c", "example.agent", "gateway-a", "agent-c", 3.0)
+    row = _Row("auto", "a", "example.agent", "gateway-a", "agent-a", 1000, "gateway-a", 1, None, None, 1.0)
+    links = [a, b, c]
+    expected = _Expected(1, frozenset({"a", "b", "c"}))
+    other_source = _Candidate("b", "example.agent", "gateway-b", "agent-b", 2000, "gateway-b")
+
+    assert _promotion_target(row, links, a, _Promotion(expected, other_source)) is None
+
+    # Control: the next link of the same kind on the SAME source is accepted.
+    same_source = _Candidate("c", "example.agent", "gateway-a", "agent-c", 2000, "gateway-a")
+    assert _promotion_target(row, links, a, _Promotion(expected, same_source)) is same_source
+    # Controls: a stale revision and evidence from another source still refuse.
+    stale = _Expected(0, expected.link_set)
+    assert _promotion_target(row, links, a, _Promotion(stale, same_source)) is None
+    mismatched = _Candidate("c", "example.agent", "gateway-a", "agent-c", 2000, "gateway-b")
+    assert _promotion_target(row, links, a, _Promotion(expected, mismatched)) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other source next",
+        "same source next",
+        "same source after another source",
+        "the other-source link in between",
+        "stale revision",
+        "evidence mismatch",
+    ],
+)
+def test_removing_the_pm_link_never_promotes_across_sources(
+    db: Path, events: _Events, case: str
+) -> None:
+    project_id = _project(f"Sources {case}")
+    pm_link = _link(project_id, "paul")  # on _GW
+    if case == "same source next" or case in {"stale revision", "evidence mismatch"}:
+        successor = _link(project_id, "trisha")
+        between = None
+    elif case == "other source next":
+        successor = _link(project_id, "trisha", source=_GW_B)
+        between = None
+    else:
+        between = _link(project_id, "zoe", source=_GW_B)
+        successor = _link(project_id, "trisha")
+    state = _get(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(pm_link)).state
+    promotions = {
+        "other source next": _promotion(pm, successor),
+        "same source next": _promotion(pm, successor),
+        "same source after another source": _promotion(pm, successor),
+        "the other-source link in between": _promotion(pm, between) if between else None,
+        "stale revision": {"expected": _expected(pm, designation_revision=0), "candidate": _cand(successor)},
+        "evidence mismatch": _promotion(pm, successor, evidence_source=_GW_B),
+    }
+    events.calls.clear()
+
+    _remove(project_id, pm_link.id, promotions[case])
+
+    after = _get(project_id)
+    assert (after.policy, after.revision) == ("auto", 2)
+    promoted = case in {"same source next", "same source after another source"}
+    if promoted:
+        assert (after.status, after.link.link_row_id, after.link.source) == ("set", successor.id, _GW)
+        assert after.promoted_from_row_id == pm_link.id
+    else:
+        assert (after.status, after.link, after.promoted_from_row_id) == ("unset", None, None)
+    assert [payload.get("project_manager") for _n, payload, _r in events.calls] == [
+        {"change": "promoted" if promoted else "unset", "revision": 2},
+    ]

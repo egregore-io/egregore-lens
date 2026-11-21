@@ -155,10 +155,15 @@ existing owner and not-found rules and before it is deleted,
     (revision, and the link set as the caller saw it, including the link
     being removed), the candidate matches a link of this project exactly
     (identity, and evidence observed under its own source), its kind is the
-    removed link's kind, and it is exactly the NEXT link of that kind after
-    the removed one in association order. There is no wrap-around: removing
-    the last link of that kind promotes nothing.
-  - otherwise (no evidence, a later or earlier link, another kind, a stale
+    removed link's kind, its source is the stored designation's source
+    (automatic promotion preserves the source; evidence matching the
+    candidate's own source is necessary but not sufficient), and it is
+    exactly the NEXT link of that kind on that source after the removed one
+    in association order. Links on another source are never successors and
+    do not block one. There is no wrap-around: removing the last such link
+    promotes nothing.
+  - otherwise (no evidence, a later or earlier link, another kind, another
+    source, a stale
     capture, a mismatch, a scoped delete) the reference, evidence and
     promotion record are cleared and the policy is kept: the project manager
     is UNSET, never a guessed successor. `explicit` or `auto` with no

@@ -312,10 +312,19 @@ def _first_of_kind(links: list[_Link], kind: str) -> _Link | None:
     return next((link for link in links if link.kind == kind), None)
 
 
-def _next_of_kind_after(links: list[_Link], kind: str, removed: _Link) -> _Link | None:
-    """The first link of ``kind`` after ``removed`` in association order (no wrap)."""
+def _next_of_kind_after(
+    links: list[_Link], kind: str, removed: _Link, source: str | None
+) -> _Link | None:
+    """The first link of ``kind`` on ``source`` after ``removed`` in
+    association order (no wrap). Links on another source are not successors
+    and do not block one."""
     return next(
-        (link for link in links if link.kind == kind and link.order > removed.order), None
+        (
+            link
+            for link in links
+            if link.kind == kind and link.source == source and link.order > removed.order
+        ),
+        None,
     )
 
 
@@ -397,14 +406,20 @@ def _promotion_target(
 
     The successor is anchored to the removed link's own kind (the kind the
     project manager was selected as), so a candidate of another kind can
-    never skip the next link of that kind.
+    never skip the next link of that kind. Automatic promotion also preserves
+    the stored designation's source: evidence that matches the candidate's
+    own source is necessary but not sufficient, and a link on another source
+    is never promoted (the project manager is then unset).
     """
     if promotion is None or _expected_conflict(row, links, promotion.expected) is not None:
         return None
     link = _matching_link(links, promotion.candidate)
     if link is None or link.id == removed.id or link.kind != removed.kind:
         return None
-    following = _next_of_kind_after(links, removed.kind, removed)
+    source = row.link_source
+    if source is None or removed.source != source or link.source != source:
+        return None
+    following = _next_of_kind_after(links, removed.kind, removed, source)
     if following is None or following.id != link.id:
         return None
     return promotion.candidate
@@ -424,7 +439,8 @@ def apply_runtime_link_removal(
     BEFORE the row is deleted, so ``expected.link_set`` is compared with the
     links the caller saw. Only a removal of the stored reference changes
     anything: with valid promotion evidence for the next link of the removed
-    link's kind after it in association order (no wrap-around) it is promoted
+    link's kind on the stored designation's source after it in association
+    order (no wrap-around) it is promoted
     (policy unchanged, promotion recorded); otherwise the reference is cleared
     and the policy is
     kept, so the project manager is unset, never a guessed successor. A

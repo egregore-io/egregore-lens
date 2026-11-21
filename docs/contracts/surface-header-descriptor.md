@@ -1,8 +1,8 @@
 # Surface header descriptor
 
-Status: IN BUILD. The manifest declaration and gate, the host seat and the
-kernel identicon primitive are implemented in source; the first consumer is
-not yet. Running-app verification pending.
+Status: IN BUILD. The manifest declaration and gate, the host seat, the
+kernel identicon primitive and the first consumer (Nexus conversation) are
+implemented in source with tests. Running-app verification pending.
 Owner: workbench header (H0) and the plugin surface plane.
 Registry: [00-index.md](./00-index.md) (row C36). Parent seat:
 [header-seating.md](./header-seating.md) (H0).
@@ -166,6 +166,33 @@ type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHa
   layout, surface params or any title store, and nothing is persisted.
 - The right-region tab title and icon are unchanged in v1 and keep their
   current source (instance title and contribution icon).
+
+## First consumer: Nexus conversation surface
+
+`plugins/lens.nexus/lens-plugin.json` declares `"header": "descriptor"` on
+`nexus-conversation`; `ui/index.tsx` binds `header: makeConversationHeader(ui)`
+beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
+
+- Session panes resolve identity ONLY from the captured params
+  `{gatewayUrl, agentId, sessionId}` (all three required), through the same
+  helpers the pane uses: `ui.laneSourceCurrent(authority)` (connected to
+  exactly the captured Gateway) and `ui.memberForAgent(target, authority)`
+  (exactly one member with those ids).
+- Resolved: `title` from the existing `conversationTitle("session",
+  member.name)` (a rename retitles); `leading` `{kind: "avatar", seed}` with
+  the seed from `avatarForMember(member, snapshot.avatars)`, unchanged;
+  `subtitle` the member's harness worded like the members-list chip
+  (`harnessKind`, omitted when none is reported); `status` `online`/positive
+  when the presence is live (`isLivePresence`, so `busy` counts), otherwise
+  `offline`/neutral. Core attaches no meaning to either.
+- Connected to another Gateway, disconnected, no captured source, an unknown
+  or an ambiguous member: no descriptor, so the existing title and logo stay;
+  never a successor's or a same-named agent's avatar or presence.
+- Threads and DMs: `title` only, from `conversationTitle(mode, target)`.
+- Live updates come from the plugin's existing store subscription
+  (`ui.store.subscribe`); the snapshot is recomputed only when the store
+  snapshot changes and keeps its reference while unchanged. No new poller.
+- Tests: `plugins/lens.nexus/ui/conversationHeader.test.tsx`.
 
 ## Implementation
 

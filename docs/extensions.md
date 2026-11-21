@@ -190,6 +190,11 @@ presentation: no markup, images or handlers, and nothing is persisted. Avatars
 use the kernel identicon from `@lens/plugin`; the seed is yours to derive. See
 `docs/contracts/surface-header-descriptor.md`.
 
+The first consumer is the Nexus conversation surface: the agent's current name,
+identicon, harness and presence, resolved only from the pane's captured
+`{gatewayUrl, agentId, sessionId}`; threads and DMs show their title only, and a
+pane linked on another Gateway keeps its plain title.
+
 Command, modal, toast, and dock contribution types also expose scoped contract
 fields. Their active host paths are still compatibility-oriented until those
 affordances are rendered by extension hosts rather than merely registered.

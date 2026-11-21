@@ -4,7 +4,13 @@
 // import-path change only. No implementation lives here: nexus consumes
 // these types; the host implements them.
 import type { ComponentType } from "react";
-import type { PluginInteropAPI } from "@lens/plugin";
+import type {
+  PluginInteropAPI,
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+} from "@lens/plugin";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
@@ -60,8 +66,16 @@ export type SurfaceRenderProps = {
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;
 export type SurfaceHeaderControls = ComponentType<ExtensionHeaderControlsProps>;
+export type {
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+};
 export type SurfaceBindOptions = {
   HeaderRightControls?: SurfaceHeaderControls;
+  /** C36 header descriptor factory; the manifest surface declares "header": "descriptor". */
+  header?: SurfaceHeaderFactory;
 };
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;

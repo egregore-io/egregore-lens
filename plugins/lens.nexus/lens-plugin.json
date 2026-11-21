@@ -32,6 +32,7 @@
         "chrome": "main",
         "headerInset": "under",
         "headerRightControls": true,
+        "header": "descriptor",
         "presentation": "chat",
         "listed": false,
         "restorableParams": [

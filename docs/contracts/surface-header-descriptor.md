@@ -186,21 +186,42 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   helpers the pane uses: `ui.laneSourceCurrent(authority)` (connected to
   exactly the captured Gateway) and `ui.memberForAgent(target, authority)`
   (exactly one member with those ids).
+- Roster provenance: the roster used must have been READ from the captured
+  source by the latest refresh. `NexusStore.refreshOnce` commits a connected
+  status together with that refresh's members read, and on a failed members
+  read records `errors.members` while retaining the previous roster (possibly
+  another Gateway's). No other path commits a connected status. So identity is
+  used only while the status is connected to the captured Gateway AND the
+  latest commit carries no members error; a retained roster is never relabelled
+  as the current source's truth. No new store field was needed. A refresh
+  still in flight commits nothing, so a pane captured on the new source shows
+  no identity until that source's own roster arrives.
 - Resolved: `title` from the existing `conversationTitle("session",
   member.name)` (a rename retitles); `leading` `{kind: "avatar", seed}` with
   the seed from `avatarForMember(member, snapshot.avatars)`, unchanged;
   `subtitle` the member's harness worded like the members-list chip
   (`harnessKind`, omitted when none is reported); `status` `online`/positive
-  when the presence is live (`isLivePresence`, so `busy` counts), otherwise
-  `offline`/neutral. Core attaches no meaning to either.
-- Connected to another Gateway, disconnected, no captured source, an unknown
-  or an ambiguous member: no descriptor, so the existing title and logo stay;
-  never a successor's or a same-named agent's avatar or presence.
+  when the presence is live (`isLivePresence`, so `busy` counts), `offline`/
+  neutral ONLY on the explicit presence `"offline"`, and `unknown`/neutral for
+  anything else (including the literal `"unknown"`, an empty or an
+  unrecognised value): unknown presence never reads as offline. Core attaches
+  no meaning to either.
+- Connected to another Gateway, disconnected, no captured source, a roster
+  not read from the captured source (failed or still-pending read), an
+  unknown or an ambiguous member: no descriptor, so the existing title and
+  logo stay; never a successor's, a same-named agent's or another Gateway's
+  avatar, harness or presence.
 - Threads and DMs: `title` only, from `conversationTitle(mode, target)`.
 - Live updates come from the plugin's existing store subscription
   (`ui.store.subscribe`); the snapshot is recomputed only when the store
   snapshot changes and keeps its reference while unchanged. No new poller.
-- Tests: `plugins/lens.nexus/ui/conversationHeader.test.tsx`.
+- Tests: `plugins/lens.nexus/ui/conversationHeader.test.tsx` (direct and
+  through the host seat: failed and held refreshes across a source switch,
+  failed same-source refresh, explicit-only offline).
+- Residual: a `members` response carries no Gateway of its own, so if the
+  backend's configured Gateway changes between the status read and the
+  members read of ONE refresh, the frontend cannot tell; closing that needs
+  the backend to tag the roster with its source.
 
 ## Implementation
 

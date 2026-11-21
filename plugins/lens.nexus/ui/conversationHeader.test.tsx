@@ -42,7 +42,14 @@ afterEach(() => {
 });
 
 async function harness(members: Member[], gateway = A, connected = true) {
-  const backend = { gateway, connected, members };
+  const backend = {
+    gateway,
+    connected,
+    members,
+    failMembers: false,
+    holdMembers: false,
+  };
+  const held: Array<{ resolve(): void; reject(error: Error): void }> = [];
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
       return {
@@ -53,7 +60,15 @@ async function harness(members: Member[], gateway = A, connected = true) {
         recordingMode: "gateway",
       };
     }
-    if (verb === "members") return { members: backend.members };
+    if (verb === "members") {
+      if (backend.holdMembers) {
+        const roster = backend.members;
+        return new Promise((resolve, reject) =>
+          held.push({ resolve: () => resolve({ members: roster }), reject }));
+      }
+      if (backend.failMembers) throw new Error("roster unavailable");
+      return { members: backend.members };
+    }
     if (verb === "threads") return { threads: [{ name: "general", members: ["one"], lastAt: Date.now() }] };
     return {};
   });
@@ -74,7 +89,7 @@ async function harness(members: Member[], gateway = A, connected = true) {
       await ui.store.refresh();
     });
   };
-  return { ui, refresh };
+  return { ui, refresh, backend, held };
 }
 
 function instance(params: Record<string, string>): SurfaceHeaderInstance {
@@ -181,6 +196,89 @@ describe("Nexus conversation header descriptor", () => {
   });
 });
 
+describe("Nexus conversation header roster provenance", () => {
+  const ON_B = { ...LINKED, gatewayUrl: B };
+  const memberOnB = (extra: Member = {}): Member =>
+    member({ name: "only-on-B", identity: "identity-from-B", ...extra });
+
+  it("never shows Gateway A's roster in a pane captured on B after B's roster read fails", async () => {
+    const { ui, refresh } = await harness([member({ name: "only-on-A", identity: "identity-from-A" })]);
+    const handle = makeConversationHeader(ui)(instance(ON_B));
+    expect(handle.getSnapshot()).toBeNull();
+    await refresh({ gateway: B, failMembers: true });
+    expect(ui.store.getSnapshot().errors.members).toContain("roster unavailable");
+    expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(B);
+    expect(handle.getSnapshot()).toBeNull();
+    // B's own roster, once read, is used.
+    await refresh({ failMembers: false, members: [memberOnB()] });
+    expect(handle.getSnapshot()?.title).toBe("only-on-B");
+    expect((handle.getSnapshot()?.leading as { seed: string }).seed).toBe("identity-from-B");
+  });
+
+  it("refuses a retained roster when the latest read of the SAME Gateway failed", async () => {
+    const { ui, refresh } = await harness([member()]);
+    const handle = makeConversationHeader(ui)(instance(LINKED));
+    expect(handle.getSnapshot()?.title).toBe("one");
+    await refresh({ failMembers: true });
+    expect(handle.getSnapshot()).toBeNull();
+    await refresh({ failMembers: false });
+    expect(handle.getSnapshot()?.title).toBe("one");
+  });
+
+  it("holds no identity across a held refresh that switches the source", async () => {
+    const { ui, backend, held } = await harness([member({ name: "only-on-A", identity: "identity-from-A" })]);
+    const onA = makeConversationHeader(ui)(instance(LINKED));
+    const onB = makeConversationHeader(ui)(instance(ON_B));
+    expect(onA.getSnapshot()?.title).toBe("only-on-A");
+    Object.assign(backend, { gateway: B, holdMembers: true, members: [memberOnB()] });
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = ui.store.refresh();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    // Status B is not committed without its roster: B shows nothing yet.
+    expect(onB.getSnapshot()).toBeNull();
+    await act(async () => {
+      held[0]!.resolve();
+      await pending;
+    });
+    expect(onB.getSnapshot()?.title).toBe("only-on-B");
+    expect((onB.getSnapshot()?.leading as { seed: string }).seed).toBe("identity-from-B");
+    expect(onA.getSnapshot()).toBeNull();
+    // A second held refresh that FAILS leaves B with no identity.
+    Object.assign(backend, { members: [memberOnB({ name: "renamed" })] });
+    await act(async () => {
+      pending = ui.store.refresh();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    await act(async () => {
+      held[1]!.reject(new Error("roster unavailable"));
+      await pending;
+    });
+    expect(onB.getSnapshot()).toBeNull();
+  });
+
+  it.each([
+    ["unknown", "the literal unknown"],
+    ["", "an empty presence"],
+    ["idle", "an unrecognised presence"],
+  ])("never reads %j (%s) as offline", async (presence) => {
+    const { ui } = await harness([member({ presence })]);
+    const descriptor = makeConversationHeader(ui)(instance(LINKED)).getSnapshot();
+    expect(descriptor?.title).toBe("one");
+    expect(descriptor?.status?.label).not.toBe("offline");
+    expect(descriptor?.status).toEqual({ tone: "neutral", label: "unknown" });
+  });
+
+  it("renders offline only for explicit offline evidence", async () => {
+    const { ui } = await harness([member({ presence: "offline" })]);
+    expect(makeConversationHeader(ui)(instance(LINKED)).getSnapshot()?.status)
+      .toEqual({ tone: "neutral", label: "offline" });
+  });
+});
+
 describe("Nexus conversation header through the host seat", () => {
   it("renders name, avatar, harness and presence, and follows a rename live", async () => {
     const { ui, refresh } = await harness([member()]);
@@ -227,8 +325,52 @@ describe("Nexus conversation header through the host seat", () => {
     expect(screen.getByRole("img", { name: "Status: offline" })).toBeTruthy();
     await refresh({ gateway: B });
     expect(field("title")).toBeNull();
+    expect(field("avatar")).toBeNull();
     expect(view.container.querySelector(".lens-header-chip .u-truncate")?.textContent).toBe("Nexus");
     expect(field("avatar")).toBeNull();
+  });
+});
+
+describe("Nexus conversation header provenance through the host seat", () => {
+  it("does not paint A's avatar in a pane captured on B after B's roster read fails", async () => {
+    const { ui, refresh } = await harness([member({ name: "only-on-A", identity: "identity-from-A" })]);
+    const extension = registerBundledExtension(
+      { id: "lens.c36.nexus-provenance", name: "Nexus", description: "d", status: "installed", Icon: () => null },
+      (host) => host.surfaces.register({
+        id: "nexus-conversation",
+        label: "Nexus",
+        description: "d",
+        preferredChrome: "main",
+        preferredSlot: "main",
+        headerInset: "under",
+        header: "descriptor",
+        headerFactory: makeConversationHeader(ui),
+        Render: () => null,
+      }),
+      { source: "manifest" },
+    );
+    disposers.push(() => void extension.dispose());
+    const pane: WorkbenchPane = {
+      ["active"]: true,
+      chrome: "main",
+      id: "pane-b",
+      kind: "extension",
+      slot: "main",
+      title: "Nexus",
+      extensionId: extension.id,
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "pane-b",
+      params: { ...LINKED, gatewayUrl: B },
+    };
+    const HeaderControls = resolvePaneContribution(pane)!.HeaderControls!;
+    const view = render(<HeaderControls pane={pane} paneId="pane-b" slot="main" />);
+    const field = (name: string) => view.container.querySelector(`[data-surface-header="${name}"]`);
+    expect(field("avatar")).toBeNull();
+    await refresh({ gateway: B, failMembers: true });
+    expect(field("avatar")).toBeNull();
+    expect(field("status")).toBeNull();
+    expect(field("subtitle")).toBeNull();
+    expect(view.container.querySelector(".lens-header-chip .u-truncate")?.textContent).toBe("Nexus");
   });
 });
 

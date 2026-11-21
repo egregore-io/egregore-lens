@@ -158,6 +158,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction (first consumer): the Nexus header uses a roster
+  only when the latest refresh read it from the captured Gateway (connected
+  status for that Gateway committed with no `errors.members`); a roster
+  retained after a failed read, or a refresh still in flight, shows no avatar,
+  harness or presence. Presence reads offline only on the explicit `"offline"`
+  value; `"unknown"`, empty and unrecognised values read `unknown`. Before, a
+  pane captured on Gateway B showed Gateway A's retained member as online
+  after B's roster read failed.
+
 - 2026-11-21 — C36 correction: manifest bind options are snapshotted once at
   `ctx.surfaces.bind` (a throwing getter is that plugin's gate error); the lazy
   header handle's activation listener is exception-safe and a failed

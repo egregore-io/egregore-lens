@@ -157,6 +157,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C40 operation ownership (review fixes). A new thread's first
+  comment re-acquired the current port after the open, so a subject or port
+  change sent the original body to the replacement; `openingThread` cleared
+  before the first comment settled, so the composer could create a second
+  thread; a recipient change coalesced into an ordinary refresh lost its
+  recipient re-read. Every operation now stays with the controller (port and
+  subject) that started it, the start lock and busy state cover open plus
+  first comment, and coalescing keeps the strongest pending requirement.
+
 - 2026-11-21 — C37/C38 review fixes. The delete-with-threads refusal is read
   from one anchored sentence for the captured task only (Electron passes text,
   not the code or count); any other text is a generic "Not deleted" refusal;

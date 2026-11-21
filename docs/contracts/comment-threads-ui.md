@@ -118,6 +118,18 @@ It must behave as follows; each line is tested.
     adapter supplies, with no composer and no actions, for a future legacy
     plan-comments adapter. That adapter is not built.
 13. Two panels on different subjects never mix threads, drafts or errors.
+14. Every operation belongs to the owner that started it: one port and one
+    subject identity (`useCommentThreads` controller). From its first call to
+    its last continuation it uses that owner's port and subject, never the
+    current ones re-read after an await, so nothing reaches a replacement.
+    A new thread's first comment goes to the port that opened the thread,
+    and its outcome still reaches the caller that owns the draft. Open plus
+    first comment is one operation: the owner's start lock and
+    `openingThread` (the New thread composer's busy state) hold until the
+    first append settles, and a second start while one is out is refused.
+    Coalesced refreshes keep the strongest requirement asked for: a
+    recipient change that arrives during a read is served by the trailing
+    read, and survives a read that failed or was dropped.
 
 ## Tests
 
@@ -132,6 +144,11 @@ It must behave as follows; each line is tested.
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
+- `src/ui/features/comments/useCommentThreads.test.tsx`: operation ownership
+  across a port and subject change (new thread, append, close), busy through
+  open plus first comment (no duplicate thread or append), coalesced
+  recipient requirements, including after a failed read. Ported from the
+  owner's review probes.
 - `src/ui/features/comments/commentsBoundary.test.ts`: no host imports (tests
   included); wire field names only in the adapter; the host door's exact
   named exports and no Action Board import of core comments around it.

@@ -1,9 +1,13 @@
 // One subject's comment threads, through the comments port (C40).
 //
-// State belongs to one subject identity (`kind|key`). A subject change starts
-// a new controller; every answer that arrives for an older controller, for a
-// cursor the list has moved past, or after a newer request for the same list
-// is dropped. Refreshes are single-flight with one trailing read, follow the
+// State belongs to one owner: a controller for one port and one subject
+// identity (`kind|key`). A port or subject change starts a new controller.
+// Every operation is bound to the controller that started it, from its first
+// port call to its last continuation: it never re-reads the current port,
+// subject or controller after an await, so nothing it does can reach a
+// replacement. Its answers are applied only while that controller is current;
+// an answer for a cursor the list has moved past, or after a newer request
+// for the same list, is dropped. Refreshes are single-flight with one trailing read, follow the
 // port's change events for this subject, and never apply a read that started
 // before a local write landed. Every port call is contained: a rejection or a
 // synchronous throw becomes an inline error, never an exception in the host.
@@ -58,9 +62,17 @@ export type CommentWriteResult =
 
 type Controller = {
   identity: string;
+  /** The port this owner reads and writes through, for its whole life. */
+  port: CommentsPort;
+  /** The subject (same identity; display hints may update). */
+  subject: CommentSubjectInput;
   disposed: boolean;
   inFlight: boolean;
   again: boolean;
+  /** The strongest recipient requirement asked for and not yet served. */
+  pendingRecipients: "missing" | "all";
+  /** A new thread is being started (open plus its first comment). */
+  starting: boolean;
   localRevision: number;
   olderThreadsSeq: number;
   olderEntriesSeq: Map<string, number>;
@@ -157,11 +169,12 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   const identity = subjectIdentity(port, subject);
   const storeRef = useRef<CommentPanelState>(initialState(identity, port));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
-  const portRef = useRef(port);
-  portRef.current = port;
-  const subjectRef = useRef(subject);
-  subjectRef.current = subject;
   const controllerRef = useRef<Controller | null>(null);
+  // The same owner may get newer display hints; never another owner's subject.
+  const owner = controllerRef.current;
+  if (owner && !owner.disposed && owner.port === port && owner.identity === identity) {
+    owner.subject = subject;
+  }
 
   const apply = useCallback(
     (controller: Controller, update: (state: CommentPanelState) => CommentPanelState) => {
@@ -209,8 +222,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
 
   const loadRecipients = useCallback(
     (controller: Controller, threadIds: readonly string[]) => {
-      const current = portRef.current;
-      if (!current) return;
+      if (controller.disposed) return;
+      const current = controller.port;
       for (const threadId of threadIds) {
         const seq = (controller.recipientsSeq.get(threadId) ?? 0) + 1;
         controller.recipientsSeq.set(threadId, seq);
@@ -239,28 +252,39 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   );
 
   const runRefresh = useCallback(
-    async (controller: Controller, recipientsFor: "missing" | "all" = "missing") => {
-      const current = portRef.current;
-      if (!current || controller.disposed) return;
+    async (controller: Controller, need: "missing" | "all" = "missing") => {
+      if (controller.disposed) return;
+      // Coalescing keeps the strongest requirement: a recipient change that
+      // arrives while a read is out is served by the trailing read.
+      if (need === "all") controller.pendingRecipients = "all";
       if (controller.inFlight) {
         controller.again = true;
         return;
       }
       controller.inFlight = true;
+      const current = controller.port;
       try {
         do {
           controller.again = false;
+          const recipientsFor = controller.pendingRecipients;
+          controller.pendingRecipients = "missing";
+          const keep = () => {
+            if (recipientsFor === "all") controller.pendingRecipients = "all";
+          };
           const startedAt = controller.localRevision;
           const loaded = storeRef.current.threads.length;
           let page;
           try {
             page = await contained(() =>
-              current.listThreads(subjectRef.current, {
+              current.listThreads(controller.subject, {
                 entryLimit: ENTRY_PAGE_SIZE,
                 threadLimit: Math.max(THREAD_PAGE_SIZE, loaded),
               }),
             );
           } catch (error) {
+            // Nothing was applied, so the requirement waits for the next read.
+            keep();
+            if (controller.disposed) return;
             const problem = failure(error);
             apply(controller, (state) => ({
               ...state,
@@ -274,6 +298,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           // A local write landed while this read was out: its answer may
           // predate that write, so read again instead of applying it.
           if (controller.localRevision !== startedAt) {
+            keep();
             controller.again = true;
             continue;
           }
@@ -307,11 +332,21 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   );
 
   useEffect(() => {
+    if (!port) {
+      controllerRef.current = null;
+      storeRef.current = initialState(identity, port);
+      rerender();
+      return;
+    }
     const controller: Controller = {
       identity,
+      port,
+      subject,
       disposed: false,
       inFlight: false,
       again: false,
+      pendingRecipients: "missing",
+      starting: false,
       localRevision: 0,
       olderThreadsSeq: 0,
       olderEntriesSeq: new Map(),
@@ -320,11 +355,6 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     controllerRef.current = controller;
     storeRef.current = initialState(identity, port);
     rerender();
-    if (!port) {
-      return () => {
-        controller.disposed = true;
-      };
-    }
     const [kind, ...keyParts] = identity.split("|");
     const key = keyParts.join("|");
     let unsubscribe: () => void = () => undefined;
@@ -355,19 +385,21 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         // A port whose unsubscribe throws must not take the host down.
       }
     };
+    // The subject is taken once per owner; later display hints for the same
+    // owner arrive through render (see `owner.subject` above).
   }, [apply, identity, port, runRefresh]);
 
   const loadOlderThreads = useCallback(async () => {
     const controller = controllerRef.current;
-    const current = portRef.current;
     const cursor = storeRef.current.olderThreads;
-    if (!controller || !current || cursor === null || storeRef.current.loadingOlderThreads) return;
+    if (!controller || cursor === null || storeRef.current.loadingOlderThreads) return;
+    const current = controller.port;
     controller.olderThreadsSeq += 1;
     const seq = controller.olderThreadsSeq;
     apply(controller, (state) => ({ ...state, loadingOlderThreads: true }));
     try {
       const page = await contained(() =>
-        current.listThreads(subjectRef.current, {
+        current.listThreads(controller.subject, {
           entryLimit: ENTRY_PAGE_SIZE,
           threadLimit: THREAD_PAGE_SIZE,
           olderThan: cursor,
@@ -409,10 +441,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   const loadOlderEntries = useCallback(
     async (threadId: string) => {
       const controller = controllerRef.current;
-      const current = portRef.current;
       const thread = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
       const cursor = thread?.olderEntries ?? null;
-      if (!controller || !current || !thread || cursor === null || thread.loadingOlder) return;
+      if (!controller || !thread || cursor === null || thread.loadingOlder) return;
+      const current = controller.port;
       const seq = (controller.olderEntriesSeq.get(threadId) ?? 0) + 1;
       controller.olderEntriesSeq.set(threadId, seq);
       updateThread(controller, threadId, (state) => ({ ...state, loadingOlder: true }));
@@ -446,13 +478,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     [updateThread],
   );
 
-  const appendTo = useCallback(
-    async (threadId: string, body: string): Promise<CommentWriteResult> => {
-      const controller = controllerRef.current;
-      const current = portRef.current;
-      if (!controller || !current) {
-        return { ok: false, threadId, error: { message: "Comments are not available.", detail: null } };
-      }
+  // One append, bound to `controller` from its call to its follow-up refresh.
+  const appendWith = useCallback(
+    async (controller: Controller, threadId: string, body: string): Promise<CommentWriteResult> => {
+      const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: "append", error: null }));
       try {
         const entry = await contained(() => current.appendComment(threadId, body));
@@ -479,52 +508,83 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     [runRefresh, updateThread],
   );
 
+  const appendTo = useCallback(
+    (threadId: string, body: string): Promise<CommentWriteResult> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed) {
+        return Promise.resolve({
+          ok: false,
+          threadId,
+          error: { message: "Comments are not available.", detail: null },
+        });
+      }
+      return appendWith(controller, threadId, body);
+    },
+    [appendWith],
+  );
+
+  // Open plus first comment is one operation of one owner: it holds the
+  // owner's start lock and `openingThread` until the first append settles,
+  // and its append goes to the port that opened the thread, even if the panel
+  // has moved on (the caller still gets the outcome for its draft).
   const startThread = useCallback(
     async (body: string): Promise<CommentWriteResult> => {
       const controller = controllerRef.current;
-      const current = portRef.current;
-      if (!controller || !current) {
+      if (!controller || controller.disposed) {
         return { ok: false, threadId: null, error: { message: "Comments are not available.", detail: null } };
       }
+      if (controller.starting) {
+        return {
+          ok: false,
+          threadId: null,
+          error: { message: "A thread is already being started.", detail: null },
+        };
+      }
+      controller.starting = true;
+      const current = controller.port;
+      const subjectAtStart = controller.subject;
       apply(controller, (state) => ({ ...state, openingThread: true, newThreadError: null }));
-      let opened: CommentThreadView;
       try {
-        opened = await contained(() => current.openThread(subjectRef.current));
-      } catch (error) {
-        const problem = failure(error);
-        const result = notice(
-          problem.code === "not_found"
-            ? "Not saved: this subject no longer exists."
-            : "Could not start a thread.",
-          problem,
-        );
+        let opened: CommentThreadView;
+        try {
+          opened = await contained(() => current.openThread(subjectAtStart));
+        } catch (error) {
+          const problem = failure(error);
+          const result = notice(
+            problem.code === "not_found"
+              ? "Not saved: this subject no longer exists."
+              : "Could not start a thread.",
+            problem,
+          );
+          apply(controller, (state) => ({
+            ...state,
+            newThreadError: result,
+            unavailable: state.unavailable || problem.code === "not_found",
+          }));
+          return { ok: false, threadId: null, error: result };
+        }
+        controller.localRevision += 1;
         apply(controller, (state) => ({
           ...state,
-          openingThread: false,
-          newThreadError: result,
-          unavailable: state.unavailable || problem.code === "not_found",
+          threads: [
+            freshThread(opened),
+            ...state.threads.filter((thread) => thread.thread.id !== opened.id),
+          ],
         }));
-        return { ok: false, threadId: null, error: result };
+        return await appendWith(controller, opened.id, body);
+      } finally {
+        controller.starting = false;
+        apply(controller, (state) => ({ ...state, openingThread: false }));
       }
-      controller.localRevision += 1;
-      apply(controller, (state) => ({
-        ...state,
-        openingThread: false,
-        threads: [
-          freshThread(opened),
-          ...state.threads.filter((thread) => thread.thread.id !== opened.id),
-        ],
-      }));
-      return appendTo(opened.id, body);
     },
-    [appendTo, apply],
+    [appendWith, apply],
   );
 
   const setThreadState = useCallback(
     async (threadId: string, next: "close" | "reopen"): Promise<boolean> => {
       const controller = controllerRef.current;
-      const current = portRef.current;
-      if (!controller || !current) return false;
+      if (!controller || controller.disposed) return false;
+      const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: next, error: null }));
       try {
         const thread = await contained(() =>

@@ -18,7 +18,6 @@ import {
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
-  actionToDraft,
   filterActionItems,
   filterTitle,
   getActionBoardRouteState,
@@ -43,6 +42,15 @@ import {
   writeSelectedActionId,
 } from "./actionBoardStore";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
+import {
+  draftConflicts,
+  draftEditorFor,
+  editDraft,
+  isDraftDirty,
+  markDraftSaved,
+  reconcileDraftEditor,
+  takeOtherDraftValue,
+} from "./actionBoardDraft";
 import { ActionDetail } from "./ActionBoardDetail";
 import {
   CalendarProjection,
@@ -439,8 +447,13 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
   );
-  const [draft, setDraft] = useState<DraftAction>(EMPTY_DRAFT);
-  const [dirty, setDirty] = useState(false);
+  // The draft is owned per field by the user's edits (see actionBoardDraft):
+  // store refreshes, including the echo of this editor's own save, only
+  // update fields the user has not changed since the value last sent or seen.
+  const [editor, setEditor] = useState(() => draftEditorFor(null));
+  const draft = editor.draft;
+  const dirty = isDraftDirty(editor);
+  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
 
   const selected = useMemo(
@@ -467,13 +480,7 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   }, [closeDetail, selectedId]);
 
   useEffect(() => {
-    if (!selected) {
-      setDraft(EMPTY_DRAFT);
-      setDirty(false);
-      return;
-    }
-    setDraft(actionToDraft(selected));
-    setDirty(false);
+    setEditor((current) => reconcileDraftEditor(current, selected));
   }, [selected]);
 
   useEffect(() => {
@@ -493,19 +500,16 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   const saveSelected = useCallback(() => {
     if (!selected) return;
     const now = Date.now();
+    const saved: DraftAction = {
+      ...draft,
+      title: draft.title.trim() || "Untitled action",
+    };
     setItems((current) =>
       current.map((item) =>
-        item.id === selected.id
-          ? {
-              ...item,
-              ...draft,
-              title: draft.title.trim() || "Untitled action",
-              updatedAt: now,
-            }
-          : item,
+        item.id === selected.id ? { ...item, ...saved, updatedAt: now } : item,
       ),
     );
-    setDirty(false);
+    setEditor((current) => markDraftSaved(current, saved));
   }, [draft, selected, setItems]);
 
   const deleteSelected = useCallback(() => {
@@ -518,15 +522,16 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
 
   return (
     <ActionDetail
+      conflicts={conflicts}
       dirty={dirty}
       draft={draft}
       projects={projects}
       projectNameById={projectNameById}
       selected={selected}
-      onChange={(patch) => {
-        setDraft((current) => ({ ...current, ...patch }));
-        setDirty(true);
-      }}
+      onChange={(patch) => setEditor((current) => editDraft(current, patch))}
+      onUseOtherVersion={(field) =>
+        setEditor((current) => takeOtherDraftValue(current, field))
+      }
       onDelete={deleteSelected}
       onClose={closeDetail}
       onSave={saveSelected}

@@ -26,25 +26,76 @@ import {
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
+import type { DraftField } from "./actionBoardDraft";
 import { Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
 
+const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
+  title: "Title",
+  description: "Description",
+  status: "Status",
+  priority: "Priority",
+  egregoreProjectId: "Egregore project",
+  assignee: "Assignee",
+  metadata: "Waiting on",
+  acceptance_criteria: "Acceptance criteria",
+  dueDate: "Due date",
+  repo: "Repo",
+  branch: "Branch",
+  owner: "Owner",
+  executionMode: "Execution",
+  source: "Source",
+  project: "Project tag",
+  labels: "Labels",
+  linearKey: "Linear key",
+  linearUrl: "Linear URL",
+  scheduledStart: "Scheduled start",
+  scheduledEnd: "Scheduled end",
+  estimateMinutes: "Estimate minutes",
+  repoUrl: "Repo URL",
+  linkedFile: "Linked file",
+  linkedSessionIds: "Linked sessions",
+  linkedPullRequest: "Pull request URL",
+  linkedIssue: "Issue URL",
+  runId: "Run id",
+  sessionId: "Session id",
+  lastAgentStatus: "Last agent status",
+  lastAgentError: "Last agent error",
+};
+
+function draftValueText(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "(empty)";
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "(empty)";
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.id === "string") return record.id || "(empty)";
+    if (typeof record.waiting_on === "string") return record.waiting_on || "(empty)";
+    return JSON.stringify(value);
+  }
+  return String(value);
+}
+
 export function ActionDetail({
+  conflicts = [],
   dirty,
   draft,
   onChange,
   onClose,
   onDelete,
   onSave,
+  onUseOtherVersion,
   projectNameById,
   projects,
   selected,
 }: {
+  /** User-owned fields another writer changed, with that writer's value. */
+  conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   dirty: boolean;
   draft: DraftAction;
   onChange: (patch: Partial<DraftAction>) => void;
   onClose: () => void;
   onDelete: () => void;
   onSave: () => void;
+  onUseOtherVersion?: (field: DraftField) => void;
   projectNameById: Map<string, string>;
   projects: ProjectMeta[];
   selected: ActionItem | null;
@@ -83,6 +134,36 @@ export function ActionDetail({
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
+          {conflicts.length ? (
+            <section
+              className="lens-board-detail-section u-stack u-gap-2"
+              role="status"
+              aria-label="Changed elsewhere"
+            >
+              {conflicts.map(({ field, otherValue }) => {
+                const label = DRAFT_FIELD_LABEL[field] ?? field;
+                return (
+                  <div key={field} className="u-row u-gap-2">
+                    <Pill tone="amber">Changed elsewhere</Pill>
+                    <span className="u-min-w-0 u-flex-1">
+                      {label} is now "{draftValueText(otherValue)}". Your text is kept;
+                      Save replaces it.
+                    </span>
+                    {onUseOtherVersion ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Use other version of ${label}`}
+                        onClick={() => onUseOtherVersion(field)}
+                      >
+                        Use other version
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </section>
+          ) : null}
           <section className="lens-board-detail-section">
             <Field label="Title">
               <Input

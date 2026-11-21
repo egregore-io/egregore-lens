@@ -152,6 +152,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — Action Board detail editor owns its draft per field. It used
+  to replace the whole draft and clear "Unsaved" whenever the selected item
+  changed, so the echo of its own save (the backend restamps `updatedAt`) or
+  any refresh discarded typing made since. Each field now has a base (the
+  value last saved or adopted); a field differing from it is the user's and
+  no refresh writes over it. Untouched fields follow the store. Another
+  writer's change to a field being edited keeps the user's text and shows
+  "Changed elsewhere" with the other value and "Use other version"; Save
+  then writes the user's text.
+
 - 2026-11-21 — Action Board writers through the store. The store gains
   `updateActionBoardItem(id, patch)`: the host's `updateActionItem` result
   and error unchanged, with the returned item written into the one cache.

@@ -282,6 +282,65 @@ types in this note.
   source. Thread history and posting still read by name against the current
   Gateway, so the panel offers no Link thread control in this slice.
 
+## Fleet source
+
+A project's Fleet lists its native sessions and, beside them, the runtime
+links that providers declare as Fleet members (for example linked agents).
+
+- **Declaration.** A manifest entry declares
+  `"fleet": { "kinds": [...], "label": "..." }`. The kinds use the storage token
+  rule and the label is 1 to 64 characters. The adapter reads it from the
+  validated manifest and carries it on the contribution as `fleetDeclaration`.
+  `ProjectIntegrationBinding` omits that field, and a binding cannot declare
+  it. Without a declaration there is no Fleet source, whatever the binding
+  supplies. The write capability still comes only from `runtimeLinks.write`.
+  The declaration is a manifest field and not a binding field because the
+  host must list linked entries while the provider is not active or has
+  failed. At that point no binding exists.
+- **Source.** The binding supplies
+  `fleet: { getSnapshot(links), subscribe(listener), refresh(links) }`, the
+  same triple as `actionItems`. The HOST passes in the captured project's
+  current links of the declared kinds on every read. The provider projects
+  them over its existing store and keeps no per-project state, second poller
+  or persisted live state. Rows are
+  `{linkId, label, state: "online" | "offline" | "unavailable" | "unresolved",
+  detail?}`. The adapter exposes a lazy source before activation: `getSnapshot`
+  returns `null` until a ready binding exists, and `refresh` activates the
+  plugin. A refresh that resolves after its activation was replaced returns
+  the current source's snapshot instead.
+- **Host.** `useProjectLinkedFleet` iterates the official integrations in a
+  fixed order. It never names a provider. It reads `getSnapshot(links)` during
+  render and re-reads after a notification or a settled refresh. It refreshes
+  once per capture of (project, link identity fields, registry revision), and
+  it retires notifications and refreshes from an earlier capture.
+  `buildProjectFleetLinkMembers` admits only rows whose `linkId` is a link of
+  the rendered project with a declared kind. Foreign and unknown ids are
+  ignored, and a link claimed by an earlier integration is not listed twice.
+  Read visibility does not depend on the owner stamp, so links written
+  through the trusted path are listed. A null source is always `unresolved`
+  and is not opened. If the provider cannot project (no source, `null`, a
+  throw or a rejected refresh), the links are listed from `metadata.label`,
+  or the declared label, and marked "<registered provider title> unavailable"
+  and not live. Native rows are unaffected.
+- **Rows.** `ProjectFleetMember` is a discriminated union of
+  `{kind: "session"}` (unchanged native rows) and `{kind: "link"}` rows. A link
+  row has no `SessionMeta`. It never reaches the native focus, launch or
+  profile controls. Its click calls the integration's `open` with
+  `{projectId, selectedId: linkId, runtimeLinks}`. `online` is presence, not
+  work, so link rows never count toward running or idle. Thread links are not
+  declared as Fleet kinds and never appear.
+- **Refresh.** The project rail's Fleet reads the project's links itself
+  (`useProjectRuntimeLinks`). `useProjectFleet` re-reads on `sessions_changed`
+  and `projects_changed`. Both fence late results: only the newest read
+  started for the project still shown applies, so a newly saved link appears
+  without a reload.
+- **Nexus.** `lens.nexus` declares `fleet: {kinds: ["nexus-agent"], label:
+  "Nexus agent"}`. Its source maps each link through the same resolution as
+  its panel. Live presence (online or busy) is `online`. A roster that
+  reports `offline` is `offline`. Another presence, another Gateway, no
+  connection, or a missing or ambiguous agent is `unavailable` with the
+  reason. A null source is `unresolved`. `refresh` is the store's own refresh.
+
 ## Not covered
 
 - Thread linking from the panel, and source fencing of thread history and
@@ -309,6 +368,14 @@ types in this note.
   covers descendant layout cleanup and setup, unmount, ABA, an uncommitted
   render, and late hydration).
 - Types: `src/ports/extensions/ProjectIntegrationPort.ts`.
+- Fleet: manifest `fleet` (schema `projectIntegrationFleet`, both generated
+  gates, fixtures `*project-integration-fleet*`), adapter
+  `makeLazyProjectFleet`, host `projectFleet.ts`
+  (`buildProjectFleetLinkMembers`), `useProjectLinkedFleet.ts`,
+  `useProjectFleet.ts`, `ProjectDashboardWidgets.tsx` and the project rail's
+  `ProjectsRailSections.tsx` (tests: `projectFleet.test.ts`,
+  `useProjectLinkedFleet.test.tsx`, `ProjectDashboardWidgets.fleet.test.tsx`,
+  `rail/projectFleetRail.test.tsx`, `registerManifestPlugins.test.tsx`).
 - Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx`
   (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the
   opened target through the real conversation surface).

@@ -171,6 +171,36 @@ export type ProjectIntegrationOpenInput = {
   runtimeLinks?: readonly ProjectIntegrationRuntimeLink[];
 };
 
+/**
+ * One linked target as a Fleet member. `online` means connected or present,
+ * NOT working; `offline` needs provider evidence; anything else the provider
+ * cannot establish is `unavailable`.
+ */
+export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
+
+export type ProjectFleetLinkRow = Readonly<{
+  linkId: string;
+  label: string;
+  state: ProjectFleetLinkState;
+  detail?: string;
+}>;
+
+/**
+ * Read-only Fleet projection over the project's runtime links. The host
+ * passes the project's current links of the declared Fleet kinds on every
+ * read and admits only rows for those link ids. `null` means the provider
+ * cannot project right now.
+ */
+export type ProjectFleetSource = {
+  getSnapshot(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): readonly ProjectFleetLinkRow[] | null;
+  subscribe(listener: () => void): () => void;
+  refresh(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectFleetLinkRow[] | null>;
+};
+
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
@@ -181,6 +211,8 @@ export type ProjectActionItemsSource = {
 export type ProjectIntegrationBinding = {
   Render: ComponentType<ProjectIntegrationRenderProps>;
   actionItems?: ProjectActionItemsSource;
+  /** Fleet projection; its kinds and label are declared in the manifest. */
+  fleet?: ProjectFleetSource;
   open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };

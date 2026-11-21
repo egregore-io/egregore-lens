@@ -508,6 +508,68 @@ describe("Nexus project integration: open", () => {
   });
 });
 
+describe("Nexus project integration: fleet source", () => {
+  it("projects linked agents over the existing store: presence, positive offline, unavailable and unresolved", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({
+        members: [
+          member({ name: "ada-renamed", agentId: "a_ada", sessionId: "s1", presence: "busy", currentWork: "reviewing" }),
+          member({ name: "bo", agentId: "a_bo", sessionId: "s2", presence: "offline" }),
+          member({ name: "cy", agentId: "a_cy", sessionId: "s3", presence: "stale" }),
+          member({ name: "ada", agentId: "a_imposter", sessionId: "s4" }),
+        ],
+      }),
+    );
+    expect(
+      binding.fleet!.getSnapshot([
+        agentLink("a_ada", { metadata: { label: "ada" } }),
+        agentLink("a_bo"),
+        agentLink("a_cy"),
+        agentLink("a_gone", { metadata: { label: "gone" } }),
+        agentLink("a_elsewhere", { source: OTHER_GATEWAY, metadata: { label: "elsewhere" } }),
+        agentLink("a_legacy", { source: null, metadata: { label: "legacy" } }),
+        runtimeLink("nexus-thread", "thread-one"),
+      ]),
+    ).toEqual([
+      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "reviewing" },
+      { linkId: "link-a_bo", label: "bo", state: "offline" },
+      { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "Presence stale" },
+      { linkId: "link-a_gone", label: "gone", state: "unavailable", detail: "Not on this Gateway" },
+      { linkId: "link-a_elsewhere", label: "elsewhere", state: "unavailable", detail: "Linked on another Gateway" },
+      { linkId: "link-a_legacy", label: "legacy", state: "unresolved", detail: "Unresolved source — relink required" },
+    ]);
+  });
+
+  it("is unavailable, never offline, while no Gateway is connected", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({
+        status: { configured: true, connected: false, gatewayUrl: GATEWAY },
+        members: [member({ name: "ada", agentId: "a_ada", sessionId: "s1", presence: "offline" })],
+      }),
+    );
+    expect(binding.fleet!.getSnapshot([agentLink("a_ada", { metadata: { label: "ada" } })])).toEqual([
+      { linkId: "link-a_ada", label: "ada", state: "unavailable", detail: "Nexus is not connected" },
+    ]);
+  });
+
+  it("reuses the store's own subscription and refresh, with no poller of its own", async () => {
+    const refresh = vi.fn(async () => undefined);
+    const subscribe = vi.fn(() => () => undefined);
+    const ui = fakeUi({ members: [member({ name: "ada", agentId: "a_ada", sessionId: "s1" })] });
+    const binding = createProjectNexusIntegrationBinding({
+      ...ui,
+      store: { ...ui.store, refresh, subscribe },
+    });
+    const listener = () => undefined;
+    binding.fleet!.subscribe(listener);
+    expect(subscribe).toHaveBeenCalledWith(listener);
+    await expect(binding.fleet!.refresh([agentLink("a_ada")])).resolves.toEqual([
+      { linkId: "link-a_ada", label: "ada", state: "online" },
+    ]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+});
+
 // --- fakes --------------------------------------------------------------------
 
 function member(overrides: Partial<NexusMember> & { name: string; sessionId: string }): NexusMember {

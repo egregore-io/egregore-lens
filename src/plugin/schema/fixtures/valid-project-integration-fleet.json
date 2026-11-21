@@ -1,0 +1,30 @@
+{
+  "name": "valid-project-integration-fleet",
+  "folder": "lens.fleetprovider",
+  "valid": true,
+  "raw": {
+    "id": "lens.fleetprovider",
+    "name": "Fleet provider",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "fleet": {
+            "kinds": [
+              "nexus-agent",
+              "a",
+              "kind.v2_beta-1"
+            ],
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      ]
+    }
+  }
+}

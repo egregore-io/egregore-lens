@@ -1,0 +1,34 @@
+{
+  "name": "invalid-project-integration-fleet-label-control",
+  "folder": "lens.badfleet",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badfleet",
+    "contributes.projectIntegrations[0].fleet.label",
+    "fleet.label must be a non-blank string of at most 64 characters without control characters",
+    "Use a short human label such as \"Linked agent\""
+  ],
+  "raw": {
+    "id": "lens.badfleet",
+    "name": "Fleet provider",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "fleet": {
+            "kinds": [
+              "nexus-agent"
+            ],
+            "label": "Nexus\u0007agent"
+          }
+        }
+      ]
+    }
+  }
+}

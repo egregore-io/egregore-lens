@@ -55,6 +55,8 @@ const context = {
   projectIntegrationFields: fieldNames(defs.projectIntegration),
   projectIntegrationRuntimeLinksFields: fieldNames(defs.projectIntegrationRuntimeLinks),
   runtimeLinkKindPattern: defs.runtimeLinkKind.pattern,
+  projectIntegrationFleetFields: fieldNames(defs.projectIntegrationFleet),
+  projectIntegrationFleetLabelMaxLength: defs.projectIntegrationFleet.properties.label.maxLength,
   agentToolFields: fieldNames(defs.agentTool),
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
@@ -108,6 +110,10 @@ const RAIL_FIELDS = ${json(c.railFields)} as const;
 const COMMAND_FIELDS = ${json(c.commandFields)} as const;
 const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = ${json(c.projectIntegrationRuntimeLinksFields)} as const;
+const PROJECT_INTEGRATION_FLEET_FIELDS = ${json(c.projectIntegrationFleetFields)} as const;
+const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength};
+// Unicode category Cc, as the Projects locator rule.
+const FLEET_LABEL_CONTROL = /[\\u0000-\\u001f\\u007f-\\u009f]/;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
@@ -159,6 +165,15 @@ export interface PluginProjectIntegrationContribution {
   goToLabel: string;
   /** Absent: read-only. Present: the declared runtime link write capability. */
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
+  /** Runtime link kinds this integration projects into a project's Fleet. */
+  fleet?: PluginProjectIntegrationFleet;
+}
+
+export interface PluginProjectIntegrationFleet {
+  /** Runtime link kinds that are Fleet members (e.g. linked agents). */
+  kinds: readonly string[];
+  /** Human label for those members, e.g. "Linked agent". */
+  label: string;
 }
 
 export interface PluginAgentToolContribution {
@@ -781,6 +796,43 @@ export function validateRawPluginManifest(
           seenKinds.add(kind);
         }
       }
+      if (integration.fleet !== undefined) {
+        const fleetLocus = \`\${locus}.fleet\`;
+        if (!isRecord(integration.fleet)) {
+          return fail(folder, fleetLocus, "projectIntegrationFleetObject");
+        }
+        const fleetExtra = firstExtraKey(integration.fleet, PROJECT_INTEGRATION_FLEET_FIELDS);
+        if (fleetExtra) return fail(folder, \`\${fleetLocus}.\${fleetExtra}\`, "extraField");
+        const fleetKinds = integration.fleet.kinds;
+        if (!Array.isArray(fleetKinds) || fleetKinds.length === 0) {
+          return fail(folder, \`\${fleetLocus}.kinds\`, "projectIntegrationFleetKindsInvalid");
+        }
+        const seenFleetKinds = new Set<string>();
+        for (const [kindIndex, kind] of (fleetKinds as unknown[]).entries()) {
+          const kindLocus = \`\${fleetLocus}.kinds[\${kindIndex}]\`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenFleetKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              \`duplicate runtime link kind "\${kind}"\`,
+            );
+          }
+          seenFleetKinds.add(kind);
+        }
+        const fleetLabel = integration.fleet.label;
+        if (
+          typeof fleetLabel !== "string" ||
+          fleetLabel.trim().length === 0 ||
+          Array.from(fleetLabel).length > PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(fleetLabel)
+        ) {
+          return fail(folder, \`\${fleetLocus}.label\`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
     }
 
     for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
@@ -989,6 +1041,10 @@ RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
 COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
 PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(${pyTuple(c.projectIntegrationRuntimeLinksFields)})
+PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(${pyTuple(c.projectIntegrationFleetFields)})
+PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength}
+# Unicode category Cc, as the Projects locator rule.
+FLEET_LABEL_CONTROL = re.compile(r"[\\u0000-\\u001f\\u007f-\\u009f]")
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
@@ -1054,6 +1110,11 @@ class ProjectIntegrationRuntimeLinks(_Model):
     write: list[str] = Field(min_length=1)
 
 
+class ProjectIntegrationFleet(_Model):
+    kinds: list[str] = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
@@ -1063,6 +1124,7 @@ class ProjectIntegrationContribution(_Model):
     runtime_links: ProjectIntegrationRuntimeLinks | None = Field(
         default=None, alias="runtimeLinks"
     )
+    fleet: ProjectIntegrationFleet | None = None
 
 
 class AgentToolContribution(_Model):
@@ -1537,6 +1599,38 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                             f'duplicate runtime link kind "{kind}"',
                         )
                     seen_kinds.add(kind)
+            if "fleet" in integration_record:
+                fleet_locus = f"{locus}.fleet"
+                fleet_record = _record(integration_record["fleet"])
+                if fleet_record is None:
+                    return _gate(folder, fleet_locus, "projectIntegrationFleetObject")
+                fleet_extra = _extra_key(fleet_record, PROJECT_INTEGRATION_FLEET_FIELDS)
+                if fleet_extra:
+                    return _gate(folder, f"{fleet_locus}.{fleet_extra}", "extraField")
+                fleet_kinds = fleet_record.get("kinds")
+                if not isinstance(fleet_kinds, list) or not fleet_kinds:
+                    return _gate(folder, f"{fleet_locus}.kinds", "projectIntegrationFleetKindsInvalid")
+                seen_fleet_kinds: set[str] = set()
+                for kind_index, kind in enumerate(fleet_kinds):
+                    kind_locus = f"{fleet_locus}.kinds[{kind_index}]"
+                    if not isinstance(kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(kind):
+                        return _gate(folder, kind_locus, "projectIntegrationRuntimeLinkKindInvalid")
+                    if kind in seen_fleet_kinds:
+                        return _gate(
+                            folder,
+                            kind_locus,
+                            "projectIntegrationRuntimeLinkKindDuplicate",
+                            f'duplicate runtime link kind "{kind}"',
+                        )
+                    seen_fleet_kinds.add(kind)
+                fleet_label = fleet_record.get("label")
+                if (
+                    not isinstance(fleet_label, str)
+                    or not fleet_label.strip()
+                    or len(fleet_label) > PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH
+                    or FLEET_LABEL_CONTROL.search(fleet_label)
+                ):
+                    return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

@@ -98,6 +98,54 @@ export type ProjectRuntimeLinkWriteCapability = Readonly<{
   kinds: readonly string[];
 }>;
 
+/**
+ * One linked target as a Fleet member, projected by its provider. `online`
+ * means connected or present, NOT working: core never counts it as running.
+ * `offline` needs provider evidence; anything the provider cannot establish
+ * is `unavailable`. Core renders the state as given and never matches by name.
+ */
+export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
+
+export type ProjectFleetLinkRow = Readonly<{
+  linkId: string;
+  label: string;
+  state: ProjectFleetLinkState;
+  detail?: string;
+}>;
+
+/**
+ * Read-only Fleet projection over the project's runtime links. The HOST
+ * passes in the captured project's current links of the declared Fleet kinds
+ * on every read, so the provider projects them over its existing store and
+ * keeps no per-project state, poller or cache. The host admits only rows
+ * whose `linkId` is one of the links it passed.
+ *
+ * `getSnapshot` may return a new array on each call; the host re-reads it
+ * after `subscribe` notifies. `null` means the provider cannot project right
+ * now (for example not activated); the host then lists the links from their
+ * stored labels as unavailable.
+ */
+export type ProjectFleetSource = {
+  getSnapshot(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): readonly ProjectFleetLinkRow[] | null;
+  subscribe(listener: () => void): () => void;
+  refresh(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectFleetLinkRow[] | null>;
+};
+
+/**
+ * Which runtime link kinds are Fleet members and how to label them, e.g.
+ * `{kinds: ["my-agent"], label: "Linked agent"}`. For a manifest plugin
+ * the host takes it from the validated manifest (`fleet`), never from the
+ * binding, so linked entries can be listed while the provider is not ready.
+ */
+export type ProjectFleetDeclaration = Readonly<{
+  kinds: readonly string[];
+  label: string;
+}>;
+
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
@@ -147,6 +195,10 @@ export type ProjectIntegrationContribution = {
   actionItems?: ProjectActionItemsSource;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
+  /** Fleet link kinds and label; from the manifest for manifest plugins. */
+  fleetDeclaration?: ProjectFleetDeclaration;
+  /** Provider's Fleet projection for the declared kinds. */
+  fleet?: ProjectFleetSource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
   open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
@@ -154,7 +206,13 @@ export type ProjectIntegrationContribution = {
 
 export type ProjectIntegrationBinding = Omit<
   ProjectIntegrationContribution,
-  "id" | "contract" | "version" | "title" | "goToLabel" | "runtimeLinkWrite"
+  | "id"
+  | "contract"
+  | "version"
+  | "title"
+  | "goToLabel"
+  | "runtimeLinkWrite"
+  | "fleetDeclaration"
 >;
 
 export type ProjectIntegrationRegistry =

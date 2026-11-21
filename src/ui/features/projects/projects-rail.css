@@ -1278,6 +1278,24 @@
     background: var(--lens-danger);
   }
 
+  /* Linked Fleet members (provider links): presence, never the running pulse. */
+  .lens-rail-lane-dot[data-status="online"] {
+    background: var(--lens-accent);
+  }
+
+  .lens-rail-lane-dot[data-status="unresolved"] {
+    background: var(--lens-warning);
+  }
+
+  .lens-rail-lane-status[data-status="unresolved"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-rail-fleet-link-kind {
+    flex-shrink: 0;
+    color: var(--lens-text-faint);
+  }
+
   .lens-rail-lane-name {
     flex: 1;
     min-width: 0;

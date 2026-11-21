@@ -534,6 +534,19 @@
     background: var(--lens-warning);
   }
 
+  /* Linked Fleet members: presence, never the running pulse. */
+  .lens-projects-status-dot[data-status="online"] {
+    background: var(--lens-accent);
+  }
+
+  .lens-projects-status-dot[data-status="unresolved"] {
+    background: var(--lens-warning);
+  }
+
+  .lens-projects-list-row[data-live="false"] {
+    color: var(--lens-text-muted);
+  }
+
   @keyframes lens-projects-pulse {
     50% {
       opacity: 0.45;

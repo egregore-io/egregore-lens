@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildProjectFleetLinkMembers,
   buildProjectFleetSummary,
+  type ProjectFleetProvider,
 } from "./projectFleet";
-import type { ProjectDetail, ProjectMeta } from "@/runtime/types/projects";
+import type { ProjectFleetLinkRow } from "@/ports";
+import type { ProjectDetail, ProjectMeta, ProjectRuntimeLink } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 
 describe("project dashboard fleet model", () => {
@@ -127,7 +130,11 @@ describe("project dashboard fleet model", () => {
       scope: { kind: "home" },
       sessions,
     });
-    expect(homeSummary.members.map((member) => member.repoLabel).sort()).toEqual([
+    expect(
+      homeSummary.members
+        .map((member) => (member.kind === "session" ? member.repoLabel : null))
+        .sort(),
+    ).toEqual([
       "Lens",
       "Runtime",
     ]);
@@ -159,6 +166,184 @@ describe("project dashboard fleet model", () => {
     });
   });
 });
+
+describe("project fleet: provider-linked members", () => {
+  it("lists a trusted-path (unstamped) linked agent with the provider's live row", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1", { provider_id: null, integration_id: null })],
+      providers: [provider([{ linkId: "l1", label: "ada", state: "online", detail: "reviewing" }])],
+    });
+    expect(members).toEqual([
+      {
+        kind: "link",
+        id: "link:lens.provider:nexus:l1",
+        linkId: "l1",
+        extensionId: "lens.provider",
+        integrationId: "nexus",
+        label: "ada",
+        kindLabel: "Linked agent",
+        providerTitle: "Provider",
+        state: "online",
+        statusLabel: "online",
+        detail: "reviewing",
+        live: true,
+        openable: true,
+      },
+    ]);
+  });
+
+  it("keeps two agents with the same name as distinct rows", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1"), link("l2", { target_id: "a_two" })],
+      providers: [
+        provider([
+          { linkId: "l1", label: "ada", state: "online" },
+          { linkId: "l2", label: "ada", state: "offline" },
+        ]),
+      ],
+    });
+    expect(members.map((member) => [member.linkId, member.label, member.state])).toEqual([
+      ["l1", "ada", "online"],
+      ["l2", "ada", "offline"],
+    ]);
+  });
+
+  it("ignores provider rows for another project's or an unknown link id", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1"), link("other", { project_id: "p2" })],
+      providers: [
+        provider([
+          { linkId: "other", label: "intruder", state: "online" },
+          { linkId: "made-up", label: "ghost", state: "online" },
+          { linkId: "l1", label: "ada", state: "online" },
+        ]),
+      ],
+    });
+    expect(members.map((member) => member.linkId)).toEqual(["l1"]);
+    expect(members.map((member) => member.label)).toEqual(["ada"]);
+  });
+
+  it("never lists a link kind the provider did not declare (threads are not agents)", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("thread", { kind: "provider-thread" }), link("l1")],
+      providers: [
+        provider([
+          { linkId: "thread", label: "ops", state: "online" },
+          { linkId: "l1", label: "ada", state: "online" },
+        ]),
+      ],
+    });
+    expect(members.map((member) => member.linkId)).toEqual(["l1"]);
+  });
+
+  it("falls back to the stored label, provider title and unavailable when the provider cannot project", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1", { metadata: { label: "ada" } }), link("l2", { metadata: {} })],
+      providers: [provider(null)],
+    });
+    expect(
+      members.map(({ label, state, statusLabel, live, openable }) => ({
+        label,
+        state,
+        statusLabel,
+        live,
+        openable,
+      })),
+    ).toEqual([
+      { label: "ada", state: "unavailable", statusLabel: "Provider unavailable", live: false, openable: true },
+      { label: "Linked agent", state: "unavailable", statusLabel: "Provider unavailable", live: false, openable: true },
+    ]);
+  });
+
+  it("marks a null-source link unresolved whatever the provider says, and never opens it", () => {
+    const [member] = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1", { source: null, metadata: { label: "ada" } })],
+      providers: [provider([{ linkId: "l1", label: "ada", state: "online" }])],
+    });
+    expect(member).toMatchObject({ state: "unresolved", live: false, openable: false, label: "ada" });
+  });
+
+  it("reads an unknown provider state as unavailable and an unreported link as not live", () => {
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1"), link("l2")],
+      providers: [provider([{ linkId: "l1", label: "ada", state: "working" as ProjectFleetLinkRow["state"] }])],
+    });
+    expect(members.find((member) => member.linkId === "l1")).toMatchObject({ state: "unavailable", live: true });
+    expect(members.find((member) => member.linkId === "l2")).toMatchObject({
+      state: "unavailable",
+      live: false,
+      detail: "Not reported by Provider",
+    });
+  });
+
+  it("lists linked members after native sessions and never counts them as running or idle", () => {
+    const linkMembers = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1"), link("l2")],
+      providers: [
+        provider([
+          { linkId: "l1", label: "ada", state: "online" },
+          { linkId: "l2", label: "bo", state: "offline" },
+        ]),
+      ],
+    });
+    const summary = buildProjectFleetSummary({
+      activeInFlight: false,
+      activeSessionMeta: null,
+      detail: projectDetail("p1", []),
+      linkMembers,
+      projects: [],
+      scope: { kind: "project", projectId: "p1" },
+      sessions: [
+        session({ id: "run", is_running: true, project_id: "p1" }),
+        session({ id: "idle", project_id: "p1" }),
+      ],
+    });
+    expect(summary.members.map((member) => [member.kind, member.id])).toEqual([
+      ["session", "run"],
+      ["session", "idle"],
+      ["link", "link:lens.provider:nexus:l1"],
+      ["link", "link:lens.provider:nexus:l2"],
+    ]);
+    expect(summary.runningCount).toBe(1);
+    expect(summary.idleCount).toBe(1);
+    expect(summary.linkedCount).toBe(2);
+  });
+});
+
+function provider(rows: readonly ProjectFleetLinkRow[] | null): ProjectFleetProvider {
+  return {
+    extensionId: "lens.provider",
+    integrationId: "nexus",
+    providerTitle: "Provider",
+    declaration: { kinds: ["provider-agent"], label: "Linked agent" },
+    rows,
+  };
+}
+
+function link(id: string, overrides: Partial<ProjectRuntimeLink> = {}): ProjectRuntimeLink {
+  return {
+    id,
+    project_id: "p1",
+    kind: "provider-agent",
+    source: "locator",
+    target_id: `a_${id}`,
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: {},
+    provider_id: "lens.provider",
+    integration_id: "nexus",
+    ...overrides,
+  };
+}
 
 function session(input: Partial<SessionMeta>): SessionMeta {
   return {

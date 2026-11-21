@@ -1,0 +1,34 @@
+{
+  "name": "invalid-project-integration-fleet-bad-kind",
+  "folder": "lens.badfleet",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badfleet",
+    "contributes.projectIntegrations[0].fleet.kinds[0]",
+    "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+    "Use a lowercase token such as \"nexus-thread\""
+  ],
+  "raw": {
+    "id": "lens.badfleet",
+    "name": "Fleet provider",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "fleet": {
+            "kinds": [
+              "Nexus Agent"
+            ],
+            "label": "Nexus agent"
+          }
+        }
+      ]
+    }
+  }
+}

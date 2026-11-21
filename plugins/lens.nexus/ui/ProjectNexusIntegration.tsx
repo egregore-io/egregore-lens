@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
+  ProjectFleetLinkRow,
   ProjectIntegrationBinding,
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
@@ -214,12 +215,63 @@ export function openProjectNexusLink(
   };
 }
 
+/**
+ * Fleet rows for the `nexus-agent` links the host passes in, resolved by the
+ * same rules as the panel. `online` = live presence (online or busy), never
+ * "working"; `offline` only when the roster positively reports it; anything
+ * that cannot be established is `unavailable`. Thread links are ignored.
+ */
+export function projectNexusFleetRows(
+  links: readonly ProjectIntegrationRuntimeLink[],
+  snapshot: NexusSnapshot,
+): ProjectFleetLinkRow[] {
+  return links
+    .filter((link) => link.kind === NEXUS_AGENT_LINK_KIND)
+    .map((link): ProjectFleetLinkRow => {
+      const resolution = resolveNexusLink(link, snapshot);
+      if (resolution.state === "unresolved") {
+        return { linkId: link.id, label: storedLabel(link), state: "unresolved", detail: UNRESOLVED_COPY };
+      }
+      if (resolution.state === "unavailable") {
+        return { linkId: link.id, label: storedLabel(link), state: "unavailable", detail: resolution.reason };
+      }
+      if (resolution.kind !== NEXUS_AGENT_LINK_KIND) {
+        return { linkId: link.id, label: storedLabel(link), state: "unavailable" };
+      }
+      const { member } = resolution;
+      const work = member.currentWork?.trim();
+      if (isLivePresence(member.presence)) {
+        return { linkId: link.id, label: member.name, state: "online", ...(work ? { detail: work } : {}) };
+      }
+      if (member.presence === "offline") {
+        return { linkId: link.id, label: member.name, state: "offline" };
+      }
+      return {
+        linkId: link.id,
+        label: member.name,
+        state: "unavailable",
+        detail: `Presence ${member.presence || "unknown"}`,
+      };
+    });
+}
+
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
   return {
     Render: (props) => <ProjectNexusIntegrationView {...props} ui={ui} />,
     open: (input) => openProjectNexusLink(ui.store.getSnapshot(), input),
+    // The plugin's existing roster store is the only source: no second
+    // poller and no persisted live state. Refresh is the store's own
+    // (deduplicated) refresh, on demand.
+    fleet: {
+      getSnapshot: (links) => projectNexusFleetRows(links, ui.store.getSnapshot()),
+      subscribe: (listener) => ui.store.subscribe(listener),
+      refresh: async (links) => {
+        await ui.store.refresh();
+        return projectNexusFleetRows(links, ui.store.getSnapshot());
+      },
+    },
     sessionProvenance: (sessionIds) =>
       nexusSessionProvenance(ui.store.getSnapshot().members, sessionIds),
   };

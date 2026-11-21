@@ -1,0 +1,35 @@
+{
+  "name": "invalid-project-integration-fleet-extra-field",
+  "folder": "lens.badfleet",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badfleet",
+    "contributes.projectIntegrations[0].fleet.icon",
+    "extra fields are not allowed",
+    "Remove the unsupported field"
+  ],
+  "raw": {
+    "id": "lens.badfleet",
+    "name": "Fleet provider",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "fleet": {
+            "kinds": [
+              "nexus-agent"
+            ],
+            "label": "Nexus agent",
+            "icon": "bot"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -30,6 +30,17 @@ together). No other `runtimeLinks` field is accepted. Omitting `runtimeLinks`
 keeps the integration read-only. The declaration is read by the host from the
 manifest only; a plugin cannot add it at bind time.
 
+## Project integration Fleet declaration
+
+A `contributes.projectIntegrations[]` entry may declare
+`"fleet": { "kinds": ["<kind>", ...], "label": "<label>" }`: the runtime link
+kinds that are Fleet members of a project (for example linked agents) and a
+human label for them. `kinds` is non-empty and unique and uses the same token
+rule as `runtimeLinks.write`; `label` is non-blank, at most 64 characters, with
+no control characters. No other `fleet` field is accepted. The host reads it
+from the manifest only, so it can list linked entries while the plugin is not
+active; the plugin binds the matching `fleet` source at activation.
+
 ## Plugin interop v1
 
 `interop` is optional. `exports` declares versioned contracts and their named

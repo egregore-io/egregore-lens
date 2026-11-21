@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+// The project-scoped rail's Fleet section: native running sessions behave as
+// before, provider-linked members render beside them, never count as running
+// and open only through the integration seat with their link id.
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import React from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ProjectMeta, SessionMeta } from "@/ports";
+import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/projectFleet";
+
+const { linked, openProjectProfile } = vi.hoisted(() => ({
+  linked: { members: [] as ProjectFleetLinkMember[], open: vi.fn() },
+  openProjectProfile: vi.fn(),
+}));
+
+vi.mock("@/ui/extensions/projects-dashboard/useProjectLinkedFleet", () => ({
+  useProjectLinkedFleetForProject: () => linked,
+}));
+vi.mock("../projectProfileNavigation", () => ({
+  useProjectProfileNavigation: () => ({ openProjectProfile }),
+}));
+vi.mock("./sessionTree", () => ({
+  SessionRow: ({ session, onOpen }: { session: SessionMeta; onOpen(): void }) =>
+    React.createElement("button", { type: "button", onClick: onOpen }, `session ${session.id}`),
+  SessionTreeList: () => null,
+}));
+
+import { ProjectsRailSections } from "./ProjectsRailSections";
+
+afterEach(cleanup);
+beforeEach(() => {
+  linked.members = [];
+  linked.open.mockReset();
+  openProjectProfile.mockReset();
+});
+
+const project: ProjectMeta = {
+  id: "p1",
+  name: "Lens",
+  created_at: 0,
+  updated_at: 0,
+  session_count: 1,
+} as ProjectMeta;
+
+function session(id: string, running: boolean): SessionMeta {
+  return {
+    id,
+    title: id,
+    provider: "test",
+    scaffolds: [],
+    created_at: 0,
+    updated_at: 0,
+    project_id: "p1",
+    is_current: false,
+    is_running: running,
+  } as SessionMeta;
+}
+
+function member(overrides: Partial<ProjectFleetLinkMember>): ProjectFleetLinkMember {
+  return {
+    kind: "link",
+    id: `link:lens.nexus:nexus:${overrides.linkId ?? "l1"}`,
+    linkId: "l1",
+    extensionId: "lens.nexus",
+    integrationId: "nexus",
+    label: "ada",
+    kindLabel: "Nexus agent",
+    providerTitle: "Nexus",
+    state: "online",
+    statusLabel: "online",
+    detail: null,
+    live: true,
+    openable: true,
+    ...overrides,
+  };
+}
+
+function renderRail(runningSessions: SessionMeta[]) {
+  const noop = vi.fn();
+  const onOpenSession = vi.fn();
+  const props = new Proxy(
+    {
+      activeAncestorIds: new Set<string>(),
+      deletingSessionIds: new Set<string>(),
+      generatingNameIds: new Set<string>(),
+      isPinned: () => false,
+      onOpenSession,
+      pinnedSessions: [],
+      profileGroups: [],
+      projectGroups: [],
+      projectNameById: new Map<string, string>(),
+      projects: [project],
+      projectsError: null,
+      projectsHomeActive: false,
+      projectRailScope: { project, sessions: runningSessions, runningSessions },
+      runningSessions,
+      sessionSectionSessions: [],
+      sessionSectionSummary: null,
+      sessionSourceById: new Map(),
+      sessionTree: [],
+      sessionsError: null,
+      sessionsLoading: false,
+      shouldHighlightSession: () => false,
+      view: "recent",
+    } as Record<string, unknown>,
+    { get: (target, key: string) => (key in target ? target[key] : noop) },
+  );
+  render(<ProjectsRailSections {...(props as unknown as React.ComponentProps<typeof ProjectsRailSections>)} />);
+  return { onOpenSession };
+}
+
+function fleetSection() {
+  const header = screen.getByText("Fleet");
+  return header.closest("div")!.parentElement!.parentElement!;
+}
+
+it("keeps the empty state when there are no running sessions and no linked agents", () => {
+  renderRail([]);
+  expect(screen.getByText("No working agents in this project.")).toBeTruthy();
+});
+
+it("lists linked agents beside running sessions without changing the running count", () => {
+  linked.members = [
+    member({ linkId: "l1", label: "ada", state: "online", statusLabel: "online" }),
+    member({ linkId: "l2", label: "ada", state: "offline", statusLabel: "offline" }),
+    member({ linkId: "l3", label: "bo", state: "unavailable", statusLabel: "Nexus unavailable", live: false }),
+  ];
+  renderRail([session("run-1", true)]);
+
+  expect(screen.queryByText("No working agents in this project.")).toBeNull();
+  expect(screen.getByRole("button", { name: "session run-1" })).toBeTruthy();
+  const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
+  expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+    "ada, Nexus agent, online",
+    "ada, Nexus agent, offline",
+    "bo, Nexus agent, Nexus unavailable",
+  ]);
+  expect(rows[2]!.getAttribute("data-live")).toBe("false");
+  // The running count is the native running sessions only.
+  expect(fleetSection().textContent).toMatch(/Fleet\s*1/);
+});
+
+it("shows linked agents instead of the empty state when nothing native is running", () => {
+  linked.members = [member({})];
+  renderRail([]);
+  expect(screen.queryByText("No working agents in this project.")).toBeNull();
+  expect(screen.getByRole("button", { name: "ada, Nexus agent, online" })).toBeTruthy();
+});
+
+it("opens a linked agent through the integration seat and never the native session controls", () => {
+  const target = member({ linkId: "l9" });
+  linked.members = [target, member({ linkId: "legacy", label: "old", state: "unresolved", statusLabel: "unresolved", openable: false })];
+  const { onOpenSession } = renderRail([session("run-1", true)]);
+
+  fireEvent.click(screen.getByRole("button", { name: "ada, Nexus agent, online" }));
+  expect(linked.open).toHaveBeenCalledWith(target);
+  expect(openProjectProfile).not.toHaveBeenCalled();
+  expect(onOpenSession).not.toHaveBeenCalled();
+
+  const legacy = screen.getByRole("button", { name: "old, Nexus agent, unresolved" }) as HTMLButtonElement;
+  expect(legacy.disabled).toBe(true);
+
+  // Native rows are unchanged: they still open the project profile.
+  fireEvent.click(screen.getByRole("button", { name: "session run-1" }));
+  expect(openProjectProfile).toHaveBeenCalledWith({ projectId: "p1" });
+});

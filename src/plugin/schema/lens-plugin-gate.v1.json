@@ -215,6 +215,18 @@
       "violation": "duplicate runtime link kind",
       "fix": "List each kind once"
     },
+    "projectIntegrationFleetObject": {
+      "violation": "fleet must be an object",
+      "fix": "Use { \"kinds\": [\"<kind>\", ...], \"label\": \"<label>\" }"
+    },
+    "projectIntegrationFleetKindsInvalid": {
+      "violation": "fleet.kinds must be a non-empty array of runtime link kinds",
+      "fix": "List the runtime link kinds that are Fleet members, e.g. [\"my-agent\"], or omit fleet"
+    },
+    "projectIntegrationFleetLabelInvalid": {
+      "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
+      "fix": "Use a short human label such as \"Linked agent\""
+    },
     "settingObject": {
       "violation": "settings contribution must be an object",
       "fix": "Use a settings contribution object"

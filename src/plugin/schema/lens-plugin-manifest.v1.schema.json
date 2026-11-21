@@ -342,7 +342,22 @@
         "version": { "type": "integer", "minimum": 1 },
         "title": { "type": "string", "minLength": 1 },
         "goToLabel": { "type": "string", "minLength": 1 },
-        "runtimeLinks": { "$ref": "#/$defs/projectIntegrationRuntimeLinks" }
+        "runtimeLinks": { "$ref": "#/$defs/projectIntegrationRuntimeLinks" },
+        "fleet": { "$ref": "#/$defs/projectIntegrationFleet" }
+      }
+    },
+    "projectIntegrationFleet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kinds", "label"],
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/runtimeLinkKind" }
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 64 }
       }
     },
     "projectIntegrationRuntimeLinks": {

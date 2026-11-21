@@ -1,12 +1,21 @@
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
+  ProjectFleetDeclaration,
+  ProjectFleetLinkRow,
+  ProjectFleetLinkState,
+  ProjectIntegrationId,
+} from "@/ports";
+import type {
   ProjectDetail,
   ProjectMeta,
   ProjectResource,
+  ProjectRuntimeLink,
 } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 
-export type ProjectFleetMember = {
+/** A native Lens session in the Fleet. */
+export type ProjectFleetSessionMember = {
+  kind: "session";
   id: string;
   title: string;
   agentLabel: string;
@@ -22,16 +31,187 @@ export type ProjectFleetMember = {
   session: SessionMeta;
 };
 
+/**
+ * A provider-linked target in the Fleet (e.g. a linked agent). It is NOT a
+ * session: it has no SessionMeta, never reaches native focus/launch/profile
+ * controls, and opens only through its integration's `open` seat with
+ * `linkId`. `online` is presence, not work: it never counts as running.
+ */
+export type ProjectFleetLinkMember = {
+  kind: "link";
+  /** Unique row key. */
+  id: string;
+  linkId: string;
+  extensionId: string;
+  integrationId: ProjectIntegrationId;
+  label: string;
+  /** Declared label of the link kind, e.g. "Linked agent". */
+  kindLabel: string;
+  /** Registered provider title (the plugin's registered name). */
+  providerTitle: string;
+  state: ProjectFleetLinkState;
+  statusLabel: string;
+  detail: string | null;
+  /** True only for a row reported by a ready provider. */
+  live: boolean;
+  /** Unresolved links (no source) are listed but not opened. */
+  openable: boolean;
+};
+
+export type ProjectFleetMember = ProjectFleetSessionMember | ProjectFleetLinkMember;
+
 export type ProjectFleetSummary = {
   members: ProjectFleetMember[];
+  /** Native sessions only; linked targets never count as running or idle. */
   runningCount: number;
   idleCount: number;
+  linkedCount: number;
 };
+
+/** One registered integration that declares Fleet link kinds. */
+export type ProjectFleetProvider = {
+  extensionId: string;
+  integrationId: ProjectIntegrationId;
+  providerTitle: string;
+  declaration: ProjectFleetDeclaration;
+  /** The provider's rows, or null when it is not ready, failing or absent. */
+  rows: readonly ProjectFleetLinkRow[] | null;
+};
+
+const LINK_STATES: ReadonlySet<string> = new Set<ProjectFleetLinkState>([
+  "online",
+  "offline",
+  "unavailable",
+  "unresolved",
+]);
+const FLEET_TEXT_MAX = 128;
+
+/** Runtime links of `projectId` whose kind `declaration` lists. */
+export function projectFleetLinks(
+  links: readonly ProjectRuntimeLink[],
+  projectId: string,
+  declaration: ProjectFleetDeclaration,
+): ProjectRuntimeLink[] {
+  const kinds = new Set(declaration.kinds);
+  return links.filter((link) => link.project_id === projectId && kinds.has(link.kind));
+}
+
+function boundedText(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const chars = Array.from(value);
+  return chars.length > FLEET_TEXT_MAX ? chars.slice(0, FLEET_TEXT_MAX).join("") : value;
+}
+
+/**
+ * Admits provider Fleet rows for ONE project. Only rows whose `linkId` is a
+ * link of this project with a declared Fleet kind are used; unknown or
+ * foreign ids are ignored. Read visibility does not depend on the owner
+ * stamp: links written through the trusted Projects path are listed too. A
+ * null source is always `unresolved`. When a provider cannot project (not
+ * ready, failing, absent), its links are listed from their stored label,
+ * marked "<provider title> unavailable" and not live. A link claimed by an
+ * earlier provider is not listed twice.
+ */
+export function buildProjectFleetLinkMembers({
+  projectId,
+  links,
+  providers,
+}: {
+  projectId: string;
+  links: readonly ProjectRuntimeLink[];
+  providers: readonly ProjectFleetProvider[];
+}): ProjectFleetLinkMember[] {
+  const claimed = new Set<string>();
+  const members: ProjectFleetLinkMember[] = [];
+  for (const provider of providers) {
+    const own = projectFleetLinks(links, projectId, provider.declaration).filter(
+      (link) => !claimed.has(link.id),
+    );
+    const ownIds = new Set(own.map((link) => link.id));
+    const reported = new Map<string, ProjectFleetLinkRow>();
+    for (const row of Array.isArray(provider.rows) ? provider.rows : []) {
+      if (typeof row !== "object" || row === null) continue;
+      const linkId = (row as { linkId?: unknown }).linkId;
+      if (typeof linkId !== "string" || !ownIds.has(linkId) || reported.has(linkId)) continue;
+      reported.set(linkId, row);
+    }
+    const unavailable = `${provider.providerTitle} unavailable`;
+    for (const link of own) {
+      claimed.add(link.id);
+      const stored =
+        boundedText((link.metadata as Record<string, unknown> | undefined)?.label) ??
+        provider.declaration.label;
+      const base = {
+        kind: "link" as const,
+        id: `link:${provider.extensionId}:${provider.integrationId}:${link.id}`,
+        linkId: link.id,
+        extensionId: provider.extensionId,
+        integrationId: provider.integrationId,
+        kindLabel: provider.declaration.label,
+        providerTitle: provider.providerTitle,
+      };
+      if (link.source === null || link.source === undefined) {
+        members.push({
+          ...base,
+          label: stored,
+          state: "unresolved",
+          statusLabel: "unresolved",
+          detail: "Unresolved source — relink required",
+          live: false,
+          openable: false,
+        });
+        continue;
+      }
+      const row = provider.rows === null ? undefined : reported.get(link.id);
+      if (!row) {
+        members.push({
+          ...base,
+          label: stored,
+          state: "unavailable",
+          statusLabel: unavailable,
+          detail: provider.rows === null ? null : `Not reported by ${provider.providerTitle}`,
+          live: false,
+          openable: true,
+        });
+        continue;
+      }
+      const state: ProjectFleetLinkState = LINK_STATES.has(row.state as string)
+        ? row.state
+        : "unavailable";
+      const detail = boundedText(row.detail);
+      members.push({
+        ...base,
+        label: boundedText(row.label) ?? stored,
+        state,
+        statusLabel: state === "unavailable" ? (detail ?? "unavailable") : state,
+        detail,
+        live: true,
+        openable: state !== "unresolved",
+      });
+    }
+  }
+  return members.sort((a, b) => {
+    const delta = linkStateWeight(b.state) - linkStateWeight(a.state);
+    return (
+      delta ||
+      a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
+      a.linkId.localeCompare(b.linkId)
+    );
+  });
+}
+
+function linkStateWeight(state: ProjectFleetLinkState): number {
+  if (state === "online") return 3;
+  if (state === "offline") return 2;
+  if (state === "unavailable") return 1;
+  return 0;
+}
 
 export function buildProjectFleetSummary({
   activeInFlight,
   activeSessionMeta,
   detail,
+  linkMembers = [],
   projects,
   scope,
   sessions,
@@ -39,6 +219,8 @@ export function buildProjectFleetSummary({
   activeInFlight: boolean;
   activeSessionMeta: SessionMeta | null;
   detail: ProjectDetail | null;
+  /** Admitted provider-linked members (see buildProjectFleetLinkMembers). */
+  linkMembers?: readonly ProjectFleetLinkMember[];
   projects: ProjectMeta[];
   scope: ProjectDashboardScope;
   sessions: SessionMeta[];
@@ -74,9 +256,10 @@ export function buildProjectFleetSummary({
     });
 
   return {
-    members,
+    members: [...members, ...linkMembers],
     runningCount: members.filter((member) => member.status === "running").length,
     idleCount: members.filter((member) => member.status === "idle").length,
+    linkedCount: linkMembers.length,
   };
 }
 
@@ -90,12 +273,13 @@ function fleetMemberFromSession({
   projects: ProjectMeta[];
   scope: ProjectDashboardScope;
   session: SessionMeta;
-}): ProjectFleetMember {
+}): ProjectFleetSessionMember {
   const status = fleetStatus(session);
   const concierge = isConciergeSession(session);
   const profileLabel = profileLabelForSession(session);
   const repoLabel = repoLabelForSession({ detail, projects, scope, session });
   return {
+    kind: "session",
     id: session.id,
     title: session.title || session.id,
     agentLabel: fleetPrimaryLabel(session),
@@ -139,7 +323,7 @@ function profileLabelForSession(session: SessionMeta): string {
   return "";
 }
 
-function fleetStatus(session: SessionMeta): ProjectFleetMember["status"] {
+function fleetStatus(session: SessionMeta): ProjectFleetSessionMember["status"] {
   if (session.is_running) return "running";
   if (session.awaiting_assistant) return "waiting";
   return "idle";
@@ -153,7 +337,7 @@ function isConciergeSession(session: SessionMeta): boolean {
   );
 }
 
-function statusLabel(status: ProjectFleetMember["status"], session: SessionMeta) {
+function statusLabel(status: ProjectFleetSessionMember["status"], session: SessionMeta) {
   if (status === "running") {
     return session.active_task_id ? `running · ${session.active_task_id}` : "running";
   }
@@ -186,7 +370,7 @@ function repoResourceLabel(resource?: ProjectResource) {
   return resource.label || resource.path || resource.uri || "Repo";
 }
 
-function statusWeight(status: ProjectFleetMember["status"]) {
+function statusWeight(status: ProjectFleetSessionMember["status"]) {
   if (status === "running") return 3;
   if (status === "waiting") return 2;
   if (status === "concierge") return 0;

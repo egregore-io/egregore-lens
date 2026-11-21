@@ -46,6 +46,7 @@ import type {
 import type {
   ProjectIntegrationBinding,
   ProjectActionItemsSource,
+  ProjectFleetSource,
   ProjectIntegrationContribution,
   ProjectIntegrationRenderProps,
   ProjectRuntimeLinkActions,
@@ -1001,6 +1002,15 @@ function makeLazyProjectIntegration(
   const runtimeLinkWrite = declaredWriteKinds
     ? Object.freeze({ kinds: Object.freeze([...declaredWriteKinds]) })
     : undefined;
+  // Fleet kinds and label also come from the manifest only, so the host can
+  // list linked entries while the provider is not ready. Without a
+  // declaration no Fleet source is exposed, whatever the binding supplies.
+  const fleetDeclaration = integration.fleet
+    ? Object.freeze({
+        kinds: Object.freeze([...integration.fleet.kinds]),
+        label: integration.fleet.label,
+      })
+    : undefined;
 
   function ManifestProjectIntegration({
     runtimeLinkActions,
@@ -1049,6 +1059,9 @@ function makeLazyProjectIntegration(
       },
     },
     actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
+    ...(fleetDeclaration
+      ? { fleetDeclaration, fleet: makeLazyProjectFleet(manifest, integration.id, entries) }
+      : {}),
     Render: ManifestProjectIntegration,
     open: (input) => {
       const activation = getActivation(manifest.id);
@@ -1122,6 +1135,60 @@ function makeLazyProjectActionItems(
         manifest.id,
         bindSource,
       );
+      bindSource();
+      return () => {
+        unsubscribeSource();
+        unsubscribeActivation();
+      };
+    },
+  };
+}
+
+function boundProjectFleet(
+  pluginId: string,
+  integrationId: string,
+): ProjectFleetSource | undefined {
+  const activation = getActivation(pluginId);
+  if (activation.status !== "ready") return undefined;
+  return activation.binds.projectIntegrations.get(integrationId)?.fleet;
+}
+
+/**
+ * The provider's Fleet source, reachable before activation. Not ready means
+ * `null` (the host then lists stored labels as unavailable). Reads always go
+ * to the CURRENT activation's source; a refresh that resolves after its
+ * activation was replaced returns the current source's snapshot instead of
+ * the retired one's rows.
+ */
+function makeLazyProjectFleet(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+): ProjectFleetSource {
+  return {
+    getSnapshot: (links) =>
+      boundProjectFleet(manifest.id, integrationId)?.getSnapshot(links) ?? null,
+    refresh: async (links) => {
+      await ensureActivated(manifest, entries);
+      const activation = getActivation(manifest.id);
+      const source = boundProjectFleet(manifest.id, integrationId);
+      if (!source) return null;
+      const rows = await source.refresh(links);
+      if (isCurrentActivation(manifest.id, activation)) return rows;
+      return boundProjectFleet(manifest.id, integrationId)?.getSnapshot(links) ?? null;
+    },
+    subscribe: (listener) => {
+      let source: ProjectFleetSource | undefined;
+      let unsubscribeSource: () => void = () => undefined;
+      const bindSource = () => {
+        const next = boundProjectFleet(manifest.id, integrationId);
+        if (next === source) return;
+        unsubscribeSource();
+        source = next;
+        unsubscribeSource = next?.subscribe(listener) ?? (() => undefined);
+        listener();
+      };
+      const unsubscribeActivation = subscribePluginActivation(manifest.id, bindSource);
       bindSource();
       return () => {
         unsubscribeSource();

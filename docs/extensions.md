@@ -480,6 +480,40 @@ and opening never launches, revives, attaches a terminal or sends. The panel
 has no Link thread control yet: thread conversations are not source-fenced end
 to end.
 
+#### Linked members in the project Fleet
+
+An integration can project some of its link kinds into the project's Fleet.
+It declares them in the manifest. The host must know them even while the
+plugin is not active:
+
+```json
+{ "id": "nexus", "...": "...",
+  "fleet": { "kinds": ["nexus-agent"], "label": "Nexus agent" } }
+```
+
+Then the plugin binds a read-only source over its existing store:
+
+```tsx
+ctx.projectIntegrations.bind("nexus", {
+  Render, open,
+  fleet: {
+    // The host passes this project's links of the declared kinds.
+    getSnapshot: (links) => links.map((link) => ({
+      linkId: link.id, label: currentName(link), state: "online", // | "offline" | "unavailable" | "unresolved"
+    })),
+    subscribe: store.subscribe,
+    refresh: async (links) => { await store.refresh(); return rowsFor(links); },
+  },
+});
+```
+
+The Fleet (the project rail and the dashboard Fleet widget) lists these
+members after the native sessions. They never count as running. Clicking one
+calls the integration's `open` with its link id. The host ignores rows for
+link ids that are not this project's links of a declared kind. It shows a
+null-source link as unresolved. When the provider cannot answer, it lists the
+links from their stored `metadata.label` as "<plugin name> unavailable".
+
 Projects resolves through the host. It never imports Action Board or Nexus
 stores, routes, or backend adapters. Resolution is explicit: missing, disabled,
 activating, incompatible, error, or ready. The bento keeps working in reduced

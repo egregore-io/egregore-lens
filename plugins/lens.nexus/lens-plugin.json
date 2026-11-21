@@ -145,6 +145,12 @@
             "nexus-agent",
             "nexus-thread"
           ]
+        },
+        "fleet": {
+          "kinds": [
+            "nexus-agent"
+          ],
+          "label": "Nexus agent"
         }
       }
     ]

@@ -1,0 +1,253 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { ProjectFleetLinkRow } from "@/ports";
+import { useLensRuntime } from "@/runtime";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import {
+  listRegisteredProjectIntegrations,
+  registeredExtensionsRevision,
+  subscribeRegisteredExtensions,
+  useNavigation,
+} from "@/ui/extensions/host";
+import {
+  OFFICIAL_PROJECT_INTEGRATION_IDS,
+  officialProjectIntegration,
+  type OwnedProjectIntegration,
+} from "./projectDependencyState";
+import {
+  buildProjectFleetLinkMembers,
+  projectFleetLinks,
+  type ProjectFleetLinkMember,
+  type ProjectFleetProvider,
+} from "./projectFleet";
+
+const NO_LINKS: readonly ProjectRuntimeLink[] = Object.freeze([]);
+const NO_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * The runtime links of ONE project, re-read on `projects_changed` so a newly
+ * saved link appears without a reload. Late-result fence: only the newest
+ * read started for the project still shown is applied, and links are only
+ * ever returned for the project they were read for.
+ */
+export function useProjectRuntimeLinks(
+  projectId: string | null,
+): readonly ProjectRuntimeLink[] {
+  const runtime = useLensRuntime();
+  const [state, setState] = useState<{
+    projectId: string | null;
+    links: readonly ProjectRuntimeLink[];
+  }>({ projectId: null, links: NO_LINKS });
+  const request = useRef(0);
+
+  const refresh = useCallback(() => {
+    if (!projectId) return;
+    const sequence = ++request.current;
+    runtime.projects.get(projectId).then(
+      (detail) => {
+        if (sequence !== request.current || detail?.project?.id !== projectId) return;
+        setState({ projectId, links: detail.runtime_links ?? NO_LINKS });
+      },
+      () => undefined,
+    );
+  }, [projectId, runtime]);
+
+  useEffect(() => {
+    refresh();
+    return () => {
+      // Retire every read started for this project (switch or unmount).
+      request.current += 1;
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | null = null;
+    runtime.events
+      .subscribe("projects_changed", () => {
+        if (!disposed) refresh();
+      })
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unsubscribe = dispose;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [refresh, runtime]);
+
+  return state.projectId === projectId && projectId ? state.links : NO_LINKS;
+}
+
+type FleetEntry = {
+  key: string;
+  owned: OwnedProjectIntegration;
+  /** This project's links of the integration's declared Fleet kinds. */
+  links: readonly ProjectRuntimeLink[];
+};
+
+export type ProjectLinkedFleet = {
+  members: ProjectFleetLinkMember[];
+  /** Opens a member through its integration's `open` seat with its link id. */
+  open(member: ProjectFleetLinkMember): void;
+};
+
+/**
+ * Provider-linked Fleet members for ONE project. Generic over every official
+ * integration that declares Fleet kinds; nothing here knows a provider.
+ *
+ * The provider's source is read with the project's current links on every
+ * render (`getSnapshot(links)`), re-read when it notifies, and refreshed once
+ * per (project, links, registry) capture. Notifications and refreshes from
+ * an earlier capture are retired. A provider that throws, rejects, returns
+ * no rows or has no source is listed from stored labels as unavailable.
+ */
+export function useProjectLinkedFleet({
+  projectId,
+  links,
+}: {
+  projectId: string | null;
+  links: readonly ProjectRuntimeLink[];
+}): ProjectLinkedFleet {
+  const navigation = useNavigation();
+  const registryRevision = useSyncExternalStore(
+    subscribeRegisteredExtensions,
+    registeredExtensionsRevision,
+    registeredExtensionsRevision,
+  );
+  // The capture is keyed by the identity-relevant link fields, not by array
+  // identity, so an equal re-read does not restart subscriptions or refresh.
+  const linksSignature = useMemo(
+    () =>
+      JSON.stringify(
+        links.map((link) => [link.id, link.project_id, link.kind, link.source, link.target_id]),
+      ),
+    [links],
+  );
+  const latestLinks = useRef(links);
+  latestLinks.current = links;
+  const entries = useMemo<FleetEntry[]>(() => {
+    if (!projectId) return [];
+    const integrations = listRegisteredProjectIntegrations();
+    return OFFICIAL_PROJECT_INTEGRATION_IDS.flatMap((id) => {
+      const owned = officialProjectIntegration(integrations, id);
+      const declaration = owned?.integration.fleetDeclaration;
+      if (!owned || !declaration) return [];
+      return [
+        {
+          key: `${owned.extension.id}:${owned.integration.id}`,
+          owned,
+          links: projectFleetLinks(latestLinks.current, projectId, declaration),
+        },
+      ];
+    });
+    // linksSignature and registryRevision decide when to re-capture.
+  }, [linksSignature, projectId, registryRevision]);
+
+  const [epoch, setEpoch] = useState(0);
+  const [failed, setFailed] = useState<{ capture: object | null; keys: ReadonlySet<string> }>({
+    capture: null,
+    keys: NO_KEYS,
+  });
+
+  useEffect(() => {
+    let live = true;
+    const capture = entries;
+    const setFailure = (key: string, value: boolean) =>
+      setFailed((previous) => {
+        const keys = new Set(previous.capture === capture ? previous.keys : NO_KEYS);
+        if (value) keys.add(key);
+        else keys.delete(key);
+        return { capture, keys };
+      });
+    const unsubscribes: Array<() => void> = [];
+    for (const entry of entries) {
+      const source = entry.owned.integration.fleet;
+      if (!source || entry.links.length === 0) continue;
+      unsubscribes.push(
+        source.subscribe(() => {
+          if (!live) return;
+          setFailure(entry.key, false);
+          setEpoch((value) => value + 1);
+        }),
+      );
+      source.refresh(entry.links).then(
+        () => {
+          if (live) setEpoch((value) => value + 1);
+        },
+        () => {
+          if (live) setFailure(entry.key, true);
+        },
+      );
+    }
+    return () => {
+      live = false;
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  }, [entries]);
+
+  const failedKeys = failed.capture === entries ? failed.keys : NO_KEYS;
+  const members = useMemo(() => {
+    if (!projectId) return [];
+    const providers: ProjectFleetProvider[] = entries.map((entry) => ({
+      extensionId: entry.owned.extension.id,
+      integrationId: entry.owned.integration.id,
+      providerTitle: entry.owned.extension.name || entry.owned.integration.title,
+      declaration: entry.owned.integration.fleetDeclaration!,
+      rows: failedKeys.has(entry.key) ? null : readRows(entry),
+    }));
+    return buildProjectFleetLinkMembers({ projectId, links, providers });
+    // epoch: provider notifications and settled refreshes re-read snapshots.
+  }, [entries, epoch, failedKeys, links, projectId]);
+
+  const open = useCallback(
+    (member: ProjectFleetLinkMember) => {
+      if (!projectId || !member.openable) return;
+      const entry = entries.find(
+        ({ owned }) =>
+          owned.extension.id === member.extensionId &&
+          owned.integration.id === member.integrationId,
+      );
+      if (!entry?.links.some((link) => link.id === member.linkId)) return;
+      const target = entry.owned.integration.open({
+        projectId,
+        selectedId: member.linkId,
+        runtimeLinks: links.filter((link) => link.project_id === projectId),
+      });
+      navigation.to({
+        kind: "extension-surface",
+        extensionId: target.extensionId,
+        extensionSurfaceId: target.surfaceId,
+        params: target.params,
+      });
+    },
+    [entries, links, navigation, projectId],
+  );
+
+  return { members, open };
+}
+
+function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {
+  const source = entry.owned.integration.fleet;
+  if (!source || entry.links.length === 0) return null;
+  try {
+    const rows = source.getSnapshot(entry.links);
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The rail's entry point: this project's links, read here, as Fleet members. */
+export function useProjectLinkedFleetForProject(projectId: string | null): ProjectLinkedFleet {
+  const links = useProjectRuntimeLinks(projectId);
+  return useProjectLinkedFleet({ projectId, links });
+}

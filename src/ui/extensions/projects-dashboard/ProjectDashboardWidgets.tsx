@@ -16,6 +16,7 @@ import type { ProjectMeta } from "@/ui/extensions/host";
 import { recentProjectSessions, sessionDisplayTitle } from "./projectSessions";
 import { useBusActivity } from "./useBusActivity";
 import { useFleetActivity } from "./useFleetActivity";
+import type { ProjectFleetSessionMember } from "./projectFleet";
 import { useProjectFleet } from "./useProjectFleet";
 
 export function registerProjectDashboardWidgets(host: ExtensionHost): void {
@@ -137,7 +138,7 @@ function FleetWidget({
   const { openProjectProfile } = useProjectProfileNavigation();
   const fleet = useProjectFleet({ detail, projects, scope, session });
   const visible = fleet.members.slice(0, 5);
-  const openMember = (member: (typeof visible)[number]) => {
+  const openSessionMember = (member: ProjectFleetSessionMember) => {
     const projectId =
       scope.kind === "project" ? scope.projectId : member.session.project_id;
     void openProjectProfile({
@@ -152,27 +153,50 @@ function FleetWidget({
         <Users className="lens-projects-metric-icon" />
         <span>
           {fleet.runningCount} running · {fleet.idleCount} idle
+          {fleet.linkedCount ? ` · ${fleet.linkedCount} linked` : ""}
         </span>
       </div>
-      {visible.map((member) => (
-        <button
-          key={member.id}
-          type="button"
-          className="lens-projects-list-row lens-projects-session-row"
-          title="Open profile"
-          onClick={() => openMember(member)}
-        >
-          <span
-            className="lens-projects-status-dot"
-            data-status={member.status}
-          />
-          <span className="lens-projects-row-title">{member.agentLabel}</span>
-          <span className="lens-projects-where">{member.contextLabel}</span>
-          <span className="lens-projects-tail" data-status={member.status}>
-            {member.statusLabel}
-          </span>
-        </button>
-      ))}
+      {visible.map((member) =>
+        member.kind === "link" ? (
+          // Linked targets open through their integration with the link id;
+          // they never reach the native profile or session controls.
+          <button
+            key={member.id}
+            type="button"
+            className="lens-projects-list-row lens-projects-session-row"
+            data-fleet-link={member.linkId}
+            data-live={member.live ? "true" : "false"}
+            disabled={!member.openable}
+            title={`Open in ${member.providerTitle}`}
+            onClick={() => fleet.openLink(member)}
+          >
+            <span className="lens-projects-status-dot" data-status={member.state} />
+            <span className="lens-projects-row-title">{member.label}</span>
+            <span className="lens-projects-where">{member.kindLabel}</span>
+            <span className="lens-projects-tail" data-status={member.state}>
+              {member.statusLabel}
+            </span>
+          </button>
+        ) : (
+          <button
+            key={member.id}
+            type="button"
+            className="lens-projects-list-row lens-projects-session-row"
+            title="Open profile"
+            onClick={() => openSessionMember(member)}
+          >
+            <span
+              className="lens-projects-status-dot"
+              data-status={member.status}
+            />
+            <span className="lens-projects-row-title">{member.agentLabel}</span>
+            <span className="lens-projects-where">{member.contextLabel}</span>
+            <span className="lens-projects-tail" data-status={member.status}>
+              {member.statusLabel}
+            </span>
+          </button>
+        ),
+      )}
       {!fleet.loading && visible.length === 0 ? (
         <div className="lens-projects-empty">No fleet sessions in this scope.</div>
       ) : null}

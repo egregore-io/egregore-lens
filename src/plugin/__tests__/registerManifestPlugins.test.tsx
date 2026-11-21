@@ -24,7 +24,9 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type {
+  ProjectFleetLinkRow,
   ProjectIntegrationRenderProps,
+  ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
   RuntimeLinkResult,
 } from "@/ports/extensions/ProjectIntegrationPort";
@@ -1880,6 +1882,141 @@ describe("project integration runtime link write door", () => {
     contribution("nexus").open(input);
 
     expect(open).toHaveBeenCalledWith(input);
+  });
+});
+
+describe("project integration fleet source", () => {
+  const FLEET_LINK = writerLink("link-1");
+
+  function manifestWithFleet(fleet: unknown) {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        ...(fleet ? { fleet } : {}),
+      },
+    ];
+    return raw;
+  }
+
+  function fleetPlugin(
+    rowsFor: (links: readonly ProjectIntegrationRuntimeLink[]) => readonly ProjectFleetLinkRow[],
+    extra: Record<string, unknown> = {},
+  ) {
+    const listeners = new Set<() => void>();
+    const refresh = vi.fn(async (links: readonly ProjectIntegrationRuntimeLink[]) => rowsFor(links));
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          fleet: {
+            getSnapshot: rowsFor,
+            subscribe: (listener: () => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            refresh,
+          },
+          ...extra,
+        });
+      },
+    };
+    return { plugin, refresh, notify: () => listeners.forEach((listener) => listener()) };
+  }
+
+  function nexusContribution() {
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+  }
+
+  const rows = (links: readonly ProjectIntegrationRuntimeLink[]): ProjectFleetLinkRow[] =>
+    links.map((link) => ({ linkId: link.id, label: "ada", state: "online" }));
+
+  it("declares Fleet kinds and label from the manifest before the plugin activates", async () => {
+    const provider = fleetPlugin(rows);
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        {
+          folder: "lens.testnexus",
+          raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }),
+        },
+      ]),
+      entries: entriesWith(provider.plugin),
+    });
+    const contribution = nexusContribution();
+    expect(contribution.fleetDeclaration).toEqual({ kinds: ["nexus-agent"], label: "Nexus agent" });
+    expect(Object.isFrozen(contribution.fleetDeclaration)).toBe(true);
+    // Not activated yet: the provider cannot project, so the host falls back.
+    expect(contribution.fleet!.getSnapshot([FLEET_LINK])).toBeNull();
+
+    await expect(contribution.fleet!.refresh([FLEET_LINK])).resolves.toEqual(rows([FLEET_LINK]));
+    expect(provider.refresh).toHaveBeenCalledWith([FLEET_LINK]);
+    expect(contribution.fleet!.getSnapshot([FLEET_LINK])).toEqual(rows([FLEET_LINK]));
+  });
+
+  it("exposes no Fleet without a manifest declaration, whatever the binding supplies", async () => {
+    const provider = fleetPlugin(rows, {
+      // A binding cannot declare Fleet kinds; only the manifest can.
+      fleetDeclaration: { kinds: ["nexus-agent"], label: "Smuggled" },
+    });
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithFleet(undefined) }]),
+      entries: entriesWith(provider.plugin),
+    });
+    await nexusContribution().actionItems!.refresh();
+    expect(nexusContribution().fleetDeclaration).toBeUndefined();
+    expect(nexusContribution().fleet).toBeUndefined();
+  });
+
+  it("re-binds subscribers across activation and drops a refresh that outlived its activation", async () => {
+    let generation = 0;
+    const settle: Array<() => void> = [];
+    const provider = fleetPlugin((links) =>
+      links.map((link) => ({ linkId: link.id, label: `gen-${generation}`, state: "online" as const })),
+    );
+    provider.refresh.mockImplementation(
+      (links: readonly ProjectIntegrationRuntimeLink[]) =>
+        new Promise((resolve) => {
+          const label = `gen-${generation}`;
+          settle.push(() =>
+            resolve(links.map((link) => ({ linkId: link.id, label, state: "online" as const }))),
+          );
+        }),
+    );
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }) },
+      ]),
+      entries: entriesWith(provider.plugin),
+    });
+    const fleet = nexusContribution().fleet!;
+    const listener = vi.fn();
+    const unsubscribe = fleet.subscribe(listener);
+
+    const first = fleet.refresh([FLEET_LINK]);
+    await waitFor(() => expect(settle).toHaveLength(1));
+    expect(listener).toHaveBeenCalled();
+    listener.mockClear();
+    provider.notify();
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    generation = 1;
+    nexusContribution().activation!.retry();
+    await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).not.toBeNull());
+    settle[0]!();
+    // The retired activation's rows are not returned; the current ones are.
+    await expect(first).resolves.toEqual([{ linkId: "link-1", label: "gen-1", state: "online" }]);
+    unsubscribe();
+    listener.mockClear();
+    provider.notify();
+    expect(listener).not.toHaveBeenCalled();
   });
 });
 

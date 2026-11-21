@@ -417,11 +417,19 @@ const PROJECT_INTEGRATION_FIELDS = [
   "version",
   "title",
   "goToLabel",
-  "runtimeLinks"
+  "runtimeLinks",
+  "fleet"
 ] as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
   "write"
 ] as const;
+const PROJECT_INTEGRATION_FLEET_FIELDS = [
+  "kinds",
+  "label"
+] as const;
+const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64;
+// Unicode category Cc, as the Projects locator rule.
+const FLEET_LABEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const AGENT_TOOL_FIELDS = [
   "id",
   "description"
@@ -694,6 +702,18 @@ const GATE_FIXES = {
     "violation": "duplicate runtime link kind",
     "fix": "List each kind once"
   },
+  "projectIntegrationFleetObject": {
+    "violation": "fleet must be an object",
+    "fix": "Use { \"kinds\": [\"<kind>\", ...], \"label\": \"<label>\" }"
+  },
+  "projectIntegrationFleetKindsInvalid": {
+    "violation": "fleet.kinds must be a non-empty array of runtime link kinds",
+    "fix": "List the runtime link kinds that are Fleet members, e.g. [\"my-agent\"], or omit fleet"
+  },
+  "projectIntegrationFleetLabelInvalid": {
+    "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
+    "fix": "Use a short human label such as \"Linked agent\""
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -847,6 +867,15 @@ export interface PluginProjectIntegrationContribution {
   goToLabel: string;
   /** Absent: read-only. Present: the declared runtime link write capability. */
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
+  /** Runtime link kinds this integration projects into a project's Fleet. */
+  fleet?: PluginProjectIntegrationFleet;
+}
+
+export interface PluginProjectIntegrationFleet {
+  /** Runtime link kinds that are Fleet members (e.g. linked agents). */
+  kinds: readonly string[];
+  /** Human label for those members, e.g. "Linked agent". */
+  label: string;
 }
 
 export interface PluginAgentToolContribution {
@@ -1467,6 +1496,43 @@ export function validateRawPluginManifest(
             );
           }
           seenKinds.add(kind);
+        }
+      }
+      if (integration.fleet !== undefined) {
+        const fleetLocus = `${locus}.fleet`;
+        if (!isRecord(integration.fleet)) {
+          return fail(folder, fleetLocus, "projectIntegrationFleetObject");
+        }
+        const fleetExtra = firstExtraKey(integration.fleet, PROJECT_INTEGRATION_FLEET_FIELDS);
+        if (fleetExtra) return fail(folder, `${fleetLocus}.${fleetExtra}`, "extraField");
+        const fleetKinds = integration.fleet.kinds;
+        if (!Array.isArray(fleetKinds) || fleetKinds.length === 0) {
+          return fail(folder, `${fleetLocus}.kinds`, "projectIntegrationFleetKindsInvalid");
+        }
+        const seenFleetKinds = new Set<string>();
+        for (const [kindIndex, kind] of (fleetKinds as unknown[]).entries()) {
+          const kindLocus = `${fleetLocus}.kinds[${kindIndex}]`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenFleetKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              `duplicate runtime link kind "${kind}"`,
+            );
+          }
+          seenFleetKinds.add(kind);
+        }
+        const fleetLabel = integration.fleet.label;
+        if (
+          typeof fleetLabel !== "string" ||
+          fleetLabel.trim().length === 0 ||
+          Array.from(fleetLabel).length > PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(fleetLabel)
+        ) {
+          return fail(folder, `${fleetLocus}.label`, "projectIntegrationFleetLabelInvalid");
         }
       }
     }

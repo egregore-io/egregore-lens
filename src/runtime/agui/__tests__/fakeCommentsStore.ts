@@ -393,6 +393,13 @@ export function createFakeCommentsStore({
       for (const resolve of queue.splice(0, count)) resolve();
       if (!queue.length) holds.delete(command);
     },
+    /** Answer the most recent held call first. */
+    releaseNewest(command: string) {
+      const queue = holds.get(command) ?? [];
+      const resolve = queue.pop();
+      if (!queue.length) holds.delete(command);
+      resolve?.();
+    },
     stopHolding(command: string) {
       holding.delete(command);
     },

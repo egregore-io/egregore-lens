@@ -1,8 +1,7 @@
 # Comment threads UI and port
 
-Status: In build. The port and the change-event path are implemented with
-TypeScript tests; the shared UI is defined here and lands next. Running-app
-verification pending.
+Status: In build. The port, the change-event path and the shared UI are
+implemented with TypeScript tests. Running-app verification pending.
 Owner: core Lens. Port: `src/ports/comments/`. Shared UI:
 `src/ui/features/comments/`. Storage and wire: [comment threads](./comment-threads.md)
 (C39).
@@ -70,8 +69,11 @@ missing field).
 
 ## Shared UI behaviour
 
-The shared UI (`CommentThreads`) takes a subject and an optional port
-(default: the runtime port) and must behave as follows. Each line is tested.
+`CommentThreads` (`src/ui/features/comments`) takes `{subject, port?,
+readOnly?, unavailableReason?, label?}`; `port` defaults to the runtime port
+(`useRuntimeCommentsPort`), and `null` means none is available. Its state
+lives in `useCommentThreads(port, subject)`, drafts in `commentDrafts.ts`.
+It must behave as follows; each line is tested.
 
 1. Subject chip: a task shows its `T-<n>` alias and title; a file range shows
    its path, line range and quoted text. The chip is informational: showing
@@ -118,6 +120,20 @@ The shared UI (`CommentThreads`) takes a subject and an optional port
 13. Two panels on different subjects never mix threads, drafts or errors.
 
 ## Tests
+
+- `src/ui/features/comments/CommentThreads.test.tsx`: the panel over the real
+  port, bindings, decoder and bridge with a fake Electron backend: chips,
+  folding, aliases and copy; live refresh through the real change-event path;
+  drafts surviving refresh and never crossing threads, subjects or panels;
+  Ctrl+Enter, saved-not-sent wording and zero send/admit/relay calls; closed
+  thread refusal shown with the text kept; reopen sends nothing; New thread
+  after close and focus; plain-text bodies; relay-only agent rows; selection
+  recipients; receipt wording; thread and comment paging; late pages dropped
+  after a subject change; unavailable states; failing, throwing and malformed
+  ports; the read-only list.
+- `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
+- `src/ui/features/comments/commentsBoundary.test.ts`: no host imports; wire
+  field names only in the adapter.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of

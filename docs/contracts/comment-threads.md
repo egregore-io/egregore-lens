@@ -262,24 +262,32 @@ In this slice no production code constructs either; tests use a fixture
 factory.
 
 **Credential files.** `<data home>/comment-reply/credentials/<request_id>`,
-two lines (`lens-comment-reply-v1`, the base64url secret). The data home and
-both subdirectories must be real directories (checked with `lstat`, never a
-symlink) owned by this user with no group or other bits; the subdirectories
-are created 0700 if missing; otherwise nothing is issued and the transaction
-rolls back, and nothing else's directory is chmodded or adopted. Inside the
-issuing transaction, before commit: each file is created with
+two lines (`lens-comment-reply-v1`, the base64url secret). The configured
+data home itself (not its canonical realpath, which only feeds the profile
+binding) and both subdirectories must be real directories, never symlinks
+(checked with `lstat` and opened with `O_NOFOLLOW`, the subdirectories
+relative to their parent's descriptor), owned by this user with no group or
+other bits; the subdirectories are created 0700 if missing; otherwise nothing
+is issued and the transaction rolls back, and nothing else's directory is
+chmodded or adopted. Inside the issuing transaction, before commit: each
+directory created for this issuance is fsynced into its parent at once (every
+new entry up to the first pre-existing ancestor), each file is created with
 `O_EXCL|O_NOFOLLOW` mode 0600 through the directory handle, written and
-fsynced, then the directory is fsynced. A crash before commit leaves files
-with no row (no authority); after commit an identical repeat returns the
+fsynced, then the credential directory is fsynced. A crash before commit
+leaves files with no row (no authority); after commit an identical repeat returns the
 frozen result; a file later missing, corrupt or unsafe is reported
 `unavailable`, never reminted (whoever already holds the token may still reply
 until expiry or revocation). **Reconciliation**
 (`reconcile_reply_credentials`, once per store and profile per process, before
 the first issuance or reply) holds `BEGIN IMMEDIATE`, the issuers' writer
 lock, through every row check, unlink and the directory fsync, so it can never
-catch an issuer between its fsync and its commit; a busy store skips it until
-the next start. It examines at most 10,000 entries without following
-symlinks, leaves (and logs) anything that is not a private regular file of
+catch an issuer between its fsync and its commit. Only a verified busy or
+locked store (`SQLITE_BUSY` or `SQLITE_LOCKED`, any extended code, such as
+the connector's busy timeout) skips it until the next start; every other
+failure (I/O, a full disk, corruption, an unsafe credential directory, an
+unavailable store) propagates and stops the issuance or reply, and is never
+recorded as a pass, so the next call reconciles again. It examines at most
+10,000 entries without following symlinks, leaves (and logs) anything that is not a private regular file of
 this user, keeps a file only when its row is `issued` under the current
 binding, unlinks every other one, and never changes or mints a row. A file is
 also unlinked after its capability becomes terminal; that is tidying only, and

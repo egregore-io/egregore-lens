@@ -299,3 +299,255 @@ def test_a_cloned_data_home_refuses_the_original_capability(store, monkeypatch, 
         rendered += [token.hex(), base64.urlsafe_b64encode(token).decode().rstrip("="), token.decode("latin-1")]
     for value in rendered:
         assert value not in out and value not in err and value not in logs
+
+
+# ---------------------------------------------------------------------------
+# Reconciliation failures: only a verified busy or locked store is skipped
+# ---------------------------------------------------------------------------
+
+def _db_error(cls: type, code_name: str | None) -> BaseException:
+    error = cls(f"simulated {code_name or 'error without a code'}")
+    if code_name is not None:
+        error.sqlite_errorcode = getattr(sqlite3, code_name)
+        error.sqlite_errorname = code_name
+    return error
+
+
+def _real_busy_error(tmp_path: Path) -> sqlite3.OperationalError:
+    """A genuine SQLITE_BUSY raised by SQLite (a second writer, no timeout)."""
+    path = tmp_path / "busy.sqlite3"
+    holder = sqlite3.connect(path)
+    holder.execute("CREATE TABLE t (x)")
+    holder.commit()
+    holder.execute("BEGIN IMMEDIATE")
+    other = sqlite3.connect(path, timeout=0)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        return exc
+    finally:
+        other.close()
+        holder.rollback()
+        holder.close()
+    raise AssertionError("SQLite did not report the store as busy")
+
+
+def _admit_again_entry(store: dict[str, Any], s: dict[str, Any]) -> Any:
+    from lens.domains.comments.tests.test_comment_admission import append
+
+    return append(s["thread"].id, "Second ask")
+
+
+@pytest.mark.parametrize(
+    "code", ["real", "SQLITE_BUSY", "SQLITE_BUSY_TIMEOUT", "SQLITE_LOCKED", "SQLITE_LOCKED_SHAREDCACHE"]
+)
+def test_a_busy_reconciliation_is_skipped_until_the_next_start(store, monkeypatch, caplog, tmp_path, code):
+    import logging
+
+    import lens.domains.comments.capabilities as caps
+
+    s = scenario(store)
+    error = _real_busy_error(tmp_path) if code == "real" else _db_error(sqlite3.OperationalError, code)
+    calls: list[int] = []
+
+    def busy(**_kwargs: Any) -> Any:
+        calls.append(1)
+        raise error
+
+    monkeypatch.setattr(caps, "reconcile_reply_credentials", busy)
+    with caplog.at_level(logging.WARNING):
+        first = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    assert first.recipients and "credential reconciliation skipped: the store is busy" in caplog.text
+    second = admit(store["db"], _admit_again_entry(store, s).id, defaults(s, "paul"))
+    assert second.recipients
+    assert calls == [1], "a busy skip waits for the next process start"
+
+
+@pytest.mark.parametrize(
+    ("cls", "code"),
+    [
+        (sqlite3.OperationalError, "SQLITE_IOERR"),
+        (sqlite3.OperationalError, "SQLITE_IOERR_WRITE"),
+        (sqlite3.OperationalError, "SQLITE_FULL"),
+        (sqlite3.DatabaseError, "SQLITE_CORRUPT"),
+        (sqlite3.OperationalError, None),
+        (RuntimeError, None),
+    ],
+)
+def test_a_failed_reconciliation_propagates_and_is_never_recorded_as_a_pass(store, monkeypatch, cls, code):
+    import lens.domains.comments.capabilities as caps
+
+    s = scenario(store)
+    real = caps.reconcile_reply_credentials
+    calls: list[str] = []
+
+    def fail(**_kwargs: Any) -> Any:
+        calls.append("fail")
+        raise _db_error(cls, code)
+
+    monkeypatch.setattr(caps, "reconcile_reply_credentials", fail)
+    with pytest.raises(cls):
+        admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
+    assert db_rows(store["db"], "comment_entry_admissions") == []
+    assert caps._RECONCILED == set()
+
+    def passing(**kwargs: Any) -> Any:
+        calls.append("pass")
+        return real(**kwargs)
+
+    monkeypatch.setattr(caps, "reconcile_reply_credentials", passing)
+    result = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    assert calls == ["fail", "pass"], "the next call reconciles again"
+
+    # The reply door propagates the same failures before consuming anything.
+    paul = next(r for r in result.recipients if r.recipient.target_id == "paul")
+    caps.reset_for_tests()
+    monkeypatch.setattr(caps, "reconcile_reply_credentials", fail)
+    with pytest.raises(cls):
+        reply(store["db"], paul.request_id, read_token(paul.credential_path))
+    states = {row[1]: row for row in db_rows(store["db"], "comment_reply_capabilities")}
+    assert paul.request_id in states
+    conn = sqlite3.connect(store["db"])
+    try:
+        (state,) = conn.execute(
+            "SELECT state FROM comment_reply_capabilities WHERE request_id = ?", (paul.request_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert state == "issued"
+    assert caps._RECONCILED == set()
+
+
+# ---------------------------------------------------------------------------
+# Durability of fresh directory entries before the issuing commit
+# ---------------------------------------------------------------------------
+
+def _record_durability(monkeypatch: pytest.MonkeyPatch, db: Path) -> list[tuple[str, ...]]:
+    """Record mkdir and fsync calls, each fsync with whether any capability
+    row was already committed (seen from a separate connection)."""
+    events: list[tuple[str, ...]] = []
+    real_fsync, real_mkdir = os.fsync, os.mkdir
+
+    def committed() -> str:
+        reader = sqlite3.connect(db)
+        try:
+            return str(reader.execute("SELECT COUNT(*) FROM comment_reply_capabilities").fetchone()[0])
+        finally:
+            reader.close()
+
+    def fsync(fd: int) -> None:
+        events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}"), committed()))
+        real_fsync(fd)
+
+    def mkdir(path: Any, mode: int = 0o777, *, dir_fd: int | None = None) -> None:
+        where = str(path) if dir_fd is None else os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), str(path))
+        real_mkdir(path, mode, dir_fd=dir_fd)
+        events.append(("mkdir", where))  # recorded only when an entry was created
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    return events
+
+
+def test_a_first_issuance_makes_every_new_directory_entry_durable_before_commit(store, monkeypatch):
+    s = scenario(store)
+    home = os.path.realpath(store["home"])
+    parent, folder = os.path.join(home, "comment-reply"), os.path.join(home, "comment-reply", "credentials")
+    before = sum(1 for row in db_rows(store["db"], "comment_reply_capabilities"))
+    events = _record_durability(monkeypatch, store["db"])
+
+    result = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+
+    files = sorted(os.path.join(folder, r.request_id) for r in result.recipients)
+    assert before == 0
+    assert events[:4] == [
+        ("mkdir", parent), ("fsync", home, "0"),
+        ("mkdir", folder), ("fsync", parent, "0"),
+    ]
+    assert sorted(events[4:-1]) == [("fsync", path, "0") for path in files]
+    assert events[-1] == ("fsync", folder, "0"), "the directory after its files, all before the commit"
+
+
+def test_a_later_issuance_syncs_only_its_files_and_directory(store, monkeypatch):
+    s = scenario(store)
+    admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    folder = os.path.join(os.path.realpath(store["home"]), "comment-reply", "credentials")
+    entry = _admit_again_entry(store, s)
+    events = _record_durability(monkeypatch, store["db"])
+
+    result = admit(store["db"], entry.id, defaults(s, "paul"))
+
+    committed = str(len(db_rows(store["db"], "comment_reply_capabilities")) - len(result.recipients))
+    assert [e for e in events if e[0] == "mkdir"] == []
+    assert events == [("fsync", os.path.join(folder, r.request_id), committed) for r in result.recipients] + [
+        ("fsync", folder, committed)]
+
+
+def test_a_missing_credentials_directory_is_synced_into_its_existing_parent(store, monkeypatch):
+    s = scenario(store)
+    parent = store["home"] / "comment-reply"
+    parent.mkdir(mode=0o700)
+    real_parent = os.path.realpath(parent)
+    events = _record_durability(monkeypatch, store["db"])
+
+    admit(store["db"], s["entry"].id, defaults(s, "paul"))
+
+    folder = os.path.join(real_parent, "credentials")
+    assert events[:2] == [("mkdir", folder), ("fsync", real_parent, "0")]
+    assert events[-1] == ("fsync", folder, "0")
+    assert ("fsync", os.path.realpath(store["home"]), "0") not in events, "the existing parent's entry is old"
+
+
+# ---------------------------------------------------------------------------
+# The configured data home itself must not be a symlink
+# ---------------------------------------------------------------------------
+
+def _tree(root: Path) -> list[tuple[str, int, int, bytes]]:
+    """Every entry outside the store's own cache directory: name, mode, inode, bytes."""
+    out = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if relative.parts[0] == "cache":
+            continue
+        st = os.lstat(path)
+        data = path.read_bytes() if stat.S_ISREG(st.st_mode) else b""
+        out.append((str(relative), st.st_mode, st.st_ino, data))
+    return out
+
+
+def test_a_symlinked_data_home_is_refused_and_its_target_untouched(store, monkeypatch, tmp_path):
+    import lens.appspace as appspace_mod
+    from lens.domains.comments import capabilities
+
+    s = scenario(store)
+    issued = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    victim = store["home"]
+    alias = tmp_path / "home-alias"
+    alias.symlink_to(victim, target_is_directory=True)
+    entry = _admit_again_entry(store, s)
+    capabilities.reset_for_tests()
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", alias)
+    untouched = _tree(victim)
+
+    with pytest.raises(RuntimeError, match="data home"):
+        admit(store["db"], entry.id, defaults(s, "paul"))
+    with pytest.raises(RuntimeError, match="data home"):
+        _reconcile()
+    with pytest.raises(RuntimeError, match="data home"):
+        capabilities.credentials_dir_fd(create=True)
+
+    assert _tree(victim) == untouched
+    assert len(db_rows(store["db"], "comment_reply_capabilities")) == len(issued.recipients)
+
+
+def test_an_existing_unsafe_directory_is_neither_chmodded_nor_adopted(store):
+    s = scenario(store)
+    parent = store["home"] / "comment-reply"
+    parent.mkdir(mode=0o700)
+    os.chmod(parent, 0o755)
+    with pytest.raises(RuntimeError, match="credential directory"):
+        admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    assert stat.S_IMODE(os.lstat(parent).st_mode) == 0o755
+    assert os.listdir(parent) == []
+    assert db_rows(store["db"], "comment_reply_capabilities") == []

@@ -7,13 +7,15 @@ profile binding (``sha256("lens.comment-reply.v2\\0" + profile_binding +
 "\\0" + store_identity_id + "\\0" + secret)``), with a fixed 24 h expiry and
 single use. The raw token exists only in a private credential file:
 ``<data home>/comment-reply/credentials/<request_id>`` (mode 0600 inside
-0700 directories owned by this user, created with ``O_EXCL|O_NOFOLLOW``),
-written and fsynced (file, then directory) inside the issuing transaction
-before commit. A crash before commit leaves orphan files that carry no
-authority; reconciliation, which holds the same writer lock as issuance,
-removes them. A committed capability whose file is missing, corrupt or unsafe
-is reported unavailable and never reminted. Removing a file is tidying, never
-a guarantee: no authority depends on a file's absence.
+0700 directories owned by this user, created with ``O_EXCL|O_NOFOLLOW``; the
+configured data home itself must not be a symlink), written and fsynced
+inside the issuing transaction before commit: each newly created directory
+into its parent, then each file, then the credential directory. A crash
+before commit leaves orphan files that carry no authority; reconciliation,
+which holds the same writer lock as issuance, removes them. A committed
+capability whose file is missing, corrupt or unsafe is reported unavailable
+and never reminted. Removing a file is tidying, never a guarantee: no
+authority depends on a file's absence.
 
 Reply admission (``admit_local_reply``) accepts a body for one capability, in
 one transaction: verify the token digest, state, expiry and bindings, append
@@ -114,27 +116,65 @@ def _private_directory(path: Path, label: str) -> None:
 
 
 def credentials_folder() -> Path:
-    return Path(os.path.realpath(_data_home())) / "comment-reply" / "credentials"
+    """Where the credential files live: under the CONFIGURED data home (the
+    canonical realpath is used only for the profile binding)."""
+    return Path(os.path.abspath(_data_home())) / "comment-reply" / "credentials"
 
 
 def credentials_dir_fd(*, create: bool) -> int | None:
-    """Open the credential directory after checking every level with lstat."""
-    home = Path(os.path.realpath(_data_home()))
+    """Open the credential directory, or None when it does not exist and
+    ``create`` is false.
+
+    Every level is checked without following symlinks: the CONFIGURED data
+    home itself (``lstat``, then opened with ``O_NOFOLLOW`` and re-checked
+    with ``fstat``, so a symlinked home is refused, never adopted), then
+    ``comment-reply`` and ``credentials`` relative to their parent's
+    descriptor. Each must be a real directory owned by this user with no
+    group or other bits; nothing is ever chmodded or adopted. A directory
+    created here is fsynced into its parent at once, so every new directory
+    entry up to the first pre-existing ancestor is durable before the issuer
+    writes its files, fsyncs this directory and commits.
+    """
+    home = Path(os.path.abspath(_data_home()))
     try:
         _private_directory(home, "data home")
     except FileNotFoundError as exc:
         raise RuntimeError("the data home is missing") from exc
-    current = home
-    for part in ("comment-reply", "credentials"):
-        current = current / part
-        try:
-            os.lstat(current)
-        except FileNotFoundError:
-            if not create:
-                return None
-            os.mkdir(current, 0o700)
-        _private_directory(current, "credential directory")
-    return os.open(current, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def private(fd: int, label: str) -> None:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise RuntimeError(f"the {label} must be a private directory owned by this user")
+
+    try:
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise RuntimeError("the data home must be a private directory owned by this user") from exc
+    try:
+        private(fd, "data home")
+        for part in ("comment-reply", "credentials"):
+            try:
+                os.stat(part, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if not create:
+                    return None
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                os.fsync(fd)  # the new entry is durable in its parent
+            st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+                raise RuntimeError("the credential directory must be a private directory owned by this user")
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            private(fd, "credential directory")
+        opened, fd = fd, -1
+        return opened
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _write_credential_file(dir_fd: int, request_id: str, secret: bytes) -> None:
@@ -441,21 +481,34 @@ def reconcile_reply_credentials(*, max_entries: int = RECONCILE_MAX_ENTRIES) -> 
 
 
 def reconcile_once() -> None:
-    """Reconcile once per store and profile per process; a busy store is
-    skipped (logged) and retried at the next process start."""
+    """Reconcile once per store and profile per process, before the first
+    issuance or reply.
+
+    Only a verified busy or locked store (``SQLITE_BUSY`` or
+    ``SQLITE_LOCKED``, any extended code, e.g. the connector's busy timeout)
+    is skipped: logged, and not retried until the next process start. Every
+    other failure (I/O, a full disk, corruption, an unsafe credential
+    directory, an unavailable store) propagates to the caller, so issuance
+    and reply admission stop, and it is never recorded as a pass: the next
+    call reconciles again.
+    """
     import lens.stores.scaffold_cache as sc
 
     key = (profile_binding_or_unavailable(), os.path.realpath(sc.UI_CACHE_DB_PATH))
     with _RECONCILED_LOCK:
         if key in _RECONCILED:
             return
-        _RECONCILED.add(key)
     try:
         reconcile_reply_credentials()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        code = getattr(exc, "sqlite_errorcode", None)
+        name = getattr(exc, "sqlite_errorname", None)
+        busy = isinstance(code, int) and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        if not busy or (name is not None and not str(name).startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))):
+            raise
         logger.warning("[comments] credential reconciliation skipped: the store is busy")
-    except RuntimeError as exc:
-        logger.warning("[comments] credential reconciliation skipped: %s", str(exc)[:120])
+    with _RECONCILED_LOCK:
+        _RECONCILED.add(key)
 
 
 def reset_for_tests() -> None:

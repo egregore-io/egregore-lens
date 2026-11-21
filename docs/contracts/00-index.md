@@ -157,6 +157,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C37 track source generation (review fix). A replaced runtime
+  source's held read published its old tracks to the replacement's
+  subscribers. Track reads and writes now publish into the cache and status
+  only for the source generation they started under, late failures
+  included; a late write keeps its true outcome and is not retried.
+
 - 2026-11-21 — C37/C38 editor and error fences (review fixes). Overlapping
   detail saves lost a newer refused draft to the older save's echo; a save
   refusal for a task the user had left showed on the next task; the track

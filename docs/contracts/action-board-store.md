@@ -150,7 +150,13 @@ writer receives the hook's captured `actionItems` for its one operation; a
 read captures the source bound by the current subscribers. With no runtime
 the hook reports `unavailable` and its writers reject; a read with no source
 bound marks the tracks `stale` ("Tracks are not available in this window.");
-absence is never reported as current tracks or a successful write. On the
+absence is never reported as current tracks or a successful write. The
+cache and status belong to the bound source's generation (bumped when the
+source changes, to another runtime or to none): a read or write that started
+under a replaced source publishes nothing, success or failure, into the
+replacement's cache or status; a dropped read asks the current source to read
+again. A late write still resolves with the backend's outcome, is never
+turned into a failure, and is never retried. On the
 board, every answer from a track write is bound to the project shown when
 it started and is dropped once another project is shown, so a late answer
 never changes the route, the notice or the error.

@@ -511,6 +511,17 @@ export type ActionTracksSource = Pick<
 const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
 
 let tracksSource: ActionTracksSource | null = null;
+// Bumped whenever the bound source changes (another runtime, or none). A read
+// or write publishes into the cache or the status only for the generation it
+// started under; a replaced source's late answer, success or failure, is
+// dropped there (a write still resolves with its true outcome).
+let tracksSourceGeneration = 0;
+
+function bindTracksSource(next: ActionTracksSource | null) {
+  if (next === tracksSource) return;
+  tracksSource = next;
+  tracksSourceGeneration += 1;
+}
 let trackSubscribers = 0;
 let tracksLocalRevision = 0;
 let pendingTrackWrites = 0;
@@ -571,7 +582,7 @@ function writeCachedTracks(tracks: ActionTrack[]): unknown {
  * returned function is idempotent.
  */
 export function subscribeActionBoardTracks(source: ActionTracksSource, refresh: () => void) {
-  tracksSource = source;
+  bindTracksSource(source);
   const unsubscribeCache = actionBoardStorage.subscribe(TRACKS_CACHE_KEY, refresh);
   const statusListener = () => refresh();
   tracksStatusListeners.add(statusListener);
@@ -582,7 +593,7 @@ export function subscribeActionBoardTracks(source: ActionTracksSource, refresh: 
     if (!subscribed) return;
     subscribed = false;
     trackSubscribers = Math.max(0, trackSubscribers - 1);
-    if (trackSubscribers === 0) tracksSource = null;
+    if (trackSubscribers === 0) bindTracksSource(null);
     tracksStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
@@ -614,17 +625,27 @@ async function readTracksOnce(): Promise<void> {
     setTracksReadFailure(NO_TRACK_SOURCE_ERROR);
     return;
   }
+  const generation = tracksSourceGeneration;
   const startedAtRevision = tracksLocalRevision;
   const startedAtCache = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  // A replaced source's answer is not this generation's: drop it, and read
+  // again through the current source if there is one.
+  const replaced = () => {
+    if (generation === tracksSourceGeneration) return false;
+    if (tracksSource) tracksRefreshRequested = true;
+    return true;
+  };
   let next: ActionTrack[];
   try {
     const result = await source.listTracks();
     next = (Array.isArray(result?.tracks) ? result.tracks : []).filter(isTrack);
   } catch (error) {
+    if (replaced()) return;
     console.warn("Action Board could not read its tracks.", error);
     setTracksReadFailure(failureText(error));
     return;
   }
+  if (replaced()) return;
   setTracksReadFailure(null);
   if (pendingTrackWrites > 0) {
     refreshTracksAfterWrites = true;
@@ -642,10 +663,15 @@ async function readTracksOnce(): Promise<void> {
 }
 
 async function writeTrack<T>(run: () => Promise<T>, applyResult: (result: T) => void): Promise<T> {
+  const generation = tracksSourceGeneration;
   pendingTrackWrites += 1;
   try {
     const result = await run();
-    // The backend write succeeded; failing to cache it is not a failed write.
+    // The backend write succeeded: that is the outcome, whatever happens to
+    // the cache. A write that started under a replaced source does not touch
+    // the replacement's cache (and is never retried); the current source's
+    // reads show its truth.
+    if (generation !== tracksSourceGeneration) return result;
     try {
       tracksLocalRevision += 1;
       applyResult(result);

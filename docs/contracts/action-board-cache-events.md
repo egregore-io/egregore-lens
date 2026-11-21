@@ -239,6 +239,9 @@ for every field, a base: the value it last saved or adopted from the store.
 - `src/runtime/agui/actionBoardTracks.test.tsx`: the track cache on the real
   path; writers' wire arguments, results and refusals; delete's cleared
   count; late-read fence; stale status; one shared listener.
+- `src/runtime/agui/actionBoardTracksSource.test.ts`: source-generation
+  fence for a replaced source's late read, late failure and late write
+  (outcome kept, no retry); ported from the owner's review probes.
 - `src/runtime/agui/actionBoardDetailTracks.test.tsx`: the detail's Track
   field, project move, refused save (exact words, draft kept), alias, delete
   with and without comment threads, unknown and foreign refusal texts,

@@ -175,8 +175,10 @@ export function beginDraftSave(
 }
 
 /**
- * Save request `revision` settled. Accepted: the fields it still owns now
- * hold the stored value. Refused: each field it still owns goes back to the
+ * Save request `revision` settled. Accepted: the fields it still owns take
+ * the backend's accepted values from `accepted` (the save's own result, not
+ * a cache that may be stale); a field the user edited since keeps the
+ * user's text over that base. Refused: each field it still owns goes back to the
  * base it replaced, past any earlier saves that were refused too; a field
  * the user had edited in this save or one of those refused earlier saves is
  * the user's again (still "Unsaved"). A field a newer save took is not
@@ -186,6 +188,7 @@ export function settleDraftSave(
   editor: DraftEditor,
   revision: number,
   outcome: "accepted" | "refused",
+  accepted?: ActionItem | null,
 ): DraftEditor {
   const record = editor.saves.find((save) => save.revision === revision);
   if (!record || record.state !== "pending") return editor;
@@ -196,6 +199,19 @@ export function settleDraftSave(
   let base = editor.base;
   let owners = editor.owners;
   let edited = editor.edited;
+  if (outcome === "accepted" && accepted && accepted.id === editor.itemId) {
+    const stored = actionToDraft(accepted) as Record<DraftField, unknown>;
+    const nextDraft = { ...editor.draft } as Record<DraftField, unknown>;
+    const nextBase = { ...editor.base } as Record<DraftField, unknown>;
+    for (const field of draftFields(editor.draft)) {
+      // Only what this revision still owns: a newer save's field is not touched.
+      if (ownerOf(editor, field) !== revision) continue;
+      nextBase[field] = stored[field];
+      if (!editor.edited.has(field)) nextDraft[field] = stored[field];
+    }
+    draft = nextDraft as DraftAction;
+    base = nextBase as DraftAction;
+  }
   if (outcome === "refused") {
     const nextDraft = { ...editor.draft } as Record<DraftField, unknown>;
     const nextBase = { ...editor.base } as Record<DraftField, unknown>;

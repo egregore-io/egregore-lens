@@ -21,6 +21,7 @@ import {
   filterActionItems,
   filterTitle,
   getActionBoardRouteState,
+  normalizeActionItem,
   parseActionText,
   projectTracks,
   type ActionFilter,
@@ -40,7 +41,6 @@ import {
   hideActionBoardDetail,
   listenSelectedActionIdChange,
   readActionBoardAssistantSessionId,
-  readActionBoardItems,
   readSelectedActionId,
   saveActionBoardItem,
   usePersistentActionItems,
@@ -650,24 +650,21 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     setEditor((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
     const inVisit = () => visitRef.current === visit && readSelectedActionId() === itemId;
-    // Settle exactly this request's revision, then read the store again for
-    // the fields it no longer holds back (a save out ignores store values).
-    const settle = (outcome: "accepted" | "refused") =>
+    // Settle exactly this request's revision. An accepted save settles from
+    // its own result: the item cache may be stale (a cache write can fail
+    // after the backend accepted), so it is never read here; later cache
+    // changes reach the editor through the store as usual.
+    const settle = (outcome: "accepted" | "refused", accepted: ActionItem | null) =>
       setEditor((current) =>
-        current.itemId === itemId
-          ? reconcileDraftEditor(
-              settleDraftSave(current, request, outcome),
-              readActionBoardItems().find((item) => item.id === itemId) ?? null,
-            )
-          : current,
+        current.itemId === itemId ? settleDraftSave(current, request, outcome, accepted) : current,
       );
     saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
-      () => {
-        if (inVisit()) settle("accepted");
+      (result) => {
+        if (inVisit()) settle("accepted", normalizeActionItem(result));
       },
       (error: unknown) => {
         if (!inVisit()) return;
-        settle("refused");
+        settle("refused", null);
         if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
       },
     );

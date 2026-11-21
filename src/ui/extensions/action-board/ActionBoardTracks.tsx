@@ -20,6 +20,14 @@ function message(error: unknown): string {
     .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
 }
 
+/** One opening of a track editor: its id, text, edit revision and newest submit. */
+type EditorVisit = { visit: number; text: string; revision: number; lastSubmit: number };
+
+/** The editor still open is the visit that sent `submitted`, and that was its newest submit. */
+function ownsEditor(current: EditorVisit | null, submitted: EditorVisit): boolean {
+  return current !== null && current.visit === submitted.visit && current.lastSubmit === submitted.lastSubmit;
+}
+
 function taskCount(count: number): string {
   return count === 1 ? "1 task" : `${count} tasks`;
 }
@@ -58,6 +66,12 @@ export function ActionBoardTrackBar({
   const [name, setName] = useState("");
   // Counts edits to the name; a write settles the form only if none came after it.
   const nameEdits = useRef(0);
+  // One visit id per opening of the form, never reset: an answer settles,
+  // reports into or navigates from only the visit that submitted it.
+  const formOpens = useRef(0);
+  const [formVisit, setFormVisit] = useState(0);
+  const formRef = useRef({ adding, visit: formVisit });
+  formRef.current = { adding, visit: formVisit };
   const [busy, setBusy] = useState(false);
   const visible = tracks.filter((track) => track.state === "active" || track.id === activeTab);
 
@@ -66,19 +80,23 @@ export function ActionBoardTrackBar({
     if (busy) return;
     const submitted = name;
     const editsAtSubmit = nameEdits.current;
+    const visit = formVisit;
     setBusy(true);
     onError(null);
     try {
       const created = await api.create(projectId, { name: submitted });
+      if (formRef.current.visit !== visit) return;
       // Settle only the submitted revision: a name typed since stays in the form.
-      if (nameEdits.current === editsAtSubmit) {
+      if (formRef.current.adding && nameEdits.current === editsAtSubmit) {
         setName("");
         setAdding(false);
       }
       onNotice(null);
       onSelectTab(created.id);
     } catch (failure) {
-      onError(`Could not add the track: ${message(failure)}`);
+      if (formRef.current.adding && formRef.current.visit === visit) {
+        onError(`Could not add the track: ${message(failure)}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -103,7 +121,15 @@ export function ActionBoardTrackBar({
         ]}
         trailingAction={
           adding ? null : (
-            <Button variant="ghost" size="xs" onClick={() => setAdding(true)}>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                formOpens.current += 1;
+                setFormVisit(formOpens.current);
+                setAdding(true);
+              }}
+            >
               Add track
             </Button>
           )
@@ -308,22 +334,39 @@ export function ActionBoardTrackHeader({
   onDeleted: (text: string) => void;
   onError: (text: string | null) => void;
 }) {
-  // Each editor carries an edit revision; a write settles it only if no edit
-  // came after the submit (never by comparing the text).
-  const [renaming, setRenaming] = useState<{ text: string; revision: number } | null>(null);
+  // Each opening of an editor is a visit with its own id, never reset, so
+  // Cancel and reopen can never reuse one. Within a visit, edits carry a
+  // revision and submits an order. An answer settles, re-bases or reports
+  // into the editor only if it is that visit's newest submit; it closes the
+  // editor only if no edit came after it (never by comparing the text).
+  const opens = useRef(0);
+  const submits = useRef(0);
+  const [renaming, setRenaming] = useState<EditorVisit | null>(null);
   // The summary draft is the user's from the first keystroke: refreshes only
   // move its base, never its text (C38 rule, one field).
-  const [summary, setSummary] = useState<{ base: string; text: string; revision: number } | null>(null);
+  const [summary, setSummary] = useState<(EditorVisit & { base: string }) | null>(null);
+  const latest = useRef({ renaming, summary });
+  latest.current = { renaming, summary };
   const [deleting, setDeleting] = useState(false);
   const progress = progressText(items, track.id);
 
-  const run = async (what: string, write: () => Promise<unknown>, done: () => void) => {
+  const open = (text: string): EditorVisit => {
+    opens.current += 1;
+    return { visit: opens.current, text, revision: 0, lastSubmit: 0 };
+  };
+
+  const run = async (
+    what: string,
+    write: () => Promise<unknown>,
+    done: () => void,
+    owns: () => boolean = () => true,
+  ) => {
     onError(null);
     try {
       await write();
       done();
     } catch (failure) {
-      onError(`Could not ${what}: ${message(failure)}`);
+      if (owns()) onError(`Could not ${what}: ${message(failure)}`);
     }
   };
 
@@ -335,7 +378,7 @@ export function ActionBoardTrackHeader({
         {track.state === "archived" ? <Pill tone="amber">Archived</Pill> : null}
         <span className="lens-board-track-progress">{progress.text}</span>
         <span className="lens-board-track-actions">
-          <Button variant="ghost" size="xs" onClick={() => setRenaming({ text: track.name, revision: 0 })}>
+          <Button variant="ghost" size="xs" onClick={() => setRenaming(open(track.name))}>
             Rename
           </Button>
           <Button
@@ -369,15 +412,21 @@ export function ActionBoardTrackHeader({
           aria-label="Rename track"
           onSubmit={(event) => {
             event.preventDefault();
-            const submitted = renaming;
+            submits.current += 1;
+            const submitted = { ...renaming, lastSubmit: submits.current };
+            setRenaming((current) =>
+              current && current.visit === submitted.visit ? { ...current, lastSubmit: submitted.lastSubmit } : current,
+            );
+            const owns = () => ownsEditor(latest.current.renaming, submitted);
             void run(
               "rename the track",
               () => api.update(track.id, { name: submitted.text }),
-              // Close only if no edit came after this submit.
+              // Close only this visit's newest submit, and only if no edit came after it.
               () =>
                 setRenaming((current) =>
-                  current !== null && current.revision === submitted.revision ? null : current,
+                  ownsEditor(current, submitted) && current?.revision === submitted.revision ? null : current,
                 ),
+              owns,
             );
           }}
         >
@@ -385,9 +434,10 @@ export function ActionBoardTrackHeader({
             aria-label="Track name"
             value={renaming.text}
             autoFocus
-            onChange={(event) =>
-              setRenaming({ text: event.target.value, revision: renaming.revision + 1 })
-            }
+            onChange={(event) => {
+              const text = event.target.value;
+              setRenaming((current) => (current ? { ...current, text, revision: current.revision + 1 } : current));
+            }}
           />
           <Button type="submit" size="xs">
             Save name
@@ -403,7 +453,7 @@ export function ActionBoardTrackHeader({
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => setSummary({ base: track.summary, text: track.summary, revision: 0 })}
+            onClick={() => setSummary({ ...open(track.summary), base: track.summary })}
           >
             Edit summary
           </Button>
@@ -414,18 +464,24 @@ export function ActionBoardTrackHeader({
           aria-label="Edit track summary"
           onSubmit={(event) => {
             event.preventDefault();
-            const submitted = summary;
+            submits.current += 1;
+            const submitted = { ...summary, lastSubmit: submits.current };
+            setSummary((current) =>
+              current && current.visit === submitted.visit ? { ...current, lastSubmit: submitted.lastSubmit } : current,
+            );
+            const owns = () => ownsEditor(latest.current.summary, submitted);
             void run(
               "save the summary",
               () => api.update(track.id, { summary: submitted.text }),
-              // Settle only the submitted revision: an edit since stays the
-              // user's, now over the saved value.
+              // Only this visit's newest submit settles: it closes the editor
+              // if no edit came after it, else the edit stays the user's over
+              // the saved value. Any other answer leaves the editor alone.
               () =>
-                setSummary((current) =>
-                  current === null || current.revision === submitted.revision
-                    ? null
-                    : { ...current, base: submitted.text },
-                ),
+                setSummary((current) => {
+                  if (!current || !ownsEditor(current, submitted)) return current;
+                  return current.revision === submitted.revision ? null : { ...current, base: submitted.text };
+                }),
+              owns,
             );
           }}
         >
@@ -433,9 +489,10 @@ export function ActionBoardTrackHeader({
             aria-label="Track summary"
             className="lens-board-textarea"
             value={summary.text}
-            onChange={(event) =>
-              setSummary({ base: summary.base, text: event.target.value, revision: summary.revision + 1 })
-            }
+            onChange={(event) => {
+              const text = event.target.value;
+              setSummary((current) => (current ? { ...current, text, revision: current.revision + 1 } : current));
+            }}
           />
           {track.summary !== summary.base && track.summary !== summary.text ? (
             <span className="lens-board-track-note">

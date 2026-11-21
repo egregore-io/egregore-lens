@@ -154,9 +154,13 @@ explicit and never inferred from equal values.
   revision and sends the whole draft; from then on it owns every field's
   base until it settles or a newer save takes the field. While a save that
   owns a field is out, the store's value for that field is not read. When a
-  save settles, only the fields that revision still owns are touched, then
-  the store is read again for the fields no longer held. Accepted: those
-  bases are the stored value. Refused: each goes back to the base it
+  save settles, only the fields that revision still owns are touched.
+  Accepted: those bases take the values in the save's own result (the item
+  the backend returned), never the item cache, which can be stale when a
+  cache write failed after the backend accepted; a field the user edited
+  since keeps the user's text over that base, and a later save sends those
+  accepted values for untouched fields. Later cache changes reach the editor
+  through the store as usual. Refused: each goes back to the base it
   replaced, past earlier saves that were refused too, and a field the user
   had edited in any of those refused saves is the user's again ("Unsaved").
   A superseded refusal therefore never takes back typing made after a newer

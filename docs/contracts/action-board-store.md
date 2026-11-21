@@ -180,10 +180,13 @@ tracks with summary and progress, the No track count and the archived tracks
 full reorder: active tracks in the new order, then archived ones), and
 delete behind a confirmation that names the task count; the notice after a
 delete uses the backend's `cleared_task_count`. Every refusal is shown with
-the backend's message. The summary editor, rename and Add track settle
-only the submitted edit revision: any edit made while the write was out
-keeps the editor open with the user's text (the summary now over the saved
-value), whatever that text is. A board with no project selected reads no tracks.
+the backend's message. The summary editor, rename and Add track are
+fenced by visit: every opening gets a new id that is never reset, so Cancel
+and reopen never reuse one. An answer acts only on the visit that submitted
+it and only if it was that visit's newest submit: it closes the editor if no
+edit came after it, else the summary keeps the user's text over the saved
+value. An earlier visit's or an older submit's answer, accepted or refused,
+neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks.
 
 Task detail: a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is

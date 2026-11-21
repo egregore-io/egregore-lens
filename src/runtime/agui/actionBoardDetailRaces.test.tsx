@@ -342,6 +342,220 @@ describe("detail saves settle by request revision, never by equal values", () =>
   });
 });
 
+describe("an accepted save settles from its own result, never from a stale cache", () => {
+  const description = () => screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
+
+  function failItemCacheWrites() {
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.includes("items:cache")) throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  }
+
+  it("keeps the accepted title when the cache cannot store it, and a later partial save sends it (owner's witness)", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    const failing = failItemCacheWrites();
+    fireEvent.change(title(), { target: { value: "Accepted title" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(backend.table.get("a")?.title).toBe("Accepted title"));
+    expect(title().value).toBe("Accepted title");
+    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    failing.mockRestore();
+    fireEvent.change(description(), { target: { value: "Next edit" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(backend.table.get("a")?.description).toBe("Next edit"));
+    expect(backend.table.get("a")?.title).toBe("Accepted title");
+  });
+
+  it("does not fall back to the stale cache when a later save is refused", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    failItemCacheWrites();
+    fireEvent.change(title(), { target: { value: "Accepted title" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => {
+      const stored = { ...backend.table.get("a")!, ...pending[0].patch, updatedAt: 2 } as PersistedActionItem;
+      backend.table.set("a", stored);
+      pending[0].resolve(stored);
+    });
+    fireEvent.change(description(), { target: { value: "Refused part" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => {
+      pending[1].reject(new Error("refused"));
+    });
+    expect(title().value).toBe("Accepted title");
+    expect(description().value).toBe("Refused part");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("does not let an older accepted result override a newer save or the user's later edit", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(title(), { target: { value: "First" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(title(), { target: { value: "Second" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    fireEvent.change(description(), { target: { value: "Typing on" } });
+    // The newer save lands first, then the older one's late answer.
+    await act(async () => {
+      pending[1].resolve({ ...backend.table.get("a")!, ...pending[1].patch, updatedAt: 3 });
+    });
+    await act(async () => {
+      pending[0].resolve({ ...backend.table.get("a")!, ...pending[0].patch, updatedAt: 2 });
+    });
+    expect(title().value).toBe("Second");
+    expect(description().value).toBe("Typing on");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+});
+
+describe("track editors settle only their own visit and submit", () => {
+  const original = { ...track, name: "Original name", summary: "Original summary" };
+
+  function renderHeader(update: ReturnType<typeof vi.fn>, current = original, onError = vi.fn()) {
+    const view = render(
+      <ActionBoardTrackHeader api={{ update } as never} items={[]} projectName="One" track={current} onDeleted={vi.fn()} onError={onError} />,
+    );
+    return { view, onError };
+  }
+
+  function held() {
+    const answers: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    const update = vi.fn(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+    return { update, answers };
+  }
+
+  for (const field of ["name", "summary"] as const) {
+    const opener = field === "name" ? "Rename" : "Edit summary";
+    const label = field === "name" ? "Track name" : "Track summary";
+    const box = () => screen.getByRole("textbox", { name: label }) as HTMLInputElement;
+
+    it(`keeps a reopened ${field} editor when an earlier visit's save is accepted (owner's probe)`, async () => {
+      const { update, answers } = held();
+      renderHeader(update);
+      fireEvent.click(screen.getByRole("button", { name: opener }));
+      fireEvent.change(box(), { target: { value: "First request" } });
+      fireEvent.click(screen.getByRole("button", { name: `Save ${field}` }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: opener }));
+      fireEvent.change(box(), { target: { value: "Unsubmitted second draft" } });
+      await act(async () => {
+        answers[0].resolve({ ...original, [field]: "First request" });
+      });
+      expect(box().value).toBe("Unsubmitted second draft");
+    });
+
+    it(`shows no refusal from an earlier ${field} visit on the reopened editor`, async () => {
+      const { update, answers } = held();
+      const { onError } = renderHeader(update);
+      fireEvent.click(screen.getByRole("button", { name: opener }));
+      fireEvent.change(box(), { target: { value: "First request" } });
+      fireEvent.click(screen.getByRole("button", { name: `Save ${field}` }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: opener }));
+      fireEvent.change(box(), { target: { value: "Second visit" } });
+      onError.mockClear();
+      await act(async () => {
+        answers[0].reject(new Error("refused"));
+      });
+      expect(onError.mock.calls.filter(([text]) => typeof text === "string" && text)).toEqual([]);
+      expect(box().value).toBe("Second visit");
+    });
+
+    it(`lets only the newest ${field} submit of one visit settle the editor`, async () => {
+      const { update, answers } = held();
+      const { onError } = renderHeader(update);
+      fireEvent.click(screen.getByRole("button", { name: opener }));
+      fireEvent.change(box(), { target: { value: "A" } });
+      fireEvent.click(screen.getByRole("button", { name: `Save ${field}` }));
+      fireEvent.change(box(), { target: { value: "B" } });
+      fireEvent.click(screen.getByRole("button", { name: `Save ${field}` }));
+      // The older submit answers first, either way: the newer one owns the editor.
+      await act(async () => {
+        answers[0].reject(new Error("older refused"));
+      });
+      expect(box().value).toBe("B");
+      expect(onError.mock.calls.filter(([text]) => typeof text === "string" && text)).toEqual([]);
+      await act(async () => {
+        answers[1].resolve({ ...original, [field]: "B" });
+      });
+      expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+    });
+  }
+
+  it("does not re-base a reopened summary editor on an earlier visit's accepted save", async () => {
+    const { update, answers } = held();
+    const { view } = renderHeader(update);
+    const box = () => screen.getByRole("textbox", { name: "Track summary" }) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: "Edit summary" }));
+    fireEvent.change(box(), { target: { value: "First request" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save summary" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit summary" }));
+    fireEvent.change(box(), { target: { value: "Second visit" } });
+    await act(async () => {
+      answers[0].resolve({ ...original, summary: "First request" });
+    });
+    // The stored summary is now the earlier visit's text: for this visit that
+    // is a change made elsewhere, shown as such, not adopted as its base.
+    view.rerender(
+      <ActionBoardTrackHeader api={{ update } as never} items={[]} projectName="One" track={{ ...original, summary: "First request" }} onDeleted={vi.fn()} onError={vi.fn()} />,
+    );
+    expect(box().value).toBe("Second visit");
+    expect(screen.getByText(/Changed elsewhere to "First request"/)).toBeTruthy();
+  });
+
+  it("keeps a reopened Add track form when an earlier visit's create lands", async () => {
+    const answers: Array<(value: ActionTrack) => void> = [];
+    const create = vi.fn(() => new Promise<ActionTrack>((resolve) => answers.push(resolve)));
+    const onError = vi.fn();
+    render(
+      <ActionBoardTrackBar
+        api={{ create, status: { state: "current" } } as never}
+        activeTab="all"
+        onSelectTab={vi.fn()}
+        projectId="p1"
+        tracks={[]}
+        notice={null}
+        error={null}
+        onNotice={vi.fn()}
+        onError={onError}
+      />,
+    );
+    const box = () => screen.getByRole("textbox", { name: "New track name" }) as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "Add track" }));
+    fireEvent.change(box(), { target: { value: "QA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add track" }));
+    await act(async () => {
+      answers[0]({ ...track, id: "tr9", name: "QA" });
+    });
+    // The reopened form is another visit: the old create neither closes nor clears it.
+    expect(box().value).toBe("QA");
+  });
+});
+
 describe("track editors settle only the submitted text", () => {
   it("keeps summary text typed while the save was out", async () => {
     let resolve!: (value: ActionTrack) => void;

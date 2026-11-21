@@ -157,6 +157,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C37/C38 review fixes. The track editors' edit revision
+  restarted at 0 on every open, so after Cancel and reopen an earlier
+  visit's answer closed the new editor and its unsaved text; each opening now
+  has a never-reset visit id and only that visit's newest submit settles.
+  The detail editor settled an accepted save from the item cache, which is
+  stale when the cache write failed, so it reverted and a later partial save
+  overwrote the accepted title; it now settles from the save's own result.
+
 - 2026-11-21 — C37/C38 save revisions (review fix). A refusal of an older
   save rolled a base back by equal value after a newer accepted save had set
   it, clearing "Unsaved" and letting a refresh overwrite the user's typing.

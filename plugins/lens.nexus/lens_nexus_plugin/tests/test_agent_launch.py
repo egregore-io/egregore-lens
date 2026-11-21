@@ -330,8 +330,16 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
 
 
 def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata(
-    monkeypatch,
+    monkeypatch, tmp_path
 ):
+    # A hermetic Gateway: the documented env override (taken without a health
+    # probe) with an explicit bearer, and empty temporary Nexus and Lens config
+    # homes, so resolution never reads the real ~/.nexus or ~/.config and no
+    # request leaves the stubbed _get.
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "nexus-home"))
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path / "lens-config"))
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "tok_test_agent_show")
     backend = NexusBackend(_Host({"project": "lens"}))
 
     async def get(path, **_kwargs):

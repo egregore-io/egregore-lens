@@ -158,6 +158,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction: status tone colours use the shipped foundation
+  tokens `--lens-good`, `--lens-warning`, `--lens-danger` (neutral stays
+  `--lens-text-muted`); the registered `--lens-status-*` names have no shipped
+  definition or runtime writer. A test resolves each tone from
+  `tokens.css` in light and dark.
+
 - 2026-11-21 — C36 correction (first consumer): the Nexus header uses a roster
   only when the latest refresh read it from the captured Gateway (connected
   status for that Gateway committed with no `errors.members`); a roster

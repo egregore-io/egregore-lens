@@ -67,11 +67,13 @@ const GLYPHS: Record<SurfaceHeaderGlyphId, LucideIcon> = {
   web: Globe,
 };
 
+// Shipped foundation tokens (src/ui/design/foundations/tokens.css), defined
+// for both themes; pinned by the tone-resolution test.
 const TONE_COLOR: Record<SurfaceHeaderStatusTone, string> = {
   neutral: "var(--lens-text-muted)",
-  positive: "var(--lens-status-good)",
-  warning: "var(--lens-status-warning)",
-  danger: "var(--lens-status-danger)",
+  positive: "var(--lens-good)",
+  warning: "var(--lens-warning)",
+  danger: "var(--lens-danger)",
 };
 
 const SECONDARY_TEXT = { color: "var(--lens-text-muted)" } as const;

@@ -252,7 +252,9 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   subset of the pane params. The avatar is decorative (`aria-hidden`), the
   title text stays the chip's text and tooltip, and the status dot is an image
   labelled `Status: <label>` beside its visible label. Glyphs map to the house
-  lucide marks; tones map to `--lens-status-*` / `--lens-text-muted` tokens.
+  lucide marks; tones map to the shipped foundation tokens `--lens-good`,
+  `--lens-warning`, `--lens-danger` and `--lens-text-muted` (defined for light and
+  dark; a test resolves them from `src/ui/design/foundations/tokens.css`).
 - Manifest plugins: `src/plugin/registerManifestPlugins.tsx` registers
   `header: "descriptor"` with a lazy `headerFactory` only for a declaring
   surface. Its handle follows the current ready activation: on deactivation or

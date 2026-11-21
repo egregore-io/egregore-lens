@@ -2,6 +2,8 @@
 // C36 surface header seat: the instance-bound handle host, its commit-owned
 // lifetime and isolation, and rendering THROUGH the auto-generated extension
 // header fallback (docs/contracts/surface-header-descriptor.md).
+import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { StrictMode, type ComponentType } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -662,3 +664,43 @@ describe("C36 presentation state stays out of layout", () => {
     expect(surface.params).toEqual({ target: "bob" });
   });
 });
+
+describe("C36 status tone colours resolve to shipped theme tokens", () => {
+  // The two theme scopes of the shipped foundation: dark is :root, light is
+  // :root plus its [data-theme="light"] overrides.
+  function themeTokens(): Record<"dark" | "light", Map<string, string>> {
+    const css = readFileSync(
+      resolvePath(process.cwd(), "src/ui/design/foundations/tokens.css"),
+      "utf8",
+    );
+    const block = (selector: string) => {
+      const start = css.indexOf(`${selector} {`);
+      if (start < 0) throw new Error(`missing ${selector}`);
+      const body = css.slice(start, css.indexOf("\n  }", start));
+      return new Map(
+        [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map((match) => [match[1]!, match[2]!.trim()]),
+      );
+    };
+    const dark = block(":root");
+    const light = new Map([...dark, ...block(':root[data-theme="light"]')]);
+    return { dark, light };
+  }
+
+  it.each(["neutral", "positive", "warning", "danger"] as const)(
+    "the %s dot colour is a token defined in light and dark",
+    (tone) => {
+      const provider = fakeProvider(() => ({ title: "t", status: { tone, label: tone } }));
+      const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+      const view = render(<Header target={pane(extension, `s-tone-${tone}`)} />);
+      const dot = screen.getByRole("img", { name: `Status: ${tone}` });
+      const value = dot.style.background || dot.style.backgroundColor;
+      const token = /^var\((--[a-z0-9-]+)\)$/.exec(value)?.[1];
+      expect(token, `background ${value}`).toBeDefined();
+      const themes = themeTokens();
+      expect(themes.dark.get(token!), `${token} in dark`).toBeTruthy();
+      expect(themes.light.get(token!), `${token} in light`).toBeTruthy();
+      view.unmount();
+    },
+  );
+});
+

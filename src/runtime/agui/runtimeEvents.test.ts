@@ -15,6 +15,26 @@ describe("decodeRuntimeEvent", () => {
     });
   });
 
+  it("wraps the action_items_changed change notification with its payload", () => {
+    expect(
+      decodeRuntimeEvent(custom("action_items_changed", { id: "a1", created: true })),
+    ).toEqual({
+      kind: "action_items.changed",
+      payload: { id: "a1", created: true },
+    });
+  });
+
+  it("keeps decoding sessions_changed and projects_changed beside action_items_changed", () => {
+    expect(decodeRuntimeEvent(custom("sessions_changed", { id: "s1" }))).toEqual({
+      kind: "sessions.changed",
+      payload: { id: "s1" },
+    });
+    expect(decodeRuntimeEvent(custom("projects_changed", { id: "p1" }))).toEqual({
+      kind: "projects.changed",
+      payload: { id: "p1" },
+    });
+  });
+
   it("wraps a control.request CUSTOM fact with its payload", () => {
     const out = decodeRuntimeEvent(
       custom("control.request", { request_id: "req-1", audience: "both" }),

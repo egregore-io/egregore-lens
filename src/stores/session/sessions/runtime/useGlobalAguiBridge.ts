@@ -8,6 +8,7 @@ import {
 } from "@/stores/controlRequests/controlRequests";
 import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
 import {
+  LENS_ACTION_ITEMS_REFRESH_EVENT,
   LENS_PROJECTS_REFRESH_EVENT,
   SESSION_AGENT_LANE_FACT_PREFIX,
 } from "@/lib/protocol";
@@ -41,6 +42,7 @@ import {
 const CHANGE_REFRESH_EVENTS: Record<string, string> = {
   "sessions.changed": "lens:sessions-refresh",
   "projects.changed": LENS_PROJECTS_REFRESH_EVENT,
+  "action_items.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
 };
 
 export function useGlobalAguiBridge(): void {
@@ -60,7 +62,8 @@ export function useGlobalAguiBridge(): void {
             ingestControlResolved(runtime.payload);
             break;
           case "sessions.changed":
-          case "projects.changed": {
+          case "projects.changed":
+          case "action_items.changed": {
             const refreshEvent = CHANGE_REFRESH_EVENTS[runtime.kind];
             if (refreshEvent) {
               window.dispatchEvent(new CustomEvent(refreshEvent, { detail: runtime.payload }));

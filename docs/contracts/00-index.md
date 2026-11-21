@@ -152,6 +152,22 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — Action Board live refresh (no contract row covers the Action
+  Board store or the change-event bridge map; recorded here). The backend's
+  `emit_change` sends `action_items_changed` on every action item create,
+  update and delete, only as an AG-UI CUSTOM event on the global `agui`
+  channel, and nothing listened. `decodeRuntimeEvent` now decodes it as
+  `action_items.changed` and `useGlobalAguiBridge` re-dispatches it as
+  `LENS_ACTION_ITEMS_REFRESH_EVENT` (`src/lib/protocol.ts`) with the change
+  payload, beside the unchanged `sessions_changed` and `projects_changed`.
+  The Action Board store holds one window listener while it has subscribers
+  and refreshes from `projects.action_items_list` on it. Refreshes are
+  single-flight with one trailing read for a burst; a read that started
+  before a local write, or before another window rewrote the cache, is
+  dropped and re-read after the write persists. Reads are structurally
+  shared. The board, the project dashboard's board, the rail counts and the
+  dashboard's `actionItems` consumers follow the store with no refresh logic
+  of their own. No schema or model change.
 - 2026-11-21 — Nexus conversation: the session-level Live view indicator is
   removed (owner decision). `pact-viewport-stream.md` and
   `nexus-python-client-boundary.md` now state that no session-level indicator

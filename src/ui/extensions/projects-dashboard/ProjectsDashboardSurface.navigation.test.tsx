@@ -349,6 +349,121 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
   });
 
+  function homeSurface() {
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    return (
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: false },
+            session: { available: false },
+          },
+          params: {},
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: {} } as any}
+        updateParams={mockUpdateParams}
+      />
+    );
+  }
+
+  function blockedAction(id: string, title: string) {
+    return {
+      id,
+      title,
+      description: "",
+      status: "blocked",
+      project: "Egregore",
+      assignee: { type: "user", id: "" },
+      metadata: {},
+      updatedAt: 20,
+    };
+  }
+
+  function actionBoardIntegration(actionItems: Record<string, unknown>) {
+    return {
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+        title: "Action Board",
+        goToLabel: "Go to Action Board",
+        Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems,
+      },
+    };
+  }
+
+  it("follows an Action Board store notification without refreshing itself", async () => {
+    let snapshot = [blockedAction("action-1", "First blocker")];
+    const listeners = new Set<() => void>();
+    mockActionSourceRefresh.mockImplementation(async () => snapshot);
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => snapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        refresh: mockActionSourceRefresh,
+      }),
+    );
+
+    render(homeSurface());
+    expect(await screen.findByText("First blocker")).toBeTruthy();
+
+    snapshot = [blockedAction("action-2", "Second blocker")];
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    expect(await screen.findByText("Second blocker")).toBeTruthy();
+    expect(screen.queryByText("First blocker")).toBeNull();
+    expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("drops a refresh held across an Action Board source change", async () => {
+    let releaseStale: (items: unknown[]) => void = () => undefined;
+    const stale = new Promise<unknown[]>((resolve) => {
+      releaseStale = resolve;
+    });
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => [],
+        subscribe: () => () => undefined,
+        refresh: () => stale,
+      }),
+    );
+    render(homeSurface());
+    expect(await screen.findByText("Nothing currently needs attention.")).toBeTruthy();
+
+    projectIntegrations.splice(0);
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => [blockedAction("current", "Current source blocker")],
+        subscribe: () => () => undefined,
+        refresh: async () => [blockedAction("current", "Current source blocker")],
+      }),
+    );
+    act(() => {
+      extensionRegistry.revision += 1;
+      for (const listener of extensionRegistry.listeners) listener();
+    });
+    expect(await screen.findByText("Current source blocker")).toBeTruthy();
+
+    await act(async () => {
+      releaseStale([blockedAction("stale", "Stale source blocker")]);
+      await stale;
+    });
+    expect(screen.queryByText("Stale source blocker")).toBeNull();
+    expect(screen.getByText("Current source blocker")).toBeTruthy();
+  });
+
   it("updates mounted dependency bentos when the extension registry changes", async () => {
     mockGetProject.mockResolvedValue({
       project: {

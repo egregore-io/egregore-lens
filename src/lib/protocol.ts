@@ -84,3 +84,13 @@ export const BUS_CHANNEL_PREFIX = "bus:";
  * `detail` is the change payload, e.g. `{id: <projectId>, runtime_link_added}`.
  */
 export const LENS_PROJECTS_REFRESH_EVENT = "lens:projects-refresh";
+
+/**
+ * Window event the app's global AG-UI consumer dispatches when the backend
+ * reports `action_items_changed` (an AG-UI CUSTOM event on the global `agui`
+ * channel, sent by every action item create/update/delete; there is no
+ * dedicated "action_items_changed" transport channel). `detail` is the change
+ * payload, e.g. `{id: <actionId>, created | updated | deleted: true}`. The
+ * Action Board store is its one listener.
+ */
+export const LENS_ACTION_ITEMS_REFRESH_EVENT = "lens:action-items-refresh";

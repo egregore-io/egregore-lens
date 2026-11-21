@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   createActionItem,
   createExtensionStorage,
@@ -26,13 +27,14 @@ export function usePersistentActionItems() {
     setItemsState(next);
   }, []);
 
+  // The store notifies on every cache write (its own refreshes included), so
+  // the hook only follows the cache; it never applies a refresh result itself.
   useEffect(() => {
-    let cancelled = false;
-    void refreshActionBoardItems().then((loaded) => {
-      if (!cancelled) replaceItems(loaded);
-    });
     const refresh = () => replaceItems(readCachedItems());
-    return subscribeActionBoardItems(refresh);
+    const unsubscribe = subscribeActionBoardItems(refresh);
+    refresh();
+    void refreshActionBoardItems();
+    return unsubscribe;
   }, [replaceItems]);
 
   const setItems = useCallback(
@@ -68,8 +70,21 @@ export function readActionBoardItems(): ActionItem[] {
   return readCachedItems();
 }
 
+/**
+ * Subscribe to the item cache. While at least one subscriber exists the store
+ * holds exactly one window listener for the bridged backend change event and
+ * refreshes from the backend on it; the returned function is idempotent.
+ */
 export function subscribeActionBoardItems(refresh: () => void) {
-  return actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  retainBackendChangeListener();
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    unsubscribeCache();
+    releaseBackendChangeListener();
+  };
 }
 
 export function readActionBoardAssistantSessionId() {
@@ -98,9 +113,13 @@ function deferActionBoardPersistence(
   previousItems: ActionItem[],
   nextItems: ActionItem[],
 ) {
+  // Counted now, not in the microtask: a backend read that resolves before
+  // the deferred write must already see that a newer local state exists.
+  localRevision += 1;
+  beginPersist();
   const persist = () => {
     writeCachedItems(nextItems);
-    void persistItemDelta(previousItems, nextItems);
+    void persistItemDelta(previousItems, nextItems).finally(endPersist);
   };
   if (typeof queueMicrotask === "function") {
     queueMicrotask(persist);
@@ -115,17 +134,126 @@ function readStoredItems(): ActionItem[] {
   return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
 }
 
+// Reads are structurally shared: the same cache text returns the same array,
+// and an item whose content did not change keeps its object identity, so a
+// refresh that only changed other items does not re-key or reset a view
+// (for example the detail editor's draft) bound to an unchanged one.
+let cachedRead: { raw: string | null; items: ActionItem[] } | null = null;
+
 function readCachedItems(): ActionItem[] {
+  const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+  if (cachedRead && cachedRead.raw === raw) return cachedRead.items;
   const parsed = actionBoardStorage.readJson<unknown[]>(ITEMS_CACHE_KEY, []);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
+  const fresh = Array.isArray(parsed)
+    ? (parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[])
+    : [];
+  const previous = new Map(
+    (cachedRead?.items ?? []).map((item) => [item.id, item] as const),
+  );
+  const items = fresh.map((item) => {
+    const known = previous.get(item.id);
+    return known && JSON.stringify(known) === JSON.stringify(item) ? known : item;
+  });
+  cachedRead = { raw, items };
+  return items;
 }
 
 function writeCachedItems(items: ActionItem[]) {
   actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
 }
 
-export async function refreshActionBoardItems(): Promise<ActionItem[]> {
+// --- Backend refresh -----------------------------------------------------
+//
+// One read is in flight at a time. Any refresh asked for while it runs (a
+// backend change event or an explicit caller) folds into ONE trailing read
+// that starts after it, so a burst costs at most two reads and a later read
+// can never resolve before an earlier one. A read result is applied only when
+// no newer state exists: no local write was made (or is still persisting) and
+// no other window rewrote the cache since the read started. Otherwise it is
+// dropped and re-read once the local writes have settled. Every caller gets
+// the store's current items once the reads it waited on are done.
+
+let localRevision = 0;
+let pendingPersists = 0;
+let refreshAfterPersists = false;
+let refreshRequested = false;
+let refreshLoop: Promise<void> | null = null;
+let backendChangeSubscribers = 0;
+
+export function refreshActionBoardItems(): Promise<ActionItem[]> {
+  refreshRequested = true;
+  if (!refreshLoop) refreshLoop = runRefreshLoop();
+  return refreshLoop.then(() => readCachedItems());
+}
+
+async function runRefreshLoop(): Promise<void> {
+  try {
+    while (refreshRequested) {
+      refreshRequested = false;
+      await readBackendOnce();
+    }
+  } finally {
+    // Same synchronous step as the final loop check: a request made after it
+    // starts a new loop instead of being lost.
+    refreshLoop = null;
+  }
+}
+
+async function readBackendOnce(): Promise<void> {
+  const startedAtRevision = localRevision;
+  const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+  const next = await loadBackendItems();
+  if (pendingPersists > 0) {
+    refreshAfterPersists = true;
+    return;
+  }
+  if (
+    localRevision !== startedAtRevision ||
+    actionBoardStorage.readText(ITEMS_CACHE_KEY) !== startedAtCache
+  ) {
+    refreshRequested = true;
+    return;
+  }
+  writeCachedItems(next);
+}
+
+function beginPersist() {
+  pendingPersists += 1;
+}
+
+function endPersist() {
+  pendingPersists = Math.max(0, pendingPersists - 1);
+  if (pendingPersists === 0 && refreshAfterPersists) {
+    refreshAfterPersists = false;
+    void refreshActionBoardItems();
+  }
+}
+
+function onBackendActionItemsChanged() {
+  void refreshActionBoardItems();
+}
+
+function retainBackendChangeListener() {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return;
+  }
+  backendChangeSubscribers += 1;
+  if (backendChangeSubscribers === 1) {
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+  }
+}
+
+function releaseBackendChangeListener() {
+  if (typeof window === "undefined" || typeof window.removeEventListener !== "function") {
+    return;
+  }
+  backendChangeSubscribers = Math.max(0, backendChangeSubscribers - 1);
+  if (backendChangeSubscribers === 0) {
+    window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+  }
+}
+
+async function loadBackendItems(): Promise<ActionItem[]> {
   const legacy = readStoredItems();
   try {
     const result = await listActionItems();
@@ -140,13 +268,10 @@ export async function refreshActionBoardItems(): Promise<ActionItem[]> {
       actionBoardStorage.writeText(ITEMS_MIGRATED_KEY, "true");
       actionBoardStorage.remove(ITEMS_KEY);
     }
-    writeCachedItems(loaded);
     return loaded;
   } catch (error) {
     console.warn("Action Board SQLite persistence unavailable; using local cache.", error);
-    const fallback = legacy.length ? legacy : readCachedItems();
-    writeCachedItems(fallback);
-    return fallback;
+    return legacy.length ? legacy : readCachedItems();
   }
 }
 

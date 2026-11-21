@@ -32,7 +32,8 @@ export type RuntimeEvent =
   | { kind: RuntimeTurnFactKind; payload: Record<string, unknown> }
   | { kind: AgentLaneRuntimeEventKind; payload: Record<string, unknown> }
   | { kind: "sessions.changed"; payload: Record<string, unknown> }
-  | { kind: "projects.changed"; payload: Record<string, unknown> };
+  | { kind: "projects.changed"; payload: Record<string, unknown> }
+  | { kind: "action_items.changed"; payload: Record<string, unknown> };
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -76,6 +77,8 @@ export function decodeRuntimeEvent(event: BaseEvent): RuntimeEvent | null {
       return { kind: "sessions.changed", payload: asRecord(e.value) };
     case "projects_changed":
       return { kind: "projects.changed", payload: asRecord(e.value) };
+    case "action_items_changed":
+      return { kind: "action_items.changed", payload: asRecord(e.value) };
     default:
       return null;
   }

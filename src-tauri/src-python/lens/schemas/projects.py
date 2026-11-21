@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from lens.schemas.common import SessionMeta
 
@@ -437,15 +437,7 @@ class ActionItemUpdateArgs(BaseModel):
 
 
 class ActionItemDeleteArgs(BaseModel):
-    """``delete_threads`` must be true to delete an item that has threads.
-
-    Without it, deleting an item with threads is refused and nothing is
-    deleted; with it, the item's threads, entries and receipts are deleted
-    with the item in one transaction.
-    """
-
     id: str
-    delete_threads: bool = False
 
 
 class ActionTrack(BaseModel):
@@ -505,164 +497,6 @@ class ActionTrackDeleteResult(BaseModel):
     id: str
     project_id: str
     cleared_task_count: int = 0
-
-
-class ActionItemThreadAuthor(BaseModel):
-    """Who wrote an entry. ``type`` is ``user`` or ``agent``."""
-
-    type: str
-    id: str
-    label: str
-
-
-class ActionItemThreadRelayRef(BaseModel):
-    """Provider message that carried a relayed entry (``source == "relay"``)."""
-
-    provider_id: str
-    message_id: str
-
-
-class ActionItemThreadEntryReceipt(BaseModel):
-    """Evidence about delivering one entry; a separate, append-only record.
-
-    ``state``: ``not_sent``, ``accepted_by_bus`` (the bus returned
-    ``message_id``), ``failed`` or ``unknown``. ``target`` is the opaque
-    destination captured when the attempt was made.
-    """
-
-    id: str
-    entry_id: str
-    state: str
-    target: dict[str, Any] = {}
-    provider_id: str | None = None
-    message_id: str | None = None
-    detail: str = ""
-    recorded_at: int
-
-
-class ActionItemThreadEntry(BaseModel):
-    """An append-only entry. Body and authorship never change after append.
-
-    ``source`` is the provenance of the authorship: ``local_user`` (typed in
-    this Lens, always ``author.type == "user"``) or ``relay`` (arrived through
-    a provider; carries ``relay``). ``delivery`` is the latest receipt, if
-    any; receipts are separate records, never a rewrite of the entry.
-    ``number`` is the entry's ordinal in its thread (1, 2, ...); it orders
-    and pages entries and is never reused.
-    """
-
-    id: str
-    thread_id: str
-    kind: str
-    author: ActionItemThreadAuthor
-    source: str
-    relay: ActionItemThreadRelayRef | None = None
-    body: str
-    created_at: int
-    number: int
-    delivery: ActionItemThreadEntryReceipt | None = None
-
-
-class ActionItemThread(BaseModel):
-    """A comment thread on one task. ``number`` is its ordinal in the task."""
-
-    id: str
-    task_id: str
-    number: int
-    title: str | None = None
-    state: str = "open"
-    created_at: int
-    closed_at: int | None = None
-    entry_count: int = 0
-
-
-class ActionItemThreadPage(BaseModel):
-    """A thread with its latest entries, oldest first.
-
-    ``entries_before`` is the entry number to pass as ``before`` to
-    ``projects.action_item_thread_entries_list`` for older entries, or
-    ``None`` when there are none.
-    """
-
-    thread: ActionItemThread
-    entries: list[ActionItemThreadEntry] = []
-    entries_before: int | None = None
-
-
-class ActionItemThreadsListArgs(BaseModel):
-    """Threads of one task, newest first, each with its latest entries.
-
-    ``threads_before`` (a thread number, exclusive) pages older threads.
-    """
-
-    task_id: str
-    entry_limit: int = 20
-    thread_limit: int = 20
-    threads_before: int | None = None
-
-
-class ActionItemThreadsListResult(BaseModel):
-    task_id: str
-    threads: list[ActionItemThreadPage] = []
-    threads_before: int | None = None
-
-
-class ActionItemThreadEntriesListArgs(BaseModel):
-    """Entries numbered below ``before``; the latest entries when omitted."""
-
-    thread_id: str
-    before: int | None = None
-    limit: int = 50
-
-
-class ActionItemThreadEntriesListResult(BaseModel):
-    thread_id: str
-    entries: list[ActionItemThreadEntry] = []
-    before: int | None = None
-
-
-class ActionItemThreadOpenArgs(BaseModel):
-    task_id: str
-    title: str | None = None
-
-
-class ActionItemThreadLocalAuthor(BaseModel):
-    """The local user writing an entry. No ``type``: local entries are user-authored."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = "user"
-    label: str = "User"
-
-
-class ActionItemThreadAppendArgs(BaseModel):
-    """Append a locally typed entry: ``kind`` is ``note``, ``ask`` or ``system``.
-
-    Extra fields (an author ``type``, a ``source``, relay ids) are refused:
-    this verb cannot record agent authorship or a relayed entry.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    thread_id: str
-    kind: str
-    body: str
-    author: ActionItemThreadLocalAuthor = ActionItemThreadLocalAuthor()
-
-
-class ActionItemThreadStateArgs(BaseModel):
-    thread_id: str
-
-
-class ActionItemThreadReceiptArgs(BaseModel):
-    """Record delivery evidence for an entry (relay-side; not a wire verb yet)."""
-
-    entry_id: str
-    state: str
-    target: dict[str, Any] = {}
-    provider_id: str | None = None
-    message_id: str | None = None
-    detail: str = ""
 
 
 class UpdateProjectArgs(BaseModel):

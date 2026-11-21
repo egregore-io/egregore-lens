@@ -86,66 +86,6 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
 
-## Comment threads on a task
-
-Local comment threads stored in Lens. Nothing here sends a message.
-
-- `action_item_threads {id, task_id, number, title?, state: open|closed,
-  created_at, closed_at?}`. `number` is the thread's ordinal in its task.
-  `closed_at` is set exactly when the state is `closed` (a table CHECK).
-- `action_item_thread_entries {id, thread_id, number, kind:
-  note|ask|reply|system, author_type: user|agent, author_id, author_label,
-  source: local_user|relay, relay_provider_id?, relay_message_id?, body,
-  created_at}`. `number` is the entry's ordinal in its thread.
-- `action_item_thread_receipts {id, entry_id, number, state:
-  not_sent|accepted_by_bus|failed|unknown, target_json, provider_id?,
-  message_id?, detail, recorded_at}`.
-
-Entries are append-only: body and authorship never change. No verb edits or
-deletes an entry, and a storage trigger refuses `UPDATE` on entries and
-receipts.
-
-Authorship provenance is stored with every entry. `local_user` entries are
-always `author_type = user` and carry no relay ids. `relay` entries must carry
-`relay_provider_id` and `relay_message_id` (unique together, for dedupe). The
-table enforces both with CHECKs. Agent `reply` entries are this relay shape
-only: no local verb can write one.
-
-Delivery is never a rewrite of an entry. Each piece of delivery evidence is a
-separate append-only receipt keyed to the entry, and the entry's `delivery`
-is its latest receipt. `accepted_by_bus` requires the bus's `provider_id` and
-`message_id`; `not_sent` cannot carry a message id; there is no `delivered`
-state. Only local `note`/`ask` entries take receipts. A provider message id
-belongs to one entry; recording an identical receipt again returns the stored
-one. The recorder (`record_thread_entry_receipt`) is for the future relay
-path and is deliberately not a wire verb.
-
-| Wire | Arguments | Result |
-|---|---|---|
-| `projects.action_item_threads_list` | `{task_id, entry_limit? (1-100, 20), thread_limit? (1-50, 20), threads_before?}` | `{task_id, threads: [{thread, entries, entries_before}], threads_before}`: threads newest first, each with its newest entries oldest first |
-| `projects.action_item_thread_entries_list` | `{thread_id, before?, limit? (1-200, 50)}` | `{thread_id, entries, before}`: the newest `limit` entries numbered below `before` |
-| `projects.action_item_thread_open` | `{task_id, title?}` | `ActionItemThread` |
-| `projects.action_item_thread_append` | `{thread_id, kind: note|ask|system, body, author?: {id, label}}` | `ActionItemThreadEntry` |
-| `projects.action_item_thread_close` | `{thread_id}` | `ActionItemThread` |
-| `projects.action_item_thread_reopen` | `{thread_id}` | `ActionItemThread` |
-
-- Append refuses `reply`, unknown kinds and any extra field (an author
-  `type`, a `source`, relay ids): the arguments forbid extras. The author
-  defaults to `{id: "user", label: "User"}`.
-- `note` and `ask` need an open thread; `system` may be appended to a closed
-  one. Close and reopen are idempotent (no write, no event when unchanged).
-- Bounds: body 1 to 8000 code points, not blank, plain text, newline and tab
-  the only control characters allowed; title up to 200 code points, single
-  line; author id up to 128 and label up to 120, single line.
-- A thread's task never changes. Moving a task between projects or tracks
-  never touches its threads, entries or receipts.
-
-Deleting a task that has threads is refused (`ActionItemHasThreadsError`,
-code `action_item_has_threads`, with the thread count) and nothing is deleted,
-unless `projects.action_item_delete` is called with `delete_threads: true`.
-Then the task's threads, entries and receipts are deleted with it in one
-transaction. A task without threads deletes as before.
-
 ## Runtime contract
 
 `LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
@@ -157,17 +97,6 @@ carry a `tracks` array. `PersistedActionItem` and the board's `ActionItem`
 carry an optional `trackId`; `normalizeActionItem` maps a missing, empty or
 non-string value to `null` and leaves every other field as before.
 
-The thread verbs are `listThreads(task_id, {entry_limit?, thread_limit?,
-threads_before?})`, `listThreadEntries(thread_id, {before?, limit?})`,
-`openThread(task_id, title?)`, `appendThreadEntry(thread_id, {kind, body,
-author?})` (`kind` typed as `note | ask | system`), `closeThread(thread_id)`
-and `reopenThread(thread_id)`. List results always carry arrays and a numeric
-cursor or `null`. `delete(id, {delete_threads?})` sends the flag only when
-given. Read types (`ActionItemThread`, `ActionItemThreadEntry`,
-`ActionItemThreadEntryReceipt`, `ActionItemThreadsChangedPayload`) live in
-`tauriDomains.ts` and `src/runtime/types/projects.ts`. No frontend listener
-for `action_item_threads_changed` exists yet.
-
 ## Change events
 
 Track writes emit `action_items_changed` after commit with
@@ -175,9 +104,4 @@ Track writes emit `action_items_changed` after commit with
 projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
 their existing `{id, created | updated | deleted}` payloads; a create with a
 track adds `trackId`, and an update that changes the track adds
-`{trackChanged: true, trackId, previousTrackId}`. Thread writes emit `action_item_threads_changed` after commit with `{taskId,
-threadId, change: "opened" | "appended" | "closed" | "reopened" | "receipt",
-entryId?}`. Deleting a task with its threads emits `action_items_changed`
-`{id, deleted, threadsDeleted}` and `action_item_threads_changed` `{taskId,
-threadId: null, change: "task_deleted", threadCount}`. Failed writes emit
-nothing.
+`{trackChanged: true, trackId, previousTrackId}`. Failed writes emit nothing.

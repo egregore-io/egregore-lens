@@ -21,21 +21,13 @@ vi.mock("../transports/nativeBackend", () => {
 import { invokeBackend } from "../transports/nativeBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
-  appendActionItemThreadEntry,
-  closeActionItemThread,
   createActionItem,
   createActionTrack,
-  deleteActionItem,
   deleteActionTrack,
-  listActionItemThreadEntries,
-  listActionItemThreads,
   listActionTracks,
-  openActionItemThread,
-  reopenActionItemThread,
   reorderActionTracks,
   updateActionItem,
   updateActionTrack,
-  type ActionItemThreadEntry,
   type ActionTrack,
   type PersistedActionItem,
 } from "./tauriDomains";
@@ -141,143 +133,6 @@ describe("action board runtime domain: tracks", () => {
       "projects.action_track_update",
       "projects.action_tracks_reorder",
       "projects.action_track_delete",
-    ]);
-  });
-});
-
-const entry: ActionItemThreadEntry = {
-  id: "entry-1",
-  thread_id: "thread-1",
-  number: 1,
-  kind: "ask",
-  author: { type: "user", id: "user", label: "User" },
-  source: "local_user",
-  relay: null,
-  body: "Please review",
-  created_at: 1,
-  delivery: {
-    id: "receipt-1",
-    entry_id: "entry-1",
-    state: "accepted_by_bus",
-    target: { agentId: "paul" },
-    provider_id: "lens.nexus",
-    message_id: "m-1",
-    detail: "",
-    recorded_at: 2,
-  },
-};
-
-describe("action board runtime domain: comment threads", () => {
-  beforeEach(() => {
-    vi.mocked(invokeBackend).mockClear();
-  });
-
-  it("sends thread commands with exact snake_case arguments", async () => {
-    await listActionItemThreads("item-1");
-    await listActionItemThreads("item-1", { entry_limit: 5, thread_limit: 2, threads_before: 4 });
-    await listActionItemThreadEntries("thread-1");
-    await listActionItemThreadEntries("thread-1", { before: 5, limit: 10 });
-    await openActionItemThread("item-1");
-    await openActionItemThread("item-1", "Release checklist");
-    await appendActionItemThreadEntry("thread-1", { kind: "note", body: "Line one\nline two" });
-    await appendActionItemThreadEntry("thread-1", {
-      kind: "ask",
-      body: "Can you check?",
-      author: { id: "earl", label: "Earl" },
-    });
-    await closeActionItemThread("thread-1");
-    await reopenActionItemThread("thread-1");
-
-    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
-      ["projects.action_item_threads_list", { task_id: "item-1" }],
-      [
-        "projects.action_item_threads_list",
-        { task_id: "item-1", entry_limit: 5, thread_limit: 2, threads_before: 4 },
-      ],
-      ["projects.action_item_thread_entries_list", { thread_id: "thread-1" }],
-      ["projects.action_item_thread_entries_list", { thread_id: "thread-1", before: 5, limit: 10 }],
-      ["projects.action_item_thread_open", { task_id: "item-1" }],
-      ["projects.action_item_thread_open", { task_id: "item-1", title: "Release checklist" }],
-      [
-        "projects.action_item_thread_append",
-        { thread_id: "thread-1", kind: "note", body: "Line one\nline two" },
-      ],
-      [
-        "projects.action_item_thread_append",
-        {
-          thread_id: "thread-1",
-          kind: "ask",
-          body: "Can you check?",
-          author: { id: "earl", label: "Earl" },
-        },
-      ],
-      ["projects.action_item_thread_close", { thread_id: "thread-1" }],
-      ["projects.action_item_thread_reopen", { thread_id: "thread-1" }],
-    ]);
-  });
-
-  it("normalises thread and entry list results", async () => {
-    const page = { thread: { id: "thread-1" }, entries: [entry], entries_before: null };
-    vi.mocked(invokeBackend).mockResolvedValueOnce({
-      task_id: "item-1",
-      threads: [page],
-      threads_before: 3,
-    });
-    await expect(listActionItemThreads("item-1")).resolves.toStrictEqual({
-      task_id: "item-1",
-      threads: [page],
-      threads_before: 3,
-    });
-
-    vi.mocked(invokeBackend).mockResolvedValueOnce({});
-    await expect(listActionItemThreads("item-1")).resolves.toStrictEqual({
-      task_id: "item-1",
-      threads: [],
-      threads_before: null,
-    });
-
-    vi.mocked(invokeBackend).mockResolvedValueOnce({ thread_id: "thread-1", entries: [entry], before: 2 });
-    await expect(listActionItemThreadEntries("thread-1")).resolves.toStrictEqual({
-      thread_id: "thread-1",
-      entries: [entry],
-      before: 2,
-    });
-
-    vi.mocked(invokeBackend).mockResolvedValueOnce(null);
-    await expect(listActionItemThreadEntries("thread-1")).resolves.toStrictEqual({
-      thread_id: "thread-1",
-      entries: [],
-      before: null,
-    });
-  });
-
-  it("only asks to delete threads with an item when told to", async () => {
-    await deleteActionItem("item-1");
-    await deleteActionItem("item-1", { delete_threads: true });
-
-    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
-      ["projects.action_item_delete", { id: "item-1" }],
-      ["projects.action_item_delete", { id: "item-1", delete_threads: true }],
-    ]);
-  });
-
-  it("routes the runtime contract's thread methods to the thread wires", async () => {
-    const runtime = createTauriPythonRuntime();
-
-    await runtime.actionItems.listThreads("item-1");
-    await runtime.actionItems.listThreadEntries("thread-1");
-    await runtime.actionItems.openThread("item-1");
-    await runtime.actionItems.appendThreadEntry("thread-1", { kind: "system", body: "Closed" });
-    await runtime.actionItems.closeThread("thread-1");
-    await runtime.actionItems.reopenThread("thread-1");
-
-    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
-      "projects.action_item_threads_list",
-      "projects.action_item_thread_entries_list",
-      "projects.action_item_thread_open",
-      "projects.action_item_thread_append",
-      "projects.action_item_thread_close",
-      "projects.action_item_thread_reopen",
     ]);
   });
 });

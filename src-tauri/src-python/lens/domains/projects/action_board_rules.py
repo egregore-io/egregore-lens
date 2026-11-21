@@ -26,16 +26,16 @@ def _encodable(value: str, label: str) -> str:
 
 
 def single_line_text(value: Any, label: str, *, max_len: int, required: bool) -> str:
-    """Single-line text with surrounding spaces trimmed; no control characters at all."""
+    """Trimmed single-line text: no control characters at all."""
     if not isinstance(value, str):
         raise RuntimeError(f"{label} must be text")
-    if has_control_character(_encodable(value, label)):
-        raise RuntimeError(f"{label} contains control characters")
-    text = value.strip()
+    text = _encodable(value, label).strip()
     if required and not text:
         raise RuntimeError(f"{label} cannot be empty")
     if len(text) > max_len:
         raise RuntimeError(f"{label} exceeds {max_len} characters")
+    if has_control_character(text):
+        raise RuntimeError(f"{label} contains control characters")
     return text
 
 

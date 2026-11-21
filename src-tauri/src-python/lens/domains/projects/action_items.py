@@ -49,20 +49,6 @@ _ORIGIN_TYPES = {"user", "agent", "plan", "comment", "autopilot"}
 _PRIMITIVE_METADATA_TYPES = (str, int, float, bool, type(None))
 
 
-class ActionItemHasThreadsError(RuntimeError):
-    """Deleting an item that has threads needs ``delete_threads``. Nothing was deleted."""
-
-    code = "action_item_has_threads"
-
-    def __init__(self, item_id: str, thread_count: int) -> None:
-        self.thread_count = thread_count
-        noun = "thread" if thread_count == 1 else "threads"
-        super().__init__(
-            f"action item {item_id} has {thread_count} {noun}; "
-            "pass delete_threads to delete them with it"
-        )
-
-
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -392,33 +378,10 @@ async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
 ) -> bool:
-    """Delete an item. An item with threads needs ``delete_threads=True``.
-
-    Without the flag the delete is refused (``ActionItemHasThreadsError``
-    carries the thread count) and nothing is deleted. With it, the item's
-    threads, entries and receipts go in the same transaction.
-    """
-    from lens.domains.projects.action_item_threads import _delete_task_threads
-
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
-    with _write_transaction() as conn:
-        threads_deleted = _delete_task_threads(conn, action_id, delete_threads=body.delete_threads)
+    with _connect_ui_cache_db() as conn:
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
-    payload: dict[str, Any] = {"id": action_id, "deleted": True}
-    if threads_deleted:
-        payload["threadsDeleted"] = threads_deleted
-    emit_change(app_handle, "action_items_changed", payload)
-    if threads_deleted:
-        emit_change(
-            app_handle,
-            "action_item_threads_changed",
-            {
-                "taskId": action_id,
-                "threadId": None,
-                "change": "task_deleted",
-                "threadCount": threads_deleted,
-            },
-        )
+    emit_change(app_handle, "action_items_changed", {"id": action_id, "deleted": True})
     return True

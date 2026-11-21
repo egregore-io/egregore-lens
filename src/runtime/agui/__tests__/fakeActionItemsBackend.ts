@@ -5,9 +5,30 @@
 // the backend, an update stamps its own `updatedAt` (and `completedAt` when
 // the status becomes done), so an echo of a client save never equals what the
 // client sent byte for byte. Reads can be held to stage stale or late results.
+import type { LensActionItemsRuntime } from "../../LensRuntimeContract";
+import * as domain from "../../implementations/tauriDomains";
 import type { PersistedActionItem } from "../../implementations/tauriDomains";
 
 type Handler = (payload: unknown) => void;
+
+/**
+ * The real `actionItems` runtime bindings (every verb, tracks included), so a
+ * test runtime routes through the real domain functions to the fake backend
+ * behind `window.lensElectron`.
+ */
+export function domainActionItemsRuntime(): LensActionItemsRuntime {
+  return {
+    list: domain.listActionItems,
+    create: domain.createActionItem,
+    update: domain.updateActionItem,
+    delete: domain.deleteActionItem,
+    listTracks: domain.listActionTracks,
+    createTrack: domain.createActionTrack,
+    updateTrack: domain.updateActionTrack,
+    reorderTracks: domain.reorderActionTracks,
+    deleteTrack: domain.deleteActionTrack,
+  };
+}
 
 export type FakeActionItemsBackend = ReturnType<typeof createFakeActionItemsBackend>;
 

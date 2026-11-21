@@ -18,9 +18,11 @@ import { refreshActionBoardItems } from "@/ui/extensions/action-board/actionBoar
 import { ProjectCodingPanelsSurface } from "@/ui/extensions/projects-dashboard/ProjectCodingPanelsSurface";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
-import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
-import { createFakeActionItemsBackend } from "./__tests__/fakeActionItemsBackend";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+} from "./__tests__/fakeActionItemsBackend";
 
 const registry = vi.hoisted(() => ({ integrations: [] as unknown[] }));
 
@@ -105,12 +107,7 @@ beforeEach(() => {
   backend.install();
   installLensRuntime(
     createTestRuntime({
-      actionItems: {
-        list: domain.listActionItems,
-        create: domain.createActionItem,
-        update: domain.updateActionItem,
-        delete: domain.deleteActionItem,
-      },
+      actionItems: domainActionItemsRuntime(),
     }),
   );
   registry.integrations.splice(0, Infinity, {

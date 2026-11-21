@@ -40,8 +40,8 @@ import {
 } from "@/ui/extensions/host";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
-import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { domainActionItemsRuntime } from "./__tests__/fakeActionItemsBackend";
 
 // Only navigation is replaced (the rail needs a NavigationProvider); storage,
 // runtime functions and everything else are the real host exports.
@@ -217,12 +217,7 @@ beforeEach(() => {
   const base = createTestRuntime();
   installLensRuntime(
     createTestRuntime({
-      actionItems: {
-        list: domain.listActionItems,
-        create: domain.createActionItem,
-        update: domain.updateActionItem,
-        delete: domain.deleteActionItem,
-      },
+      actionItems: domainActionItemsRuntime(),
       events: base.events,
     }),
   );

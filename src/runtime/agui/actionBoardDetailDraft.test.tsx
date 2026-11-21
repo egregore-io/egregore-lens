@@ -16,9 +16,11 @@ import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoa
 import { updateActionItem } from "@/ui/extensions/host";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
-import * as domain from "../implementations/tauriDomains";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
-import { createFakeActionItemsBackend } from "./__tests__/fakeActionItemsBackend";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+} from "./__tests__/fakeActionItemsBackend";
 
 const backend = createFakeActionItemsBackend();
 
@@ -98,12 +100,7 @@ beforeEach(async () => {
   backend.install();
   installLensRuntime(
     createTestRuntime({
-      actionItems: {
-        list: domain.listActionItems,
-        create: domain.createActionItem,
-        update: domain.updateActionItem,
-        delete: domain.deleteActionItem,
-      },
+      actionItems: domainActionItemsRuntime(),
       projects: {
         list: async () => ({ projects: [] }),
       } as unknown as ReturnType<typeof createTestRuntime>["projects"],

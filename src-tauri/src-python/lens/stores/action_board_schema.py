@@ -1,7 +1,8 @@
 """Action Board product tables in the Lens store (``ui-cache.sqlite3``).
 
 NON-REBUILDABLE PRODUCT DATA. The tables and columns created here hold user
-data (tracks, the task's track). They live in the same SQLite file as
+data (tracks, the task's track, task comment threads, their entries and
+delivery receipts). They live in the same SQLite file as
 ``projects`` and ``action_items`` so that every write which spans them is one
 transaction, but they are not a cache projection: nothing can rebuild them.
 Never drop, rebuild, reset or move them, and never treat the file as
@@ -31,7 +32,8 @@ import sqlite3
 from typing import Any
 
 # (kind, name, sql), applied in order; each is skipped when already present.
-# kind is "table", "index" or "column"; a column's name is "table.column".
+# kind is "table", "index", "trigger" or "column"; a column's name is
+# "table.column".
 _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     (
         "table",
@@ -73,6 +75,119 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
         ON action_items (track_id)
         """,
     ),
+    # Local comment threads on a task. ``number`` is the per-task ordinal.
+    (
+        "table",
+        "action_item_threads",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_threads (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK (number >= 1),
+            title TEXT,
+            state TEXT NOT NULL DEFAULT 'open'
+                CHECK (state IN ('open', 'closed')),
+            created_at REAL NOT NULL,
+            closed_at REAL,
+            CHECK ((state = 'closed') = (closed_at IS NOT NULL)),
+            UNIQUE (task_id, number)
+        )
+        """,
+    ),
+    # Append-only entries. Body and authorship are immutable. ``source`` is
+    # the authorship provenance: local_user entries are always user-authored;
+    # relay entries carry the provider message that delivered them.
+    (
+        "table",
+        "action_item_thread_entries",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_thread_entries (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK (number >= 1),
+            kind TEXT NOT NULL
+                CHECK (kind IN ('note', 'ask', 'reply', 'system')),
+            author_type TEXT NOT NULL CHECK (author_type IN ('user', 'agent')),
+            author_id TEXT NOT NULL,
+            author_label TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('local_user', 'relay')),
+            relay_provider_id TEXT,
+            relay_message_id TEXT,
+            body TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            CHECK (source = 'relay' OR author_type = 'user'),
+            CHECK (source <> 'relay'
+                OR (relay_provider_id IS NOT NULL AND relay_message_id IS NOT NULL)),
+            CHECK (source <> 'local_user'
+                OR (relay_provider_id IS NULL AND relay_message_id IS NULL)),
+            UNIQUE (thread_id, number)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_thread_entries_relay",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_thread_entries_relay
+        ON action_item_thread_entries (relay_provider_id, relay_message_id)
+        WHERE relay_message_id IS NOT NULL
+        """,
+    ),
+    (
+        "trigger",
+        "trg_action_item_thread_entries_append_only",
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_action_item_thread_entries_append_only
+        BEFORE UPDATE ON action_item_thread_entries
+        BEGIN
+            SELECT RAISE(ABORT, 'action item thread entries are append-only');
+        END
+        """,
+    ),
+    # Delivery evidence for an entry: separate, append-only records; the
+    # latest one (highest per-entry ``number``) is the entry's delivery.
+    (
+        "table",
+        "action_item_thread_receipts",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_thread_receipts (
+            id TEXT PRIMARY KEY,
+            entry_id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK (number >= 1),
+            state TEXT NOT NULL
+                CHECK (state IN ('not_sent', 'accepted_by_bus', 'failed', 'unknown')),
+            target_json TEXT NOT NULL DEFAULT '{}',
+            provider_id TEXT,
+            message_id TEXT,
+            detail TEXT NOT NULL DEFAULT '',
+            recorded_at REAL NOT NULL,
+            CHECK (state <> 'accepted_by_bus'
+                OR (provider_id IS NOT NULL AND message_id IS NOT NULL)),
+            CHECK (state <> 'not_sent' OR message_id IS NULL),
+            UNIQUE (entry_id, number)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_thread_receipts_message",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_thread_receipts_message
+        ON action_item_thread_receipts (provider_id, message_id)
+        WHERE message_id IS NOT NULL
+        """,
+    ),
+    (
+        "trigger",
+        "trg_action_item_thread_receipts_append_only",
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_action_item_thread_receipts_append_only
+        BEFORE UPDATE ON action_item_thread_receipts
+        BEGIN
+            SELECT RAISE(ABORT, 'action item thread receipts are append-only');
+        END
+        """,
+    ),
 )
 
 
@@ -80,7 +195,7 @@ def _present(conn: Any) -> set[tuple[str, str]]:
     present = {
         (str(row[0]), str(row[1]))
         for row in conn.execute(
-            "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')"
+            "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')"
         ).fetchall()
     }
     tables = {name.split(".", 1)[0] for kind, name, _sql in _ACTION_BOARD_OBJECTS if kind == "column"}

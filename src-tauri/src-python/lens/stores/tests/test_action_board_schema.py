@@ -24,8 +24,20 @@ import pytest
 import lens.stores.action_board_schema as abs_mod
 import lens.stores.scaffold_cache as sc
 
-_NEW_TABLES = ("action_tracks",)
-_NEW_INDEXES = ("idx_action_tracks_project_position", "idx_action_items_track")
+_NEW_TABLES = (
+    "action_tracks",
+    "action_item_threads",
+    "action_item_thread_entries",
+    "action_item_thread_receipts",
+)
+_NEW_INDEXES = (
+    "idx_action_tracks_project_position",
+    "idx_action_items_track",
+    "idx_action_item_thread_entries_relay",
+    "idx_action_item_thread_receipts_message",
+    "trg_action_item_thread_entries_append_only",
+    "trg_action_item_thread_receipts_append_only",
+)
 _PREVIOUS_ACTION_ITEM_COLUMNS = [
     "id", "title", "description", "status", "priority", "assignee_json",
     "acceptance_criteria", "origin_json", "parent_id", "project_id", "repo",
@@ -354,6 +366,26 @@ def test_current_schema_check_writes_nothing(db_path: Path) -> None:
     ), statements
 
 
+@pytest.mark.parametrize("applied", range(1, len(abs_mod._ACTION_BOARD_OBJECTS)))
+def test_a_partially_migrated_store_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, applied: int
+) -> None:
+    """A store left by an earlier step set (fewer objects) finishes migrating."""
+    fresh = tmp_path / "fresh.sqlite3"
+    partial = tmp_path / "partial.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", fresh)
+    _open_store()
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", partial)
+    _make_previous_store(partial, monkeypatch)
+    rows = _preserved(partial)
+    with monkeypatch.context() as patch:
+        patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", abs_mod._ACTION_BOARD_OBJECTS[:applied])
+        _open_store()
+    _open_store()
+    assert _schema(partial) == _schema(fresh)
+    assert _preserved(partial) == rows
+
+
 # ---------------------------------------------------------------------------
 # Failure midway rolls back completely
 # ---------------------------------------------------------------------------
@@ -494,6 +526,19 @@ def test_session_cache_cleanup_leaves_product_rows_intact(
             " VALUES ('track-1', 'proj-1', 'Daemon', '', 0, 'active', 5, 5)"
         )
         conn.execute(
+            "INSERT INTO action_item_threads (id, task_id, number, title, state, created_at)"
+            " VALUES ('thread-1', 'item-b', 1, NULL, 'open', 6)"
+        )
+        conn.execute(
+            "INSERT INTO action_item_thread_entries (id, thread_id, number, kind, author_type,"
+            " author_id, author_label, source, body, created_at)"
+            " VALUES ('entry-1', 'thread-1', 1, 'note', 'user', 'user', 'User', 'local_user', 'hi', 7)"
+        )
+        conn.execute(
+            "INSERT INTO action_item_thread_receipts (id, entry_id, number, state, recorded_at)"
+            " VALUES ('receipt-1', 'entry-1', 1, 'not_sent', 8)"
+        )
+        conn.execute(
             "INSERT INTO session_ui (session_id, title, project_id, archived_at, created_at, updated_at)"
             " VALUES ('sess-1', 'A session', 'proj-1', 9, 1, 1)"
         )
@@ -519,6 +564,7 @@ def test_session_cache_cleanup_leaves_product_rows_intact(
     assert session_admin._delete_session_ui("sess-1") is True
 
     assert _product_rows(db_path) == before
+    assert all(before[table] for table in _NEW_TABLES), "every product table had a row"
     conn = _raw(db_path)
     try:
         assert conn.execute("SELECT COUNT(*) FROM session_ui").fetchone()[0] == 0

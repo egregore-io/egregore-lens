@@ -11,6 +11,15 @@ from lens.schemas import (
     ActionItemDeleteArgs,
     ActionItemUpdateArgs,
     ActionItemsListResult,
+    ActionItemThread,
+    ActionItemThreadAppendArgs,
+    ActionItemThreadEntriesListArgs,
+    ActionItemThreadEntriesListResult,
+    ActionItemThreadEntry,
+    ActionItemThreadOpenArgs,
+    ActionItemThreadsListArgs,
+    ActionItemThreadsListResult,
+    ActionItemThreadStateArgs,
     ActionTrack,
     ActionTrackCreateArgs,
     ActionTrackDeleteArgs,
@@ -304,3 +313,44 @@ class ProjectsService(CommandService):
         """wire: projects.action_track_delete"""
         from lens.domains.projects.action_tracks import action_track_delete_impl
         return await action_track_delete_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action item comment threads (append-only entries; no edit, delete,
+    # receipt or relay verb is exposed)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_item_threads_list(self, body: ActionItemThreadsListArgs, app_handle: "AppHandle") -> ActionItemThreadsListResult:
+        """wire: projects.action_item_threads_list"""
+        from lens.domains.projects.action_item_threads import action_item_threads_list_impl
+        return await action_item_threads_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_thread_entries_list(self, body: ActionItemThreadEntriesListArgs, app_handle: "AppHandle") -> ActionItemThreadEntriesListResult:
+        """wire: projects.action_item_thread_entries_list"""
+        from lens.domains.projects.action_item_threads import action_item_thread_entries_list_impl
+        return await action_item_thread_entries_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_thread_open(self, body: ActionItemThreadOpenArgs, app_handle: "AppHandle") -> ActionItemThread:
+        """wire: projects.action_item_thread_open"""
+        from lens.domains.projects.action_item_threads import action_item_thread_open_impl
+        return await action_item_thread_open_impl(body, app_handle)
+
+    @register_command
+    async def action_item_thread_append(self, body: ActionItemThreadAppendArgs, app_handle: "AppHandle") -> ActionItemThreadEntry:
+        """wire: projects.action_item_thread_append"""
+        from lens.domains.projects.action_item_threads import action_item_thread_append_impl
+        return await action_item_thread_append_impl(body, app_handle)
+
+    @register_command
+    async def action_item_thread_close(self, body: ActionItemThreadStateArgs, app_handle: "AppHandle") -> ActionItemThread:
+        """wire: projects.action_item_thread_close"""
+        from lens.domains.projects.action_item_threads import action_item_thread_close_impl
+        return await action_item_thread_close_impl(body, app_handle)
+
+    @register_command
+    async def action_item_thread_reopen(self, body: ActionItemThreadStateArgs, app_handle: "AppHandle") -> ActionItemThread:
+        """wire: projects.action_item_thread_reopen"""
+        from lens.domains.projects.action_item_threads import action_item_thread_reopen_impl
+        return await action_item_thread_reopen_impl(body, app_handle)

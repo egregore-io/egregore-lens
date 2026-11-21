@@ -152,6 +152,20 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — Action Board writers through the store. The store gains
+  `updateActionBoardItem(id, patch)`: the host's `updateActionItem` result
+  and error unchanged, with the returned item written into the one cache.
+  The project dashboard's board move and the dashboard widget's "Mark done"
+  use it. The coding panel's Tasks read the official `actionItems` source
+  (`getSnapshot`/`subscribe`/`refresh`, as the dashboard does) instead of
+  `listActionItems`, so its tickets follow the board; with no Action Board
+  integration it shows no tickets. The wiki's plan-comment sync
+  (list/create/update) and the coding panel's ticket completion still call
+  the host runtime functions: `ProjectActionItemsSource` has no writer and
+  Projects may not import the Action Board store, so they are enumerated in
+  a shrink-only guard test (`actionItemCallers.test.ts`) and converge through
+  `action_items_changed`. A writer on the source needs a port change first.
+
 - 2026-11-21 — Action Board live refresh (no contract row covers the Action
   Board store or the change-event bridge map; recorded here). The backend's
   `emit_change` sends `action_items_changed` on every action item create,

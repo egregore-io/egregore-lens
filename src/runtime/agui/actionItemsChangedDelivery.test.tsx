@@ -30,6 +30,7 @@ import {
   readActionBoardItems,
   refreshActionBoardItems,
   subscribeActionBoardItems,
+  updateActionBoardItem,
   usePersistentActionItems,
 } from "@/ui/extensions/action-board/actionBoardStore";
 import {
@@ -573,5 +574,80 @@ describe("Action Board store refresh fences", () => {
     await flush();
     expect(backend.listCalls).toBeGreaterThan(heldReads);
     expect(titles()).toEqual(["Edited here"]);
+  });
+});
+
+describe("Action Board store writer", () => {
+  function Subscriber() {
+    const [items, setItems] = useState(readActionBoardItems);
+    useEffect(
+      () => subscribeActionBoardItems(() => setItems(readActionBoardItems())),
+      [],
+    );
+    return (
+      <ul aria-label="writer subscriber">
+        {items.map((item) => (
+          <li key={item.id}>{`${item.title}:${item.status}`}</li>
+        ))}
+      </ul>
+    );
+  }
+
+  function rows() {
+    return Array.from(
+      screen.getByRole("list", { name: "writer subscriber" }).querySelectorAll("li"),
+    ).map((node) => node.textContent);
+  }
+
+  it("returns the backend's item and puts it in the cache for every subscriber before any re-read lands", async () => {
+    table.set("a1", action("a1", { title: "Move me", status: "todo" }));
+    render(
+      <Bridge>
+        <Subscriber />
+      </Bridge>,
+    );
+    await act(async () => {
+      await refreshActionBoardItems();
+    });
+    expect(rows()).toEqual(["Move me:todo"]);
+
+    // Hold every read so only the writer itself can change the cache.
+    backend.hold = true;
+    let returned: PersistedActionItem | undefined;
+    await act(async () => {
+      returned = await updateActionBoardItem("a1", { status: "blocked" });
+    });
+
+    expect(returned).toEqual(table.get("a1"));
+    expect(returned?.status).toBe("blocked");
+    expect(rows()).toEqual(["Move me:blocked"]);
+    expect(readActionBoardItems()[0]?.status).toBe("blocked");
+  });
+
+  it("rejects with the backend's error unchanged and leaves the cache as it was", async () => {
+    table.set("a1", action("a1", { title: "Keep me", status: "todo" }));
+    render(
+      <Bridge>
+        <Subscriber />
+      </Bridge>,
+    );
+    await act(async () => {
+      await refreshActionBoardItems();
+    });
+    const before = readActionBoardItems();
+
+    let caught: unknown;
+    await act(async () => {
+      try {
+        await updateActionBoardItem("missing", { status: "done" });
+      } catch (error) {
+        caught = error;
+      }
+    });
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("action item not found: missing");
+    expect(readActionBoardItems()).toBe(before);
+    expect(rows()).toEqual(["Keep me:todo"]);
   });
 });

@@ -8,7 +8,6 @@ import {
 } from "react";
 import {
   surfaceUserActionError,
-  updateActionItem,
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
 } from "@/ui/extensions/host";
@@ -22,6 +21,7 @@ import {
   readActionBoardItems,
   refreshActionBoardItems,
   subscribeActionBoardItems,
+  updateActionBoardItem,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 
@@ -128,7 +128,7 @@ export function ActionBoardProjectIntegrationView({
 
   const move = (row: ProjectActionRow, stage: ProjectActionStage) => {
     setOptimisticStages((current) => new Map(current).set(row.id, stage));
-    void updateActionItem(row.id, { status: statusForStage(stage) }).then(
+    void updateActionBoardItem(row.id, { status: statusForStage(stage) }).then(
       async () => {
         try {
           await onRefresh?.();

@@ -13,6 +13,7 @@ import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 const storeMocks = vi.hoisted(() => ({
   items: [] as ActionItem[],
   refresh: vi.fn<() => Promise<ActionItem[]>>(),
+  update: vi.fn(),
   listeners: new Set<() => void>(),
 }));
 const hostMocks = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ const hostMocks = vi.hoisted(() => ({
 vi.mock("./actionBoardStore", () => ({
   readActionBoardItems: () => storeMocks.items,
   refreshActionBoardItems: storeMocks.refresh,
+  updateActionBoardItem: storeMocks.update,
   subscribeActionBoardItems: (listener: () => void) => {
     storeMocks.listeners.add(listener);
     return () => storeMocks.listeners.delete(listener);
@@ -41,6 +43,7 @@ afterEach(() => {
   storeMocks.items = [];
   storeMocks.listeners.clear();
   storeMocks.refresh.mockReset();
+  storeMocks.update.mockReset();
   hostMocks.updateActionItem.mockReset();
   hostMocks.surfaceUserActionError.mockReset();
 });
@@ -76,7 +79,7 @@ describe("Action Board project integration persistence", () => {
     storeMocks.refresh
       .mockResolvedValueOnce([staged])
       .mockResolvedValueOnce([authoritative]);
-    hostMocks.updateActionItem.mockResolvedValue(authoritative);
+    storeMocks.update.mockResolvedValue(authoritative);
     const Render = createActionBoardProjectIntegration().Render;
 
     render(
@@ -101,10 +104,46 @@ describe("Action Board project integration persistence", () => {
         ).value,
       ).toBe("blocked"),
     );
-    expect(hostMocks.updateActionItem).toHaveBeenCalledWith("a1", {
+    expect(storeMocks.update).toHaveBeenCalledWith("a1", {
       status: "in_progress",
     });
+    expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(storeMocks.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces a failed move with the same report and restores the stored stage", async () => {
+    const staged = action({ id: "a1", title: "Move me", status: "todo" });
+    const failure = new Error("action item not found: a1");
+    storeMocks.items = [staged];
+    storeMocks.refresh.mockResolvedValue([staged]);
+    storeMocks.update.mockRejectedValue(failure);
+    const Render = createActionBoardProjectIntegration().Render;
+
+    render(
+      <Render
+        mode="expanded"
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+      />,
+    );
+
+    const select = await screen.findByRole("combobox", { name: "Move Move me" });
+    fireEvent.change(select, { target: { value: "done" } });
+
+    await waitFor(() =>
+      expect(hostMocks.surfaceUserActionError).toHaveBeenCalledWith(failure, {
+        area: "projects.action-board",
+        action: "move",
+        message: "Could not move the action.",
+        details: { actionId: "a1", projectId: "project-7", stage: "done" },
+      }),
+    );
+    expect(
+      (screen.getByRole("combobox", { name: "Move Move me" }) as HTMLSelectElement).value,
+    ).toBe("staged");
+    expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
   });
 });
 

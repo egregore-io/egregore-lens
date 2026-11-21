@@ -275,6 +275,40 @@ async function loadBackendItems(): Promise<ActionItem[]> {
   }
 }
 
+/**
+ * Update one action item through the store. Same contract as the host's
+ * `updateActionItem`: it resolves with exactly the item the backend returned
+ * and rejects with the backend's error unchanged. On success that item
+ * replaces its row in the one cache (subscribers are notified), so the
+ * writer's views are consistent before the backend's change event lands.
+ */
+export async function updateActionBoardItem(
+  id: string,
+  patch: Partial<PersistedActionItem>,
+): Promise<PersistedActionItem> {
+  beginPersist();
+  try {
+    const updated = await updateActionItem(id, patch);
+    applyPersistedItem(updated);
+    return updated;
+  } finally {
+    endPersist();
+  }
+}
+
+function applyPersistedItem(persisted: PersistedActionItem) {
+  const item = normalizeActionItem(persisted);
+  if (!item) return;
+  localRevision += 1;
+  const current = readCachedItems();
+  const index = current.findIndex((candidate) => candidate.id === item.id);
+  writeCachedItems(
+    index === -1
+      ? [item, ...current]
+      : current.map((candidate, position) => (position === index ? item : candidate)),
+  );
+}
+
 export const __actionBoardStoreTest = {
   loadPersistedItems: refreshActionBoardItems,
 };

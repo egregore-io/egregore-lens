@@ -1,17 +1,21 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryCompositionBus } from "@/ui/workbench/contracts";
 
 const {
   mockGetProject,
   mockListActionItems,
   mockProjectGitChanges,
+  projectIntegrations,
+  extensionRegistry,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListActionItems: vi.fn(),
   mockProjectGitChanges: vi.fn(),
+  projectIntegrations: [] as Array<Record<string, unknown>>,
+  extensionRegistry: { revision: 0, listeners: new Set<() => void>() },
 }));
 
 vi.mock("@/ui/design/primitives", () => ({
@@ -29,7 +33,13 @@ vi.mock("@/ui/extensions/host", () => ({
   getProject: mockGetProject,
   getProjectPlanComments: vi.fn(async () => ({ comments: [], open_count: 0 })),
   listActionItems: mockListActionItems,
+  listRegisteredProjectIntegrations: () => projectIntegrations,
   projectGitChanges: mockProjectGitChanges,
+  registeredExtensionsRevision: () => extensionRegistry.revision,
+  subscribeRegisteredExtensions: (listener: () => void) => {
+    extensionRegistry.listeners.add(listener);
+    return () => extensionRegistry.listeners.delete(listener);
+  },
   updateActionItem: vi.fn(),
 }));
 
@@ -57,7 +67,14 @@ function codingContract() {
 const sharedBus = createMemoryCompositionBus("coding-panels-test");
 
 describe("ProjectCodingPanelsSurface", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   beforeEach(() => {
+    projectIntegrations.splice(0);
+    extensionRegistry.revision = 0;
+    extensionRegistry.listeners.clear();
     mockGetProject.mockReset();
     mockListActionItems.mockReset();
     mockProjectGitChanges.mockReset();
@@ -118,5 +135,166 @@ describe("ProjectCodingPanelsSurface", () => {
 
     await waitFor(() => expect(screen.getByText("0 files · main")).toBeTruthy());
     expect(mockProjectGitChanges).toHaveBeenCalledTimes(1);
+  });
+
+  function ticket(id: string, title: string, sessionId = "s1") {
+    return {
+      id,
+      title,
+      description: "",
+      status: "todo",
+      priority: "medium",
+      owner: "human",
+      sessionId,
+      linkedSessionIds: [],
+      egregoreProjectId: "p1",
+      metadata: {},
+      updatedAt: 1,
+    };
+  }
+
+  function actionBoardSource(source: Record<string, unknown>) {
+    return {
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+        title: "Action Board",
+        goToLabel: "Go to Action Board",
+        Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems: source,
+      },
+    };
+  }
+
+  function panels(sessionId = "s1") {
+    const contract = codingContract();
+    contract.params = { projectId: "p1", sessionId };
+    contract.capabilities.session = { available: true, sessionId };
+    return (
+      <ProjectCodingPanelsSurface
+        chat={null}
+        contract={contract as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "p1", sessionId } } as any}
+        surface={{ id: "project-coding-panels" } as any}
+        updateParams={vi.fn()}
+      />
+    );
+  }
+
+  it("reads session tickets through the official Action Board source and follows its notifications", async () => {
+    let snapshot = [ticket("t1", "First ticket")];
+    const listeners = new Set<() => void>();
+    const refresh = vi.fn(async () => snapshot);
+    projectIntegrations.push(
+      actionBoardSource({
+        getSnapshot: () => snapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        refresh,
+      }),
+    );
+
+    render(panels());
+    expect(await screen.findByText("First ticket")).toBeTruthy();
+
+    snapshot = [ticket("t1", "First ticket"), ticket("t2", "Made elsewhere")];
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    expect(await screen.findByText("Made elsewhere")).toBeTruthy();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(mockListActionItems).not.toHaveBeenCalled();
+  });
+
+  it("drops a tickets refresh held across a session change", async () => {
+    const held: Array<(items: unknown[]) => void> = [];
+    let current: unknown[] = [];
+    projectIntegrations.push(
+      actionBoardSource({
+        getSnapshot: () => current,
+        subscribe: () => () => undefined,
+        refresh: () => new Promise<unknown[]>((resolve) => held.push(resolve)),
+      }),
+    );
+    const view = render(panels("s1"));
+    await waitFor(() => expect(held).toHaveLength(1));
+
+    view.rerender(panels("s2"));
+    await waitFor(() => expect(held).toHaveLength(2));
+    current = [ticket("t2", "Second session ticket", "s2")];
+    await act(async () => {
+      held[1]([ticket("t2", "Second session ticket", "s2")]);
+    });
+    expect(await screen.findByText("Second session ticket")).toBeTruthy();
+
+    await act(async () => {
+      held[0]([ticket("t1", "Stale first session ticket", "s2")]);
+    });
+    expect(screen.queryByText("Stale first session ticket")).toBeNull();
+    expect(screen.getByText("Second session ticket")).toBeTruthy();
+  });
+
+  it("drops a tickets refresh held across an Action Board source change", async () => {
+    let releaseStale: (items: unknown[]) => void = () => undefined;
+    projectIntegrations.push(
+      actionBoardSource({
+        getSnapshot: () => [],
+        subscribe: () => () => undefined,
+        refresh: () =>
+          new Promise<unknown[]>((resolve) => {
+            releaseStale = resolve;
+          }),
+      }),
+    );
+    render(panels());
+    await screen.findByText("Loading tasks");
+
+    projectIntegrations.splice(0);
+    projectIntegrations.push(
+      actionBoardSource({
+        getSnapshot: () => [ticket("t2", "Current source ticket")],
+        subscribe: () => () => undefined,
+        refresh: async () => [ticket("t2", "Current source ticket")],
+      }),
+    );
+    act(() => {
+      extensionRegistry.revision += 1;
+      for (const listener of extensionRegistry.listeners) listener();
+    });
+    expect(await screen.findByText("Current source ticket")).toBeTruthy();
+
+    await act(async () => {
+      releaseStale([ticket("t1", "Stale source ticket")]);
+    });
+    expect(screen.queryByText("Stale source ticket")).toBeNull();
+    expect(screen.getByText("Current source ticket")).toBeTruthy();
+  });
+
+  it("keeps a refresh failure visible with the same message", async () => {
+    projectIntegrations.push(
+      actionBoardSource({
+        getSnapshot: () => [],
+        subscribe: () => () => undefined,
+        refresh: async () => {
+          throw new Error("action list unavailable");
+        },
+      }),
+    );
+    render(panels());
+    expect(await screen.findByText("action list unavailable")).toBeTruthy();
+  });
+
+  it("shows no tickets and no error while the Action Board integration is absent", async () => {
+    render(panels());
+    expect(await screen.findByText("No assigned tickets or active plan steps.")).toBeTruthy();
+    expect(screen.queryByText(/Could not load action items/)).toBeNull();
+    expect(mockListActionItems).not.toHaveBeenCalled();
   });
 });

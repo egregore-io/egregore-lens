@@ -5,7 +5,14 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { TaskListState } from "@/lib/types";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
@@ -14,8 +21,10 @@ import {
   createExtensionStorage,
   getProject,
   getProjectPlanComments,
-  listActionItems,
+  listRegisteredProjectIntegrations,
   projectGitChanges,
+  registeredExtensionsRevision,
+  subscribeRegisteredExtensions,
   updateActionItem,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
@@ -169,6 +178,21 @@ export function ProjectCodingPanelsSurface({
   const sessionActionItems = useMemo(
     () => codingSessionActionItems(actionItems, sessionId, projectId),
     [actionItems, projectId, sessionId],
+  );
+  const extensionRegistryRevision = useSyncExternalStore(
+    subscribeRegisteredExtensions,
+    registeredExtensionsRevision,
+    registeredExtensionsRevision,
+  );
+  // Tickets come from the official Action Board integration's store source,
+  // the one the dashboard reads, so they follow every change to the board.
+  const actionItemsSource = useMemo(
+    () =>
+      listRegisteredProjectIntegrations().find(
+        ({ extension, integration }) =>
+          extension.id === "lens.action-board" && integration.id === "action-board",
+      )?.integration.actionItems,
+    [extensionRegistryRevision],
   );
 
   useEffect(() => {
@@ -341,12 +365,24 @@ export function ProjectCodingPanelsSurface({
   }, [activeCodeCommentSlug, projectId]);
 
   useEffect(() => {
+    if (!actionItemsSource) {
+      setActionItems([]);
+      setTaskError("");
+      setTaskLoading(false);
+      return;
+    }
     let cancelled = false;
+    const syncSnapshot = () => {
+      if (!cancelled) setActionItems([...actionItemsSource.getSnapshot()]);
+    };
+    const unsubscribe = actionItemsSource.subscribe(syncSnapshot);
+    syncSnapshot();
     setTaskLoading(true);
-    listActionItems()
-      .then((result) => {
+    actionItemsSource
+      .refresh()
+      .then((items) => {
         if (cancelled) return;
-        setActionItems(result.items);
+        setActionItems([...items]);
         setTaskError("");
       })
       .catch((error) => {
@@ -360,8 +396,9 @@ export function ProjectCodingPanelsSurface({
       });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
-  }, [projectId, sessionId, taskRefreshToken]);
+  }, [actionItemsSource, projectId, sessionId, taskRefreshToken]);
 
   const submitCodeComment = useCallback(() => {
     if (

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
-  updateActionItem,
   useNavigation,
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
@@ -14,7 +13,7 @@ import type {
   ProjectMeta,
 } from "@/ui/extensions/host";
 import { actionDisplayTitle } from "./actionBoardModel";
-import { writeSelectedActionId } from "./actionBoardStore";
+import { updateActionBoardItem, writeSelectedActionId } from "./actionBoardStore";
 
 const MAX_VISIBLE_ACTIONS = 8;
 
@@ -35,14 +34,14 @@ function ActionsWidget({
   projects,
   scope,
 }: ProjectDashboardWidgetRenderProps) {
-  // The actions prop only refreshes when the dashboard reloads; completions
-  // made here are tracked locally so the row strikes through immediately.
+  // Completions are marked locally so the row strikes through at once; the
+  // store write then reaches the dashboard's actions prop, which drops it.
   const [completedIds, setCompletedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const completeAction = (item: PersistedActionItem) => {
     setCompletedIds((current) => new Set(current).add(item.id));
-    updateActionItem(item.id, { status: "done" }).catch(() => {
+    updateActionBoardItem(item.id, { status: "done" }).catch(() => {
       setCompletedIds((current) => {
         const next = new Set(current);
         next.delete(item.id);

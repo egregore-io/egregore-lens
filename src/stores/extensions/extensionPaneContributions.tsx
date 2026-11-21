@@ -71,11 +71,15 @@ function resolveExtensionPaneContribution(
   const SurfaceHeaderControls = match.surface.HeaderControls;
   const SurfaceHeaderRightControls = match.surface.HeaderRightControls;
   const SurfaceHeaderFactory = match.surface.headerFactory;
-  // C36: header owners live exactly as long as THIS registration. Removal or
-  // replacement of the contribution retires them through the registry.
+  // C36: header owners live exactly as long as THIS registration: the exact
+  // registered extension record (a new one per registerBundledExtension, even
+  // when the same contribution object is registered again) AND its surface.
+  // Removal or replacement retires them through the registry.
   const headerRegistration: SurfaceHeaderRegistration = Object.freeze({
-    isCurrent: () =>
-      getExtensionSurface(match.extension.id, match.surface.id)?.surface === match.surface,
+    isCurrent: () => {
+      const current = getExtensionSurface(match.extension.id, match.surface.id);
+      return current?.extension === match.extension && current.surface === match.surface;
+    },
     subscribe: subscribeRegisteredExtensions,
   });
   const Icon = match.extension.Icon ?? Blocks;

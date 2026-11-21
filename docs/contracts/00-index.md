@@ -158,6 +158,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction (lifetime, second pass): a seat's registration is
+  the exact registered extension record plus its surface, so re-registering the
+  SAME contribution object under the same id also retires the old owners.
+  Owner and lazy-handle setup are retirement-safe: after each external call
+  (factory, subscribe) the exact owner or captured record is re-checked, a late
+  handle is disposed once with no subscription, a late unsubscriber runs once,
+  and nothing late is adopted or attached to a successor.
+
 - 2026-11-21 — C36 correction: status tone colours use the shipped foundation
   tokens `--lens-good`, `--lens-warning`, `--lens-danger` (neutral stays
   `--lens-text-muted`); the registered `--lens-status-*` names have no shipped

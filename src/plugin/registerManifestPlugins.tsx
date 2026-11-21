@@ -1039,15 +1039,47 @@ function makeLazySurfaceHeader(
       if (ready && typeof bound === "function") {
         const record: Inner = { activation: ready, handle: null, unsubscribe: null, failed: false };
         inner = record;
+        // Retirement-safe acquisition: the provider's own callbacks can
+        // retire this record synchronously (e.g. an activation retry from the
+        // factory or from subscribe). After EACH call the exact captured
+        // record is re-checked; late resources are cleaned once and never
+        // attached, and the successor is never touched.
+        const current = () => inner === record && !disposed;
+        let handle: SurfaceHeaderHandle | null = null;
         try {
-          const handle = bound(instance);
-          record.handle = handle ?? null;
-          const unsubscribe = handle.subscribe(() => {
-            if (inner === record && !disposed) emit();
-          });
-          record.unsubscribe = typeof unsubscribe === "function" ? unsubscribe : null;
+          handle = bound(instance) ?? null;
         } catch {
           record.failed = true;
+        }
+        if (!current()) {
+          try {
+            handle?.dispose?.();
+          } catch {
+            // Isolated: the provider's failing cleanup stays inside it.
+          }
+          return;
+        }
+        record.handle = handle;
+        if (handle && !record.failed) {
+          let unsubscribe: unknown;
+          try {
+            unsubscribe = handle.subscribe(() => {
+              if (inner === record && !disposed) emit();
+            });
+          } catch {
+            record.failed = true;
+          }
+          if (!current()) {
+            // retireInner already disposed the attached handle; the late
+            // unsubscriber runs once here.
+            try {
+              if (typeof unsubscribe === "function") (unsubscribe as () => void)();
+            } catch {
+              // Isolated.
+            }
+            return;
+          }
+          record.unsubscribe = typeof unsubscribe === "function" ? (unsubscribe as () => void) : null;
         }
       }
       emit();

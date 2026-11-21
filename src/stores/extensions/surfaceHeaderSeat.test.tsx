@@ -500,6 +500,80 @@ describe("C36 instance-bound handle lifetime", () => {
     expect(second.factory).toHaveBeenCalledTimes(1);
   });
 
+  it("retires on replacement even when the SAME contribution object is registered again", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    let contribution: ExtensionSurfaceContribution | null = null;
+    const extension = registerBundledExtension(
+      { id: "lens.c36.same-object", name: "C36 Seat", description: "d", status: "installed", Icon },
+      (host) => {
+        contribution = {
+          id: "conversation",
+          label: "Plain label",
+          description: "Conversation surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          header: "descriptor",
+          headerFactory: provider.factory,
+          Render: () => <div />,
+        };
+        host.surfaces.register(contribution);
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    const target = pane(extension, "s-same-object");
+    const stale = render(<Header target={target} />);
+    expect(chipText(stale.container)).toBe("bob");
+    act(() => {
+      registered.push(registerBundledExtension(
+        { id: extension.id, name: "C36 Seat", description: "again", status: "installed", Icon },
+        (host) => host.surfaces.register(contribution!),
+        { source: "manifest" },
+      ));
+    });
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+    expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
+    const fresh = render(<Header target={target} />);
+    expect(chipText(fresh.container)).toBe("bob");
+    expect(provider.factory).toHaveBeenCalledTimes(2);
+    expect(provider.live()).toHaveLength(1);
+    act(() => provider.handles[0]!.captured[0]!());
+    expect(chipText(stale.container)).toBe("# Team <Leaders> & co");
+  });
+
+  it.each(["factory", "subscribe"] as const)(
+    "cleans up exactly once when the registration retires during %s",
+    (stage) => {
+      let extension: RegisteredExtension | null = null;
+      const dispose = vi.fn();
+      const unsubscribe = vi.fn();
+      let subscribed = 0;
+      const factory: SurfaceHeaderFactory = () => {
+        if (stage === "factory") void extension!.dispose();
+        return {
+          getSnapshot: () => ({ title: "unregistered" }),
+          subscribe: () => {
+            subscribed += 1;
+            if (stage === "subscribe") void extension!.dispose();
+            return unsubscribe;
+          },
+          dispose,
+        };
+      };
+      extension = registerSurface({ header: "descriptor", headerFactory: factory });
+      const view = render(<Header target={pane(extension, `s-retire-${stage}`)} />);
+      expect(chipText(view.container)).toBe("# Team <Leaders> & co");
+      // Retired before acquisition finished: the late handle is never adopted.
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(subscribed).toBe(stage === "factory" ? 0 : 1);
+      expect(unsubscribe).toHaveBeenCalledTimes(subscribed);
+      view.unmount();
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).toHaveBeenCalledTimes(subscribed);
+    },
+  );
+
   it("retires on replacement even when the SAME factory is registered again", () => {
     const provider = fakeProvider(() => ({ title: "bob" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
@@ -703,4 +777,3 @@ describe("C36 status tone colours resolve to shipped theme tokens", () => {
     },
   );
 });
-

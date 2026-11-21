@@ -392,5 +392,63 @@ describe("C36 lazy manifest header isolation", () => {
     await expect(good.commands[0]!.run({})).resolves.toBeUndefined();
     expect(goodActivations).toBe(1);
   });
-});
 
+  it.each(["factory", "subscribe"] as const)(
+    "retires late resources once after a synchronous activation retry from the provider's %s",
+    async (phase) => {
+      const id = `lens.badheaderretry${phase}`;
+      let extension: RegisteredExtension | null = null;
+      let retryOnce = true;
+      const records: { subscribed: number; disposed: number; unsubscribed: number }[] = [];
+      const retry = () => {
+        if (!retryOnce) return;
+        retryOnce = false;
+        extension!.projectIntegrations[0]!.activation!.retry();
+      };
+      const result = registerManifestPlugins({
+        manifests: loadManifests(() => [{ folder: id, raw: {
+          id, name: id, version: "0.0.1", capabilities: [],
+          contributes: {
+            surfaces: [{ id: "home", label: "Home", slot: "main", chrome: "main", headerInset: "offset", header: "descriptor" }],
+            commands: [{ id: "start", title: "Start" }],
+            projectIntegrations: [{ id: "nexus", contract: "lens.project-nexus", version: 1, title: "Threads", goToLabel: "Go" }],
+          },
+        } }]),
+        entries: { [id]: async () => ({ default: { activate(ctx: PluginContext) {
+          ctx.surfaces.bind("home", () => null, { header: () => {
+            const record = { subscribed: 0, disposed: 0, unsubscribed: 0 };
+            records.push(record);
+            if (phase === "factory") retry();
+            return {
+              getSnapshot: () => ({ title: "OK" }),
+              subscribe: () => {
+                record.subscribed += 1;
+                if (phase === "subscribe") retry();
+                return () => { record.unsubscribed += 1; };
+              },
+              dispose: () => { record.disposed += 1; },
+            };
+          } });
+          ctx.commands.bind("start", () => {});
+          ctx.projectIntegrations.bind("nexus", { Render: () => null, open: () => ({ extensionId: id, surfaceId: "home", params: {} }) });
+        } } }) },
+      });
+      expect(result.failed).toEqual([]);
+      extension = listRegisteredExtensions().find((item) => item.id === id)!;
+      await extension.commands[0]!.run({});
+      const release = acquireSurfaceHeaderOwner(extension.surfaces[0]!.headerFactory!, surfaceHeaderInstance(`pane-${phase}`, {}));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The retired record's late resources were cleaned once, and only once.
+      expect(records[0]).toEqual(
+        phase === "factory"
+          ? { subscribed: 0, disposed: 1, unsubscribed: 0 }
+          : { subscribed: 1, disposed: 1, unsubscribed: 1 },
+      );
+      release();
+      await unregisterExtension(id);
+      expect(records.length).toBeGreaterThan(1);
+      expect(records.slice(1)).toEqual(records.slice(1).map(() => ({ subscribed: 1, disposed: 1, unsubscribed: 1 })));
+      expect(records[0]!.disposed).toBe(1);
+    },
+  );
+});

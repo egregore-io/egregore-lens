@@ -148,12 +148,22 @@ type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHa
   StrictMode (one live owner).
 - Registration-owned lifetime: a handle never outlives the contribution
   registration its factory came from. Removing the extension or replacing the
-  contribution (including re-registering the same factory) retires every owner
+  contribution (including re-registering the same factory or the same
+  contribution object: a registration is the exact registered extension record
+  plus its surface, not the reused object) retires every owner
   of that registration synchronously, through the extension registry, with the
   seat still mounted and no UI event; unsubscribe and `dispose` run once, late
   provider notifications are ignored, the seat shows the fallback, and the
   retired registration is never acquired again. A replacement renders through
   its own seat the next time the header resolves the contribution.
+- Retirement-safe acquisition: an owner (and a manifest plugin's lazy handle)
+  can be retired synchronously DURING its own setup, by a registry change or
+  an activation retry raised from the factory or from `subscribe`. Setup
+  re-checks the exact owner (for the lazy handle, the exact captured record and
+  activation) after each external call: a handle returned after retirement is
+  disposed once and its subscription is skipped; an unsubscriber returned after
+  retirement runs once; neither is ever adopted, and a successor is never
+  touched. Late notifications stay fenced.
 - Isolation: throws from the factory, `getSnapshot`, `subscribe`, the
   unsubscribe function and `dispose` are caught for that instance and mean
   "descriptor absent"; they never break the header or another pane.

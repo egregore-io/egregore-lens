@@ -119,6 +119,9 @@ summary?})`, `updateTrack(id, {name?, summary?, state?})`,
 carry a `tracks` array. `PersistedActionItem` and the board's `ActionItem`
 carry an optional `trackId`; `normalizeActionItem` maps a missing, empty or
 non-string value to `null` and leaves every other field as before.
+`PersistedActionItem.ref`, `ActionTrack.ref` and the board's `ActionItem.ref`
+carry the display alias (`normalizeActionItem` maps a missing one to `null`),
+and `projects.lookupRef(ref)` binds `projects.ref_lookup`.
 
 ## Change events
 

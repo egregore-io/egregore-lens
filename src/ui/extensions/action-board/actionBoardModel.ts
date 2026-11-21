@@ -35,6 +35,8 @@ export type ActionFilter =
 
 export interface ActionItem {
   id: string;
+  /** Display alias `T-<n>` served by the store; `null` until it is known. */
+  ref?: string | null;
   title: string;
   description: string;
   status: ActionStatus;
@@ -168,6 +170,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
   const now = Date.now();
   return {
     id: String(record.id || `action-${now}`),
+    ref: typeof record.ref === "string" && record.ref ? record.ref : null,
     title: String(record.title || "Untitled action"),
     description: String(record.description || ""),
     status: normalizeActionStatus(record.status),

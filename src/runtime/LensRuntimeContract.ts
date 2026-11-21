@@ -152,6 +152,7 @@ export interface LensProjectsRuntime {
   addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
   removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
   setSessionProject: typeof Domain.setSessionProject;
+  lookupRef: typeof Domain.lookupRef;
 }
 
 export interface LensActionItemsRuntime {

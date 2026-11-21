@@ -19,10 +19,17 @@ describe("action item track normalisation", () => {
     expect(normalizeActionItem({ id: "a1", trackId: 7 })?.trackId).toBeNull();
   });
 
+  it("keeps a served display alias and normalises a missing one to null", () => {
+    expect(normalizeActionItem({ id: "a1", ref: "T-12" })?.ref).toBe("T-12");
+    expect(normalizeActionItem({ id: "a1" })?.ref).toBeNull();
+    expect(normalizeActionItem({ id: "a1", ref: 12 })?.ref).toBeNull();
+  });
+
   it("leaves every other field as before", () => {
     const legacy = { id: "a1", title: "Old row", egregoreProjectId: "p1", createdAt: 1, updatedAt: 2 };
-    const { trackId, ...rest } = normalizeActionItem(legacy) as ActionItem;
+    const { trackId, ref, ...rest } = normalizeActionItem(legacy) as ActionItem;
     expect(trackId).toBeNull();
+    expect(ref).toBeNull();
     expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row" });
   });
 });

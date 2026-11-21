@@ -25,6 +25,7 @@ import {
   createActionTrack,
   deleteActionTrack,
   listActionTracks,
+  lookupRef,
   reorderActionTracks,
   updateActionItem,
   updateActionTrack,
@@ -34,6 +35,7 @@ import {
 
 const track: ActionTrack = {
   id: "track-1",
+  ref: "TR-1",
   project_id: "project-1",
   name: "Daemon",
   summary: "",
@@ -134,5 +136,29 @@ describe("action board runtime domain: tracks", () => {
       "projects.action_tracks_reorder",
       "projects.action_track_delete",
     ]);
+  });
+});
+
+describe("display alias lookup", () => {
+  beforeEach(() => {
+    vi.mocked(invokeBackend).mockClear();
+  });
+
+  it("sends the alias exactly and returns the record", async () => {
+    const found = { ref: "TR-1", kind: "track", task: null, track };
+    vi.mocked(invokeBackend).mockResolvedValueOnce(found);
+
+    await expect(lookupRef("TR-1")).resolves.toBe(found);
+    await lookupRef(" T-12 ");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["projects.ref_lookup", { ref: "TR-1" }],
+      ["projects.ref_lookup", { ref: " T-12 " }],
+    ]);
+  });
+
+  it("routes the projects runtime lookupRef to the lookup wire", async () => {
+    await createTauriPythonRuntime().projects.lookupRef("T-1");
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual(["projects.ref_lookup"]);
   });
 });

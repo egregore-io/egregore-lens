@@ -24,6 +24,7 @@ export type {
   ProjectRuntimeLinkReceipt,
   ProjectTrustPolicy,
   ProjectWorkLink,
+  RefLookupResult,
   ActionItemAssignee,
   ActionItemOrigin,
   ActionItemsListResult,

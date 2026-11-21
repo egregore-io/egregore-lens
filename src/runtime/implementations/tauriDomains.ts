@@ -383,6 +383,11 @@ export interface ActionItemOrigin {
 
 export interface PersistedActionItem {
   id: string;
+  /**
+   * Display alias `T-<n>` of `id`, served by the store. Unique within this
+   * Lens data root only; never changed or recycled. Ignored when sent.
+   */
+  ref?: string | null;
   title: string;
   description: string;
   status: ActionTicketStatus;
@@ -437,6 +442,8 @@ export type ActionTrackState = "active" | "archived";
 /** A track (epic/category) inside one project. Times are epoch ms. */
 export interface ActionTrack {
   id: string;
+  /** Display alias `TR-<n>`; unique within this Lens data root only. */
+  ref: string;
   project_id: string;
   name: string;
   summary: string;
@@ -460,6 +467,14 @@ export interface ActionTrackUpdateInput {
   name?: string;
   summary?: string;
   state?: ActionTrackState;
+}
+
+/** What a display alias names in this Lens data root. */
+export interface RefLookupResult {
+  ref: string;
+  kind: "task" | "track";
+  task: PersistedActionItem | null;
+  track: ActionTrack | null;
 }
 
 /** Deleting a track never deletes tasks; `cleared_task_count` became track-less. */
@@ -830,6 +845,14 @@ export async function updateActionItem(
 
 export async function deleteActionItem(id: string): Promise<boolean> {
   return invokeBackend<boolean>("projects.action_item_delete", { id });
+}
+
+/**
+ * Resolve an exact display alias (`T-<n>`, `TR-<n>`); case-sensitive and not
+ * trimmed. Rejects with "reference not found" or "invalid reference".
+ */
+export async function lookupRef(ref: string): Promise<RefLookupResult> {
+  return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
 }
 
 function actionTracksResult(result: unknown): ActionTracksListResult {

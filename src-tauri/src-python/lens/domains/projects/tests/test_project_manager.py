@@ -1,0 +1,808 @@
+"""Project manager designation: trusted verbs over the ``project_manager`` table.
+
+Rules under test (contract C41): reads never select, promote or write;
+``auto`` is a persisted initial selection of the FIRST link of the
+candidate's kind in association order ``(created_at, id)``; every write
+re-checks, inside one ``BEGIN IMMEDIATE`` transaction, the project, the
+candidate's exact identity and source, the expected revision and the
+expected link set, and refuses a stale capture with a structured conflict
+carrying the current state; events go out once, after commit, and never on
+a refusal.
+"""
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.runtime.command import _REGISTRY
+
+_GW = "http://127.0.0.1:8765"
+_OTHER_GW = "http://localhost:8765"
+_AGENT = "example.agent"
+_THREAD = "example.thread"
+_OWNER = {"provider_id": "lens.example", "integration_id": "agents"}
+_OBSERVED = 1_700_000_000_000
+
+
+class _FakeHandle:
+    pass
+
+
+class _TickClock:
+    """``time.time()`` that advances one second per call: distinct created_at."""
+
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+
+    def time(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+class _Events:
+    """Records every emit with the designation rows a separate connection sees."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.calls: list[tuple[str, dict[str, Any], list[tuple[Any, ...]]]] = []
+        self.lock = threading.Lock()
+
+    def __call__(self, _handle: Any, name: str, payload: dict[str, Any] | None = None) -> None:
+        rows = _pm_rows(self.db_path)
+        with self.lock:
+            self.calls.append((name, dict(payload or {}), rows))
+
+
+def _run(coro: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@pytest.fixture
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    db_path = tmp_path / "ui-cache.sqlite3"
+    import lens.appspace as appspace_mod
+    import lens.domains.projects._helpers as helpers_mod
+    import lens.domains.projects.crud as crud_mod
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setattr(sc_mod, "UI_CACHE_DB_PATH", db_path)
+    monkeypatch.setattr(sc_mod, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(crud_mod, "time", _TickClock())
+    monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.project_manager.emit_change", lambda *a, **k: None)
+    return db_path
+
+
+@pytest.fixture
+def events(db: Path, monkeypatch: pytest.MonkeyPatch) -> _Events:
+    recorder = _Events(db)
+    monkeypatch.setattr("lens.domains.projects.crud.emit_change", recorder)
+    monkeypatch.setattr("lens.domains.projects.project_manager.emit_change", recorder)
+    return recorder
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def _raw(db_path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(db_path)
+
+
+def _pm_rows(db_path: Path) -> list[tuple[Any, ...]]:
+    conn = _raw(db_path)
+    try:
+        return conn.execute("SELECT * FROM project_manager ORDER BY project_id").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        conn.close()
+
+
+def _project(name: str) -> str:
+    from lens.domains.projects.crud import create_project_impl
+    from lens.schemas import CreateProjectArgs
+
+    return _run(create_project_impl(CreateProjectArgs(name=name), _FakeHandle())).id
+
+
+def _link(project_id: str, target_id: str, *, kind: str = _AGENT, source: str = _GW, **extra: Any) -> Any:
+    """Trusted add; returns the stored link row for ``target_id``."""
+    from lens.domains.projects.crud import add_project_runtime_link_impl
+    from lens.schemas import AddProjectRuntimeLinkArgs
+
+    body = AddProjectRuntimeLinkArgs(
+        project_id=project_id, kind=kind, source=source, target_id=target_id, **extra
+    )
+    detail = _run(add_project_runtime_link_impl(body, _FakeHandle()))
+    return next(
+        l for l in detail.runtime_links
+        if (l.kind, l.source, l.target_id) == (kind, source, target_id)
+    )
+
+
+def _scoped_link(project_id: str, target_id: str, **extra: Any) -> Any:
+    from lens.domains.projects.crud import add_scoped_project_runtime_link_impl
+    from lens.schemas import AddScopedProjectRuntimeLinkArgs
+
+    body = AddScopedProjectRuntimeLinkArgs(
+        project_id=project_id, kind=_AGENT, source=_GW, target_id=target_id, owner=_OWNER, **extra
+    )
+    return _run(add_scoped_project_runtime_link_impl(body, _FakeHandle()))
+
+
+def _cand(link: Any, *, evidence_source: str | None = None, observed_at: int = _OBSERVED, **overrides: Any) -> dict[str, Any]:
+    link_id = getattr(link, "id")
+    kind = getattr(link, "kind")
+    source = getattr(link, "source")
+    target_id = getattr(link, "target_id", None) or getattr(link, "targetId")
+    candidate: dict[str, Any] = {
+        "link_row_id": link_id,
+        "kind": kind,
+        "source": source,
+        "target_id": target_id,
+        "evidence": {
+            "observed_at": observed_at,
+            "source": source if evidence_source is None else evidence_source,
+        },
+    }
+    candidate.update(overrides)
+    return candidate
+
+
+def _expected(state: Any, **overrides: Any) -> dict[str, Any]:
+    expected = {"designation_revision": state.revision, "link_set": list(state.link_set)}
+    expected.update(overrides)
+    return expected
+
+
+def _get(project_id: str) -> Any:
+    from lens.domains.projects.project_manager import project_manager_get_impl
+    from lens.schemas import ProjectManagerGetArgs
+
+    return _run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project_id), _FakeHandle()))
+
+
+def _initialise(project_id: str, expected: dict[str, Any], candidate: dict[str, Any] | None = None) -> Any:
+    from lens.domains.projects.project_manager import project_manager_initialise_impl
+    from lens.schemas import ProjectManagerSelectArgs
+
+    body = ProjectManagerSelectArgs(project_id=project_id, expected=expected, candidate=candidate)
+    return _run(project_manager_initialise_impl(body, _FakeHandle()))
+
+
+def _set(project_id: str, expected: dict[str, Any], candidate: dict[str, Any] | None) -> Any:
+    from lens.domains.projects.project_manager import project_manager_set_impl
+    from lens.schemas import ProjectManagerSelectArgs
+
+    body = ProjectManagerSelectArgs(project_id=project_id, expected=expected, candidate=candidate)
+    return _run(project_manager_set_impl(body, _FakeHandle()))
+
+
+def _clear(project_id: str, expected: dict[str, Any]) -> Any:
+    from lens.domains.projects.project_manager import project_manager_clear_impl
+    from lens.schemas import ProjectManagerChangeArgs
+
+    body = ProjectManagerChangeArgs(project_id=project_id, expected=expected)
+    return _run(project_manager_clear_impl(body, _FakeHandle()))
+
+
+def _reset(project_id: str, expected: dict[str, Any]) -> Any:
+    from lens.domains.projects.project_manager import project_manager_reset_to_auto_impl
+    from lens.schemas import ProjectManagerChangeArgs
+
+    body = ProjectManagerChangeArgs(project_id=project_id, expected=expected)
+    return _run(project_manager_reset_to_auto_impl(body, _FakeHandle()))
+
+
+def _data_version(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA data_version").fetchone()[0])
+
+
+def _team(project_id: str) -> tuple[Any, Any, Any]:
+    """An earlier thread link (another kind) and two agent links, A then B."""
+    _link(project_id, "ops", kind=_THREAD)
+    first = _link(project_id, "paul")
+    second = _link(project_id, "trisha")
+    return first, second, _get(project_id)
+
+
+# ---------------------------------------------------------------------------
+# registration
+# ---------------------------------------------------------------------------
+
+def test_service_registers_the_trusted_project_manager_wires() -> None:
+    from lens.domains.projects.service import ProjectsService
+
+    ProjectsService()
+    assert {
+        "projects.project_manager_get",
+        "projects.project_manager_initialise",
+        "projects.project_manager_set",
+        "projects.project_manager_clear",
+        "projects.project_manager_reset_to_auto",
+    } <= set(_REGISTRY)
+
+
+# ---------------------------------------------------------------------------
+# reads
+# ---------------------------------------------------------------------------
+
+def test_get_without_a_row_reads_auto_unset_revision_zero_and_writes_nothing(db: Path, events: _Events) -> None:
+    project_id = _project("Fresh")
+    a, _b, _ = _team(project_id)
+    events.calls.clear()
+
+    state = _get(project_id)
+
+    assert state.model_dump() == {
+        "project_id": project_id,
+        "policy": "auto",
+        "revision": 0,
+        "status": "unset",
+        "link": None,
+        "evidence": None,
+        "promoted_from_row_id": None,
+        "promoted_at": None,
+        "updated_at": None,
+        "link_set": state.link_set,
+    }
+    assert a.id in state.link_set and len(state.link_set) == 3
+    assert _pm_rows(db) == []
+    assert events.calls == []
+
+
+def test_link_set_lists_every_link_of_the_project_in_association_order(db: Path) -> None:
+    project_id = _project("Order")
+    other = _project("Other")
+    thread = _link(project_id, "ops", kind=_THREAD)
+    a = _link(project_id, "paul")
+    _link(other, "paul")
+    legacy_id = "legacy-z"
+    conn = _raw(db)
+    try:
+        conn.execute(
+            "INSERT INTO project_runtime_links (id, project_id, kind, target_id, created_at, updated_at)"
+            " VALUES (?, ?, 'example.thread', 'ops', 0.5, 0.5)",
+            (legacy_id, project_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert _get(project_id).link_set == [legacy_id, thread.id, a.id]
+
+
+def test_get_refuses_an_unknown_or_invalid_project(db: Path) -> None:
+    with pytest.raises(RuntimeError, match="project not found: nosuchproject1"):
+        _get("nosuchproject1")
+    with pytest.raises(RuntimeError, match="invalid project id"):
+        _get("../etc")
+    assert _pm_rows(db) == []
+
+
+def test_reads_never_select_promote_or_write(db: Path, events: _Events) -> None:
+    project_id = _project("Reads")
+    a, b, state = _team(project_id)
+    assert _initialise(project_id, _expected(state), _cand(a)).status == "committed"
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    watcher = _raw(db)
+    try:
+        before = _data_version(watcher)
+        states = [_get(project_id) for _ in range(5)]
+        assert _data_version(watcher) == before
+    finally:
+        watcher.close()
+
+    assert {s.revision for s in states} == {1}
+    assert {s.link.link_row_id for s in states} == {a.id}
+    assert _pm_rows(db) == rows
+    assert events.calls == []
+
+
+def test_get_reports_dangling_without_repairing(db: Path, events: _Events) -> None:
+    project_id = _project("Dangling")
+    a, b, state = _team(project_id)
+    _set(project_id, _expected(state), _cand(b))
+    rows = _pm_rows(db)
+
+    # The stored row's identity changes underneath (never done by Lens code).
+    conn = _raw(db)
+    try:
+        conn.execute("UPDATE project_runtime_links SET target_id = 'trisha-2' WHERE id = ?", (b.id,))
+        conn.commit()
+    finally:
+        conn.close()
+    events.calls.clear()
+    changed = _get(project_id)
+    assert (changed.status, changed.link.link_row_id, changed.link.target_id) == ("dangling", b.id, "trisha")
+
+    # The stored row disappears without the integration (never done by Lens code).
+    conn = _raw(db)
+    try:
+        conn.execute("DELETE FROM project_runtime_links WHERE id = ?", (b.id,))
+        conn.commit()
+    finally:
+        conn.close()
+    missing = _get(project_id)
+    assert (missing.status, missing.policy, missing.revision) == ("dangling", "explicit", 1)
+    assert b.id not in missing.link_set
+
+    # Re-adding the same identity creates a new row; the reference is not re-attached.
+    again = _link(project_id, "trisha")
+    assert again.id != b.id
+    readded = _get(project_id)
+    assert (readded.status, readded.link.link_row_id) == ("dangling", b.id)
+    assert _pm_rows(db) == rows
+    assert [c for c in events.calls if "project_manager" in c[1]] == []
+
+
+# ---------------------------------------------------------------------------
+# initialise (auto)
+# ---------------------------------------------------------------------------
+
+def test_initialise_persists_the_first_link_of_the_candidate_kind(db: Path, events: _Events) -> None:
+    project_id = _project("Initialise")
+    a, _b, state = _team(project_id)
+    events.calls.clear()
+
+    result = _initialise(project_id, _expected(state), _cand(a, observed_at=_OBSERVED + 5))
+
+    assert (result.status, result.code) == ("committed", None)
+    pm = result.state
+    assert (pm.policy, pm.status, pm.revision) == ("auto", "set", 1)
+    assert pm.link.model_dump() == {
+        "link_row_id": a.id, "kind": _AGENT, "source": _GW, "target_id": "paul",
+    }
+    assert pm.evidence.model_dump() == {"observed_at": _OBSERVED + 5, "source": _GW}
+    assert (pm.promoted_from_row_id, pm.promoted_at) == (None, None)
+    assert pm.updated_at is not None
+    assert _get(project_id) == pm
+    assert len(events.calls) == 1
+    name, payload, committed = events.calls[0]
+    assert (name, payload) == (
+        "projects_changed",
+        {"id": project_id, "project_manager": {"change": "initialised", "revision": 1}},
+    )
+    assert [row[:3] for row in committed] == [(project_id, "auto", a.id)]
+
+
+def test_initialise_refuses_a_later_link_and_an_absent_candidate(db: Path, events: _Events) -> None:
+    project_id = _project("Not first")
+    _a, b, state = _team(project_id)
+    events.calls.clear()
+
+    later = _initialise(project_id, _expected(state), _cand(b))
+    absent = _initialise(project_id, _expected(state))
+
+    assert (later.status, later.code) == ("unavailable", "not_first_link")
+    assert (absent.status, absent.code) == ("unavailable", "no_candidate")
+    for result in (later, absent):
+        assert (result.state.policy, result.state.status, result.state.revision) == ("auto", "unset", 0)
+        assert result.state.link is None
+    assert _pm_rows(db) == []
+    assert events.calls == []
+
+
+def test_initialise_orders_equal_created_at_by_row_id(db: Path) -> None:
+    project_id = _project("Ties")
+    conn = _raw(db)
+    try:
+        for link_id, target in (("bbbb", "zed"), ("aaaa", "amy")):
+            conn.execute(
+                "INSERT INTO project_runtime_links (id, project_id, kind, source, target_id, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 5.0, 5.0)",
+                (link_id, project_id, _AGENT, _GW, target),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    state = _get(project_id)
+    assert state.link_set == ["aaaa", "bbbb"]
+
+    zed = {"link_row_id": "bbbb", "kind": _AGENT, "source": _GW, "target_id": "zed",
+           "evidence": {"observed_at": _OBSERVED, "source": _GW}}
+    assert _initialise(project_id, _expected(state), zed).code == "not_first_link"
+    amy = dict(zed, link_row_id="aaaa", target_id="amy")
+    assert _initialise(project_id, _expected(state), amy).state.link.link_row_id == "aaaa"
+
+
+def test_initialise_is_a_persisted_selection_not_a_live_query(db: Path, events: _Events) -> None:
+    project_id = _project("Persisted")
+    a, b, state = _team(project_id)
+    first = _initialise(project_id, _expected(state), _cand(a))
+    events.calls.clear()
+
+    again = _initialise(project_id, _expected(first.state), _cand(a))
+    other = _initialise(project_id, _expected(first.state), _cand(b))
+
+    for result in (again, other):
+        assert (result.status, result.code) == ("unchanged", "not_initialisable")
+        assert (result.state.revision, result.state.link.link_row_id) == (1, a.id)
+    assert events.calls == []
+
+
+# ---------------------------------------------------------------------------
+# set (explicit), clear, reset to auto
+# ---------------------------------------------------------------------------
+
+def test_set_makes_an_explicit_designation(db: Path, events: _Events) -> None:
+    project_id = _project("Explicit")
+    a, b, state = _team(project_id)
+    initialised = _initialise(project_id, _expected(state), _cand(a)).state
+    events.calls.clear()
+
+    chosen = _set(project_id, _expected(initialised), _cand(b))
+
+    assert (chosen.status, chosen.state.policy, chosen.state.status) == ("committed", "explicit", "set")
+    assert (chosen.state.link.link_row_id, chosen.state.revision) == (b.id, 2)
+    assert [(c[0], c[1]) for c in events.calls] == [
+        ("projects_changed", {"id": project_id, "project_manager": {"change": "set", "revision": 2}}),
+    ]
+
+    same = _set(project_id, _expected(chosen.state), _cand(b))
+    assert (same.status, same.code, same.state.revision) == ("unchanged", "already_current", 2)
+    assert len(events.calls) == 1
+
+    # Choosing the auto selection explicitly changes the policy.
+    reset = _reset(project_id, _expected(same.state)).state
+    auto = _initialise(project_id, _expected(reset), _cand(a)).state
+    explicit_a = _set(project_id, _expected(auto), _cand(a))
+    assert (explicit_a.status, explicit_a.state.policy, explicit_a.state.link.link_row_id) == (
+        "committed", "explicit", a.id,
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other project",
+        "unknown row",
+        "wrong kind",
+        "wrong source",
+        "wrong target",
+        "target case",
+        "evidence source",
+        "legacy row",
+    ],
+)
+def test_set_refuses_a_candidate_that_is_not_exactly_a_link_of_this_project(
+    db: Path, events: _Events, case: str
+) -> None:
+    project_id = _project("Mismatch")
+    other_project = _project("Elsewhere")
+    a, b, state = _team(project_id)
+    _set(project_id, _expected(state), _cand(a))
+    foreign = _link(other_project, "trisha")
+    conn = _raw(db)
+    try:
+        conn.execute(
+            "INSERT INTO project_runtime_links (id, project_id, kind, target_id, created_at, updated_at)"
+            " VALUES ('legacy-1', ?, ?, 'trisha', 9999, 9999)",
+            (project_id, _AGENT),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    current = _get(project_id)
+    candidates = {
+        "other project": _cand(foreign),
+        "unknown row": _cand(b, link_row_id="0" * 32),
+        "wrong kind": _cand(b, kind=_THREAD),
+        "wrong source": _cand(b, source=_OTHER_GW, evidence_source=_OTHER_GW),
+        "wrong target": _cand(b, target_id="paul"),
+        "target case": _cand(b, target_id="Trisha"),
+        "evidence source": _cand(b, evidence_source=_OTHER_GW),
+        "legacy row": {"link_row_id": "legacy-1", "kind": _AGENT, "source": _GW, "target_id": "trisha",
+                       "evidence": {"observed_at": _OBSERVED, "source": _GW}},
+    }
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    result = _set(project_id, _expected(current), candidates[case])
+
+    assert (result.status, result.code) == ("conflict", "candidate_mismatch")
+    assert result.state == current
+    assert (result.state.link.link_row_id, result.state.revision) == (a.id, 1)
+    assert _pm_rows(db) == rows
+    assert events.calls == []
+
+
+def test_set_requires_a_candidate(db: Path) -> None:
+    project_id = _project("No candidate")
+    _team(project_id)
+    with pytest.raises(RuntimeError, match="project manager set requires a candidate"):
+        _set(project_id, _expected(_get(project_id)), None)
+    assert _pm_rows(db) == []
+
+
+def test_clear_stays_cleared_across_initialise_reads_and_restarts(db: Path, events: _Events) -> None:
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    project_id = _project("Cleared")
+    a, _b, state = _team(project_id)
+    initialised = _initialise(project_id, _expected(state), _cand(a)).state
+    events.calls.clear()
+
+    cleared = _clear(project_id, _expected(initialised))
+    assert (cleared.status, cleared.state.policy, cleared.state.status) == ("committed", "cleared", "unset")
+    assert (cleared.state.link, cleared.state.evidence, cleared.state.revision) == (None, None, 2)
+    assert [(c[0], c[1]) for c in events.calls] == [
+        ("projects_changed", {"id": project_id, "project_manager": {"change": "cleared", "revision": 2}}),
+    ]
+    events.calls.clear()
+
+    refused = _initialise(project_id, _expected(cleared.state), _cand(a))
+    assert (refused.status, refused.code) == ("unchanged", "not_initialisable")
+    _connect_ui_cache_db().close()  # a restart re-runs store initialisation
+    for _ in range(3):
+        assert _get(project_id) == cleared.state
+    again = _clear(project_id, _expected(cleared.state))
+    assert (again.status, again.code, again.state.revision) == ("unchanged", "already_current", 2)
+    assert events.calls == []
+
+
+def test_reset_to_auto_drops_the_selection_until_initialised_again(db: Path, events: _Events) -> None:
+    project_id = _project("Reset")
+    a, b, state = _team(project_id)
+
+    untouched = _reset(project_id, _expected(state))
+    assert (untouched.status, untouched.code, untouched.state.revision) == ("unchanged", "already_current", 0)
+    assert _pm_rows(db) == []
+
+    explicit = _set(project_id, _expected(state), _cand(b)).state
+    events.calls.clear()
+    reset = _reset(project_id, _expected(explicit))
+    assert (reset.status, reset.state.policy, reset.state.status, reset.state.revision) == (
+        "committed", "auto", "unset", 2,
+    )
+    assert reset.state.link is None
+    assert [(c[0], c[1]) for c in events.calls] == [
+        ("projects_changed", {"id": project_id, "project_manager": {"change": "reset_to_auto", "revision": 2}}),
+    ]
+    assert _get(project_id) == reset.state
+
+    assert _initialise(project_id, _expected(reset.state), _cand(b)).code == "not_first_link"
+    chosen = _initialise(project_id, _expected(reset.state), _cand(a)).state
+    assert (chosen.policy, chosen.link.link_row_id, chosen.revision) == ("auto", a.id, 3)
+
+    cleared = _clear(project_id, _expected(chosen)).state
+    back = _reset(project_id, _expected(cleared)).state
+    assert (back.policy, back.status, back.revision) == ("auto", "unset", 5)
+
+
+# ---------------------------------------------------------------------------
+# stale captures
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("verb", ["initialise", "set", "clear", "reset_to_auto"])
+def test_stale_revision_is_refused_with_the_current_state(db: Path, events: _Events, verb: str) -> None:
+    project_id = _project(f"Stale {verb}")
+    a, b, captured = _team(project_id)
+    winner = _set(project_id, _expected(captured), _cand(b)).state  # a concurrent writer
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    stale = _expected(captured)
+    result = {
+        "initialise": lambda: _initialise(project_id, stale, _cand(a)),
+        "set": lambda: _set(project_id, stale, _cand(a)),
+        "clear": lambda: _clear(project_id, stale),
+        "reset_to_auto": lambda: _reset(project_id, stale),
+    }[verb]()
+
+    assert (result.status, result.code) == ("conflict", "stale_revision")
+    assert result.state == winner
+    assert (result.state.revision, result.state.link.link_row_id) == (1, b.id)
+    assert result.message
+    assert _pm_rows(db) == rows
+    assert events.calls == []
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+def test_stale_link_set_is_refused_with_the_current_state(db: Path, events: _Events, change: str) -> None:
+    from lens.domains.projects.crud import remove_project_runtime_link_impl
+    from lens.schemas import RemoveProjectRuntimeLinkArgs
+
+    project_id = _project(f"Stale set {change}")
+    a, b, captured = _team(project_id)
+    if change == "added":
+        _link(project_id, "bob")
+    else:
+        thread_id = captured.link_set[0]
+        _run(remove_project_runtime_link_impl(
+            RemoveProjectRuntimeLinkArgs(project_id=project_id, link_id=thread_id), _FakeHandle()
+        ))
+    current = _get(project_id)
+    events.calls.clear()
+
+    for result in (
+        _initialise(project_id, _expected(captured), _cand(a)),
+        _set(project_id, _expected(captured), _cand(b)),
+        _clear(project_id, _expected(captured)),
+        _reset(project_id, _expected(captured)),
+    ):
+        assert (result.status, result.code) == ("conflict", "stale_link_set")
+        assert result.state == current
+    assert _pm_rows(db) == []
+    assert events.calls == []
+
+
+def test_link_set_is_compared_as_a_set(db: Path) -> None:
+    project_id = _project("Set compare")
+    a, _b, state = _team(project_id)
+
+    result = _initialise(
+        project_id, _expected(state, link_set=list(reversed(state.link_set))), _cand(a)
+    )
+
+    assert result.status == "committed"
+
+
+# ---------------------------------------------------------------------------
+# input bounds
+# ---------------------------------------------------------------------------
+
+_BAD_INPUTS: list[tuple[str, dict[str, Any], dict[str, Any], str]] = [
+    ("negative revision", {"designation_revision": -1}, {}, "designation_revision"),
+    ("duplicate link ids", {"link_set": "dup"}, {}, "link_set contains duplicate"),
+    ("blank link id", {"link_set": [" "]}, {}, "invalid link_set entry"),
+    ("padded link id", {"link_set": ["pad "]}, {}, "invalid link_set entry"),
+    ("control link id", {"link_set": ["a\u0007"]}, {}, "invalid link_set entry"),
+    ("long link id", {"link_set": ["x" * 129]}, {}, "invalid link_set entry"),
+    ("too many link ids", {"link_set": [f"id-{i}" for i in range(4097)]}, {}, "link_set exceeds"),
+    ("padded candidate id", {}, {"link_row_id": "pad "}, "invalid candidate link_row_id"),
+    ("candidate kind", {}, {"kind": "Bad Kind"}, "invalid candidate kind"),
+    ("blank candidate source", {}, {"source": " "}, "candidate source cannot be empty"),
+    ("long candidate source", {}, {"source": "s" * 513}, "candidate source exceeds"),
+    ("control candidate target", {}, {"target_id": "a\nb"}, "candidate target_id contains control"),
+    ("negative observed_at", {}, {"evidence": {"observed_at": -1, "source": _GW}}, "evidence observed_at"),
+    ("huge observed_at", {}, {"evidence": {"observed_at": 2**53, "source": _GW}}, "evidence observed_at"),
+    ("blank evidence source", {}, {"evidence": {"observed_at": 1, "source": ""}}, "evidence source cannot be empty"),
+]
+
+
+@pytest.mark.parametrize(("label", "expected_overrides", "candidate_overrides", "message"), _BAD_INPUTS)
+def test_malformed_input_is_refused_before_any_write(
+    db: Path, events: _Events, label: str, expected_overrides: dict[str, Any],
+    candidate_overrides: dict[str, Any], message: str,
+) -> None:
+    project_id = _project(f"Bounds {label}")
+    a, _b, state = _team(project_id)
+    expected = _expected(state, **expected_overrides)
+    if expected.get("link_set") == "dup":
+        expected["link_set"] = [state.link_set[0], *state.link_set]
+    events.calls.clear()
+
+    with pytest.raises(RuntimeError, match=message):
+        _initialise(project_id, expected, _cand(a, **candidate_overrides))
+    if not candidate_overrides:
+        with pytest.raises(RuntimeError, match=message):
+            _clear(project_id, expected)
+    assert _pm_rows(db) == []
+    assert events.calls == []
+
+
+@pytest.mark.parametrize("value", [True, "1", 1.0])
+def test_revision_and_observed_at_are_strict_integers(value: Any) -> None:
+    from pydantic import ValidationError
+
+    from lens.schemas import ProjectManagerCandidate, ProjectManagerExpected
+
+    with pytest.raises(ValidationError):
+        ProjectManagerExpected(designation_revision=value, link_set=[])
+    with pytest.raises(ValidationError):
+        ProjectManagerCandidate(
+            link_row_id="l", kind=_AGENT, source=_GW, target_id="t",
+            evidence={"observed_at": value, "source": _GW},
+        )
+
+
+# ---------------------------------------------------------------------------
+# concurrency, revision, link edits
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("round_index", range(4))
+def test_concurrent_set_and_clear_have_one_winner_and_one_conflict(
+    db: Path, events: _Events, round_index: int
+) -> None:
+    project_id = _project(f"Race {round_index}")
+    a, b, state = _team(project_id)
+    captured = _initialise(project_id, _expected(state), _cand(a)).state
+    events.calls.clear()
+    barrier = threading.Barrier(2)
+    results: dict[str, Any] = {}
+    errors: list[BaseException] = []
+
+    def run(name: str, call: Any) -> None:
+        try:
+            barrier.wait(timeout=10)
+            results[name] = call()
+        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=("set", lambda: _set(project_id, _expected(captured), _cand(b)))),
+        threading.Thread(target=run, args=("clear", lambda: _clear(project_id, _expected(captured)))),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == []
+    assert sorted(r.status for r in results.values()) == ["committed", "conflict"]
+    winner = next(name for name, r in results.items() if r.status == "committed")
+    loser = results["clear" if winner == "set" else "set"]
+    assert loser.code == "stale_revision"
+    final = _get(project_id)
+    assert final == results[winner].state == loser.state
+    assert final.revision == 2
+    assert final.policy == ("explicit" if winner == "set" else "cleared")
+    assert len(events.calls) == 1
+
+
+def test_revision_is_monotonic_and_bumps_only_on_change(db: Path) -> None:
+    project_id = _project("Revisions")
+    a, b, state = _team(project_id)
+    seen = [state.revision]
+
+    def step(result: Any) -> Any:
+        seen.append(result.state.revision)
+        return result.state
+
+    state = step(_initialise(project_id, _expected(state), _cand(b)))   # refused
+    state = step(_initialise(project_id, _expected(state), _cand(a)))   # 1
+    state = step(_set(project_id, _expected(state), _cand(b)))          # 2
+    state = step(_set(project_id, _expected(state), _cand(b)))          # unchanged
+    state = step(_clear(project_id, _expected(state)))                  # 3
+    state = step(_clear(project_id, _expected(state)))                  # unchanged
+    state = step(_reset(project_id, _expected(state)))                  # 4
+    step(_set(project_id, _expected(state, designation_revision=1), _cand(a)))  # stale
+    state = _get(project_id)
+    state = step(_set(project_id, _expected(state), _cand(a)))          # 5
+
+    assert seen == [0, 0, 1, 2, 2, 3, 3, 4, 4, 5]
+    assert _pm_rows(db)[0][8] == 5
+
+
+def test_metadata_edit_and_duplicate_upsert_keep_designation_and_order(db: Path, events: _Events) -> None:
+    project_id = _project("Upserts")
+    first = _scoped_link(project_id, "paul", metadata={"label": "Paul"})
+    second = _link(project_id, "trisha")
+    state = _get(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(first)).state
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    # The provider refreshes its own link, and the trusted path edits role and metadata.
+    again = _scoped_link(project_id, "paul", metadata={"label": "Paul R."})
+    edited = _link(project_id, "paul", role="primary", metadata={"label": "Lead"})
+    assert again.id == edited.id == first.id
+    assert (again.createdAt, edited.created_at) == (first.createdAt, first.createdAt)
+
+    after = _get(project_id)
+    assert after == pm
+    assert after.link_set == state.link_set
+    assert _pm_rows(db) == rows
+    assert len(events.calls) == 2
+    assert all("project_manager" not in payload for _name, payload, _rows in events.calls)
+
+    # The order is unchanged too: the edited link is still the first.
+    reset = _reset(project_id, _expected(after)).state
+    assert _initialise(project_id, _expected(reset), _cand(second)).code == "not_first_link"
+    assert _initialise(project_id, _expected(reset), _cand(first)).status == "committed"

@@ -3,9 +3,9 @@ action items, git changes, and the dashboard layout surface."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt, StrictStr
 
 from lens.schemas.comments import CommentEntry, CommentThread
 from lens.schemas.common import SessionMeta
@@ -609,6 +609,117 @@ class ProjectRuntimeLinkReceipt(BaseModel):
     role: str
     createdAt: int
     updatedAt: int
+
+
+# ---------------------------------------------------------------------------
+# Project manager designation (contract C41). Trusted Projects host only.
+# ---------------------------------------------------------------------------
+
+
+class ProjectManagerEvidence(BaseModel):
+    """Eligibility the trusted host observed at preflight, before dispatch.
+
+    ``observed_at`` is the host's epoch milliseconds. ``source`` is the
+    source under which the provider resolved the candidate; it must equal
+    the link's ``source`` exactly. This records when and where eligibility
+    was observed. It is not a claim that the target is live at commit.
+    """
+
+    observed_at: StrictInt
+    source: StrictStr
+
+
+class ProjectManagerLinkRef(BaseModel):
+    """A stored reference to one runtime link row and its exact identity."""
+
+    link_row_id: str
+    kind: str
+    source: str
+    target_id: str
+
+
+class ProjectManagerCandidate(BaseModel):
+    """A link the host validated through the provider, with its evidence."""
+
+    link_row_id: StrictStr
+    kind: StrictStr
+    source: StrictStr
+    target_id: StrictStr
+    evidence: ProjectManagerEvidence
+
+
+class ProjectManagerExpected(BaseModel):
+    """What the caller saw: the designation revision (0 for no row) and the
+    ids of ALL runtime links of the project, compared as a set."""
+
+    designation_revision: StrictInt
+    link_set: list[StrictStr]
+
+
+class ProjectManagerGetArgs(BaseModel):
+    project_id: str
+
+
+class ProjectManagerSelectArgs(BaseModel):
+    """``initialise`` (auto) and ``set`` (explicit)."""
+
+    project_id: str
+    expected: ProjectManagerExpected
+    candidate: ProjectManagerCandidate | None = None
+
+
+class ProjectManagerChangeArgs(BaseModel):
+    """``clear`` and ``reset_to_auto``: no candidate."""
+
+    project_id: str
+    expected: ProjectManagerExpected
+
+
+class ProjectManagerState(BaseModel):
+    """The stored designation as read, never repaired or selected by a read.
+
+    ``status`` is derived: ``set`` (the stored link row exists in this
+    project with the stored identity), ``unset`` (no stored reference) or
+    ``dangling`` (stored reference, but the row is gone or its identity
+    changed). ``revision`` is 0 and ``updated_at`` is ``None`` when the
+    project has no row. ``link_set`` lists the ids of all the project's
+    runtime links in association order ``(created_at, id)``. Times are
+    epoch milliseconds.
+    """
+
+    project_id: str
+    policy: Literal["auto", "explicit", "cleared"]
+    revision: int
+    status: Literal["set", "unset", "dangling"]
+    link: ProjectManagerLinkRef | None = None
+    evidence: ProjectManagerEvidence | None = None
+    promoted_from_row_id: str | None = None
+    promoted_at: int | None = None
+    updated_at: int | None = None
+    link_set: list[str] = []
+
+
+class ProjectManagerWriteResult(BaseModel):
+    """Bounded result of a designation write; nothing expected is thrown.
+
+    - ``committed``: the change was written (revision bumped, one event).
+    - ``unchanged``: nothing to change (``already_current``, or for
+      ``initialise`` ``not_initialisable``: the policy is not ``auto`` or a
+      selection is already stored).
+    - ``unavailable``: ``initialise`` without a candidate (``no_candidate``)
+      or with one that is not the first link of its kind
+      (``not_first_link``); the designation stays unset.
+    - ``conflict``: ``stale_revision``, ``stale_link_set`` or
+      ``candidate_mismatch``; nothing written.
+
+    ``state`` is always the current designation, read in the same
+    transaction.
+    """
+
+    status: Literal["committed", "unchanged", "unavailable", "conflict"]
+    code: str | None = None
+    message: str = ""
+    state: ProjectManagerState
 
 
 class RefLookupArgs(BaseModel):

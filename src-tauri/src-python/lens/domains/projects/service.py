@@ -40,6 +40,11 @@ from lens.schemas import (
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
     ProjectListResult,
+    ProjectManagerChangeArgs,
+    ProjectManagerGetArgs,
+    ProjectManagerSelectArgs,
+    ProjectManagerState,
+    ProjectManagerWriteResult,
     ProjectPlanCommentAddArgs,
     ProjectPlanCommentReplyArgs,
     ProjectPlanCommentResolveArgs,
@@ -238,6 +243,41 @@ class ProjectsService(CommandService):
         """wire: projects.remove_scoped_project_runtime_link"""
         from lens.domains.projects.crud import remove_scoped_project_runtime_link_impl
         return await remove_scoped_project_runtime_link_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project manager designation (C41). Trusted Projects host only; not
+    # part of the scoped provider door.
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def project_manager_get(self, body: ProjectManagerGetArgs, app_handle: "AppHandle") -> ProjectManagerState:
+        """wire: projects.project_manager_get"""
+        from lens.domains.projects.project_manager import project_manager_get_impl
+        return await project_manager_get_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_initialise(self, body: ProjectManagerSelectArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_initialise"""
+        from lens.domains.projects.project_manager import project_manager_initialise_impl
+        return await project_manager_initialise_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_set(self, body: ProjectManagerSelectArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_set"""
+        from lens.domains.projects.project_manager import project_manager_set_impl
+        return await project_manager_set_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_clear(self, body: ProjectManagerChangeArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_clear"""
+        from lens.domains.projects.project_manager import project_manager_clear_impl
+        return await project_manager_clear_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_reset_to_auto(self, body: ProjectManagerChangeArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_reset_to_auto"""
+        from lens.domains.projects.project_manager import project_manager_reset_to_auto_impl
+        return await project_manager_reset_to_auto_impl(body, app_handle)
 
     @register_command
     async def set_session_project(self, body: SetSessionProjectArgs, app_handle: "AppHandle") -> bool:

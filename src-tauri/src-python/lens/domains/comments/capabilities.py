@@ -223,7 +223,15 @@ def _unlink_names(names: list[str]) -> None:
         return
     try:
         dir_fd = credentials_dir_fd(create=False)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
+        # Bounded: a count and the error class only, never a request id,
+        # path or credential. Reconciliation removes the files later.
+        logger.warning(
+            "[comments] could not tidy %d credential file(s): the credential directory"
+            " could not be opened (%s)",
+            len(names),
+            type(exc).__name__,
+        )
         return
     if dir_fd is None:
         return
@@ -234,8 +242,10 @@ def _unlink_names(names: list[str]) -> None:
             except FileNotFoundError:
                 pass
         os.fsync(dir_fd)
-    except OSError:
-        logger.warning("[comments] could not tidy credential files")
+    except OSError as exc:
+        logger.warning(
+            "[comments] could not tidy %d credential file(s) (%s)", len(names), type(exc).__name__
+        )
     finally:
         os.close(dir_fd)
 
@@ -385,6 +395,63 @@ def revoke_issued(conn: Any, where: str, params: tuple[Any, ...], reason: str) -
             (_now_ms(), reason, *params),
         )
     return request_ids
+
+
+#: The definite refusal of a runtime-link delete whose reply capabilities
+#: cannot be proven: raised before the delete transaction wrote anything.
+RUNTIME_LINK_PROOF_REFUSAL = (
+    "comment store unavailable: reply capabilities cannot be proven, so the runtime link was not removed"
+)
+
+
+def runtime_link_revocation_proof(conn: Any) -> bool:
+    """Prove, in the caller's runtime-link delete transaction and before it
+    writes anything, whether reply capabilities can exist.
+
+    False when ``comment_reply_capabilities`` is absent (no capability can
+    exist), True when it is exactly the v2 table. Any other state refuses
+    with ``CommentStoreUnavailable`` (``RUNTIME_LINK_PROOF_REFUSAL``). Database
+    errors (I/O, a full disk, corruption) propagate unchanged. No
+    availability gate: this holds while comments are degraded.
+    """
+    from lens.domains.comments.availability import CommentStoreUnavailable
+    from lens.stores import comment_threads_v2_migration as migration
+
+    state = migration.table_state(conn, "comment_reply_capabilities")
+    if state == "absent":
+        return False
+    if state == "exact":
+        return True
+    raise CommentStoreUnavailable(RUNTIME_LINK_PROOF_REFUSAL)
+
+
+def revoke_capabilities_for_runtime_link(
+    conn: Any,
+    *,
+    link_id: str,
+    project_id: str,
+    kind: str,
+    source: str | None,
+    target_id: str,
+) -> list[str]:
+    """Revoke (``target_deleted``) every ISSUED capability for a runtime link
+    that is being deleted, in the caller's transaction (after a True proof).
+
+    ``project_id`` scopes both branches: a row recorded against this link
+    (``link_id``), or a row with no recorded link whose exact identity
+    ``(project_id, kind, source, target_id)`` is the link's. A link with no
+    source (legacy) matches by id only. Consumed and revoked rows are never
+    touched. Returns the revoked request ids, whose files the caller tidies
+    after commit.
+    """
+    if source is None:
+        return revoke_issued(conn, "project_id = ? AND link_id = ?", (project_id, link_id), "target_deleted")
+    return revoke_issued(
+        conn,
+        "project_id = ? AND (link_id = ? OR (link_id IS NULL AND kind = ? AND source = ? AND target_id = ?))",
+        (project_id, link_id, kind, source, target_id),
+        "target_deleted",
+    )
 
 
 def tidy_credentials(request_ids: list[str]) -> None:

@@ -48,6 +48,15 @@ remove has no such field, so removing the project manager's link through
 the provider door always leaves it unset (recorded as vacated). Owner and not-found rules
 and refusal texts are unchanged.
 
+The same delete core revokes the removed link's unused reply capabilities
+([C39](./comment-threads.md), `target_deleted`) in the same transaction, after
+the row is found and authorised and before the project manager step: when
+the reply capabilities table cannot be proven, the remove is refused with
+`comment store unavailable: reply capabilities cannot be proven, so the
+runtime link was not removed` before any write. Credential files are tidied
+after commit, best effort; the one `projects_changed` and the result shapes
+are unchanged.
+
 A scoped add that collides on identity with another owner's row or an
 unstamped row writes nothing and is refused. A duplicate of the provider's own
 row keeps `id` and `created_at`, refreshes `updated_at`, and replaces `role` or

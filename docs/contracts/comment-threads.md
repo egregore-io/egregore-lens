@@ -327,9 +327,30 @@ thread close (`thread_closed`), recipient removal for snapshot rows of that
 recipient (`recipient_removed`), explicit `cancel_reply_capability`
 (`cancelled`), and `revoke_for_authority(ref)` (`access_revoked`, wired when
 verifiable grants exist). Deleting a subject deletes its capabilities and
-admissions with its threads; deleted targets are never recreated. Runtime-link
-deletion (`target_deleted`) is integrated with the project-management slice,
-not here.
+admissions with its threads; deleted targets are never recreated.
+
+**Runtime-link deletion** (`target_deleted`) revokes in the delete's own
+writer transaction, once for both C35 remove paths (`crud._delete_runtime_link`).
+Order: find and authorise the link (a scoped not-found stays
+indistinguishable and runs no proof); prove `comment_reply_capabilities`
+with the per-table proof (absent: nothing can exist, the delete proceeds;
+exact: revoke; anything else refuses with `comment store unavailable: reply
+capabilities cannot be proven, so the runtime link was not removed`, before
+any write, with no event and no file change); the C41 project manager step;
+revoke; delete; timestamp; commit. This holds while comments are otherwise
+unavailable, as long as the capabilities table itself is exact. Database
+errors (I/O, a full disk, corruption) propagate unchanged and are never
+relabelled. Revoked are only `issued` rows of the link's project that are
+recorded against the link (`link_id`) or, with no recorded link, have its
+exact identity `(project_id, kind, source, target_id)`; a legacy link with
+no source matches by id only. Consumed and revoked rows, admissions,
+snapshots, receipts and thread recipients are untouched, and nothing is
+reissued or un-revoked when the link is added back (a replayed admission
+returns its revoked snapshot). After commit the revoked credential files are
+unlinked, best effort: a failure is logged with a count and the error class
+only (never a request id, path or credential), leaves the files to
+reconciliation, and never changes the committed remove or its one
+`projects_changed` (no count, no comments event).
 
 **Refusal codes:** `invalid_capability`, `expired`, `revoked`, `conflict`,
 `thread_closed` (replies), `frozen`, `historical` (admission,

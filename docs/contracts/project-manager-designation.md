@@ -234,6 +234,10 @@ existing owner and not-found rules and before it is deleted,
   designation is `cleared`, unset (including vacated) or absent, changes
   nothing and bumps nothing. The scoped path vacates only when it removed
   the stored PM link.
+- The C39 reply-capability proof runs after the row is found and before
+  this step, and the revocation of the link's capabilities after it, all in
+  the same transaction: a refused proof means no designation change, and a
+  failed delete rolls back the promotion and the revocation together.
 - The delete and the designation change commit or roll back together.
   Exactly one `projects_changed` is emitted after commit, as before,
   extended with `project_manager: {change: "promoted" | "unset", revision}`

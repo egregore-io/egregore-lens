@@ -263,7 +263,7 @@ class _ExactSessionArgs(_Camel):
         return value
 
 
-class _ExactSessionMutationArgs(_ExactSessionArgs):
+class _GatewaySelectorArgs(_Camel):
     expected_gateway_url: StrictStr | None = Field(
         default=None, alias="expectedGatewayUrl"
     )
@@ -274,6 +274,10 @@ class _ExactSessionMutationArgs(_ExactSessionArgs):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("expectedGatewayUrl must be a non-empty gateway URL")
         return value
+
+
+class _ExactSessionMutationArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    pass
 
 
 class NexusPromptArgs(_ExactSessionMutationArgs):
@@ -308,7 +312,7 @@ class NexusPromptArgs(_ExactSessionMutationArgs):
         return value
 
 
-class NexusSessionModelsArgs(_ExactSessionArgs):
+class NexusSessionModelsArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     pass
 
 
@@ -636,7 +640,7 @@ class NexusOkResult(_Camel):
     ok: bool = True
 
 
-class NexusObserveArgs(_Camel):
+class NexusObserveArgs(_GatewaySelectorArgs):
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")

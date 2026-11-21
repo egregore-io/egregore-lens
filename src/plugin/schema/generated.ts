@@ -305,6 +305,9 @@ export const PLUGIN_LOGO_MAX_LENGTH = 256;
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
+/** Same token rule as Projects runtime link storage (kind, role, owner). */
+export const RUNTIME_LINK_KIND_PATTERN_SOURCE = "^[a-z0-9][a-z0-9._-]{0,63}$";
+export const RUNTIME_LINK_KIND_PATTERN = new RegExp(RUNTIME_LINK_KIND_PATTERN_SOURCE);
 
 export const PLUGIN_CAPABILITIES = [
   "storage",
@@ -348,6 +351,10 @@ export const SURFACE_PRESENTATIONS = [
   "view",
   "inspector"
 ] as const;
+/** Header presentation a surface may declare it supplies (H0 title seat). */
+export const SURFACE_HEADERS = [
+  "descriptor"
+] as const;
 export const REGION_CLAIMS = [
   "shared",
   "exclusive"
@@ -390,6 +397,7 @@ const SURFACE_FIELDS = [
   "chrome",
   "headerInset",
   "headerRightControls",
+  "header",
   "presentation",
   "restorableParams",
   "listed",
@@ -413,8 +421,20 @@ const PROJECT_INTEGRATION_FIELDS = [
   "contract",
   "version",
   "title",
-  "goToLabel"
+  "goToLabel",
+  "runtimeLinks",
+  "fleet"
 ] as const;
+const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
+  "write"
+] as const;
+const PROJECT_INTEGRATION_FLEET_FIELDS = [
+  "kinds",
+  "label"
+] as const;
+const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64;
+// Unicode category Cc, as the Projects locator rule.
+const FLEET_LABEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const AGENT_TOOL_FIELDS = [
   "id",
   "description"
@@ -557,6 +577,10 @@ const GATE_FIXES = {
     "violation": "HeaderRightControls are only valid for main surfaces",
     "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
   },
+  "surfaceHeaderInvalid": {
+    "violation": "header must be \"descriptor\"",
+    "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
+  },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
   },
@@ -670,6 +694,34 @@ const GATE_FIXES = {
   "projectIntegrationGoToLabelMissing": {
     "violation": "project integration Go-to label is missing",
     "fix": "Add goToLabel"
+  },
+  "projectIntegrationRuntimeLinksObject": {
+    "violation": "runtimeLinks must be an object",
+    "fix": "Use { \"write\": [\"<kind>\", ...] }"
+  },
+  "projectIntegrationRuntimeLinksWriteInvalid": {
+    "violation": "runtimeLinks.write must be a non-empty array of runtime link kinds",
+    "fix": "List the kinds this integration writes, e.g. [\"nexus-thread\"], or omit runtimeLinks to stay read-only"
+  },
+  "projectIntegrationRuntimeLinkKindInvalid": {
+    "violation": "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+    "fix": "Use a lowercase token such as \"nexus-thread\""
+  },
+  "projectIntegrationRuntimeLinkKindDuplicate": {
+    "violation": "duplicate runtime link kind",
+    "fix": "List each kind once"
+  },
+  "projectIntegrationFleetObject": {
+    "violation": "fleet must be an object",
+    "fix": "Use { \"kinds\": [\"<kind>\", ...], \"label\": \"<label>\" }"
+  },
+  "projectIntegrationFleetKindsInvalid": {
+    "violation": "fleet.kinds must be a non-empty array of runtime link kinds",
+    "fix": "List the runtime link kinds that are Fleet members, e.g. [\"my-agent\"], or omit fleet"
+  },
+  "projectIntegrationFleetLabelInvalid": {
+    "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
+    "fix": "Use a short human label such as \"Linked agent\""
   },
   "settingObject": {
     "violation": "settings contribution must be an object",
@@ -792,6 +844,7 @@ export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
 export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
+export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | `onSurface:${string}`
@@ -811,12 +864,28 @@ export interface PluginCommandContribution {
   title: string;
 }
 
+export interface PluginProjectIntegrationRuntimeLinks {
+  /** Runtime link kinds this integration may write through the host door. */
+  write: readonly string[];
+}
+
 export interface PluginProjectIntegrationContribution {
   id: "action-board" | "nexus";
   contract: "lens.project-action-board" | "lens.project-nexus";
   version: number;
   title: string;
   goToLabel: string;
+  /** Absent: read-only. Present: the declared runtime link write capability. */
+  runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
+  /** Runtime link kinds this integration projects into a project's Fleet. */
+  fleet?: PluginProjectIntegrationFleet;
+}
+
+export interface PluginProjectIntegrationFleet {
+  /** Runtime link kinds that are Fleet members (e.g. linked agents). */
+  kinds: readonly string[];
+  /** Human label for those members, e.g. "Linked agent". */
+  label: string;
 }
 
 export interface PluginAgentToolContribution {
@@ -863,6 +932,8 @@ interface PluginSurfaceContributionBase {
   label: string;
   chrome: PluginChrome;
   headerRightControls?: boolean;
+  /** "descriptor": the binding supplies a header descriptor factory (exactly when declared). */
+  header?: SurfaceHeaderDeclaration;
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
@@ -1216,6 +1287,13 @@ export function validateRawPluginManifest(
       if (slot !== "main" && surface.headerRightControls !== undefined) {
         return fail(folder, locus, "surfaceNonMainHeaderRightControls");
       }
+      if (
+        surface.header !== undefined &&
+        (typeof surface.header !== "string" ||
+          !SURFACE_HEADERS.includes(surface.header as SurfaceHeaderDeclaration))
+      ) {
+        return fail(folder, `${locus}.header`, "surfaceHeaderInvalid");
+      }
       if (!stringValue(surface.label)) {
         return fail(folder, locus, "surfaceLabelMissing");
       }
@@ -1407,6 +1485,74 @@ export function validateRawPluginManifest(
       }
       if (!stringValue(integration.goToLabel)) {
         return fail(folder, `${locus}.goToLabel`, "projectIntegrationGoToLabelMissing");
+      }
+      if (integration.runtimeLinks !== undefined) {
+        const linksLocus = `${locus}.runtimeLinks`;
+        if (!isRecord(integration.runtimeLinks)) {
+          return fail(folder, linksLocus, "projectIntegrationRuntimeLinksObject");
+        }
+        const linksExtra = firstExtraKey(
+          integration.runtimeLinks,
+          PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS,
+        );
+        if (linksExtra) return fail(folder, `${linksLocus}.${linksExtra}`, "extraField");
+        const write = integration.runtimeLinks.write;
+        if (!Array.isArray(write) || write.length === 0) {
+          return fail(folder, `${linksLocus}.write`, "projectIntegrationRuntimeLinksWriteInvalid");
+        }
+        const seenKinds = new Set<string>();
+        for (const [kindIndex, kind] of (write as unknown[]).entries()) {
+          const kindLocus = `${linksLocus}.write[${kindIndex}]`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              `duplicate runtime link kind "${kind}"`,
+            );
+          }
+          seenKinds.add(kind);
+        }
+      }
+      if (integration.fleet !== undefined) {
+        const fleetLocus = `${locus}.fleet`;
+        if (!isRecord(integration.fleet)) {
+          return fail(folder, fleetLocus, "projectIntegrationFleetObject");
+        }
+        const fleetExtra = firstExtraKey(integration.fleet, PROJECT_INTEGRATION_FLEET_FIELDS);
+        if (fleetExtra) return fail(folder, `${fleetLocus}.${fleetExtra}`, "extraField");
+        const fleetKinds = integration.fleet.kinds;
+        if (!Array.isArray(fleetKinds) || fleetKinds.length === 0) {
+          return fail(folder, `${fleetLocus}.kinds`, "projectIntegrationFleetKindsInvalid");
+        }
+        const seenFleetKinds = new Set<string>();
+        for (const [kindIndex, kind] of (fleetKinds as unknown[]).entries()) {
+          const kindLocus = `${fleetLocus}.kinds[${kindIndex}]`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenFleetKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              `duplicate runtime link kind "${kind}"`,
+            );
+          }
+          seenFleetKinds.add(kind);
+        }
+        const fleetLabel = integration.fleet.label;
+        if (
+          typeof fleetLabel !== "string" ||
+          fleetLabel.trim().length === 0 ||
+          Array.from(fleetLabel).length > PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(fleetLabel)
+        ) {
+          return fail(folder, `${fleetLocus}.label`, "projectIntegrationFleetLabelInvalid");
+        }
       }
     }
 

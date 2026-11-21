@@ -1,0 +1,87 @@
+"""Comments domain command service (core comment threads)."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from lens.runtime.command import CommandService, register_command
+from lens.schemas import (
+    CommentEntriesListArgs,
+    CommentEntriesListResult,
+    CommentEntry,
+    CommentEntryAppendArgs,
+    CommentRecipientAddArgs,
+    CommentRecipientRemoveArgs,
+    CommentRecipientsListArgs,
+    CommentRecipientsListResult,
+    CommentThread,
+    CommentThreadOpenArgs,
+    CommentThreadRecipient,
+    CommentThreadsListArgs,
+    CommentThreadsListResult,
+    CommentThreadStateArgs,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+
+class CommentsService(CommandService):
+    """Typed-subject comment threads. No verb edits or deletes a comment, writes
+    a relayed or agent-authored comment, admits a comment for sending, or
+    records a delivery receipt."""
+
+    name = "comments"
+
+    @register_command
+    async def threads_list(self, body: CommentThreadsListArgs, app_handle: "AppHandle") -> CommentThreadsListResult:
+        """wire: comments.threads_list"""
+        from lens.domains.comments.threads import comment_threads_list_impl
+        return await comment_threads_list_impl(body, app_handle)
+
+    @register_command
+    async def entries_list(self, body: CommentEntriesListArgs, app_handle: "AppHandle") -> CommentEntriesListResult:
+        """wire: comments.entries_list"""
+        from lens.domains.comments.threads import comment_entries_list_impl
+        return await comment_entries_list_impl(body, app_handle)
+
+    @register_command
+    async def thread_open(self, body: CommentThreadOpenArgs, app_handle: "AppHandle") -> CommentThread:
+        """wire: comments.thread_open"""
+        from lens.domains.comments.threads import comment_thread_open_impl
+        return await comment_thread_open_impl(body, app_handle)
+
+    @register_command
+    async def entry_append(self, body: CommentEntryAppendArgs, app_handle: "AppHandle") -> CommentEntry:
+        """wire: comments.entry_append"""
+        from lens.domains.comments.threads import comment_entry_append_impl
+        return await comment_entry_append_impl(body, app_handle)
+
+    @register_command
+    async def thread_close(self, body: CommentThreadStateArgs, app_handle: "AppHandle") -> CommentThread:
+        """wire: comments.thread_close"""
+        from lens.domains.comments.threads import comment_thread_close_impl
+        return await comment_thread_close_impl(body, app_handle)
+
+    @register_command
+    async def thread_reopen(self, body: CommentThreadStateArgs, app_handle: "AppHandle") -> CommentThread:
+        """wire: comments.thread_reopen"""
+        from lens.domains.comments.threads import comment_thread_reopen_impl
+        return await comment_thread_reopen_impl(body, app_handle)
+
+    @register_command
+    async def recipients_list(self, body: CommentRecipientsListArgs, app_handle: "AppHandle") -> CommentRecipientsListResult:
+        """wire: comments.recipients_list"""
+        from lens.domains.comments.threads import comment_recipients_list_impl
+        return await comment_recipients_list_impl(body, app_handle)
+
+    @register_command
+    async def recipient_add(self, body: CommentRecipientAddArgs, app_handle: "AppHandle") -> CommentThreadRecipient:
+        """wire: comments.recipient_add"""
+        from lens.domains.comments.threads import comment_recipient_add_impl
+        return await comment_recipient_add_impl(body, app_handle)
+
+    @register_command
+    async def recipient_remove(self, body: CommentRecipientRemoveArgs, app_handle: "AppHandle") -> CommentThreadRecipient:
+        """wire: comments.recipient_remove"""
+        from lens.domains.comments.threads import comment_recipient_remove_impl
+        return await comment_recipient_remove_impl(body, app_handle)

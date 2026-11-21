@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Select } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
@@ -47,6 +47,51 @@ export function SelectField<T extends string>({
         ))}
       </Select>
     </Field>
+  );
+}
+
+/**
+ * A display alias (`T-<n>`, `TR-<n>`) that copies itself. Inside a clickable
+ * row it never opens the row.
+ */
+export function CopyAlias({
+  alias,
+  what,
+  className,
+}: {
+  alias: string;
+  what: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const handle = window.setTimeout(() => setCopied(null), 1500);
+    return () => window.clearTimeout(handle);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className={cn("lens-board-alias", className)}
+      data-copied={copied ?? undefined}
+      title={copied === "copied" ? `Copied ${alias}` : copied === "failed" ? "Copy failed" : `Copy ${alias}`}
+      aria-label={`Copy ${what} alias ${alias}`}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+        if (!clipboard?.writeText) {
+          setCopied("failed");
+          return;
+        }
+        clipboard.writeText(alias).then(
+          () => setCopied("copied"),
+          () => setCopied("failed"),
+        );
+      }}
+    >
+      {alias}
+    </button>
   );
 }
 

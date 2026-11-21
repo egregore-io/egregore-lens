@@ -147,7 +147,18 @@ export interface LensProjectsRuntime {
   addResource: typeof Domain.addProjectResource;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
+  addRuntimeLink: typeof Domain.addProjectRuntimeLink;
+  removeRuntimeLink: typeof Domain.removeProjectRuntimeLink;
+  addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
+  removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
+  /** Project manager designation (C41): trusted Projects host only. */
+  getManager: typeof Domain.getProjectManager;
+  initialiseManager: typeof Domain.initialiseProjectManager;
+  setManager: typeof Domain.setProjectManager;
+  clearManager: typeof Domain.clearProjectManager;
+  resetManagerToAuto: typeof Domain.resetProjectManagerToAuto;
   setSessionProject: typeof Domain.setSessionProject;
+  lookupRef: typeof Domain.lookupRef;
 }
 
 export interface LensActionItemsRuntime {
@@ -155,6 +166,24 @@ export interface LensActionItemsRuntime {
   create: typeof Domain.createActionItem;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
+  listTracks: typeof Domain.listActionTracks;
+  createTrack: typeof Domain.createActionTrack;
+  updateTrack: typeof Domain.updateActionTrack;
+  reorderTracks: typeof Domain.reorderActionTracks;
+  deleteTrack: typeof Domain.deleteActionTrack;
+}
+
+/** Core comment threads (wire domain `comments`). */
+export interface LensCommentsRuntime {
+  listThreads: typeof Domain.listCommentThreads;
+  listEntries: typeof Domain.listCommentEntries;
+  openThread: typeof Domain.openCommentThread;
+  append: typeof Domain.appendComment;
+  closeThread: typeof Domain.closeCommentThread;
+  reopenThread: typeof Domain.reopenCommentThread;
+  listRecipients: typeof Domain.listCommentRecipients;
+  addRecipient: typeof Domain.addCommentRecipient;
+  removeRecipient: typeof Domain.removeCommentRecipient;
 }
 
 export interface LensProfilesRuntime {
@@ -262,6 +291,7 @@ export interface LensRuntimeContract {
   sessions: LensSessionsRuntime;
   projects: LensProjectsRuntime;
   actionItems: LensActionItemsRuntime;
+  comments: LensCommentsRuntime;
   themes: LensThemesRuntime;
   profiles: LensProfilesRuntime;
   providers: LensProvidersRuntime;

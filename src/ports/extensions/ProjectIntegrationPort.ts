@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import type {
   PersistedActionItem,
   ProjectRuntimeLink,
+  ProjectRuntimeLinkMetadataValue,
 } from "@/runtime/types/projects";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
@@ -13,11 +14,171 @@ export type ProjectIntegrationContractId =
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
 
+/**
+ * Freshness of an action items source. `stale`: the last backend read failed
+ * (or its result could not be cached), so the snapshot holds the last items
+ * loaded; `error` says why. See docs/contracts/action-board-cache-events.md.
+ */
+export type ProjectActionItemsReadStatus =
+  | { state: "current" }
+  | { state: "stale"; error: string };
+
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
   refresh(): Promise<readonly PersistedActionItem[]>;
+  /**
+   * Optional, read-only. `subscribe` listeners are called when it changes.
+   * Absent, or `undefined`, means unknown (for example no active provider);
+   * it is never read as `current`.
+   */
+  readStatus?(): ProjectActionItemsReadStatus | undefined;
 };
+
+/**
+ * A runtime link write requested by a provider. There is no project, owner
+ * or kind list here: the host captures the rendered project and stamps the
+ * provider identity from its own registry; extra properties are ignored.
+ */
+export type ProjectRuntimeLinkAddInput = {
+  kind: string;
+  /** Opaque provider locator, stored verbatim. Never a credential. */
+  source: string;
+  targetId: string;
+  role?: string;
+  metadata?: Readonly<Record<string, ProjectRuntimeLinkMetadataValue>>;
+};
+
+export type ProjectRuntimeLinkRemoveInput = { id: string };
+
+/** Bounded result of a committed write; never the whole project detail. */
+export type RuntimeLinkReceipt = Readonly<{
+  id: string;
+  kind: string;
+  source: string;
+  targetId: string;
+  role: string;
+  createdAt: number;
+  updatedAt: number;
+}>;
+
+/**
+ * - `kind_not_declared`: the kind is not in the integration's manifest
+ *   `runtimeLinks.write` list. Nothing was sent.
+ * - `invalid`: the request failed host or storage validation. Not committed.
+ * - `owner_conflict`: the identity is linked by another owner or unstamped.
+ *   Not committed.
+ * - `not_found`: remove matched no link of this project and owner.
+ * - `retired`: the project visit or plugin activation the actions were
+ *   captured for is no longer current. `committed` is true only when storage
+ *   returned a receipt before retirement was observed.
+ * - `unavailable`: the host could not send the request. Not committed.
+ * - `unknown`: the outcome is unknown (timeout, transport loss). Do not
+ *   assume either way and do not retry blindly.
+ */
+export type RuntimeLinkRefusalCode =
+  | "kind_not_declared"
+  | "invalid"
+  | "owner_conflict"
+  | "not_found"
+  | "retired"
+  | "unavailable"
+  | "unknown";
+
+export type RuntimeLinkRefusal =
+  | Readonly<{
+      status: "refused";
+      code: "retired";
+      committed: boolean;
+      message: string;
+    }>
+  | Readonly<{
+      status: "refused";
+      code: Exclude<RuntimeLinkRefusalCode, "retired">;
+      message: string;
+    }>;
+
+export type RuntimeLinkResult =
+  | Readonly<{ status: "committed"; receipt: RuntimeLinkReceipt }>
+  | RuntimeLinkRefusal;
+
+/** Host-provided, scoped runtime link writer for one rendered project. */
+export type ProjectRuntimeLinkActions = Readonly<{
+  add(input: ProjectRuntimeLinkAddInput): Promise<RuntimeLinkResult>;
+  remove(input: ProjectRuntimeLinkRemoveInput): Promise<RuntimeLinkResult>;
+}>;
+
+/** Declared write capability; derived by the host from the manifest only. */
+export type ProjectRuntimeLinkWriteCapability = Readonly<{
+  kinds: readonly string[];
+}>;
+
+/**
+ * One linked target as a Fleet member, projected by its provider. `online`
+ * means connected or present, NOT working: core never counts it as running.
+ * `offline` needs provider evidence; anything the provider cannot establish
+ * is `unavailable`. Core renders the state as given and never matches by name.
+ */
+export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
+
+/**
+ * A bounded presentation mark (C36 Amendment 1 / C35): a host-drawn brand mark
+ * that REPLACES the plain text it accompanies (header `subtitleMark`, Fleet
+ * `detailMark`). `id` (≤ 64 code points, no control characters; longer is
+ * malformed) must be an exact id of the host's closed registry of shipped
+ * provider marks; a bounded id outside it falls back to the plain text.
+ * `label` (≤ 80 code points) is the accessible name, `tooltip` (≤ 40) the
+ * visible hover text. `emphasis` is presentation only (default "normal"). No URL, path,
+ * component, handler or markup can be expressed.
+ */
+export type PresentationMark = Readonly<{
+  id: string;
+  label: string;
+  tooltip: string;
+  emphasis?: "normal" | "muted";
+}>;
+
+export type ProjectFleetLinkRow = Readonly<{
+  linkId: string;
+  label: string;
+  state: ProjectFleetLinkState;
+  detail?: string;
+  /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
+  detailMark?: PresentationMark;
+}>;
+
+/**
+ * Read-only Fleet projection over the project's runtime links. The HOST
+ * passes in the captured project's current links of the declared Fleet kinds
+ * on every read, so the provider projects them over its existing store and
+ * keeps no per-project state, poller or cache. The host admits only rows
+ * whose `linkId` is one of the links it passed.
+ *
+ * `getSnapshot` may return a new array on each call; the host re-reads it
+ * after `subscribe` notifies. `null` means the provider cannot project right
+ * now (for example not activated); the host then lists the links from their
+ * stored labels as unavailable.
+ */
+export type ProjectFleetSource = {
+  getSnapshot(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): readonly ProjectFleetLinkRow[] | null;
+  subscribe(listener: () => void): () => void;
+  refresh(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectFleetLinkRow[] | null>;
+};
+
+/**
+ * Which runtime link kinds are Fleet members and how to label them, e.g.
+ * `{kinds: ["my-agent"], label: "Linked agent"}`. For a manifest plugin
+ * the host takes it from the validated manifest (`fleet`), never from the
+ * binding, so linked entries can be listed while the provider is not ready.
+ */
+export type ProjectFleetDeclaration = Readonly<{
+  kinds: readonly string[];
+  label: string;
+}>;
 
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
@@ -25,12 +186,34 @@ export type ProjectIntegrationRenderProps = {
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;
+  /** Present only for an integration whose manifest declares runtime link writes. */
+  runtimeLinkActions?: ProjectRuntimeLinkActions;
 };
 
 export type ProjectIntegrationOpenTarget = {
   extensionId: string;
   surfaceId: string;
   params: Record<string, string>;
+  /**
+   * Optional pane title (for example the opened agent's current name).
+   * Display only: it is not part of the target's identity, source fences,
+   * navigation dedupe or permissions. The host bounds it (plain text, no
+   * control characters, length cap) and passes it to canonical navigation;
+   * absent means the surface's own label, as before.
+   */
+  title?: string;
+};
+
+export type ProjectIntegrationOpenInput = {
+  projectId: string;
+  /**
+   * Item selection (Action Board): an item id. Runtime link selection
+   * (Nexus): a link id from `runtimeLinks`; the host only calls open when the
+   * id is a link of `projectId`.
+   */
+  selectedId: string | null;
+  /** The host's current runtime links of `projectId`. */
+  runtimeLinks?: readonly ProjectIntegrationRuntimeLink[];
 };
 
 export type ProjectIntegrationActivationSnapshot =
@@ -52,17 +235,26 @@ export type ProjectIntegrationContribution = {
   goToLabel: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Set by the host from the manifest; absent means read-only. */
+  runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
+  /** Fleet link kinds and label; from the manifest for manifest plugins. */
+  fleetDeclaration?: ProjectFleetDeclaration;
+  /** Provider's Fleet projection for the declared kinds. */
+  fleet?: ProjectFleetSource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
-  open(input: {
-    projectId: string;
-    selectedId: string | null;
-  }): ProjectIntegrationOpenTarget;
+  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 
 export type ProjectIntegrationBinding = Omit<
   ProjectIntegrationContribution,
-  "id" | "contract" | "version" | "title" | "goToLabel"
+  | "id"
+  | "contract"
+  | "version"
+  | "title"
+  | "goToLabel"
+  | "runtimeLinkWrite"
+  | "fleetDeclaration"
 >;
 
 export type ProjectIntegrationRegistry =

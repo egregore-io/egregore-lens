@@ -1,0 +1,252 @@
+# Action Board store
+
+Status: Implemented in source (backend storage, verbs and runtime types) and
+in the renderer's Action Board store (track cache and writers).
+Owner: Action Board (Lens product state). Projects owns the `projects` rows a
+track belongs to.
+Registry: [00-index.md](./00-index.md) (row C37)
+
+The Action Board keeps its product records in the Lens store, the SQLite file
+`cache/ui-cache.sqlite3` opened by `lens.stores.scaffold_cache._connect_ui_cache_db`.
+The same file holds `projects` and `action_items`, so a write that spans them
+is one transaction.
+
+## Storage class: non-rebuildable product data
+
+The file name says "cache", but the Action Board tables (and `projects`,
+`action_items`, `project_runtime_links`) are user data. Nothing can rebuild
+them from another source. They must never be dropped, rebuilt, reset or moved,
+and the file must never be treated as disposable. The session-cache cleanup
+paths that delete rows from this file (`_delete_cached_scaffolds_sql`,
+`session_admin._delete_session_ui`) touch only their own session tables.
+
+## Migration rules
+
+The store migrates on every connection
+(`lens.stores.action_board_schema.ensure_action_board_schema`, using the
+shared step engine `lens.stores.additive_schema`).
+
+- Additive only: new tables and indexes, nullable added columns. Existing rows
+  keep their ids and exact stored bytes. The one data step numbers rows that
+  have no display alias yet (below); it writes only that new column.
+- Transactional: the whole step set runs in one `BEGIN IMMEDIATE` transaction
+  and re-checks under that lock. A failure at any step rolls back every step
+  and leaves the previous schema readable. The next open retries.
+- Idempotent: when every object exists the check only reads `sqlite_master`
+  and writes nothing.
+- The connector does not enable foreign keys. Membership is validated in code
+  inside each write transaction, never by FK declarations.
+
+## Tracks
+
+`action_tracks {id, project_id, name, summary, position, state, created_at,
+updated_at}`. Timestamps are stored as REAL seconds and served as integer
+milliseconds.
+
+- A track belongs to exactly one existing project, checked inside the write.
+- `name`: trimmed, 1 to 120 code points, no control characters. Names need not
+  be unique. `summary`: up to 2000 code points, stored verbatim, newline and
+  tab are the only control characters allowed.
+- `state` is `active` or `archived` (a table CHECK as well as a code check).
+- `position` orders tracks within a project. Create appends. At most 200
+  tracks per project.
+
+| Wire | Arguments | Result |
+|---|---|---|
+| `projects.action_tracks_list` | `{project_id?}` (omitted: every track) | `{tracks}` ordered by project, position |
+| `projects.action_track_create` | `{project_id, name, summary?}` | `ActionTrack` |
+| `projects.action_track_update` | `{id, name?, summary?, state?}` (omitted fields unchanged) | `ActionTrack` |
+| `projects.action_tracks_reorder` | `{project_id, track_ids}`: every track of the project exactly once | `{tracks}` |
+| `projects.action_track_delete` | `{id}` | `{id, project_id, cleared_task_count}` |
+
+Reorder is atomic: any other list (missing, extra, duplicate or foreign id) is
+refused and nothing is written. Delete never deletes tasks.
+
+## The task's track
+
+An action item may carry `trackId` (wire) mirrored in the nullable
+`action_items.track_id` column (indexed). The list read uses `item_json`; both
+are written together in one statement. `null` (or an empty string from a
+caller) means no track. Items stored before the column existed keep their
+exact bytes and read back with `trackId: null`. The existing project
+convention is unchanged: `egregoreProjectId` is `""` on the wire and SQL
+`NULL` in `project_id`.
+
+The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
+
+- A track set on an item belongs to the item's project. An item with no
+  project cannot have a track. A loose task (no project, no track) is valid.
+- Moving an item to another project (including to no project) clears its
+  track unless the same write names a track of the new project. A `trackId`
+  equal to the stored one is an echo, not a request: the board sends whole
+  items as patches, so an echoed old track never pins a moved item to the old
+  project.
+- An unknown or deleted track id, or a track of another project, is refused
+  and nothing is written. Archived tracks may still be assigned.
+- `projects.action_item_create` (an upsert by id) validates the given track
+  against the given project.
+- `projects.action_track_delete` makes the track's tasks track-less in the
+  same transaction and reports how many (`cleared_task_count`). The tasks
+  stay in their project. Rows of other tracks keep their exact bytes.
+
+## Comment threads on tasks
+
+Discussions about a task are core [comment threads](./comment-threads.md)
+with a `task` subject, not Action Board tables. Deleting a task that has
+comment threads is refused with the thread count unless
+`projects.action_item_delete` is called with `delete_threads: true`, which
+deletes those threads with the task in one transaction.
+
+## Display aliases
+
+Every record keeps its immutable opaque primary `id`. Tasks and tracks also
+get a readable display alias, `T-<n>` and `TR-<n>` (`ref` on the wire), for a
+person or agent to type. Aliases are unique within this Lens data root only.
+
+- `n` comes from a dedicated counter row (`ref_counters`, one per kind),
+  allocated inside the write transaction that inserts the record. It is never
+  derived from `COUNT`/`MAX`, never changed and never recycled after a delete.
+- Stored in the nullable `ref_number` columns (unique indexes) of
+  `action_items` and `action_tracks`, never in `item_json`. A `ref` sent by a
+  caller is ignored. Upserting an existing item id keeps its number.
+- Rows that exist without a number (stored before the column, or by older
+  code) are numbered by the migration in `(created_at, id)` order, so two
+  copies of the same store number identically. This writes only
+  `ref_number`; `item_json` and every other column keep their bytes.
+- `projects.ref_lookup {ref}` resolves an exact alias (case-sensitive, no
+  trimming, at most 64 characters) to `{ref, kind: "task" | "track", task? ,
+  track?}`. A malformed alias is refused as invalid; an unknown or deleted
+  one is "reference not found".
+
+## Runtime contract
+
+`LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
+track verbs as `listTracks(project_id?)`, `createTrack(project_id, {name,
+summary?})`, `updateTrack(id, {name?, summary?, state?})`,
+`reorderTracks(project_id, track_ids)` and `deleteTrack(id)`, bound in
+`tauriDomains.ts`. Omitted optional fields are not sent. List results always
+carry a `tracks` array. `PersistedActionItem` and the board's `ActionItem`
+carry an optional `trackId`; `normalizeActionItem` maps a missing, empty or
+non-string value to `null` and leaves every other field as before.
+`PersistedActionItem.ref`, `ActionTrack.ref` and the board's `ActionItem.ref`
+carry the display alias (`normalizeActionItem` maps a missing one to `null`),
+and `projects.lookupRef(ref)` binds `projects.ref_lookup`.
+
+## Renderer store
+
+The Action Board store (`actionBoardStore.ts`, [C38](./action-board-cache-events.md))
+caches every project's tracks from one `listTracks()` read under
+`tracks:cache:v1`, beside the items, and re-reads them on every
+`action_items_changed` while subscribed. `createActionBoardTrack`,
+`updateActionBoardTrack`, `reorderActionBoardTracks` and
+`deleteActionBoardTrack` (and `useActionBoardTracks()`, bound to the
+runtime's `actionItems`) resolve with exactly what the backend returned and
+put it in the cache, or reject with the backend's error and leave the cache
+as it was. Deleting a track also drops it from the cached items at once.
+
+The runtime is read only by the React hook `useActionBoardTracks` (as
+Projects does), never by the store's plain functions or at module load. Each
+writer receives the hook's captured `actionItems` for its one operation; a
+read captures the source bound by the current subscribers. With no runtime
+the hook reports `unavailable` and its writers reject; a read with no source
+bound marks the tracks `stale` ("Tracks are not available in this window.");
+absence is never reported as current tracks or a successful write. The
+cache and status belong to the bound source's generation (bumped when the
+source changes, to another runtime or to none): a read or write that started
+under a replaced source publishes nothing, success or failure, into the
+replacement's cache or status; a dropped read asks the current source to read
+again. A late write still resolves with the backend's outcome, is never
+turned into a failure, and is never retried. Updates of one track (and, in the item store,
+writes of one item) enter the cache in the order they were sent: a late
+answer to an older update never puts an older row back, and is still
+returned to its caller as it was. On the
+board, every answer from a track write is bound to the project shown when
+it started and is dropped once another project is shown, so a late answer
+never changes the route, the notice or the error.
+
+## Board surface
+
+With a project selected, the Action Board shows that project's tracks as
+tabs (`ActionBoardTracks.tsx`): Overview, each active track in stored order
+(an archived track only while it is the open tab), No track, All tasks. The
+tab is the restorable route param `track` (`overview`, a track id, `none`,
+`all`); the default is All tasks, the board as before tracks, and an unknown
+or deleted track falls back to it. A track tab shows its name, `TR-<n>`
+alias, progress (done over its tasks; cancelled tasks count in neither), its
+summary (edited as the user's own draft: a refresh never writes over it) and
+its tasks in the List, Board and Calendar views. Overview lists active
+tracks with summary and progress, the No track count and the archived tracks
+(folded). Add track, rename, archive, restore, move up or down (sent as one
+full reorder: active tracks in the new order, then archived ones), and
+delete behind a confirmation that names the task count; the notice after a
+delete uses the backend's `cleared_task_count`. Every refusal is shown with
+the backend's message. The summary editor, rename and Add track are
+fenced by visit: every opening gets a new id that is never reset, so Cancel
+and reopen never reuse one. An answer acts only on the visit that submitted
+it and only if it was that visit's newest submit: it closes the editor if no
+edit came after it, else the summary keeps the user's text over the saved
+value. An earlier visit's or an older submit's answer, accepted or refused,
+neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks, except in the Projects view (below).
+
+Task detail: a Track field offers only the tracks of the draft's project
+(active ones, and the current one if archived), allows No track, and is
+disabled with no project; choosing another project clears the track, as the
+backend does; a refused save shows the backend's message. The `T-<n>` alias
+is shown and copyable in the detail header and in list rows and board cards
+(copying never opens the row). Deleting a task that has comment threads asks
+first (see [C38](./action-board-cache-events.md)).
+
+Loose tasks: the filter `noproject` ("No project" in the rail) lists every
+task without a project id, including one that carries only a project name.
+Such a task used to appear in neither the inbox (which excludes any project
+name) nor a project board; stored data is not rewritten.
+
+## Projects view
+
+The fourth view (`view=projects`, a restorable route value like `list`,
+`kanban` and `calendar`) is one outline over every project
+(`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
+
+- Projects, in the app's project order, come through the bundled-extension
+  host door: `listProjects` in `src/ui/extensions/host.ts`, the runtime
+  `projects.list`. They are re-read on the bridged `projects_changed` event
+  (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)), one
+  read at a time with one trailing read for a burst, so an older answer never
+  replaces a newer one; a failed read keeps the last projects and says so.
+  The Action Board imports no Projects code and Projects imports no Action
+  Board code (guard: `actionBoardProjectsSeam.test.ts`). A task whose project
+  id is not in the list keeps a group, named from the task, after them.
+- In each project: its active tracks in track order (`TR-<n>`, name, the
+  summary on one line with the full text in the tooltip primitive, done over
+  total and a progress meter), its archived tracks only after "Show archived
+  tracks" for that project, then No track (only when it has tasks). A task
+  whose track is not in the cache yet is under No track. Last: No project,
+  every task without a project id, a name-only task included.
+- Rows are the list view's rows, so a row opens the same detail panel and
+  its status control, alias and order are the list's. Counts (open, done,
+  total) and progress leave cancelled tasks out, and cancelled tasks are not
+  listed, as in the list view. The board filter and search apply as in the
+  list view; picking a filter in the rail keeps the Projects view (from the
+  other views it still opens the list).
+- Every group is a disclosure button (`aria-expanded`, `aria-controls`) inside
+  its heading (h2 project, h3 track); counts are text, never colour alone.
+  Collapse state, the archived-track choice per project and the empty-groups
+  choice are view state in the Action Board's extension storage
+  (`projects-view:v1`), never task data. Empty groups (a project with no task
+  to show, which is a one-line note; a track with none) show by default,
+  except while a filter or search is active; "Hide empty projects" sets the
+  user's choice either way.
+- "Open project" navigates to the project's track tabs with exactly the
+  route its rail entry uses; the per-project view is unchanged.
+- Tracks of every project come from the store's one `listTracks()` read (no
+  project id) with its fences and read status. Choosing Projects clears the
+  route's project; a project left in a restored route does not scope it.
+
+## Change events
+
+Track writes emit `action_items_changed` after commit with
+`{kind: "track", change: "created" | "updated" | "reordered" | "deleted",
+projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
+their existing `{id, created | updated | deleted}` payloads; a create with a
+track adds `trackId`, and an update that changes the track adds
+`{trackChanged: true, trackId, previousTrackId}`. Failed writes emit nothing.

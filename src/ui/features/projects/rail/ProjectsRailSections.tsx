@@ -23,6 +23,9 @@ import {
 import { SessionRow, SessionTreeList } from "./sessionTree";
 import { useProjectProfileNavigation } from "../projectProfileNavigation";
 import type { RailBandKind } from "@/ui/workbench/contracts";
+import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/projectFleet";
+import { useProjectLinkedFleetForProject } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -583,6 +586,9 @@ function ProjectScopedRail({
   const accentStyle = projectAccentStyle(scope.project);
   const switchProjects = projects.filter((project) => project.id !== scope.project.id);
   const projectSessionTree = buildSessionTree(scope.sessions);
+  // Provider-linked members (e.g. linked agents). Not sessions: they never
+  // reach the session row controls and never count as running.
+  const linkedFleet = useProjectLinkedFleetForProject(scope.project.id);
   const openFleetProfile = () => {
     void openProjectProfile({
       projectId: scope.project.id,
@@ -634,7 +640,7 @@ function ProjectScopedRail({
         right={<RunningCount count={scope.runningSessions.length} />}
       />
       <div className="lens-rail-section-body u-stack">
-        {scope.runningSessions.length === 0 ? (
+        {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 ? (
           <div className="lens-rail-meta lens-rail-note lens-rail-muted">
             No working agents in this project.
           </div>
@@ -662,6 +668,17 @@ function ProjectScopedRail({
             />
           ))
         )}
+        {linkedFleet.members.length > 0 ? (
+          <div className="lens-rail-lanes u-stack" aria-label="Linked agents">
+            {linkedFleet.members.map((member) => (
+              <FleetLinkRow
+                key={member.id}
+                member={member}
+                onOpen={() => linkedFleet.open(member)}
+              />
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <SectionHeader
@@ -734,5 +751,56 @@ function ProjectScopedRail({
         )}
       </div>
     </ScrollArea>
+  );
+}
+
+function FleetLinkRow({
+  member,
+  onOpen,
+}: {
+  member: ProjectFleetLinkMember;
+  onOpen: () => void;
+}) {
+  // Provider detail (e.g. a harness) when given, else the declared label.
+  // Presence is the dot; a state word appears only when not online.
+  const secondary = member.detail ?? member.kindLabel;
+  const stateWord = member.state === "online" ? null : member.statusLabel;
+  // The row owns the focus; the mark is not a tab stop of its own, so the
+  // row's focus also shows the mark's tooltip.
+  const [focused, setFocused] = useState(false);
+  return (
+    <button
+      type="button"
+      className="lens-rail-lane lens-rail-fleet-link u-row u-gap-2 u-min-w-0"
+      data-fleet-link={member.linkId}
+      data-status={member.state}
+      data-live={member.live ? "true" : "false"}
+      disabled={!member.openable}
+      aria-label={[member.label, secondary, member.statusLabel].join(", ")}
+      title={`Open in ${member.providerTitle}`}
+      onClick={onOpen}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
+      <span className="lens-rail-lane-dot" data-status={member.state} aria-hidden="true" />
+      <span className="lens-rail-lane-name u-truncate">{member.label}</span>
+      <span className="lens-rail-fleet-link-kind">
+        {member.detailMark ? (
+          <PresentationMarkView
+            mark={member.detailMark}
+            fallbackText={secondary}
+            focusable={false}
+            open={focused}
+          />
+        ) : (
+          secondary
+        )}
+      </span>
+      {stateWord ? (
+        <span className="lens-rail-lane-status" data-status={member.state}>
+          {stateWord}
+        </span>
+      ) : null}
+    </button>
   );
 }

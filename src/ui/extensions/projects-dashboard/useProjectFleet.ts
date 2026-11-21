@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntime } from "@/runtime";
 import type {
   ProjectDashboardScope,
@@ -8,11 +9,19 @@ import type { ProjectDetail, ProjectMeta } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import {
   buildProjectFleetSummary,
+  type ProjectFleetLinkMember,
   type ProjectFleetSummary,
 } from "./projectFleet";
+import {
+  projectRefreshConcerns,
+  useProjectLinkedFleet,
+  useProjectRuntimeLinks,
+} from "./useProjectLinkedFleet";
 
 export type ProjectFleetState = ProjectFleetSummary & {
   loading: boolean;
+  /** Opens a provider-linked member through its integration's open seat. */
+  openLink(member: ProjectFleetLinkMember): void;
 };
 
 export function useProjectFleet({
@@ -36,21 +45,28 @@ export function useProjectFleet({
     scope.kind === "project" ? detail?.sessions ?? [] : [],
   );
   const [loading, setLoading] = useState(false);
+  // Late-result fence: a read applies only if it is the newest one started
+  // for the scope still shown.
+  const request = useRef(0);
+  const links = useProjectRuntimeLinks(projectId);
+  const linked = useProjectLinkedFleet({ projectId, links });
 
   const refresh = useCallback(async () => {
+    const sequence = ++request.current;
+    const isCurrent = () => sequence === request.current;
     setLoading(true);
     try {
       if (projectId) {
         const next = await runtime.projects.get(projectId);
-        setSessions(next.sessions ?? []);
+        if (isCurrent()) setSessions(next.sessions ?? []);
       } else {
         const next = await runtime.sessions.list({ fallback: false });
-        setSessions(next.sessions ?? []);
+        if (isCurrent()) setSessions(next.sessions ?? []);
       }
     } catch {
-      if (projectId) setSessions(detail?.sessions ?? []);
+      if (projectId && isCurrent()) setSessions(detail?.sessions ?? []);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [detail?.sessions, projectId, runtime]);
 
@@ -60,30 +76,42 @@ export function useProjectFleet({
 
   useEffect(() => {
     void refresh();
+    return () => {
+      request.current += 1;
+    };
   }, [refresh]);
 
   useEffect(() => {
     let disposed = false;
-    let unsubscribe: (() => void) | null = null;
+    const unsubscribes: Array<() => void> = [];
     runtime.events
       .subscribe("sessions_changed", () => {
         if (!disposed) void refresh();
       })
       .then((dispose) => {
         if (disposed) dispose();
-        else unsubscribe = dispose;
+        else unsubscribes.push(dispose);
       })
       .catch(() => {});
     const refreshFromWindow = () => {
       if (!disposed) void refresh();
     };
+    // Project changes arrive only through the global AG-UI consumer's
+    // window event (see useProjectRuntimeLinks).
+    const refreshFromProjects = (event: Event) => {
+      if (!disposed && (!projectId || projectRefreshConcerns(event, projectId))) {
+        void refresh();
+      }
+    };
     window.addEventListener("lens:sessions-refresh", refreshFromWindow);
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshFromProjects);
     return () => {
       disposed = true;
-      unsubscribe?.();
+      for (const unsubscribe of unsubscribes) unsubscribe();
       window.removeEventListener("lens:sessions-refresh", refreshFromWindow);
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshFromProjects);
     };
-  }, [refresh, runtime]);
+  }, [projectId, refresh, runtime]);
 
   const summary = useMemo(
     () =>
@@ -91,15 +119,17 @@ export function useProjectFleet({
         activeInFlight: inFlight,
         activeSessionMeta,
         detail,
+        linkMembers: linked.members,
         projects,
         scope,
         sessions,
       }),
-    [activeSessionMeta, detail, inFlight, projects, scope, sessions],
+    [activeSessionMeta, detail, inFlight, linked.members, projects, scope, sessions],
   );
 
   return {
     ...summary,
     loading,
+    openLink: linked.open,
   };
 }

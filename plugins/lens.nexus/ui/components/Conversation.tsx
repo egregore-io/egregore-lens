@@ -14,7 +14,6 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
-import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays/Tooltip";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
@@ -102,6 +101,16 @@ export function makeConversation(
       capturedBriefGateway.current.gatewayUrl = typeof params.gatewayUrl === "string" && params.gatewayUrl
         ? params.gatewayUrl : status?.gatewayUrl ?? undefined;
     }
+    // A session pane whose params carry a Gateway is bound to that CAPTURED
+    // source: every request carries it, and the pane is usable only while
+    // the store is connected to exactly that Gateway. Without the param the
+    // pane follows the connected Gateway as before.
+    const linkedGatewayUrl =
+      mode === "session" &&
+      typeof params.gatewayUrl === "string" &&
+      params.gatewayUrl.trim()
+        ? params.gatewayUrl
+        : null;
     const explicitSessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
@@ -110,18 +119,30 @@ export function makeConversation(
         typeof params.agentId === "string" ? params.agentId.trim() : "";
       const sessionId =
         typeof params.sessionId === "string" ? params.sessionId.trim() : "";
-      return agentId && sessionId ? { agentId, sessionId } : undefined;
-    }, [mode, params.agentId, params.sessionId]);
+      return agentId && sessionId
+        ? { agentId, sessionId, ...(linkedGatewayUrl ? { gatewayUrl: linkedGatewayUrl } : {}) }
+        : undefined;
+    }, [linkedGatewayUrl, mode, params.agentId, params.sessionId]);
+    // Blocked: linked on a Gateway that is not the connected one, or linked
+    // without an exact agent session. Nothing loads, no lane, no composer,
+    // no controls, and nothing from the connected Gateway is shown.
+    const linkedSourceBlocked =
+      linkedGatewayUrl !== null &&
+      (!explicitSessionAuthority ||
+        status?.connected !== true ||
+        status.gatewayUrl !== linkedGatewayUrl);
     const sessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
-      if (mode !== "session") return undefined;
+      if (mode !== "session" || linkedSourceBlocked) return undefined;
       if (explicitSessionAuthority) return explicitSessionAuthority;
+      // Never resolve a linked pane by name on the connected roster.
+      if (linkedGatewayUrl) return undefined;
       const member = ui.memberForAgent(target);
       const agentId = member?.agentId?.trim() ?? "";
       const sessionId = member?.sessionId?.trim() ?? "";
       return agentId && sessionId ? { agentId, sessionId } : undefined;
-    }, [explicitSessionAuthority, mode, snapshot.members, target, ui]);
+    }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
     const conversationIdentity = useMemo(
       () => ui.resolveConversationIdentity(mode, target, sessionAuthority),
       [
@@ -137,7 +158,11 @@ export function makeConversation(
       ? ui.memberForAgent(target, sessionAuthority)?.name ?? target : target;
     const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
       mode === "session" && sessionAuthority && status?.connected && status.gatewayUrl
-        ? { gatewayUrl: status.gatewayUrl, agentId: sessionAuthority.agentId, runtimeId: sessionAuthority.sessionId }
+        ? {
+            gatewayUrl: linkedGatewayUrl ?? status.gatewayUrl,
+            agentId: sessionAuthority.agentId,
+            runtimeId: sessionAuthority.sessionId,
+          }
         : undefined);
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
@@ -209,10 +234,10 @@ export function makeConversation(
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
     useEffect(() => {
-      if (!active || !target) return;
+      if (!active || !target || linkedSourceBlocked) return;
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, mode, sessionAuthority, target, ui]);
+    }, [active, linkedSourceBlocked, mode, sessionAuthority, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -237,11 +262,13 @@ export function makeConversation(
           null)
         : null;
     const runtimeSessionId =
-      mode === "session" ? ui.sessionForAgent(target, sessionAuthority) : null;
+      mode === "session" && !linkedSourceBlocked
+        ? ui.sessionForAgent(target, sessionAuthority)
+        : null;
     const sessionModelSnapshot = useSyncExternalStore(
       ui.sessionModels.subscribe,
       () =>
-        mode === "session" && target
+        mode === "session" && target && !linkedSourceBlocked
           ? ui.sessionModelSnapshot(target, sessionAuthority)
           : EMPTY_SESSION_MODEL_SNAPSHOT,
       () => EMPTY_SESSION_MODEL_SNAPSHOT,
@@ -253,7 +280,7 @@ export function makeConversation(
     }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
     const sessionModelProfile = useMemo(
       () =>
-        mode === "session" && target
+        mode === "session" && target && !linkedSourceBlocked
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
               runtimeSnapshot: status?.connected ? runtimeSnapshot ?? null : null,
@@ -269,7 +296,7 @@ export function makeConversation(
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
             })
           : undefined,
-      [mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
+      [linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],
     );
     const conversationRevision =
       mode === "session"
@@ -278,10 +305,10 @@ export function makeConversation(
     const seenConversationRevisions = useRef(new Map<string, number>());
     const queueProjection = useMemo(
       () =>
-        mode === "session"
+        mode === "session" && !linkedSourceBlocked
           ? ui.queueProjection(target, sessionAuthority)
           : null,
-      [mode, sessionAuthority, streamSnapshot, target, ui],
+      [linkedSourceBlocked, mode, sessionAuthority, streamSnapshot, target, ui],
     );
     const retryConfiguredPrompt = useCallback(async () => {
       if (
@@ -682,7 +709,8 @@ export function makeConversation(
           onSubmit: async (text, preparedClientMessageId) => {
             requireSendReady();
             const usesPrompt =
-              mode === "session" && ui.sessionTextUsesPrompt(target, text);
+              mode === "session" &&
+              ui.sessionTextUsesPrompt(target, text, sessionAuthority);
             const clientMessageId = usesPrompt
               ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
               : null;
@@ -721,7 +749,11 @@ export function makeConversation(
                       ...(frozen ? { modelPrompt: frozen } : {}),
                       ...(sessionAuthority ? { sessionAuthority } : {}),
                     }
-                  : undefined,
+                  : // A slash command still routes through this lane's own
+                    // catalog and authority, never the name.
+                    sessionAuthority
+                    ? { sessionAuthority }
+                    : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
@@ -762,6 +794,26 @@ export function makeConversation(
         requireSendReady,
       ],
     );
+
+    if (linkedGatewayUrl && linkedSourceBlocked) {
+      return (
+        <div className="nx-main" data-testid="nexus-conversation">
+          <div
+            className="nx-banner"
+            role="status"
+            data-testid="nexus-linked-source-unavailable"
+          >
+            {!explicitSessionAuthority
+              ? "This linked conversation has no exact agent session. Reopen it from its project."
+              : !status
+                ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
+                : status.connected !== true
+                  ? `This conversation is linked to the Gateway ${linkedGatewayUrl}, which is not connected. Reconnect to that Gateway to use it.`
+                  : `This conversation is linked on another Gateway (${linkedGatewayUrl}). Reconnect to that Gateway to use it.`}
+          </div>
+        </div>
+      );
+    }
 
     if (brief) {
       return (
@@ -821,8 +873,8 @@ export function makeConversation(
           <RecordingGapNotice
             ctx={ui.ctx}
             active={active}
-            lane={sessionAuthority && snapshot.status?.gatewayUrl ? {
-              gateway: snapshot.status.gatewayUrl.trim(),
+            lane={sessionAuthority && (linkedGatewayUrl ?? snapshot.status?.gatewayUrl) ? {
+              gateway: (linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? "").trim(),
               agentId: sessionAuthority.agentId,
               sessionId: sessionAuthority.sessionId,
             } : null}
@@ -891,15 +943,6 @@ export function makeConversation(
           contract={contract}
           surfaceId={conversationIdentity.surfaceId}
           className="nx-chat-plane"
-          header={mode === "session" && transcriptRows.some(row => !row.evidence && row.projection === "live-aggregate") ? (
-            <div className="nx-conversation-provenance">
-              <TooltipProvider>
-                <Tooltip label="Live rows are not saved evidence records. Saved evidence is labeled separately; this view does not confirm complete recording.">
-                  <span className="nx-live-view" tabIndex={0}>Live view</span>
-                </Tooltip>
-              </TooltipProvider>
-            </div>
-          ) : undefined}
           // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
           // view — a composer there would impersonate (Owner, 2026-07-05).
           // The authenticated human DM lane keeps the shared composer: it

@@ -13,6 +13,9 @@ const {
   projectIntegrations,
   mockActionSourceRefresh,
   extensionRegistry,
+  mockAddScopedRuntimeLink,
+  mockRemoveScopedRuntimeLink,
+  runtimeStub,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -26,15 +29,23 @@ const {
     revision: 0,
     listeners: new Set<() => void>(),
   },
+  mockAddScopedRuntimeLink: vi.fn(),
+  mockRemoveScopedRuntimeLink: vi.fn(),
+  runtimeStub: { current: null as unknown },
 }));
 
 vi.mock("@/runtime", () => ({
-  useLensRuntime: () => ({
-    projects: {
-      addResource: vi.fn(),
-      removeResource: vi.fn(),
-    },
-  }),
+  useLensRuntime: () => {
+    runtimeStub.current ??= {
+      projects: {
+        addResource: vi.fn(),
+        removeResource: vi.fn(),
+        addScopedRuntimeLink: mockAddScopedRuntimeLink,
+        removeScopedRuntimeLink: mockRemoveScopedRuntimeLink,
+      },
+    };
+    return runtimeStub.current;
+  },
 }));
 
 vi.mock("@/ui/design/primitives", () => ({
@@ -187,7 +198,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
-      ["nexus", "Project threads", "lens.project-nexus", "lens.nexus"],
+      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
     ] as const) {
       projectIntegrations.push({
         extension: { id: pluginId },
@@ -196,7 +207,7 @@ describe("ProjectsDashboardSurface navigation", () => {
           title,
           contract,
           version: 1,
-          goToLabel: id === "nexus" ? "Go to thread" : "Go to Action Board",
+          goToLabel: id === "nexus" ? "Open" : "Go to Action Board",
           Render: ({ mode }: { mode: string }) =>
             React.createElement("div", null, `${id}:${mode}`),
           open: () => ({ extensionId: pluginId, surfaceId: id, params: {} }),
@@ -231,7 +242,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(document.activeElement).toBe(metricsTab);
     fireEvent.click(overviewTab);
     const action = screen.getByRole("button", { name: "Expand Action Board" });
-    const nexus = screen.getByRole("button", { name: "Expand Project threads" });
+    const nexus = screen.getByRole("button", { name: "Expand Agents and threads" });
     fireEvent.click(action);
     expect(action.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(nexus);
@@ -338,6 +349,121 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
   });
 
+  function homeSurface() {
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    return (
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: false },
+            session: { available: false },
+          },
+          params: {},
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: {} } as any}
+        updateParams={mockUpdateParams}
+      />
+    );
+  }
+
+  function blockedAction(id: string, title: string) {
+    return {
+      id,
+      title,
+      description: "",
+      status: "blocked",
+      project: "Egregore",
+      assignee: { type: "user", id: "" },
+      metadata: {},
+      updatedAt: 20,
+    };
+  }
+
+  function actionBoardIntegration(actionItems: Record<string, unknown>) {
+    return {
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+        title: "Action Board",
+        goToLabel: "Go to Action Board",
+        Render: () => null,
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        actionItems,
+      },
+    };
+  }
+
+  it("follows an Action Board store notification without refreshing itself", async () => {
+    let snapshot = [blockedAction("action-1", "First blocker")];
+    const listeners = new Set<() => void>();
+    mockActionSourceRefresh.mockImplementation(async () => snapshot);
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => snapshot,
+        subscribe: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        refresh: mockActionSourceRefresh,
+      }),
+    );
+
+    render(homeSurface());
+    expect(await screen.findByText("First blocker")).toBeTruthy();
+
+    snapshot = [blockedAction("action-2", "Second blocker")];
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    expect(await screen.findByText("Second blocker")).toBeTruthy();
+    expect(screen.queryByText("First blocker")).toBeNull();
+    expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("drops a refresh held across an Action Board source change", async () => {
+    let releaseStale: (items: unknown[]) => void = () => undefined;
+    const stale = new Promise<unknown[]>((resolve) => {
+      releaseStale = resolve;
+    });
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => [],
+        subscribe: () => () => undefined,
+        refresh: () => stale,
+      }),
+    );
+    render(homeSurface());
+    expect(await screen.findByText("Nothing currently needs attention.")).toBeTruthy();
+
+    projectIntegrations.splice(0);
+    projectIntegrations.push(
+      actionBoardIntegration({
+        getSnapshot: () => [blockedAction("current", "Current source blocker")],
+        subscribe: () => () => undefined,
+        refresh: async () => [blockedAction("current", "Current source blocker")],
+      }),
+    );
+    act(() => {
+      extensionRegistry.revision += 1;
+      for (const listener of extensionRegistry.listeners) listener();
+    });
+    expect(await screen.findByText("Current source blocker")).toBeTruthy();
+
+    await act(async () => {
+      releaseStale([blockedAction("stale", "Stale source blocker")]);
+      await stale;
+    });
+    expect(screen.queryByText("Stale source blocker")).toBeNull();
+    expect(screen.getByText("Current source blocker")).toBeTruthy();
+  });
+
   it("updates mounted dependency bentos when the extension registry changes", async () => {
     mockGetProject.mockResolvedValue({
       project: {
@@ -370,7 +496,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     );
     expect(
       (
-        await screen.findByRole("button", { name: "Expand Project threads" })
+        await screen.findByRole("button", { name: "Expand Agents and threads" })
       ) as HTMLButtonElement,
     ).toHaveProperty("disabled", true);
 
@@ -380,8 +506,8 @@ describe("ProjectsDashboardSurface navigation", () => {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Project threads",
-        goToLabel: "Go to thread",
+        title: "Agents and threads",
+        goToLabel: "Open",
         Render: () => React.createElement("div", null, "Live Nexus integration"),
         open: () => ({ extensionId: "lens.nexus", surfaceId: "nexus", params: {} }),
       },
@@ -393,7 +519,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     expect(
       (
-        await screen.findByRole("button", { name: "Expand Project threads" })
+        await screen.findByRole("button", { name: "Expand Agents and threads" })
       ) as HTMLButtonElement,
     ).toHaveProperty("disabled", false);
     expect(screen.getByText("Live Nexus integration")).toBeTruthy();
@@ -447,5 +573,457 @@ describe("ProjectsDashboardSurface navigation", () => {
       ),
     );
     expect(storageState.get("project-wiki:closed:v1")).toEqual({});
+  });
+});
+
+describe("ProjectsDashboardSurface runtime link door", () => {
+  type RenderProps = {
+    projectId: string;
+    runtimeLinks: Array<{ id: string; project_id: string }>;
+    selectedId: string | null;
+    onSelect(id: string): void;
+    runtimeLinkActions?: {
+      add(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+      remove(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+    };
+  };
+
+  const RECEIPT = {
+    id: "link-1",
+    kind: "nexus-thread",
+    source: "http://127.0.0.1:8765",
+    targetId: "ops",
+    role: "related",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+
+  function link(id: string, projectId: string) {
+    return {
+      id,
+      project_id: projectId,
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      target_id: "ops",
+      role: "related",
+      created_at: 1,
+      updated_at: 2,
+      metadata: {},
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+  }
+
+  function projectDetail(projectId: string, runtimeLinks: unknown[] = []) {
+    return {
+      project: {
+        id: projectId,
+        name: projectId,
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: runtimeLinks,
+      sessions: [],
+    };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  const seen = { nexus: [] as RenderProps[], "action-board": [] as RenderProps[] };
+  const opens = { nexus: vi.fn(), "action-board": vi.fn() };
+
+  function registerIntegrations(select: { nexus?: string; "action-board"?: string } = {}) {
+    for (const [id, title, contract, pluginId] of [
+      ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
+      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
+    ] as const) {
+      projectIntegrations.push({
+        extension: { id: pluginId },
+        integration: {
+          id,
+          title,
+          contract,
+          version: 1,
+          goToLabel: id === "nexus" ? "Open" : "Go to Action Board",
+          ...(id === "nexus" ? { runtimeLinkWrite: { kinds: ["nexus-thread"] } } : {}),
+          Render: (props: RenderProps) => {
+            seen[id].push(props);
+            const choice = select[id];
+            return React.createElement(
+              "button",
+              { type: "button", onClick: () => choice && props.onSelect(choice) },
+              `select ${id}`,
+            );
+          },
+          open: (input: { projectId: string }) => {
+            opens[id](input);
+            return { extensionId: pluginId, surfaceId: id, params: { projectId: input.projectId } };
+          },
+        },
+      });
+    }
+  }
+
+  function surfaceFor(projectId: string) {
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    return (
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId },
+            session: { available: false },
+          },
+          params: { projectId },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId } } as any}
+        updateParams={mockUpdateParams}
+      />
+    );
+  }
+
+  function latest(id: "nexus" | "action-board"): RenderProps {
+    return seen[id].at(-1)!;
+  }
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    mockGetProject.mockReset();
+    mockListProjects.mockReset();
+    mockListProjects.mockResolvedValue({ projects: [] });
+    mockTo.mockReset();
+    mockAddScopedRuntimeLink.mockReset();
+    mockRemoveScopedRuntimeLink.mockReset();
+    storageState.clear();
+    projectIntegrations.splice(0);
+    seen.nexus.length = 0;
+    seen["action-board"].length = 0;
+    opens.nexus.mockReset();
+    opens["action-board"].mockReset();
+  });
+
+  it("writes through the declared integration's scoped door and refreshes its links", async () => {
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1"))
+      .mockResolvedValueOnce(projectDetail("project-1", [link("link-1", "project-1")]));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    render(surfaceFor("project-1"));
+
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    expect(seen["action-board"].length).toBeGreaterThan(0);
+    expect(seen["action-board"].every((props) => !("runtimeLinkActions" in props))).toBe(true);
+
+    let result: unknown;
+    await act(async () => {
+      result = await latest("nexus").runtimeLinkActions!.add({
+        kind: "nexus-thread",
+        source: "http://127.0.0.1:8765",
+        targetId: "ops",
+      });
+    });
+
+    expect(result).toEqual({ status: "committed", receipt: RECEIPT });
+    expect(mockAddScopedRuntimeLink).toHaveBeenCalledWith(
+      "project-1",
+      { provider_id: "lens.nexus", integration_id: "nexus" },
+      { kind: "nexus-thread", source: "http://127.0.0.1:8765", target_id: "ops" },
+    );
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-1", "project-1")]),
+    );
+  });
+
+  it("retires a write whose project was switched away and applies nothing to the new project", async () => {
+    const pending = deferred<typeof RECEIPT>();
+    mockAddScopedRuntimeLink.mockReturnValueOnce(pending.promise);
+    mockGetProject.mockImplementation(async (projectId: string) =>
+      projectId === "project-2"
+        ? projectDetail("project-2", [link("link-2", "project-2")])
+        : projectDetail("project-1", [link("link-1", "project-1")]),
+    );
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+    const projectOneActions = latest("nexus").runtimeLinkActions!;
+
+    const result = projectOneActions.add({
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      targetId: "ops",
+    });
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]),
+    );
+    const projectOneReads = mockGetProject.mock.calls.filter(([id]) => id === "project-1").length;
+    await act(async () => {
+      pending.resolve(RECEIPT);
+    });
+
+    await expect(result).resolves.toMatchObject({
+      status: "refused",
+      code: "retired",
+      committed: true,
+    });
+    expect(mockGetProject.mock.calls.filter(([id]) => id === "project-1")).toHaveLength(
+      projectOneReads,
+    );
+    expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
+    expect(latest("nexus").runtimeLinkActions).not.toBe(projectOneActions);
+  });
+
+  it("opens with the project's runtime links and only for a selected link of this project", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "link-1", "action-board": "action-9" });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(opens.nexus).toHaveBeenCalledWith({
+      projectId: "project-1",
+      selectedId: "link-1",
+      runtimeLinks: [link("link-1", "project-1")],
+    });
+    expect(mockTo).toHaveBeenCalledWith(
+      expect.objectContaining({ extensionId: "lens.nexus", extensionSurfaceId: "nexus" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "select action-board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(opens["action-board"]).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "project-1", selectedId: "action-9" }),
+    );
+  });
+
+  it("does not open a Nexus selection that is not a link of the rendered project", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "ops" });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    const goTo = screen.getByRole("button", { name: "Open" }) as HTMLButtonElement;
+    expect(goTo.disabled).toBe(true);
+    fireEvent.click(goTo);
+    expect(opens.nexus).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
+  });
+
+  it("passes the provider's bounded title through navigation and none for Action Board", async () => {
+    mockGetProject.mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    registerIntegrations({ nexus: "link-1", "action-board": "action-9" });
+    const nexus = projectIntegrations.find(
+      (entry) => (entry.integration as { id: string }).id === "nexus",
+    ) as { integration: { open: unknown } };
+    nexus.integration.open = (input: { projectId: string }) => ({
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: { projectId: input.projectId },
+      title: "  triage\u0007 ",
+    });
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(mockTo).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { projectId: "project-1" },
+      title: "triage",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "select action-board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(mockTo.mock.calls.at(-1)?.[0]).not.toHaveProperty("title");
+    expect(mockTo.mock.calls.at(-1)?.[0]).toMatchObject({ extensionId: "lens.action-board" });
+  });
+
+  const ADD_INPUT = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
+
+  function nexusRender(Render: (props: RenderProps) => React.ReactNode) {
+    const entry = projectIntegrations.find(
+      (candidate) => (candidate.integration as { id: string }).id === "nexus",
+    ) as { integration: { Render: unknown } };
+    entry.integration.Render = Render;
+  }
+
+  it("keeps a retained writer retired after a project ABA and after unmount", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    const original = latest("nexus").runtimeLinkActions!;
+    view.rerender(surfaceFor("project-2"));
+    view.rerender(surfaceFor("project-1"));
+    await expect(original.add(ADD_INPUT)).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    const current = latest("nexus").runtimeLinkActions!;
+    view.unmount();
+    await expect(current.add(ADD_INPUT)).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("retires the old project's writer before a descendant layout cleanup runs on a project change", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let cleanupResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(
+        () => () => {
+          cleanupResult = props.runtimeLinkActions!.add(ADD_INPUT);
+        },
+        [props.projectId],
+      );
+      return null;
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    await expect(cleanupResult).resolves.toMatchObject({ code: "retired", committed: false });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("retires the old project's writer before the new project's descendant layout setup runs", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let retained: RenderProps["runtimeLinkActions"];
+    let lateResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(() => {
+        if (props.projectId === "project-1") retained = props.runtimeLinkActions;
+        else lateResult = retained!.add(ADD_INPUT);
+      }, [props.projectId]);
+      return React.createElement("span", { "data-testid": "current-project" }, props.projectId);
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    expect(screen.getByTestId("current-project").textContent).toBe("project-2");
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+    await expect(lateResult).resolves.toMatchObject({ code: "retired", committed: false });
+  });
+
+  it("retires the writer before a descendant layout cleanup runs when the surface unmounts", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let cleanupResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(
+        () => () => {
+          cleanupResult = props.runtimeLinkActions!.add(ADD_INPUT);
+        },
+        [props.runtimeLinkActions],
+      );
+      return null;
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.unmount();
+    await expect(cleanupResult).resolves.toMatchObject({ code: "retired", committed: false });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("keeps the shown visit live when a render for another project never commits", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    const never = new Promise<never>(() => undefined);
+    let retained: RenderProps["runtimeLinkActions"];
+    nexusRender(function Probe(props: RenderProps) {
+      // Suspending forever leaves the project-2 render uncommitted.
+      if (props.projectId === "project-2") throw never;
+      retained = props.runtimeLinkActions;
+      return React.createElement("span", { "data-testid": "current-project" }, props.projectId);
+    });
+    let showProject: (projectId: string) => void = () => undefined;
+    function Host() {
+      const [projectId, setProjectId] = React.useState("project-1");
+      showProject = setProjectId;
+      return surfaceFor(projectId);
+    }
+    render(
+      <React.Suspense fallback="loading">
+        <Host />
+      </React.Suspense>,
+    );
+    await waitFor(() => expect(retained).toBeTruthy());
+    act(() => {
+      React.startTransition(() => showProject("project-2"));
+    });
+    expect(screen.getByTestId("current-project").textContent).toBe("project-1");
+
+    await expect(retained!.add(ADD_INPUT)).resolves.toMatchObject({ status: "committed" });
+    expect(mockAddScopedRuntimeLink).toHaveBeenCalledWith(
+      "project-1",
+      { provider_id: "lens.nexus", integration_id: "nexus" },
+      expect.objectContaining({ target_id: "ops" }),
+    );
+  });
+
+  it("never lets an older project read overwrite a newer committed readback", async () => {
+    const initial = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    await act(async () => {
+      await latest("nexus").runtimeLinkActions!.add(ADD_INPUT);
+    });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+
+    await act(async () => {
+      initial.resolve(projectDetail("project-1"));
+    });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+  });
+
+  it("drops a project read that resolves after the project switched", async () => {
+    const projectOneRead = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject.mockImplementation((id: string) =>
+      id === "project-1"
+        ? projectOneRead.promise
+        : Promise.resolve(projectDetail("project-2", [link("link-2", "project-2")])),
+    );
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]),
+    );
+    await act(async () => {
+      projectOneRead.resolve(projectDetail("project-1", [link("link-1", "project-1")]));
+    });
+    expect(latest("nexus").projectId).toBe("project-2");
+    expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
   });
 });

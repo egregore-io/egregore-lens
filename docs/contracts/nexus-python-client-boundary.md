@@ -109,9 +109,9 @@ cannot select another path. Backend status reports only `recordingMode: gateway`
 The renderer rejects missing/unsupported recording capability before issuing a
 history request, while live observation and input/control remain independent.
 Unavailable recording must not suppress subsequent live rows or turn/queue
-state. Non-evidence rows retain live-aggregate provenance metadata; one compact
-session-level Live view indicator explains this distinction without altering
-message bodies or tool names. Saved evidence keeps its distinct renderer.
+state. Non-evidence rows retain live-aggregate provenance metadata; no
+session-level indicator is shown for it (removed 2026-11-21), and message bodies
+and tool names are unaltered. Saved evidence keeps its distinct renderer.
 This source change does not install packages, activate a service, move data,
 migrate existing history, or change send/steer/interrupt/queue controls.
 

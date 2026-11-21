@@ -176,11 +176,174 @@ export interface ProjectRuntimeLink {
   id: string;
   project_id: string;
   kind: string;
+  /** Where the target lives (e.g. a gateway URL); `null` on legacy rows. */
+  source: string | null;
   target_id: string;
   role: string;
   created_at: number;
   updated_at: number;
   metadata: Record<string, unknown>;
+  /** Host-stamped owner; `null` when the row is unstamped or legacy. */
+  provider_id: string | null;
+  integration_id: string | null;
+}
+
+export type ProjectRuntimeLinkMetadataValue = string | number | boolean | null;
+
+/**
+ * A runtime link write. `source` is a locator stored verbatim, never a
+ * credential: tokens and cookies must not be placed in it. Omitted
+ * `role`/`metadata` leave an existing link's values unchanged.
+ */
+export interface ProjectRuntimeLinkInput {
+  kind: string;
+  source: string;
+  target_id: string;
+  role?: string;
+  metadata?: Record<string, ProjectRuntimeLinkMetadataValue>;
+}
+
+export interface ProjectRuntimeLinkOwner {
+  provider_id: string;
+  integration_id: string;
+}
+
+/** Bounded result of a scoped runtime link write. */
+export interface ProjectRuntimeLinkReceipt {
+  id: string;
+  kind: string;
+  source: string;
+  targetId: string;
+  role: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ----- Project manager designation (contract C41) --------------------------
+//
+// Trusted Projects host only: not part of the scoped provider door and never
+// granted by `runtimeLinks.write`.
+
+export type ProjectManagerPolicy = "auto" | "explicit" | "cleared";
+
+/** Derived on read: `dangling` = stored reference whose row is gone or changed. */
+export type ProjectManagerStatus = "set" | "unset" | "dangling";
+
+/** A stored reference to one runtime link row and its exact identity. */
+export interface ProjectManagerLinkRef {
+  link_row_id: string;
+  kind: string;
+  source: string;
+  target_id: string;
+}
+
+/**
+ * Eligibility the host observed at preflight, before dispatch. It is not a
+ * claim that the target is live at commit.
+ */
+export interface ProjectManagerEvidence {
+  /** Integer epoch milliseconds. */
+  observed_at: number;
+  /** The source the provider resolved the candidate under: the link's own source. */
+  source: string;
+}
+
+/** A link of the project the host validated through its provider. */
+export interface ProjectManagerCandidate extends ProjectManagerLinkRef {
+  evidence: ProjectManagerEvidence;
+}
+
+/** What the caller saw; re-checked in the write transaction. */
+export interface ProjectManagerExpected {
+  /** The designation revision (0 when the project has no designation row). */
+  designation_revision: number;
+  /** Ids of ALL runtime links of the project, of every kind; compared as a set. */
+  link_set: readonly string[];
+  /**
+   * The trusted host's per-call PM-eligibility assertion: 1-16 unique link
+   * kinds, order without meaning. Required by initialise, set and promotion;
+   * never sent by clear or reset. It is not a verified registry version and
+   * is never persisted. It must come from a reviewed host/provider PM
+   * eligibility declaration (not `fleet.kinds`); this slice has none yet.
+   */
+  eligible_kinds?: readonly string[];
+}
+
+/** A capture that carries the eligible scope (initialise, set, promotion). */
+export type ProjectManagerScopedExpected = ProjectManagerExpected & {
+  eligible_kinds: readonly string[];
+};
+
+/** Evidence for promoting R[0] when the PM's link is removed. */
+export interface ProjectManagerPromotion {
+  expected: ProjectManagerScopedExpected;
+  candidate: ProjectManagerCandidate;
+}
+
+export interface ProjectManagerState {
+  project_id: string;
+  policy: ProjectManagerPolicy;
+  revision: number;
+  status: ProjectManagerStatus;
+  link: ProjectManagerLinkRef | null;
+  evidence: ProjectManagerEvidence | null;
+  promoted_from_row_id: string | null;
+  /** Epoch milliseconds. */
+  promoted_at: number | null;
+  /** Epoch milliseconds; `null` when the project has no designation row. */
+  updated_at: number | null;
+  /** The link removal that left the designation unset without a valid promotion. */
+  vacated_from_row_id: string | null;
+  /** Epoch milliseconds. */
+  vacated_at: number | null;
+  /**
+   * Derived: no row, or `auto` with no reference, no vacated record and a
+   * known removal history.
+   */
+  initialisable: boolean;
+  /**
+   * Derived: an upgraded `auto` row with no reference whose removal history
+   * is unknown; it needs `resetManagerToAuto`, `setManager` or
+   * `clearManager` before it can initialise.
+   */
+  reset_required: boolean;
+  /** Ids of all the project's runtime links in association order (created_at, id). */
+  link_set: string[];
+}
+
+export type ProjectManagerUnchangedCode = "already_current" | "not_initialisable";
+export type ProjectManagerUnavailableCode = "no_candidate" | "not_first_link";
+export type ProjectManagerConflictCode =
+  | "stale_revision"
+  | "stale_link_set"
+  | "candidate_mismatch";
+
+/** Every write result carries the current designation, read in its transaction. */
+export type ProjectManagerWriteResult =
+  | { status: "committed"; state: ProjectManagerState }
+  | {
+      status: "unchanged";
+      code: ProjectManagerUnchangedCode;
+      message: string;
+      state: ProjectManagerState;
+    }
+  | {
+      status: "unavailable";
+      code: ProjectManagerUnavailableCode;
+      message: string;
+      state: ProjectManagerState;
+    }
+  | {
+      status: "conflict";
+      code: ProjectManagerConflictCode;
+      message: string;
+      state: ProjectManagerState;
+    };
+
+/** The `project_manager` fragment of a `projects_changed` payload. */
+export interface ProjectManagerChange {
+  change: "initialised" | "set" | "cleared" | "reset_to_auto" | "promoted" | "unset";
+  revision: number;
 }
 
 export interface ProjectWorkLink {
@@ -347,6 +510,11 @@ export interface ActionItemOrigin {
 
 export interface PersistedActionItem {
   id: string;
+  /**
+   * Display alias `T-<n>` of `id`, served by the store. Unique within this
+   * Lens data root only; never changed or recycled. Ignored when sent.
+   */
+  ref?: string | null;
   title: string;
   description: string;
   status: ActionTicketStatus;
@@ -356,6 +524,12 @@ export interface PersistedActionItem {
   source: string;
   project: string;
   egregoreProjectId: string;
+  /**
+   * Optional track of `egregoreProjectId`; `null` or absent = no track.
+   * The backend refuses a track of another project and clears it when the
+   * item moves project, unless the same write names a track of the new one.
+   */
+  trackId?: string | null;
   assignee: ActionItemAssignee;
   acceptance_criteria: string;
   origin: ActionItemOrigin;
@@ -388,6 +562,241 @@ export interface PersistedActionItem {
 
 export interface ActionItemsListResult {
   items: PersistedActionItem[];
+}
+
+export type ActionTrackState = "active" | "archived";
+
+/** A track (epic/category) inside one project. Times are epoch ms. */
+export interface ActionTrack {
+  id: string;
+  /** Display alias `TR-<n>`; unique within this Lens data root only. */
+  ref: string;
+  project_id: string;
+  name: string;
+  summary: string;
+  position: number;
+  state: ActionTrackState;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActionTracksListResult {
+  tracks: ActionTrack[];
+}
+
+export interface ActionTrackCreateInput {
+  name: string;
+  summary?: string;
+}
+
+/** Omitted fields keep their stored values. */
+export interface ActionTrackUpdateInput {
+  name?: string;
+  summary?: string;
+  state?: ActionTrackState;
+}
+
+/** What a display alias names in this Lens data root. */
+export interface RefLookupResult {
+  ref: string;
+  kind: "task" | "track" | "comment_thread" | "comment";
+  task: PersistedActionItem | null;
+  track: ActionTrack | null;
+  thread: CommentThread | null;
+  comment: CommentEntry | null;
+}
+
+// ----- Comment threads (core `comments` domain) ---------------------------
+//
+// Threads about a typed subject, append-only comments, explicit recipients.
+// Storing or listing never reads files, sends messages or edits anything.
+// `id`s are immutable primary ids; `ref`s (`TH-<n>`, `TH-<n>#<m>`) are
+// display aliases unique within this Lens data root only.
+
+export interface CommentTaskSubject {
+  kind: "task";
+  v: 1;
+  /** The task's stable primary id. */
+  taskId: string;
+}
+
+/**
+ * CodeMirror convention: 1-based lines, 0-based UTF-16 columns, start
+ * inclusive, end exclusive. Without columns: whole lines, inclusive.
+ */
+export interface CommentFileRange {
+  startLine: number;
+  endLine: number;
+  startColumn?: number;
+  endColumn?: number;
+}
+
+/**
+ * A captured reference to a span of a file: not permission to read the path
+ * and not proof the file still matches. `path` is relative and normalised.
+ */
+export interface CommentFileRangeSubject {
+  kind: "file_range";
+  v: 1;
+  projectId?: string;
+  resourceId?: string;
+  path: string;
+  range: CommentFileRange;
+  quote: string;
+  revision?: string;
+  contentHash?: string;
+  before?: string;
+  after?: string;
+  headingPath?: string[];
+  language?: string;
+}
+
+export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject;
+
+/** The key fields that select a subject's threads. */
+export type CommentSubjectFilter =
+  | { kind: "task"; taskId: string }
+  | { kind: "file_range"; projectId?: string; path: string };
+
+/** An opaque project runtime-link identity; stored verbatim, never resolved. */
+export interface CommentRecipientIdentity {
+  project_id: string;
+  kind: string;
+  source: string;
+  target_id: string;
+}
+
+export interface CommentThreadRecipient {
+  id: string;
+  thread_id: string;
+  recipient: CommentRecipientIdentity;
+  added_at: number;
+  /** Tombstone: removed recipients keep history and gain no new comments. */
+  removed_at: number | null;
+}
+
+/** Evidence-backed delivery states; there is deliberately no "delivered". */
+export type CommentReceiptState = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+
+export interface CommentReceipt {
+  id: string;
+  entry_recipient_id: string;
+  state: CommentReceiptState;
+  provider_id: string | null;
+  message_id: string | null;
+  detail: string;
+  recorded_at: number;
+}
+
+/** A recipient frozen into one comment's delivery snapshot. */
+export interface CommentEntryRecipient {
+  id: string;
+  thread_recipient_id: string;
+  recipient: CommentRecipientIdentity;
+  agent_id: string | null;
+  session_id: string | null;
+  admitted_at: number;
+  delivery: CommentReceipt | null;
+}
+
+export interface CommentAuthor {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+}
+
+export type CommentKind = "note" | "ask" | "reply" | "system";
+/** Kinds the local append verb accepts; `reply` arrives only through a relay. */
+export type CommentLocalKind = "note" | "ask" | "system";
+
+/** Append-only: body and authorship never change. */
+export interface CommentEntry {
+  id: string;
+  ref: string;
+  thread_id: string;
+  number: number;
+  kind: CommentKind;
+  author: CommentAuthor;
+  /** Authorship provenance: typed in this Lens, or carried in by a relay. */
+  source: "local_user" | "relay";
+  relay: { provider_id: string; message_id: string } | null;
+  body: string;
+  created_at: number;
+  /** The frozen delivery snapshot; empty until the comment is admitted. */
+  recipients: CommentEntryRecipient[];
+}
+
+export interface CommentThread {
+  id: string;
+  ref: string;
+  subject_kind: string;
+  subject_key: string;
+  subject: CommentSubject | Record<string, unknown>;
+  /** `T-<n>` for task subjects. */
+  subject_ref: string | null;
+  /** Derived from the subject at creation; never changes. */
+  project_id: string | null;
+  title: string | null;
+  state: "open" | "closed";
+  created_at: number;
+  closed_at: number | null;
+  entry_count: number;
+}
+
+export interface CommentThreadPage {
+  thread: CommentThread;
+  entries: CommentEntry[];
+  entries_before: number | null;
+}
+
+export interface CommentThreadsListResult {
+  threads: CommentThreadPage[];
+  threads_before: number | null;
+}
+
+export interface CommentEntriesListResult {
+  thread_id: string;
+  entries: CommentEntry[];
+  before: number | null;
+}
+
+export interface CommentRecipientsListResult {
+  thread_id: string;
+  recipients: CommentThreadRecipient[];
+}
+
+export interface CommentAppendInput {
+  kind: CommentLocalKind;
+  body: string;
+  author?: { id: string; label: string };
+}
+
+/** Payload of the `comment_threads_changed` change event. */
+export interface CommentThreadsChangedPayload {
+  threadId: string | null;
+  subjectKind: string;
+  subjectKey: string;
+  change:
+    | "opened"
+    | "appended"
+    | "closed"
+    | "reopened"
+    | "recipient_added"
+    | "recipient_removed"
+    | "admitted"
+    | "receipt"
+    | "subject_deleted";
+  entryId?: string;
+  recipientId?: string;
+  threadCount?: number;
+}
+
+
+/** Deleting a track never deletes tasks; `cleared_task_count` became track-less. */
+export interface ActionTrackDeleteResult {
+  id: string;
+  project_id: string;
+  cleared_task_count: number;
 }
 
 export interface SaveSessionResult {
@@ -749,8 +1158,180 @@ export async function updateActionItem(
   return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
 }
 
-export async function deleteActionItem(id: string): Promise<boolean> {
-  return invokeBackend<boolean>("projects.action_item_delete", { id });
+/**
+ * Deleting an item that is the subject of comment threads is refused unless
+ * `delete_threads` is true; then those threads go with it.
+ */
+export async function deleteActionItem(
+  id: string,
+  options: { delete_threads?: boolean } = {},
+): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_delete", {
+    id,
+    ...(options.delete_threads !== undefined ? { delete_threads: options.delete_threads } : {}),
+  });
+}
+
+/**
+ * Resolve an exact display alias (`T-<n>`, `TR-<n>`); case-sensitive and not
+ * trimmed. Rejects with "reference not found" or "invalid reference".
+ */
+export async function lookupRef(ref: string): Promise<RefLookupResult> {
+  return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
+}
+
+function actionTracksResult(result: unknown): ActionTracksListResult {
+  const tracks = (result as Partial<ActionTracksListResult> | null)?.tracks;
+  return { tracks: Array.isArray(tracks) ? tracks : [] };
+}
+
+/** One project's tracks in order, or every track when `project_id` is omitted. */
+export async function listActionTracks(project_id?: string): Promise<ActionTracksListResult> {
+  return actionTracksResult(
+    await invokeBackend<ActionTracksListResult>(
+      "projects.action_tracks_list",
+      project_id === undefined ? {} : { project_id },
+    ),
+  );
+}
+
+export async function createActionTrack(
+  project_id: string,
+  input: ActionTrackCreateInput,
+): Promise<ActionTrack> {
+  return invokeBackend<ActionTrack>("projects.action_track_create", {
+    project_id,
+    name: input.name,
+    ...(input.summary !== undefined ? { summary: input.summary } : {}),
+  });
+}
+
+export async function updateActionTrack(
+  id: string,
+  patch: ActionTrackUpdateInput,
+): Promise<ActionTrack> {
+  return invokeBackend<ActionTrack>("projects.action_track_update", {
+    id,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+    ...(patch.state !== undefined ? { state: patch.state } : {}),
+  });
+}
+
+/** `track_ids` must list every track of the project exactly once. */
+export async function reorderActionTracks(
+  project_id: string,
+  track_ids: string[],
+): Promise<ActionTracksListResult> {
+  return actionTracksResult(
+    await invokeBackend<ActionTracksListResult>("projects.action_tracks_reorder", {
+      project_id,
+      track_ids,
+    }),
+  );
+}
+
+export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
+  return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
+}
+
+function definedArgs(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter((entry) => entry[1] !== undefined));
+}
+
+/** Threads by subject and/or project, newest first (at least one filter). */
+export async function listCommentThreads(
+  filter: { subject?: CommentSubjectFilter; project_id?: string },
+  options: { entry_limit?: number; thread_limit?: number; threads_before?: number } = {},
+): Promise<CommentThreadsListResult> {
+  const result = (await invokeBackend<CommentThreadsListResult>("comments.threads_list", {
+    ...definedArgs(filter),
+    ...definedArgs(options),
+  })) as Partial<CommentThreadsListResult> | null;
+  return {
+    threads: Array.isArray(result?.threads) ? result.threads : [],
+    threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+  };
+}
+
+/** Older comments of a thread: the newest `limit` numbered below `before`. */
+export async function listCommentEntries(
+  thread_id: string,
+  options: { before?: number; limit?: number } = {},
+): Promise<CommentEntriesListResult> {
+  const result = (await invokeBackend<CommentEntriesListResult>("comments.entries_list", {
+    thread_id,
+    ...definedArgs(options),
+  })) as Partial<CommentEntriesListResult> | null;
+  return {
+    thread_id: result?.thread_id ?? thread_id,
+    entries: Array.isArray(result?.entries) ? result.entries : [],
+    before: typeof result?.before === "number" ? result.before : null,
+  };
+}
+
+/** `recipients` is the caller's explicit selection (copied, never a live alias). */
+export async function openCommentThread(
+  subject: CommentSubject,
+  options: { title?: string; recipients?: CommentRecipientIdentity[] } = {},
+): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_open", {
+    subject,
+    ...definedArgs(options),
+  });
+}
+
+/** Append a local comment; the backend refuses `reply` and any authorship override. */
+export async function appendComment(
+  thread_id: string,
+  input: CommentAppendInput,
+): Promise<CommentEntry> {
+  return invokeBackend<CommentEntry>("comments.entry_append", {
+    thread_id,
+    kind: input.kind,
+    body: input.body,
+    ...definedArgs({ author: input.author }),
+  });
+}
+
+export async function closeCommentThread(thread_id: string): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_close", { thread_id });
+}
+
+export async function reopenCommentThread(thread_id: string): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_reopen", { thread_id });
+}
+
+export async function listCommentRecipients(
+  thread_id: string,
+  options: { include_removed?: boolean } = {},
+): Promise<CommentRecipientsListResult> {
+  const result = (await invokeBackend<CommentRecipientsListResult>("comments.recipients_list", {
+    thread_id,
+    ...definedArgs(options),
+  })) as Partial<CommentRecipientsListResult> | null;
+  return {
+    thread_id: result?.thread_id ?? thread_id,
+    recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+  };
+}
+
+export async function addCommentRecipient(
+  thread_id: string,
+  recipient: CommentRecipientIdentity,
+): Promise<CommentThreadRecipient> {
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", { thread_id, recipient });
+}
+
+/** Tombstones the recipient; history is kept. */
+export async function removeCommentRecipient(
+  thread_id: string,
+  recipient_id: string,
+): Promise<CommentThreadRecipient> {
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_remove", {
+    thread_id,
+    recipient_id,
+  });
 }
 
 export async function updateProject(
@@ -796,6 +1377,274 @@ export async function updateProjectResource(
 
 export async function removeProjectResource(resource_id: string): Promise<boolean> {
   return invokeBackend<boolean>("projects.remove_project_resource", { resource_id });
+}
+
+function runtimeLinkArgs(input: ProjectRuntimeLinkInput): Record<string, unknown> {
+  return {
+    kind: input.kind,
+    source: input.source,
+    target_id: input.target_id,
+    ...(input.role !== undefined ? { role: input.role } : {}),
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+  };
+}
+
+/** Trusted Projects path: the link is stored without an owner stamp. */
+export async function addProjectRuntimeLink(
+  project_id: string,
+  input: ProjectRuntimeLinkInput,
+): Promise<ProjectDetail> {
+  return invokeBackend<ProjectDetail>("projects.add_project_runtime_link", {
+    project_id,
+    ...runtimeLinkArgs(input),
+  });
+}
+
+/**
+ * Trusted Projects path: removes any link of the project by id. `promotion`
+ * (sent only when given) is the host's evidence for promoting R[0], the first
+ * remaining eligible link on the stored source, when this link is the project
+ * manager; without valid evidence the project manager becomes unset and the
+ * removal is recorded as vacated (C41).
+ */
+export async function removeProjectRuntimeLink(
+  project_id: string,
+  link_id: string,
+  options: { promotion?: ProjectManagerPromotion } = {},
+): Promise<ProjectDetail> {
+  return invokeBackend<ProjectDetail>("projects.remove_project_runtime_link", {
+    project_id,
+    link_id,
+    ...(options.promotion !== undefined
+      ? { promotion: projectManagerPromotionArgs(options.promotion) }
+      : {}),
+  });
+}
+
+/** Scoped provider path: stamps `owner`; refuses links owned by anyone else. */
+export async function addScopedProjectRuntimeLink(
+  project_id: string,
+  owner: ProjectRuntimeLinkOwner,
+  input: ProjectRuntimeLinkInput,
+): Promise<ProjectRuntimeLinkReceipt> {
+  return invokeBackend<ProjectRuntimeLinkReceipt>("projects.add_scoped_project_runtime_link", {
+    project_id,
+    owner,
+    ...runtimeLinkArgs(input),
+  });
+}
+
+/** Scoped provider path: removes only when project, id and owner all match. */
+export async function removeScopedProjectRuntimeLink(
+  project_id: string,
+  owner: ProjectRuntimeLinkOwner,
+  link_id: string,
+): Promise<ProjectRuntimeLinkReceipt> {
+  return invokeBackend<ProjectRuntimeLinkReceipt>(
+    "projects.remove_scoped_project_runtime_link",
+    { project_id, owner, link_id },
+  );
+}
+
+// Project manager designation (C41). Arguments are rebuilt from the known
+// fields only, so extra properties never reach the backend.
+
+function projectManagerExpectedArgs(expected: ProjectManagerExpected): Record<string, unknown> {
+  return {
+    designation_revision: expected.designation_revision,
+    link_set: [...expected.link_set],
+  };
+}
+
+function projectManagerScopedExpectedArgs(
+  expected: ProjectManagerScopedExpected,
+): Record<string, unknown> {
+  return {
+    ...projectManagerExpectedArgs(expected),
+    eligible_kinds: [...expected.eligible_kinds],
+  };
+}
+
+function projectManagerCandidateArgs(candidate: ProjectManagerCandidate): Record<string, unknown> {
+  return {
+    link_row_id: candidate.link_row_id,
+    kind: candidate.kind,
+    source: candidate.source,
+    target_id: candidate.target_id,
+    evidence: { observed_at: candidate.evidence.observed_at, source: candidate.evidence.source },
+  };
+}
+
+function projectManagerPromotionArgs(promotion: ProjectManagerPromotion): Record<string, unknown> {
+  return {
+    expected: projectManagerScopedExpectedArgs(promotion.expected),
+    candidate: projectManagerCandidateArgs(promotion.candidate),
+  };
+}
+
+const PROJECT_MANAGER_POLICIES: ReadonlySet<string> = new Set(["auto", "explicit", "cleared"]);
+const PROJECT_MANAGER_STATUSES: ReadonlySet<string> = new Set(["set", "unset", "dangling"]);
+const PROJECT_MANAGER_RESULT_CODES: Readonly<Record<string, ReadonlySet<string>>> = {
+  unchanged: new Set(["already_current", "not_initialisable"]),
+  unavailable: new Set(["no_candidate", "not_first_link"]),
+  conflict: new Set(["stale_revision", "stale_link_set", "candidate_mismatch"]),
+};
+
+function projectManagerRecord(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`invalid project manager ${what}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function projectManagerText(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function projectManagerNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function normaliseProjectManagerState(raw: unknown, project_id: string): ProjectManagerState {
+  const value = projectManagerRecord(raw, "state");
+  const policy = value.policy;
+  const status = value.status;
+  const revision = value.revision;
+  if (typeof policy !== "string" || !PROJECT_MANAGER_POLICIES.has(policy)) {
+    throw new Error("invalid project manager policy");
+  }
+  if (typeof status !== "string" || !PROJECT_MANAGER_STATUSES.has(status)) {
+    throw new Error("invalid project manager status");
+  }
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+    throw new Error("invalid project manager revision");
+  }
+  if (typeof value.initialisable !== "boolean") {
+    throw new Error("invalid project manager initialisable");
+  }
+  if (typeof value.reset_required !== "boolean") {
+    throw new Error("invalid project manager reset_required");
+  }
+  const link = value.link == null ? null : projectManagerRecord(value.link, "link");
+  const evidence = value.evidence == null ? null : projectManagerRecord(value.evidence, "evidence");
+  return {
+    project_id: projectManagerText(value.project_id) ?? project_id,
+    policy: policy as ProjectManagerPolicy,
+    revision,
+    status: status as ProjectManagerStatus,
+    link: link
+      ? {
+          link_row_id: String(link.link_row_id ?? ""),
+          kind: String(link.kind ?? ""),
+          source: String(link.source ?? ""),
+          target_id: String(link.target_id ?? ""),
+        }
+      : null,
+    evidence: evidence
+      ? {
+          observed_at: projectManagerNumber(evidence.observed_at) ?? 0,
+          source: String(evidence.source ?? ""),
+        }
+      : null,
+    promoted_from_row_id: projectManagerText(value.promoted_from_row_id),
+    promoted_at: projectManagerNumber(value.promoted_at),
+    updated_at: projectManagerNumber(value.updated_at),
+    vacated_from_row_id: projectManagerText(value.vacated_from_row_id),
+    vacated_at: projectManagerNumber(value.vacated_at),
+    initialisable: value.initialisable,
+    reset_required: value.reset_required,
+    link_set: Array.isArray(value.link_set)
+      ? value.link_set.filter((id): id is string => typeof id === "string")
+      : [],
+  };
+}
+
+function normaliseProjectManagerWriteResult(
+  raw: unknown,
+  project_id: string,
+): ProjectManagerWriteResult {
+  const value = projectManagerRecord(raw, "result");
+  const state = normaliseProjectManagerState(value.state, project_id);
+  const status = value.status;
+  if (status === "committed") return { status, state };
+  const codes = typeof status === "string" ? PROJECT_MANAGER_RESULT_CODES[status] : undefined;
+  if (codes === undefined) throw new Error("invalid project manager result status");
+  const code = value.code;
+  if (typeof code !== "string" || !codes.has(code)) {
+    throw new Error("invalid project manager result code");
+  }
+  return {
+    status,
+    code,
+    message: projectManagerText(value.message) ?? "",
+    state,
+  } as ProjectManagerWriteResult;
+}
+
+/** The stored designation; a read never selects, promotes, repairs or writes. */
+export async function getProjectManager(project_id: string): Promise<ProjectManagerState> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_get", { project_id });
+  return normaliseProjectManagerState(raw, project_id);
+}
+
+/**
+ * Persist the auto selection: only while `initialisable` (never initialised
+ * or reset to auto), and only when `candidate` is the first link of the
+ * declared eligible kinds in association order. Otherwise `unavailable` (no
+ * later link is taken) or `not_initialisable`.
+ */
+export async function initialiseProjectManager(
+  project_id: string,
+  expected: ProjectManagerScopedExpected,
+  candidate?: ProjectManagerCandidate,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_initialise", {
+    project_id,
+    expected: projectManagerScopedExpectedArgs(expected),
+    ...(candidate !== undefined ? { candidate: projectManagerCandidateArgs(candidate) } : {}),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/** Store an explicit choice of one of the project's links of an eligible kind. */
+export async function setProjectManager(
+  project_id: string,
+  expected: ProjectManagerScopedExpected,
+  candidate: ProjectManagerCandidate,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_set", {
+    project_id,
+    expected: projectManagerScopedExpectedArgs(expected),
+    candidate: projectManagerCandidateArgs(candidate),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/** Store `cleared`: no project manager, and initialisation never overrides it. */
+export async function clearProjectManager(
+  project_id: string,
+  expected: ProjectManagerExpected,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_clear", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
+}
+
+/**
+ * Store `auto` with no selection and no vacated record: the explicit action
+ * that reopens initialisation (a real commit after a vacating removal).
+ */
+export async function resetProjectManagerToAuto(
+  project_id: string,
+  expected: ProjectManagerExpected,
+): Promise<ProjectManagerWriteResult> {
+  const raw = await invokeBackend<unknown>("projects.project_manager_reset_to_auto", {
+    project_id,
+    expected: projectManagerExpectedArgs(expected),
+  });
+  return normaliseProjectManagerWriteResult(raw, project_id);
 }
 
 export async function setSessionProject(

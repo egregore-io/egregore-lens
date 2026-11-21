@@ -13,7 +13,10 @@
  * (matches the contract signature exactly).
  */
 import type { ComponentType } from "react";
-import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
+import type {
+  ExtensionHeaderControlsProps,
+  SurfaceHeaderFactory,
+} from "@/ports/extensions/ExtensionPort";
 import type { PluginManifest } from "./manifest";
 import type { PluginStorage } from "./storage";
 import type { PluginEvents } from "./events";
@@ -76,6 +79,13 @@ export type SurfaceBindOptions = {
    * standard extension header props.
    */
   HeaderRightControls?: SurfaceHeaderControls;
+  /**
+   * Header descriptor factory (C36). The manifest surface must declare
+   * `"header": "descriptor"`; the host invokes the factory from a committed
+   * effect once per pane instance and params generation and renders the
+   * bounded descriptor through the H0 title seat.
+   */
+  header?: SurfaceHeaderFactory;
 };
 
 /** A rail-section renderer. */

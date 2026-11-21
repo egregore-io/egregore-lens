@@ -7,7 +7,12 @@ import {
   ingestControlResolved,
 } from "@/stores/controlRequests/controlRequests";
 import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
-import { SESSION_AGENT_LANE_FACT_PREFIX } from "@/lib/protocol";
+import {
+  LENS_ACTION_ITEMS_REFRESH_EVENT,
+  LENS_COMMENT_THREADS_REFRESH_EVENT,
+  LENS_PROJECTS_REFRESH_EVENT,
+  SESSION_AGENT_LANE_FACT_PREFIX,
+} from "@/lib/protocol";
 import {
   getRuntimeTurnFactSessionId,
   getRuntimeTurnFactAgentId,
@@ -32,8 +37,14 @@ import {
 // (`applyTurnStatusEvent`). Runtime dispatch/impose turn facts can arrive on the
 // global channel; terminal runtime-driven turns notify the active matching
 // session runtime to refresh chat from PACT.
+// Change notifications have no dedicated transport channel: the backend's
+// `emit_change` sends them only as CUSTOM events here, so this map is the one
+// place they become window refresh events (with the change payload as detail).
 const CHANGE_REFRESH_EVENTS: Record<string, string> = {
   "sessions.changed": "lens:sessions-refresh",
+  "projects.changed": LENS_PROJECTS_REFRESH_EVENT,
+  "action_items.changed": LENS_ACTION_ITEMS_REFRESH_EVENT,
+  "comment_threads.changed": LENS_COMMENT_THREADS_REFRESH_EVENT,
 };
 
 export function useGlobalAguiBridge(): void {
@@ -52,9 +63,14 @@ export function useGlobalAguiBridge(): void {
           case "control.resolved":
             ingestControlResolved(runtime.payload);
             break;
-          case "sessions.changed": {
+          case "sessions.changed":
+          case "projects.changed":
+          case "action_items.changed":
+          case "comment_threads.changed": {
             const refreshEvent = CHANGE_REFRESH_EVENTS[runtime.kind];
-            if (refreshEvent) window.dispatchEvent(new CustomEvent(refreshEvent));
+            if (refreshEvent) {
+              window.dispatchEvent(new CustomEvent(refreshEvent, { detail: runtime.payload }));
+            }
             break;
           }
           default:

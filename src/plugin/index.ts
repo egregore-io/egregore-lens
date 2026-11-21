@@ -3,8 +3,9 @@
  * frozen contract at `internal/design/plugin-contracts-v1.md`. Versioned with
  * the kernel major; changing this barrel is a versioned kernel-API change.
  *
- * Types + frozen constants only. No runtime ctx/host impl here (those land in
- * P1-7/P1-8). A plugin author writes:
+ * Types, frozen constants and pure presentation primitives only (no ctx,
+ * state or grant). No runtime ctx/host impl here (those land in P1-7/P1-8).
+ * A plugin author writes:
  *
  *   import type { LensPlugin, PluginContext } from "@lens/plugin";
  *   const plugin: LensPlugin = { activate(ctx) { ctx.surfaces.bind("nexus", View); } };
@@ -79,6 +80,20 @@ export type {
 } from "./context";
 
 export type { LensPlugin } from "./plugin";
+
+// C36 surface header descriptor seat (`SurfaceBindOptions.header`).
+export type {
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderGlyphId,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+  SurfaceHeaderStatusTone,
+} from "@/ports/extensions/ExtensionPort";
+
+// Shared presentation primitives (pure rendering, no ctx, state or grant).
+export { Identicon, identiconMark, identiconSeed } from "./presentation/identicon";
+export type { IdenticonMark } from "./presentation/identicon";
 export { PluginInteropError } from "./interopError";
 export type { PluginInteropErrorCode } from "./interopError";
 export type {

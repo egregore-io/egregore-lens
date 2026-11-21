@@ -170,7 +170,7 @@ describe("restorableParamsFor — real registrations (seam)", () => {
         },
         realDeps,
       ),
-    ).toEqual(["filter", "project", "projectId", "q", "view"]);
+    ).toEqual(["filter", "project", "projectId", "q", "track", "view"]);
   });
 
   it("coding takeover → ['projectId','sessionId'] via the live view registry", () => {

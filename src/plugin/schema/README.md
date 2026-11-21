@@ -20,6 +20,40 @@ node scripts/generate-plugin-schema.mjs
 
 Use `--check` in CI to fail if generated files drift from the schema.
 
+## Surface header descriptor declaration
+
+A `contributes.surfaces[]` entry may declare `"header": "descriptor"`: the
+surface supplies live title presentation for the H0 header through a factory
+bound as `ctx.surfaces.bind(id, Render, { header })`. `"descriptor"` is the only
+accepted value; anything else (another string, a different case, a boolean,
+`null`, an object) is refused. The plugin gate requires the factory exactly
+when the surface declares it and rejects an undeclared factory. The manifest has
+no explicit custom title seat, so it cannot express the `HeaderControls` +
+descriptor conflict; that conflict is rejected at registration for bundled
+contributions. `headerRightControls` coexists with `header`. See
+`docs/contracts/surface-header-descriptor.md`.
+
+## Project integration runtime-link writes
+
+A `contributes.projectIntegrations[]` entry may declare
+`"runtimeLinks": { "write": ["<kind>", ...] }`. The list is non-empty and
+unique, and every kind matches `^[a-z0-9][a-z0-9._-]{0,63}$`, the same token
+rule Projects runtime-link storage enforces (a Python test pins the two
+together). No other `runtimeLinks` field is accepted. Omitting `runtimeLinks`
+keeps the integration read-only. The declaration is read by the host from the
+manifest only; a plugin cannot add it at bind time.
+
+## Project integration Fleet declaration
+
+A `contributes.projectIntegrations[]` entry may declare
+`"fleet": { "kinds": ["<kind>", ...], "label": "<label>" }`: the runtime link
+kinds that are Fleet members of a project (for example linked agents) and a
+human label for them. `kinds` is non-empty and unique and uses the same token
+rule as `runtimeLinks.write`; `label` is non-blank, at most 64 characters, with
+no control characters. No other `fleet` field is accepted. The host reads it
+from the manifest only, so it can list linked entries while the plugin is not
+active; the plugin binds the matching `fleet` source at activation.
+
 ## Plugin interop v1
 
 `interop` is optional. `exports` declares versioned contracts and their named

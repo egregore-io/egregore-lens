@@ -1,0 +1,178 @@
+// The core comments port (contract C40, docs/contracts/comment-threads-ui.md).
+//
+// Shared UI (src/ui/features/comments) reads and writes comment threads only
+// through this port. Its types are the UI's own: no wire field name crosses
+// it, so a change to the `comments` runtime namespace's shape is a fix in the
+// one adapter file (runtimeCommentsPort.ts), never in a component.
+//
+// Nothing here sends anything anywhere. Appending stores a comment; delivery
+// is a separate, evidence-backed record (receipts) that this build only reads.
+
+/** CodeMirror convention: 1-based lines, 0-based UTF-16 columns, end exclusive. */
+export type CommentRange = {
+  startLine: number;
+  endLine: number;
+  startColumn?: number;
+  endColumn?: number;
+};
+
+/**
+ * What a thread is about, as the host knows it. `alias` and `title` on a task
+ * are display hints for the subject chip only; they are never stored.
+ * A `file_range` is a captured reference: showing it never reads or opens the
+ * file.
+ */
+export type CommentSubjectInput =
+  | {
+      kind: "task";
+      taskId: string;
+      alias?: string | null;
+      title?: string | null;
+    }
+  | {
+      kind: "file_range";
+      path: string;
+      range: CommentRange;
+      quote: string;
+      projectId?: string;
+      resourceId?: string;
+      revision?: string;
+      contentHash?: string;
+      before?: string;
+      after?: string;
+      headingPath?: string[];
+      language?: string;
+    };
+
+/** One recipient of one comment's frozen delivery snapshot, with its receipt. */
+export type CommentDeliveryView = {
+  recipientLabel: string;
+  /** The recorded receipt, or `null` when none was recorded. Never "delivered". */
+  state: "not_sent" | "accepted_by_bus" | "failed" | "unknown" | null;
+  detail: string;
+};
+
+export type CommentEntryView = {
+  id: string;
+  /** Display alias `TH-<n>#<m>`. */
+  alias: string;
+  number: number;
+  threadId: string;
+  /**
+   * `agent` only when storage says the comment came in through a relay
+   * (verified ingress); a locally typed comment is always the user's.
+   */
+  author: { kind: "user" | "agent"; label: string };
+  provenance: "local" | "relay";
+  body: string;
+  createdAt: number;
+  /** Empty until the comment is admitted for delivery (never, in this build). */
+  delivery: CommentDeliveryView[];
+};
+
+export type CommentThreadView = {
+  id: string;
+  /** Display alias `TH-<n>`. */
+  alias: string;
+  state: "open" | "closed";
+  title: string | null;
+  /** `T-<n>` when the subject is a task. */
+  subjectAlias: string | null;
+  entryCount: number;
+  createdAt: number;
+  closedAt: number | null;
+};
+
+/** A cursor to pass back for the next older page, or `null` when none is older. */
+export type CommentCursor = number | null;
+
+export type CommentThreadPageView = {
+  thread: CommentThreadView;
+  /** Oldest first: the thread's newest comments. */
+  entries: CommentEntryView[];
+  olderEntries: CommentCursor;
+};
+
+export type CommentThreadsPageView = {
+  /** Newest thread first. */
+  threads: CommentThreadPageView[];
+  olderThreads: CommentCursor;
+};
+
+export type CommentEntriesPageView = {
+  threadId: string;
+  entries: CommentEntryView[];
+  olderEntries: CommentCursor;
+};
+
+/** A selection on the thread: who it is addressed to, never proof of delivery. */
+export type CommentRecipientView = {
+  id: string;
+  label: string;
+  kind: string;
+  targetId: string;
+  removed: boolean;
+};
+
+/** An opaque project runtime-link identity, copied verbatim. */
+export type CommentRecipientInput = {
+  projectId: string;
+  kind: string;
+  source: string;
+  targetId: string;
+};
+
+/** A committed comment thread write, as the backend reported it. */
+export type CommentsChange = {
+  threadId: string | null;
+  subjectKind: string | null;
+  subjectKey: string | null;
+  change: string | null;
+};
+
+export type CommentsPortErrorCode =
+  | "not_found"
+  | "thread_closed"
+  | "invalid"
+  | "unavailable"
+  | "failed";
+
+/** Every port call rejects with this, carrying the backend's own message. */
+export class CommentsPortError extends Error {
+  readonly code: CommentsPortErrorCode;
+
+  constructor(code: CommentsPortErrorCode, message: string) {
+    super(message);
+    this.name = "CommentsPortError";
+    this.code = code;
+  }
+}
+
+export interface CommentsPort {
+  /** The key the backend files a subject's threads under (for matching changes). */
+  subjectKey(subject: CommentSubjectInput): string;
+  listThreads(
+    subject: CommentSubjectInput,
+    options?: { entryLimit?: number; threadLimit?: number; olderThan?: number },
+  ): Promise<CommentThreadsPageView>;
+  listEntries(
+    threadId: string,
+    options?: { olderThan?: number; limit?: number },
+  ): Promise<CommentEntriesPageView>;
+  openThread(
+    subject: CommentSubjectInput,
+    options?: { title?: string },
+  ): Promise<CommentThreadView>;
+  /** Store one user comment. Storing is not sending. */
+  appendComment(threadId: string, body: string): Promise<CommentEntryView>;
+  closeThread(threadId: string): Promise<CommentThreadView>;
+  reopenThread(threadId: string): Promise<CommentThreadView>;
+  listRecipients(threadId: string): Promise<CommentRecipientView[]>;
+  addRecipient(
+    threadId: string,
+    recipient: CommentRecipientInput,
+  ): Promise<CommentRecipientView>;
+  removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
+  /** Committed changes; the returned function is idempotent. */
+  subscribe(listener: (change: CommentsChange) => void): () => void;
+}

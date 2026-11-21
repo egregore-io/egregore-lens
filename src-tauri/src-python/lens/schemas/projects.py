@@ -3,10 +3,11 @@ action items, git changes, and the dashboard layout surface."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt, StrictStr
 
+from lens.schemas.comments import CommentEntry, CommentThread
 from lens.schemas.common import SessionMeta
 
 
@@ -82,14 +83,28 @@ class ProjectResourceRelation(BaseModel):
 
 
 class ProjectRuntimeLink(BaseModel):
+    """A project's link to a runtime target owned by some provider.
+
+    Identity of a scoped link is ``(project_id, kind, source, target_id)``.
+    ``source`` is a locator for where the target lives (for example a
+    gateway URL), not a credential and not proof of authorization.
+    ``source`` is ``None`` on legacy rows written before it existed
+    ("unresolved"). ``provider_id``/``integration_id`` are host-stamped
+    ownership; ``None`` means the row is unstamped (trusted Projects path or
+    legacy).
+    """
+
     id: str
     project_id: str
     kind: str
+    source: str | None = None
     target_id: str
     role: str = "related"
     created_at: int
     updated_at: int
     metadata: dict[str, Any] = {}
+    provider_id: str | None = None
+    integration_id: str | None = None
 
 
 class ProjectWorkLink(BaseModel):
@@ -367,6 +382,10 @@ class ActionItemOrigin(BaseModel):
 
 class ActionItem(BaseModel):
     id: str
+    # Display alias ``T-<n>`` of ``id`` (the immutable primary id). Unique
+    # within this Lens data root only; allocated by the store, never changed
+    # or recycled. Ignored on input; served from the ``ref_number`` column.
+    ref: str | None = None
     title: str
     description: str = ""
     status: str = "todo"
@@ -376,6 +395,9 @@ class ActionItem(BaseModel):
     source: str = "lens"
     project: str = ""
     egregoreProjectId: str = ""
+    # Optional track of ``egregoreProjectId``; ``None`` = no track. Items
+    # stored before tracks existed carry no key and read back as ``None``.
+    trackId: str | None = None
     assignee: ActionItemAssignee = ActionItemAssignee()
     acceptance_criteria: str = ""
     origin: ActionItemOrigin = ActionItemOrigin()
@@ -420,7 +442,77 @@ class ActionItemUpdateArgs(BaseModel):
 
 
 class ActionItemDeleteArgs(BaseModel):
+    """``delete_threads`` must be true to delete an item that has comment threads.
+
+    Without it, deleting an item that is the subject of comment threads is
+    refused and nothing is deleted; with it, those threads and all their rows
+    are deleted with the item in one transaction.
+    """
+
     id: str
+    delete_threads: bool = False
+
+
+class ActionTrack(BaseModel):
+    """A track (epic/category) inside one project. Non-rebuildable product data.
+
+    ``position`` orders tracks within their project. ``state`` is ``active``
+    or ``archived``; archiving is the normal way to retire a track.
+    """
+
+    id: str
+    # Display alias ``TR-<n>`` of ``id``; unique within this Lens data root
+    # only, never changed or recycled.
+    ref: str
+    project_id: str
+    name: str
+    summary: str = ""
+    position: int
+    state: str = "active"
+    created_at: int
+    updated_at: int
+
+
+class ActionTracksListArgs(BaseModel):
+    """``project_id`` lists one project's tracks; ``None`` lists every track."""
+
+    project_id: str | None = None
+
+
+class ActionTracksListResult(BaseModel):
+    tracks: list[ActionTrack] = []
+
+
+class ActionTrackCreateArgs(BaseModel):
+    project_id: str
+    name: str
+    summary: str = ""
+
+
+class ActionTrackUpdateArgs(BaseModel):
+    """Fields left as ``None`` are not changed."""
+
+    id: str
+    name: str | None = None
+    summary: str | None = None
+    state: str | None = None
+
+
+class ActionTracksReorderArgs(BaseModel):
+    """``track_ids`` must list every track of the project exactly once."""
+
+    project_id: str
+    track_ids: list[str]
+
+
+class ActionTrackDeleteArgs(BaseModel):
+    id: str
+
+
+class ActionTrackDeleteResult(BaseModel):
+    id: str
+    project_id: str
+    cleared_task_count: int = 0
 
 
 class UpdateProjectArgs(BaseModel):
@@ -466,3 +558,238 @@ class UpdateProjectResourceArgs(BaseModel):
 
 class RemoveProjectResourceArgs(BaseModel):
     resource_id: str
+
+
+class AddProjectRuntimeLinkArgs(BaseModel):
+    """Add a runtime link through the trusted Projects path (no owner stamp).
+
+    ``source`` locates the target (for example a gateway URL) and is stored
+    verbatim. It must never carry tokens, cookies or other credentials.
+    ``role``/``metadata`` left as ``None`` mean "not supplied": a new link
+    gets ``"related"``/``{}``, an existing link keeps its values.
+    """
+
+    project_id: str
+    kind: str
+    source: str
+    target_id: str
+    role: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class _RemoveRuntimeLinkTarget(BaseModel):
+    project_id: str
+    link_id: str
+
+
+class RemoveProjectRuntimeLinkArgs(_RemoveRuntimeLinkTarget):
+    """Trusted Projects path: remove any link of the project by id.
+
+    ``promotion`` is optional host evidence used only when the removed link is
+    the project manager (C41): the candidate must be exactly R[0], the first
+    remaining link of the captured ``expected.eligible_kinds`` on the stored
+    source in association order, re-checked in the delete transaction.
+    Without valid evidence the project manager becomes unset and the removal
+    is recorded as vacated; it is never guessed.
+    """
+
+    promotion: ProjectManagerPromotion | None = None
+
+
+class ProjectRuntimeLinkOwner(BaseModel):
+    provider_id: str
+    integration_id: str
+
+
+class AddScopedProjectRuntimeLinkArgs(AddProjectRuntimeLinkArgs):
+    """Add a runtime link on behalf of one provider integration."""
+
+    owner: ProjectRuntimeLinkOwner
+
+
+class RemoveScopedProjectRuntimeLinkArgs(_RemoveRuntimeLinkTarget):
+    """Remove a runtime link only if this provider integration owns it.
+
+    There is no ``promotion`` field: the scoped provider path cannot supply
+    project manager evidence (an extra key is ignored), so removing the
+    project manager's link here always leaves it unset.
+    """
+
+    owner: ProjectRuntimeLinkOwner
+
+
+class ProjectRuntimeLinkReceipt(BaseModel):
+    """Bounded result of a scoped write; never the whole project detail."""
+
+    id: str
+    kind: str
+    source: str
+    targetId: str
+    role: str
+    createdAt: int
+    updatedAt: int
+
+
+# ---------------------------------------------------------------------------
+# Project manager designation (contract C41). Trusted Projects host only.
+# ---------------------------------------------------------------------------
+
+
+class ProjectManagerEvidence(BaseModel):
+    """Eligibility the trusted host observed at preflight, before dispatch.
+
+    ``observed_at`` is the host's epoch milliseconds. ``source`` is the
+    source under which the provider resolved the candidate; it must equal
+    the link's ``source`` exactly. This records when and where eligibility
+    was observed. It is not a claim that the target is live at commit.
+    """
+
+    observed_at: StrictInt
+    source: StrictStr
+
+
+class ProjectManagerLinkRef(BaseModel):
+    """A stored reference to one runtime link row and its exact identity."""
+
+    link_row_id: str
+    kind: str
+    source: str
+    target_id: str
+
+
+class ProjectManagerCandidate(BaseModel):
+    """A link the host validated through the provider, with its evidence."""
+
+    link_row_id: StrictStr
+    kind: StrictStr
+    source: StrictStr
+    target_id: StrictStr
+    evidence: ProjectManagerEvidence
+
+
+class ProjectManagerExpected(BaseModel):
+    """What the caller saw: the designation revision (0 for no row) and the
+    ids of ALL runtime links of the project, compared as a set.
+
+    ``eligible_kinds`` (1-16 unique link-kind tokens, order without meaning)
+    is the trusted host's PM-eligibility assertion for this call. Required by
+    ``initialise``, ``set`` and link-removal promotion; ignored by ``clear``
+    and ``reset_to_auto``. It is not an independently verified registry
+    version: storage compares the revision and the link set and checks
+    identities and membership in the scope, and never persists the scope.
+    """
+
+    designation_revision: StrictInt
+    link_set: list[StrictStr]
+    eligible_kinds: list[StrictStr] | None = None
+
+
+class ProjectManagerGetArgs(BaseModel):
+    project_id: str
+
+
+class ProjectManagerSelectArgs(BaseModel):
+    """``initialise`` (auto) and ``set`` (explicit)."""
+
+    project_id: str
+    expected: ProjectManagerExpected
+    candidate: ProjectManagerCandidate | None = None
+
+
+class ProjectManagerChangeArgs(BaseModel):
+    """``clear`` and ``reset_to_auto``: no candidate."""
+
+    project_id: str
+    expected: ProjectManagerExpected
+
+
+class ProjectManagerState(BaseModel):
+    """The stored designation as read, never repaired or selected by a read.
+
+    ``status`` is derived: ``set`` (the stored link row exists in this
+    project with the stored identity), ``unset`` (no stored reference) or
+    ``dangling`` (stored reference, but the row is gone or its identity
+    changed). ``revision`` is 0 and ``updated_at`` is ``None`` when the
+    project has no row. ``vacated_*`` names the link removal that left the
+    designation without a reference. ``initialisable`` (derived) is true
+    only for a project without a row or for ``auto`` with no reference, no
+    vacated record and a known removal history. ``reset_required`` (derived)
+    marks an upgraded ``auto`` row with no reference whose removal history
+    is unknown: it needs ``reset_to_auto``, ``set`` or ``clear`` before it
+    can initialise. ``link_set`` lists the ids of all the project's
+    runtime links in association order ``(created_at, id)``. Times are
+    epoch milliseconds.
+    """
+
+    project_id: str
+    policy: Literal["auto", "explicit", "cleared"]
+    revision: int
+    status: Literal["set", "unset", "dangling"]
+    link: ProjectManagerLinkRef | None = None
+    evidence: ProjectManagerEvidence | None = None
+    promoted_from_row_id: str | None = None
+    promoted_at: int | None = None
+    updated_at: int | None = None
+    vacated_from_row_id: str | None = None
+    vacated_at: int | None = None
+    initialisable: bool
+    reset_required: bool
+    link_set: list[str] = []
+
+
+class ProjectManagerWriteResult(BaseModel):
+    """Bounded result of a designation write; nothing expected is thrown.
+
+    - ``committed``: the change was written (revision bumped, one event).
+    - ``unchanged``: nothing to change (``already_current``, or for
+      ``initialise`` ``not_initialisable``: the designation is not
+      initialisable, for example explicit, cleared, holding a reference,
+      vacated by a removal or ``reset_required`` after an upgrade).
+    - ``unavailable``: ``initialise`` without a candidate (``no_candidate``)
+      or with one that is not the first link of the captured eligible kinds
+      (``not_first_link``); the designation stays unset.
+    - ``conflict``: ``stale_revision``, ``stale_link_set`` or
+      ``candidate_mismatch``; nothing written.
+
+    ``state`` is always the current designation, read in the same
+    transaction.
+    """
+
+    status: Literal["committed", "unchanged", "unavailable", "conflict"]
+    code: str | None = None
+    message: str = ""
+    state: ProjectManagerState
+
+
+class ProjectManagerPromotion(BaseModel):
+    """Trusted-host evidence for promoting R[0] when the project manager's
+    link is removed (``RemoveProjectRuntimeLinkArgs.promotion``)."""
+
+    expected: ProjectManagerExpected
+    candidate: ProjectManagerCandidate
+
+
+# Defined after the runtime-link remove arguments that reference it.
+RemoveProjectRuntimeLinkArgs.model_rebuild()
+
+
+class RefLookupArgs(BaseModel):
+    """``ref`` is a display alias, matched exactly: ``T-<n>``, ``TR-<n>``,
+    ``TH-<n>`` or ``TH-<n>#<m>``."""
+
+    ref: str
+
+
+class RefLookupResult(BaseModel):
+    """The record a display alias names in this Lens data root.
+
+    ``kind`` is ``task``, ``track``, ``comment_thread`` or ``comment``. A
+    comment also carries its thread.
+    """
+
+    ref: str
+    kind: str
+    task: ActionItem | None = None
+    track: ActionTrack | None = None
+    thread: CommentThread | None = None
+    comment: CommentEntry | None = None

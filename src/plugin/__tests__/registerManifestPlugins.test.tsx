@@ -23,12 +23,21 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
+import type {
+  ProjectActionItemsSource,
+  ProjectFleetLinkRow,
+  ProjectIntegrationRenderProps,
+  ProjectIntegrationRuntimeLink,
+  ProjectRuntimeLinkActions,
+  RuntimeLinkResult,
+} from "@/ports/extensions/ProjectIntegrationPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import {
   clearPanePickerContributionsForTest,
   listPanePickerContributions,
   panePickerOpenInput,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { createProjectRuntimeLinkActions } from "@/ui/extensions/projects-dashboard/projectRuntimeLinkActions";
 import { loadManifests, promoteManifest } from "../loadManifests";
 import type { PluginManifest } from "../manifest";
 import {
@@ -584,6 +593,38 @@ describe("registerManifestPlugins", () => {
     );
 
     expect((await screen.findByRole("alert")).textContent).toContain("never bound");
+  });
+
+  it("opens the provider home without forwarding selectedId while the provider is not ready", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    const integration = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!.projectIntegrations[0]!;
+
+    expect(
+      integration.open({
+        projectId: "project-7",
+        selectedId: "link-1",
+        runtimeLinks: [writerLink("link-1")],
+      }),
+    ).toEqual({
+      extensionId: "lens.testnexus",
+      surfaceId: "home",
+      params: { projectId: "project-7" },
+    });
   });
 
   it("registers static contributions BEFORE any plugin code loads", () => {
@@ -1542,6 +1583,878 @@ describe("registerManifestPlugins", () => {
     render(<Render {...paneProps()} />);
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('Declare capability "kernel:chat-plane"');
+  });
+});
+
+const WRITER_RECEIPT = {
+  id: "link-1",
+  kind: "nexus-thread",
+  source: "http://127.0.0.1:8765",
+  targetId: "ops",
+  role: "related",
+  createdAt: 1,
+  updatedAt: 2,
+} as const;
+
+function writerLink(id: string) {
+  return {
+    id,
+    project_id: "project-7",
+    kind: "nexus-thread",
+    source: "http://127.0.0.1:8765",
+    target_id: "ops",
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: {},
+    provider_id: "lens.testnexus",
+    integration_id: "nexus",
+  };
+}
+
+describe("project integration runtime link write door", () => {
+  type Seen = Record<"nexus" | "action-board", ProjectIntegrationRenderProps[]>;
+
+  function manifestWith(nexusRuntimeLinks: unknown, withActionBoard = true) {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        ...(nexusRuntimeLinks ? { runtimeLinks: nexusRuntimeLinks } : {}),
+      },
+      ...(withActionBoard
+        ? [
+            {
+              id: "action-board",
+              contract: "lens.project-action-board",
+              version: 1,
+              title: "Action Board",
+              goToLabel: "Go to Action Board",
+            },
+          ]
+        : []),
+    ];
+    return raw;
+  }
+
+  function recordingPlugin(seen: Seen, ids: Array<"nexus" | "action-board">): LensPlugin {
+    return {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        for (const id of ids) {
+          ctx.projectIntegrations.bind(id, {
+            Render: (props) => {
+              seen[id].push(props);
+              return (
+                <div>
+                  {id}:{props.runtimeLinkActions ? "writer" : "read-only"}
+                </div>
+              );
+            },
+            open: ({ projectId }) => ({
+              extensionId: "lens.testnexus",
+              surfaceId: "home",
+              params: { projectId },
+            }),
+          });
+        }
+      },
+    };
+  }
+
+  function hostActions() {
+    return {
+      add: vi.fn(async (): Promise<RuntimeLinkResult> => ({
+        status: "committed",
+        receipt: WRITER_RECEIPT,
+      })),
+      remove: vi.fn(async (): Promise<RuntimeLinkResult> => ({
+        status: "committed",
+        receipt: WRITER_RECEIPT,
+      })),
+    };
+  }
+
+  function contribution(id: "nexus" | "action-board") {
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === id)!;
+  }
+
+  function renderIntegration(id: "nexus" | "action-board", actions: ProjectRuntimeLinkActions) {
+    const { Render } = contribution(id);
+    return render(
+      <Render
+        mode="summary"
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        runtimeLinkActions={actions}
+      />,
+    );
+  }
+
+  function lastActions(seen: Seen): ProjectRuntimeLinkActions {
+    const actions = seen.nexus.at(-1)?.runtimeLinkActions;
+    expect(actions).toBeTruthy();
+    return actions!;
+  }
+
+  it("never forwards host actions to an integration whose manifest does not declare writes", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith(undefined, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    expect(contribution("nexus").runtimeLinkWrite).toBeUndefined();
+
+    renderIntegration("nexus", hostActions());
+
+    expect(await screen.findByText("nexus:read-only")).toBeTruthy();
+    expect(seen.nexus.length).toBeGreaterThan(0);
+    expect(seen.nexus.every((props) => !("runtimeLinkActions" in props))).toBe(true);
+  });
+
+  it("gives only the declaring integration a fenced writer, never its non-declaring sibling", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus", "action-board"])),
+    });
+    expect(contribution("nexus").runtimeLinkWrite).toEqual({ kinds: ["nexus-thread"] });
+    expect(contribution("action-board").runtimeLinkWrite).toBeUndefined();
+
+    renderIntegration("action-board", host);
+    renderIntegration("nexus", host);
+    expect(await screen.findByText("nexus:writer")).toBeTruthy();
+    expect(screen.getByText("action-board:read-only")).toBeTruthy();
+    expect(seen["action-board"].every((props) => !("runtimeLinkActions" in props))).toBe(true);
+
+    const actions = lastActions(seen);
+    expect(actions).not.toBe(host);
+    const input = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
+    await expect(actions.add(input)).resolves.toEqual({
+      status: "committed",
+      receipt: WRITER_RECEIPT,
+    });
+    await expect(actions.remove({ id: "link-1" })).resolves.toEqual({
+      status: "committed",
+      receipt: WRITER_RECEIPT,
+    });
+    expect(host.add).toHaveBeenCalledWith(input);
+    expect(host.remove).toHaveBeenCalledWith({ id: "link-1" });
+  });
+
+  it("retires a writer retained across retry or deactivation without calling the host", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    renderIntegration("nexus", host);
+    await screen.findByText("nexus:writer");
+    const beforeRetry = lastActions(seen);
+
+    contribution("nexus").activation!.retry();
+    await expect(
+      beforeRetry.add({ kind: "nexus-thread", source: "s", targetId: "t" }),
+    ).resolves.toMatchObject({ status: "refused", code: "retired", committed: false });
+
+    await waitFor(() => expect(lastActions(seen)).not.toBe(beforeRetry));
+    const afterRetry = lastActions(seen);
+    await expect(afterRetry.remove({ id: "link-1" })).resolves.toMatchObject({
+      status: "committed",
+    });
+    expect(host.remove).toHaveBeenCalledOnce();
+
+    // Retired from the moment deactivation starts, not only once it finishes.
+    const unloading = unregisterExtension("lens.testnexus");
+    await expect(afterRetry.remove({ id: "link-1" })).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    await unloading;
+    expect(host.add).not.toHaveBeenCalled();
+    expect(host.remove).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the honest commit disposition when the activation retires mid-call", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const host = hostActions();
+    const settle: Array<(result: RuntimeLinkResult) => void> = [];
+    host.add.mockImplementation(
+      () => new Promise<RuntimeLinkResult>((resolve) => settle.push(resolve)),
+    );
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+    });
+    renderIntegration("nexus", host);
+    await screen.findByText("nexus:writer");
+    const actions = lastActions(seen);
+    const input = { kind: "nexus-thread", source: "s", targetId: "t" };
+
+    const committed = actions.add(input);
+    const conflict = actions.add(input);
+    const unknown = actions.add(input);
+    contribution("nexus").activation!.retry();
+    settle[0]!({ status: "committed", receipt: WRITER_RECEIPT });
+    settle[1]!({ status: "refused", code: "owner_conflict", message: "taken" });
+    settle[2]!({ status: "refused", code: "unknown", message: "lost" });
+
+    await expect(committed).resolves.toMatchObject({ code: "retired", committed: true });
+    await expect(conflict).resolves.toMatchObject({ code: "retired", committed: false });
+    await expect(unknown).resolves.toMatchObject({ code: "unknown" });
+  });
+
+  it("ignores a runtimeLinkWrite a plugin tries to set through its binding", async () => {
+    const seen: Seen = { nexus: [], "action-board": [] };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: (props) => {
+            seen.nexus.push(props);
+            return <div>{props.runtimeLinkActions ? "writer" : "read-only"}</div>;
+          },
+          open: ({ projectId }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+          // @ts-expect-error the write capability is read from the manifest, never bound
+          runtimeLinkWrite: { kinds: ["nexus-thread"] },
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith(undefined, false) },
+      ]),
+      entries: entriesWith(plugin),
+    });
+
+    renderIntegration("nexus", hostActions());
+
+    expect(await screen.findByText("read-only")).toBeTruthy();
+    expect(contribution("nexus").runtimeLinkWrite).toBeUndefined();
+    expect(seen.nexus.every((props) => !("runtimeLinkActions" in props))).toBe(true);
+  });
+
+  it.each(["add", "remove"] as const)(
+    "retires a %s whose input getter unregisters the plugin: no write, no refresh, each field read once",
+    async (op) => {
+      const seen: Seen = { nexus: [], "action-board": [] };
+      registerManifestPlugins({
+        manifests: loadManifests(() => [
+          { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+        ]),
+        entries: entriesWith(recordingPlugin(seen, ["nexus"])),
+      });
+      const storage = {
+        addScopedRuntimeLink: vi.fn(async () => WRITER_RECEIPT),
+        removeScopedRuntimeLink: vi.fn(async () => WRITER_RECEIPT),
+      };
+      const refreshDetail = vi.fn(async () => null);
+      const host = createProjectRuntimeLinkActions({
+        owned: {
+          extension: listRegisteredExtensions().find((extension) => extension.id === "lens.testnexus")!,
+          integration: contribution("nexus"),
+        },
+        projectId: "project-7",
+        storage,
+        isCurrent: () => true,
+        refreshDetail,
+      })!;
+      renderIntegration("nexus", host);
+      await screen.findByText("nexus:writer");
+      const actions = lastActions(seen);
+      let unloading: Promise<unknown> | undefined;
+      let reads = 0;
+      const retire = () => {
+        reads += 1;
+        unloading = unregisterExtension("lens.testnexus");
+      };
+      const result = await (op === "add"
+        ? actions.add({
+            kind: "nexus-thread",
+            source: "s",
+            get targetId() {
+              retire();
+              return "t";
+            },
+          })
+        : actions.remove({
+            get id() {
+              retire();
+              return "link-1";
+            },
+          }));
+      await unloading;
+      expect(result).toMatchObject({ status: "refused", code: "retired", committed: false });
+      expect(storage.addScopedRuntimeLink).not.toHaveBeenCalled();
+      expect(storage.removeScopedRuntimeLink).not.toHaveBeenCalled();
+      expect(refreshDetail).not.toHaveBeenCalled();
+      expect(reads).toBe(1);
+    },
+  );
+
+  it("passes the host's runtime links through to a ready provider's open", async () => {
+    const open = vi.fn((input: { projectId: string }) => ({
+      extensionId: "lens.testnexus",
+      surfaceId: "home",
+      params: { projectId: input.projectId },
+    }));
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWith({ write: ["nexus-thread"] }, false) },
+      ]),
+      entries: entriesWith({
+        activate(ctx) {
+          GOOD_PLUGIN.activate(ctx);
+          ctx.projectIntegrations.bind("nexus", { Render: () => <div>ready</div>, open });
+        },
+      }),
+    });
+    renderIntegration("nexus", hostActions());
+    await screen.findByText("ready");
+    const input = {
+      projectId: "project-7",
+      selectedId: "link-1",
+      runtimeLinks: [writerLink("link-1")],
+    };
+
+    contribution("nexus").open(input);
+
+    expect(open).toHaveBeenCalledWith(input);
+  });
+});
+
+describe("project integration fleet source", () => {
+  const FLEET_LINK = writerLink("link-1");
+
+  function manifestWithFleet(fleet: unknown) {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        ...(fleet ? { fleet } : {}),
+      },
+    ];
+    return raw;
+  }
+
+  function fleetPlugin(
+    rowsFor: (links: readonly ProjectIntegrationRuntimeLink[]) => readonly ProjectFleetLinkRow[],
+    extra: Record<string, unknown> = {},
+  ) {
+    const listeners = new Set<() => void>();
+    const refresh = vi.fn(async (links: readonly ProjectIntegrationRuntimeLink[]) => rowsFor(links));
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          fleet: {
+            getSnapshot: rowsFor,
+            subscribe: (listener: () => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            refresh,
+          },
+          ...extra,
+        });
+      },
+    };
+    return { plugin, refresh, notify: () => listeners.forEach((listener) => listener()) };
+  }
+
+  function nexusContribution() {
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+  }
+
+  const rows = (links: readonly ProjectIntegrationRuntimeLink[]): ProjectFleetLinkRow[] =>
+    links.map((link) => ({ linkId: link.id, label: "alpha", state: "online" }));
+
+  it("declares Fleet kinds and label from the manifest before the plugin activates", async () => {
+    const provider = fleetPlugin(rows);
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        {
+          folder: "lens.testnexus",
+          raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }),
+        },
+      ]),
+      entries: entriesWith(provider.plugin),
+    });
+    const contribution = nexusContribution();
+    expect(contribution.fleetDeclaration).toEqual({ kinds: ["nexus-agent"], label: "Nexus agent" });
+    expect(Object.isFrozen(contribution.fleetDeclaration)).toBe(true);
+    // Not activated yet: the provider cannot project, so the host falls back.
+    expect(contribution.fleet!.getSnapshot([FLEET_LINK])).toBeNull();
+
+    await expect(contribution.fleet!.refresh([FLEET_LINK])).resolves.toEqual(rows([FLEET_LINK]));
+    expect(provider.refresh).toHaveBeenCalledWith([FLEET_LINK]);
+    expect(contribution.fleet!.getSnapshot([FLEET_LINK])).toEqual(rows([FLEET_LINK]));
+  });
+
+  it("exposes no Fleet without a manifest declaration, whatever the binding supplies", async () => {
+    const provider = fleetPlugin(rows, {
+      // A binding cannot declare Fleet kinds; only the manifest can.
+      fleetDeclaration: { kinds: ["nexus-agent"], label: "Smuggled" },
+    });
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithFleet(undefined) }]),
+      entries: entriesWith(provider.plugin),
+    });
+    await nexusContribution().actionItems!.refresh();
+    expect(nexusContribution().fleetDeclaration).toBeUndefined();
+    expect(nexusContribution().fleet).toBeUndefined();
+  });
+
+  it("isolates a provider whose subscribe throws, falling back to null across activations", async () => {
+    let broken = true;
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        const failNow = broken;
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          fleet: {
+            getSnapshot: rows,
+            subscribe: (listener: () => void) => {
+              if (failNow) throw new Error("provider subscribe broke");
+              listeners.add(listener);
+              return () => {
+                throw new Error("provider cleanup broke");
+              };
+            },
+            refresh: async (links) => rows(links),
+          },
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }) },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const fleet = nexusContribution().fleet!;
+    const listener = vi.fn();
+    let unsubscribe: () => void = () => undefined;
+    expect(() => {
+      unsubscribe = fleet.subscribe(listener);
+    }).not.toThrow();
+    await fleet.refresh([FLEET_LINK]);
+    // The failing binding cannot project: the host falls back.
+    expect(fleet.getSnapshot([FLEET_LINK])).toBeNull();
+    await expect(fleet.refresh([FLEET_LINK])).resolves.toBeNull();
+
+    broken = false;
+    nexusContribution().activation!.retry();
+    await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).toEqual(rows([FLEET_LINK])));
+    expect(listeners.size).toBe(1);
+    expect(() => unsubscribe()).not.toThrow();
+  });
+
+  it("re-binds subscribers across activation and drops a refresh that outlived its activation", async () => {
+    let generation = 0;
+    const settle: Array<() => void> = [];
+    const provider = fleetPlugin((links) =>
+      links.map((link) => ({ linkId: link.id, label: `gen-${generation}`, state: "online" as const })),
+    );
+    provider.refresh.mockImplementation(
+      (links: readonly ProjectIntegrationRuntimeLink[]) =>
+        new Promise((resolve) => {
+          const label = `gen-${generation}`;
+          settle.push(() =>
+            resolve(links.map((link) => ({ linkId: link.id, label, state: "online" as const }))),
+          );
+        }),
+    );
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }) },
+      ]),
+      entries: entriesWith(provider.plugin),
+    });
+    const fleet = nexusContribution().fleet!;
+    const listener = vi.fn();
+    const unsubscribe = fleet.subscribe(listener);
+
+    const first = fleet.refresh([FLEET_LINK]);
+    await waitFor(() => expect(settle).toHaveLength(1));
+    expect(listener).toHaveBeenCalled();
+    listener.mockClear();
+    provider.notify();
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    generation = 1;
+    nexusContribution().activation!.retry();
+    await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).not.toBeNull());
+    settle[0]!();
+    // The retired activation's rows are not returned; the current ones are.
+    await expect(first).resolves.toEqual([{ linkId: "link-1", label: "gen-1", state: "online" }]);
+    unsubscribe();
+    listener.mockClear();
+    provider.notify();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("project integration action items read status", () => {
+  function manifestWithIntegration() {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    return raw;
+  }
+
+  /** A provider whose actionItems source reports `status()` (omitted when null). */
+  function statusPlugin(status: (() => unknown) | null) {
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+          actionItems: {
+            getSnapshot: () => [],
+            subscribe: (listener: () => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            refresh: async () => [],
+            ...(status
+              ? { readStatus: status as NonNullable<ProjectActionItemsSource["readStatus"]> }
+              : {}),
+          },
+        });
+      },
+    };
+    return { plugin, notify: () => listeners.forEach((listener) => listener()) };
+  }
+
+  function register(plugin: LensPlugin) {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithIntegration() }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    return { contribution, source: contribution.actionItems! };
+  }
+
+  it("forwards the current provider's status and reports none before activation", async () => {
+    let status: unknown = { state: "stale", error: "Backend offline" };
+    const provider = statusPlugin(() => status);
+    const { contribution, source } = register(provider.plugin);
+
+    expect(typeof source.readStatus).toBe("function");
+    expect(contribution.activation!.getSnapshot()).toEqual({ status: "idle" });
+    expect(source.readStatus!()).toBeUndefined();
+
+    const listener = vi.fn();
+    const unsubscribe = source.subscribe(listener);
+    await source.refresh();
+    expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" });
+    expect(source.readStatus!()).toEqual({ state: "stale", error: "Backend offline" });
+
+    listener.mockClear();
+    status = { state: "current" };
+    provider.notify();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(source.readStatus!()).toEqual({ state: "current" });
+    unsubscribe();
+  });
+
+  it("leaves no stale status and fabricates no current one while an activation is retired and retried", async () => {
+    let generation = 0;
+    const provider = statusPlugin(() =>
+      generation === 0
+        ? { state: "stale", error: "Backend offline" }
+        : { state: "current" },
+    );
+    const { contribution, source } = register(provider.plugin);
+    const listener = vi.fn();
+    const unsubscribe = source.subscribe(listener);
+    await source.refresh();
+    expect(source.readStatus!()).toEqual({ state: "stale", error: "Backend offline" });
+
+    generation = 1;
+    listener.mockClear();
+    contribution.activation!.retry();
+    expect(contribution.activation!.getSnapshot().status).not.toBe("ready");
+    expect(source.readStatus!()).toBeUndefined();
+    expect(listener).toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" }),
+    );
+    expect(source.readStatus!()).toEqual({ state: "current" });
+    unsubscribe();
+  });
+
+  it("stays absent for a provider that does not implement readStatus", async () => {
+    const { source } = register(statusPlugin(null).plugin);
+    await source.refresh();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("isolates a provider readStatus that throws or returns an unknown shape", async () => {
+    let behaviour: "throw" | "garbage" = "throw";
+    const { source } = register(
+      statusPlugin(() => {
+        if (behaviour === "throw") throw new Error("provider status broke");
+        return { state: "fresh-ish" };
+      }).plugin,
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+    behaviour = "garbage";
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  // The provider controls every object the door touches (the binding, its
+  // actionItems source, the readStatus property and the returned status), so
+  // the whole read is one contained transaction: any getter or call may
+  // throw or retire the activation, and only a status read in full from the
+  // still-current activation and binding is returned.
+
+  /** A binding built by the test; getters are defined, never spread. */
+  function bindingPlugin(build: (base: Record<string, unknown>) => object) {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        const base: Record<string, unknown> = {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }: { projectId: string }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+        };
+        ctx.projectIntegrations.bind(
+          "nexus",
+          build(base) as Parameters<PluginContext["projectIntegrations"]["bind"]>[1],
+        );
+      },
+    };
+    return plugin;
+  }
+
+  function sourceWith(extra: PropertyDescriptorMap) {
+    return Object.defineProperties(
+      { getSnapshot: () => [], subscribe: () => () => undefined, refresh: async () => [] },
+      extra,
+    );
+  }
+
+  async function settle(contribution: ReturnType<typeof register>["contribution"]) {
+    await waitFor(() =>
+      expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" }),
+    );
+  }
+
+  it("review witness: isolates the provider readStatus accessor", async () => {
+    const { source } = register(
+      bindingPlugin((base) =>
+        Object.assign(base, {
+          actionItems: sourceWith({
+            readStatus: {
+              get() {
+                throw new Error("readStatus getter broke");
+              },
+            },
+          }),
+        }),
+      ),
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("review witness: isolates returned status accessors", async () => {
+    const { source } = register(
+      statusPlugin(() => ({
+        get state() {
+          throw new Error("status state getter broke");
+        },
+      })).plugin,
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("review witness: drops a status returned after its call retires the activation", async () => {
+    let retire = () => {};
+    const { source, contribution } = register(
+      statusPlugin(() => {
+        retire();
+        return { state: "stale", error: "retired provider status" };
+      }).plugin,
+    );
+    await source.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = source.readStatus!();
+    retire = () => {};
+    expect(contribution.activation!.getSnapshot().status).not.toBe("ready");
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when the binding's actionItems getter retires the activation", async () => {
+    let retire = () => {};
+    const source = sourceWith({
+      readStatus: { value: () => ({ state: "stale", error: "from a retired binding" }) },
+    });
+    const { source: door, contribution } = register(
+      bindingPlugin((base) =>
+        Object.defineProperty(base, "actionItems", {
+          get() {
+            retire();
+            return source;
+          },
+        }),
+      ),
+    );
+    await door.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = door.readStatus!();
+    retire = () => {};
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when the readStatus getter retires the activation", async () => {
+    let retire = () => {};
+    const { source, contribution } = register(
+      bindingPlugin((base) =>
+        Object.assign(base, {
+          actionItems: sourceWith({
+            readStatus: {
+              get() {
+                retire();
+                return () => ({ state: "stale", error: "from a retired getter" });
+              },
+            },
+          }),
+        }),
+      ),
+    );
+    await source.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = source.readStatus!();
+    retire = () => {};
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when reading its state or error retires the activation", async () => {
+    for (const field of ["state", "error"] as const) {
+      __resetPluginActivations();
+      unregisterExtension("lens.testnexus");
+      let retire = () => {};
+      const { source, contribution } = register(
+        statusPlugin(() => ({
+          get state() {
+            if (field === "state") retire();
+            return "stale";
+          },
+          get error() {
+            if (field === "error") retire();
+            return "from a retired status";
+          },
+        })).plugin,
+      );
+      await source.refresh();
+      retire = () => contribution.activation!.retry();
+      const result = source.readStatus!();
+      retire = () => {};
+      expect(result, field).toBeUndefined();
+      await settle(contribution);
+    }
+  });
+
+  it("reads the source, the readStatus property and each status field exactly once into a plain status", async () => {
+    const reads = { actionItems: 0, readStatus: 0, state: 0, error: 0 };
+    const source = sourceWith({
+      readStatus: {
+        get() {
+          reads.readStatus += 1;
+          return () => ({
+            get state() {
+              reads.state += 1;
+              return "stale";
+            },
+            get error() {
+              reads.error += 1;
+              return "Backend offline";
+            },
+          });
+        },
+      },
+    });
+    const { source: door } = register(
+      bindingPlugin((base) =>
+        Object.defineProperty(base, "actionItems", {
+          get() {
+            reads.actionItems += 1;
+            return source;
+          },
+        }),
+      ),
+    );
+    await door.refresh();
+    Object.assign(reads, { actionItems: 0, readStatus: 0, state: 0, error: 0 });
+
+    const status = door.readStatus!();
+
+    expect(status).toEqual({ state: "stale", error: "Backend offline" });
+    expect(Object.getOwnPropertyDescriptor(status, "state")).toHaveProperty("value", "stale");
+    expect(reads).toEqual({ actionItems: 1, readStatus: 1, state: 1, error: 1 });
   });
 });
 

@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectIntegrationContribution } from "@/ports";
+import type {
+  ProjectIntegrationContribution,
+  ProjectRuntimeLinkActions,
+} from "@/ports";
+import { createActionBoardProjectIntegration } from "../action-board/ActionBoardProjectIntegration";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 
 afterEach(() => {
@@ -180,6 +185,150 @@ describe("ProjectIntegrationBento", () => {
   });
 });
 
+describe("ProjectIntegrationBento runtime link door and open seat", () => {
+  const actions: ProjectRuntimeLinkActions = {
+    add: vi.fn(),
+    remove: vi.fn(),
+  };
+  const nexusIntegration: ProjectIntegrationContribution = {
+    id: "nexus",
+    contract: "lens.project-nexus",
+    version: 1,
+    title: "Agents and threads",
+    goToLabel: "Open",
+    runtimeLinkWrite: { kinds: ["nexus-thread"] },
+    Render: () => null,
+    open: ({ projectId }) => ({
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: { projectId },
+    }),
+  };
+
+  function renderBento(
+    contract: ProjectIntegrationContribution,
+    props: Partial<React.ComponentProps<typeof ProjectIntegrationBento>> = {},
+  ) {
+    return render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.nexus", version: "1", contract }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={() => undefined}
+        {...props}
+      />,
+    );
+  }
+
+  it("passes runtime link actions only to a contribution that declares writes", () => {
+    const NexusRender = vi.fn(() => null);
+    renderBento({ ...nexusIntegration, Render: NexusRender }, { runtimeLinkActions: actions });
+    expect(NexusRender).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeLinkActions: actions }),
+      expect.anything(),
+    );
+    cleanup();
+
+    const ActionBoardRender = vi.fn((_props: Record<string, unknown>) => null);
+    renderBento(
+      { ...createActionBoardProjectIntegration(), Render: ActionBoardRender },
+      { runtimeLinkActions: actions },
+    );
+    expect(ActionBoardRender).toHaveBeenCalled();
+    for (const [props] of ActionBoardRender.mock.calls) {
+      expect(props).not.toHaveProperty("runtimeLinkActions");
+    }
+  });
+
+  it("shows and opens only the rendered project's runtime links", () => {
+    const Render = vi.fn((_props: Record<string, unknown>) => null);
+    const open = vi.fn(nexusIntegration.open);
+    const onNavigate = vi.fn();
+    const own = runtimeLink("nexus-thread", "ops");
+    const foreign = { ...runtimeLink("nexus-thread", "elsewhere"), project_id: "project-8" };
+    renderBento(
+      { ...nexusIntegration, Render, open },
+      {
+        selection: "runtime-link",
+        runtimeLinks: [own, foreign],
+        selectedId: own.id,
+        onNavigate,
+      },
+    );
+
+    expect(Render).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeLinks: [own] }),
+      expect.anything(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(open).toHaveBeenCalledWith({
+      projectId: "project-7",
+      selectedId: own.id,
+      runtimeLinks: [own],
+    });
+    expect(onNavigate).toHaveBeenCalledWith({
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: { projectId: "project-7" },
+    });
+  });
+
+  it("does not open a runtime link selection that is not a link of this project", () => {
+    const open = vi.fn(nexusIntegration.open);
+    const onNavigate = vi.fn();
+    const foreign = { ...runtimeLink("nexus-thread", "elsewhere"), project_id: "project-8" };
+    for (const selectedId of ["ops", foreign.id]) {
+      renderBento(
+        { ...nexusIntegration, open },
+        {
+          selection: "runtime-link",
+          runtimeLinks: [runtimeLink("nexus-thread", "ops"), foreign],
+          selectedId,
+          onNavigate,
+        },
+      );
+      const goTo = screen.getByRole("button", { name: "Open" }) as HTMLButtonElement;
+      expect(goTo.disabled).toBe(true);
+      fireEvent.click(goTo);
+      cleanup();
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("keeps Action Board item selection and its open unchanged", () => {
+    const onNavigate = vi.fn();
+    render(
+      <ProjectIntegrationBento
+        state={{
+          status: "ready",
+          pluginId: "lens.action-board",
+          version: "1",
+          contract: { ...createActionBoardProjectIntegration(), Render: () => null },
+        }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[runtimeLink("nexus-thread", "ops")]}
+        selectedId="action-9"
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={onNavigate}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(onNavigate).toHaveBeenCalledWith({
+      extensionId: "lens.action-board",
+      surfaceId: "action-board",
+      params: { projectId: "project-7", detail: "action-9" },
+    });
+  });
+});
+
 const integration: ProjectIntegrationContribution = {
   id: "action-board",
   contract: "lens.project-action-board",
@@ -199,10 +348,13 @@ function runtimeLink(kind: string, target_id: string) {
     id: `link-${target_id}`,
     project_id: "project-7",
     kind,
+    source: null,
     target_id,
     role: "related",
     created_at: 1,
     updated_at: 1,
     metadata: {},
+    provider_id: null,
+    integration_id: null,
   };
 }

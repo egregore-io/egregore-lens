@@ -17,6 +17,9 @@ from typing import Any
 
 from lens.appspace import CACHE_ROOT, LENS_DATA_HOME
 from lens.json_patch import _apply_json_patch, _make_json_patch
+from lens.stores.action_board_schema import ensure_action_board_schema
+from lens.stores.comment_threads_schema import ensure_comment_threads_schema
+from lens.stores.project_manager_schema import ensure_project_manager_schema
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +310,78 @@ def _compress_cold_scaffold_cache_rows(
         )
 
 
+# Columns added to project_runtime_links after it first shipped. All are
+# nullable: rows written before the migration keep NULL ("unresolved" source,
+# no owner) and are never backfilled, deduplicated or rewritten.
+_PROJECT_RUNTIME_LINK_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("source", "TEXT"),
+    ("provider_id", "TEXT"),
+    ("integration_id", "TEXT"),
+)
+_PROJECT_RUNTIME_LINK_IDENTITY_INDEX = "idx_project_runtime_links_identity"
+
+
+def _project_runtime_link_columns(conn: Any) -> set[str]:
+    return {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(project_runtime_links)").fetchall()
+    }
+
+
+def _project_runtime_link_identity_index_exists(conn: Any) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            (_PROJECT_RUNTIME_LINK_IDENTITY_INDEX,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _ensure_project_runtime_link_columns(conn: Any) -> None:
+    """Additively migrate ``project_runtime_links``; idempotent and race-safe.
+
+    Adds the nullable ``source``, ``provider_id`` and ``integration_id``
+    columns and the partial unique identity index
+    ``(project_id, kind, source, target_id) WHERE source IS NOT NULL``.
+    The index covers scoped rows only, so legacy rows (NULL source),
+    including legacy duplicates, never block it.
+
+    This store migrates on every connection, so first opens can race. When
+    anything is missing the work runs inside ``BEGIN IMMEDIATE`` (the store's
+    write lock), re-reads ``PRAGMA table_info`` under that lock, and only then
+    alters. A "duplicate column name" error for the column being added is the
+    one benign race and counts as success; every other error rolls back and
+    propagates.
+    """
+    columns = _project_runtime_link_columns(conn)
+    missing = [name for name, _spec in _PROJECT_RUNTIME_LINK_ADDED_COLUMNS if name not in columns]
+    if not missing and _project_runtime_link_identity_index_exists(conn):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        columns = _project_runtime_link_columns(conn)
+        for name, spec in _PROJECT_RUNTIME_LINK_ADDED_COLUMNS:
+            if name in columns:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE project_runtime_links ADD COLUMN {name} {spec}")
+            except sqlite3.OperationalError as exc:
+                if str(exc).strip().lower() != f"duplicate column name: {name}":
+                    raise
+        conn.execute(
+            f"""
+            CREATE UNIQUE INDEX IF NOT EXISTS {_PROJECT_RUNTIME_LINK_IDENTITY_INDEX}
+            ON project_runtime_links (project_id, kind, source, target_id)
+            WHERE source IS NOT NULL
+            """
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _connect_ui_cache_db() -> sqlite3.Connection:
     UI_CACHE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(UI_CACHE_DB_PATH, timeout=10)
@@ -491,10 +566,14 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
             role TEXT NOT NULL DEFAULT 'related',
             metadata_json TEXT NOT NULL DEFAULT '{}',
             created_at REAL NOT NULL,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            source TEXT,
+            provider_id TEXT,
+            integration_id TEXT
         )
         """
     )
+    _ensure_project_runtime_link_columns(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS project_work_links (
@@ -591,6 +670,10 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         ON action_items (parent_id)
         """
     )
+    # Product tables: non-rebuildable user data, not cache.
+    ensure_action_board_schema(conn)
+    ensure_comment_threads_schema(conn)
+    ensure_project_manager_schema(conn)
     return conn
 
 

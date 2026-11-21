@@ -1,0 +1,31 @@
+{
+  "name": "valid-project-integration-runtime-links",
+  "folder": "lens.linkwriter",
+  "valid": true,
+  "raw": {
+    "id": "lens.linkwriter",
+    "name": "Runtime link writer",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "runtimeLinks": {
+            "write": [
+              "nexus-thread",
+              "nexus-agent",
+              "a",
+              "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "kind.v2_beta-1"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

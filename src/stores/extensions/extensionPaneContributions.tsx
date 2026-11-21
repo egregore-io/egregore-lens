@@ -12,7 +12,23 @@ import type {
   SurfaceInstance,
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
+import { Identicon } from "@/plugin/presentation/identicon";
+import { subscribeRegisteredExtensions } from "./extensionHost";
 import { getExtensionSurface } from "./extensionStore";
+import type { SurfaceHeaderRegistration } from "./surfaceHeaderOwners";
+import {
+  chooseExtensionTitleSeat,
+  ExtensionDescriptorTitle,
+  ExtensionFallbackTitle,
+  type SurfaceHeaderAvatar,
+} from "./ExtensionTitleSeat";
+
+// The ONE drawing door for descriptor avatars: the kernel's shared identicon
+// primitive (also exposed to plugins through `@lens/plugin`), sized like the
+// extension logo. Isolated here so the renderer never names a provider.
+const HeaderAvatar: SurfaceHeaderAvatar = ({ seed }) => (
+  <Identicon seed={seed} className="lens-shell-glyph-sm u-shrink-0" />
+);
 
 let registered = false;
 
@@ -54,6 +70,18 @@ function resolveExtensionPaneContribution(
   const SurfaceRender = match.surface.Render;
   const SurfaceHeaderControls = match.surface.HeaderControls;
   const SurfaceHeaderRightControls = match.surface.HeaderRightControls;
+  const SurfaceHeaderFactory = match.surface.headerFactory;
+  // C36: header owners live exactly as long as THIS registration: the exact
+  // registered extension record (a new one per registerBundledExtension, even
+  // when the same contribution object is registered again) AND its surface.
+  // Removal or replacement retires them through the registry.
+  const headerRegistration: SurfaceHeaderRegistration = Object.freeze({
+    isCurrent: () => {
+      const current = getExtensionSurface(match.extension.id, match.surface.id);
+      return current?.extension === match.extension && current.surface === match.surface;
+    },
+    subscribe: subscribeRegisteredExtensions,
+  });
   const Icon = match.extension.Icon ?? Blocks;
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
@@ -109,7 +137,14 @@ function resolveExtensionPaneContribution(
       slot,
       updatePaneParams,
     }) {
-      if (SurfaceHeaderControls) {
+      // C36 title seat precedence (ExtensionTitleSeat.tsx): explicit custom
+      // HeaderControls, else a declared descriptor, else the generated chip.
+      // The seat fields were read once, at contribution build (above).
+      const seat = chooseExtensionTitleSeat({
+        HeaderControls: SurfaceHeaderControls,
+        headerFactory: SurfaceHeaderFactory,
+      });
+      if (seat === "explicit" && SurfaceHeaderControls) {
         return (
           <SurfaceHeaderControls
             active={activePane.active}
@@ -124,19 +159,19 @@ function resolveExtensionPaneContribution(
         );
       }
       const displayTitle = activePane.title?.trim() || label;
-      return (
-        <div className="u-row u-flex-1 u-min-w-0" style={{ height: "100%", overflow: "hidden" }}>
-          <div className="u-min-w-0 u-flex-1" />
-          <div
-            className="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1"
-            style={{ padding: "0 var(--lens-space-2)", borderRadius: "calc(var(--lens-radius-md) - 2px)" }}
-            title={displayTitle}
-          >
-            <Icon className="lens-shell-glyph-sm u-shrink-0" />
-            <span className="u-truncate">{displayTitle}</span>
-          </div>
-        </div>
-      );
+      if (seat === "descriptor" && SurfaceHeaderFactory) {
+        return (
+          <ExtensionDescriptorTitle
+            factory={SurfaceHeaderFactory}
+            fallbackTitle={displayTitle}
+            Icon={Icon}
+            Avatar={HeaderAvatar}
+            pane={activePane}
+            registration={headerRegistration}
+          />
+        );
+      }
+      return <ExtensionFallbackTitle title={displayTitle} Icon={Icon} />;
     },
     Render({ contract, pane: activePane, updatePaneParams }) {
       const surfaceContract = extensionSurfaceContractForPane(

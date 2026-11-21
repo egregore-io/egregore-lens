@@ -61,6 +61,7 @@ def construct_services() -> None:
     Domains plug in here, phase by phase. Phase 0: just the boot probe.
     """
     from lens.domains.agents import AgentsService
+    from lens.domains.comments import CommentsService
     from lens.domains.context_explorer import ContextExplorerService
     from lens.domains.logs import LogsService
     from lens.domains.profiles import ProfileManager
@@ -96,6 +97,7 @@ def construct_services() -> None:
         logging.getLogger(__name__).exception("profile bootstrap failed")
     WorkspaceService()  # Phase 5: file read/tree/edit/export
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
+    CommentsService()  # core comment threads (typed subjects; no sending)
     AgentsService()  # P6a backfill: agents CRUD (resolve/test_run → egregore seam)
     SessionsService()  # P6a backfill: session store/metadata/projection (turn lifecycle → egregore seam)
     from lens.runtime.egregore_adapter.bus_endpoint import BusService

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import type { ProjectActionItemsReadStatus } from "@/ports";
+import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
+import type {
+  ActionTrack,
+  ActionTrackCreateInput,
+  ActionTrackDeleteResult,
+  ActionTrackUpdateInput,
+} from "@/runtime/types/projects";
 import {
   createActionItem,
   createExtensionStorage,
@@ -14,6 +23,7 @@ const actionBoardStorage = createExtensionStorage("action-board");
 const ITEMS_KEY = "items:v1";
 const ITEMS_CACHE_KEY = "items:cache:v2";
 const ITEMS_MIGRATED_KEY = "items:v1:migrated-to-sqlite";
+const TRACKS_CACHE_KEY = "tracks:cache:v1";
 const SELECTED_ACTION_KEY = "selected";
 const ACTION_BOARD_ASSISTANT_SESSION_KEY = "assistant-session";
 
@@ -26,13 +36,14 @@ export function usePersistentActionItems() {
     setItemsState(next);
   }, []);
 
+  // The store notifies on every cache write (its own refreshes included), so
+  // the hook only follows the cache; it never applies a refresh result itself.
   useEffect(() => {
-    let cancelled = false;
-    void refreshActionBoardItems().then((loaded) => {
-      if (!cancelled) replaceItems(loaded);
-    });
     const refresh = () => replaceItems(readCachedItems());
-    return subscribeActionBoardItems(refresh);
+    const unsubscribe = subscribeActionBoardItems(refresh);
+    refresh();
+    void refreshActionBoardItems();
+    return unsubscribe;
   }, [replaceItems]);
 
   const setItems = useCallback(
@@ -68,8 +79,35 @@ export function readActionBoardItems(): ActionItem[] {
   return readCachedItems();
 }
 
+/**
+ * Subscribe to the item cache. While at least one subscriber exists the store
+ * holds exactly one window listener for the bridged backend change event and
+ * refreshes from the backend on it; the returned function is idempotent.
+ */
 export function subscribeActionBoardItems(refresh: () => void) {
-  return actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  const statusListener = () => refresh();
+  readStatusListeners.add(statusListener);
+  itemSubscribers += 1;
+  retainBackendChangeListener();
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    itemSubscribers = Math.max(0, itemSubscribers - 1);
+    readStatusListeners.delete(statusListener);
+    unsubscribeCache();
+    releaseBackendChangeListener();
+  };
+}
+
+/**
+ * Whether the items are current. `stale` means the last backend read failed,
+ * or its result could not be written to the cache, so the items are the last
+ * ones loaded. Subscribers are notified when it changes.
+ */
+export function readActionBoardReadStatus(): ProjectActionItemsReadStatus {
+  return readFailure === null ? { state: "current" } : { state: "stale", error: readFailure };
 }
 
 export function readActionBoardAssistantSessionId() {
@@ -98,15 +136,37 @@ function deferActionBoardPersistence(
   previousItems: ActionItem[],
   nextItems: ActionItem[],
 ) {
-  const persist = () => {
-    writeCachedItems(nextItems);
-    void persistItemDelta(previousItems, nextItems);
+  // Counted now, not in the microtask: a backend read that resolves before
+  // the deferred write must already see that a newer local state exists.
+  // Every exit of the persist ends it exactly once: a throw before the
+  // backend write starts, the write settling either way, or failing to
+  // schedule it at all. A cache write that fails (QuotaExceededError) is
+  // logged and the backend write still runs.
+  localRevision += 1;
+  beginPersist();
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    endPersist();
   };
-  if (typeof queueMicrotask === "function") {
-    queueMicrotask(persist);
-    return;
+  const persist = () => {
+    let delta: Promise<void> | null = null;
+    try {
+      writeCachedItems(nextItems);
+      delta = persistItemDelta(previousItems, nextItems);
+    } finally {
+      if (delta) void delta.then(end, end);
+      else end();
+    }
+  };
+  try {
+    if (typeof queueMicrotask === "function") queueMicrotask(persist);
+    else void Promise.resolve().then(persist);
+  } catch (error) {
+    end();
+    throw error;
   }
-  void Promise.resolve().then(persist);
 }
 
 function readStoredItems(): ActionItem[] {
@@ -115,17 +175,155 @@ function readStoredItems(): ActionItem[] {
   return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
 }
 
+// Reads are structurally shared: the same cache text returns the same array,
+// and an item whose content did not change keeps its object identity, so a
+// refresh that only changed other items does not re-key or reset a view
+// (for example the detail editor's draft) bound to an unchanged one.
+let cachedRead: { raw: string | null; items: ActionItem[] } | null = null;
+
 function readCachedItems(): ActionItem[] {
+  const raw = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+  if (cachedRead && cachedRead.raw === raw) return cachedRead.items;
   const parsed = actionBoardStorage.readJson<unknown[]>(ITEMS_CACHE_KEY, []);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
+  const fresh = Array.isArray(parsed)
+    ? (parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[])
+    : [];
+  const previous = new Map(
+    (cachedRead?.items ?? []).map((item) => [item.id, item] as const),
+  );
+  const items = fresh.map((item) => {
+    const known = previous.get(item.id);
+    return known && JSON.stringify(known) === JSON.stringify(item) ? known : item;
+  });
+  cachedRead = { raw, items };
+  return items;
 }
 
-function writeCachedItems(items: ActionItem[]) {
-  actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
+/** Write the cache. Never throws: a storage failure is logged and reported. */
+function writeCachedItems(items: ActionItem[]): unknown {
+  try {
+    actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
+    return null;
+  } catch (error) {
+    console.warn("Action Board could not write its local cache.", error);
+    return error ?? new Error("cache write failed");
+  }
 }
 
-export async function refreshActionBoardItems(): Promise<ActionItem[]> {
+function failureText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error || "unknown error");
+}
+
+// --- Backend refresh -----------------------------------------------------
+//
+// One read is in flight at a time. Any refresh asked for while it runs (a
+// backend change event or an explicit caller) folds into ONE trailing read
+// that starts after it, so a burst costs at most two reads and a later read
+// can never resolve before an earlier one. A read result is applied only when
+// no newer state exists: no local write was made (or is still persisting) and
+// no other window rewrote the cache since the read started. Otherwise it is
+// dropped and re-read once the local writes have settled. Every caller gets
+// the store's current items once the reads it waited on are done.
+
+let localRevision = 0;
+let pendingPersists = 0;
+let refreshAfterPersists = false;
+let refreshRequested = false;
+let refreshLoop: Promise<void> | null = null;
+let backendChangeSubscribers = 0;
+let itemSubscribers = 0;
+let readFailure: string | null = null;
+const readStatusListeners = new Set<() => void>();
+
+function setReadFailure(next: string | null) {
+  if (next === readFailure) return;
+  readFailure = next;
+  for (const listener of [...readStatusListeners]) listener();
+}
+
+export function refreshActionBoardItems(): Promise<ActionItem[]> {
+  refreshRequested = true;
+  if (!refreshLoop) refreshLoop = runRefreshLoop();
+  return refreshLoop.then(() => readCachedItems());
+}
+
+async function runRefreshLoop(): Promise<void> {
+  try {
+    while (refreshRequested) {
+      refreshRequested = false;
+      await readBackendOnce();
+    }
+  } finally {
+    // Same synchronous step as the final loop check: a request made after it
+    // starts a new loop instead of being lost.
+    refreshLoop = null;
+  }
+}
+
+async function readBackendOnce(): Promise<void> {
+  const startedAtRevision = localRevision;
+  const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
+  const { items: next, failure } = await loadBackendItems();
+  setReadFailure(failure);
+  if (pendingPersists > 0) {
+    refreshAfterPersists = true;
+    return;
+  }
+  if (
+    localRevision !== startedAtRevision ||
+    actionBoardStorage.readText(ITEMS_CACHE_KEY) !== startedAtCache
+  ) {
+    refreshRequested = true;
+    return;
+  }
+  const cacheFailure = writeCachedItems(next);
+  if (cacheFailure) setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
+}
+
+function beginPersist() {
+  pendingPersists += 1;
+}
+
+function endPersist() {
+  pendingPersists = Math.max(0, pendingPersists - 1);
+  if (pendingPersists === 0 && refreshAfterPersists) {
+    refreshAfterPersists = false;
+    void refreshActionBoardItems();
+  }
+}
+
+// The one window listener serves the items and the tracks. Every event asks
+// each subscribed list for one coalesced re-read; the payload is not read.
+function onBackendActionItemsChanged() {
+  if (itemSubscribers > 0) void refreshActionBoardItems();
+  if (trackSubscribers > 0) void refreshActionBoardTracks();
+}
+
+function retainBackendChangeListener() {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return;
+  }
+  backendChangeSubscribers += 1;
+  if (backendChangeSubscribers === 1) {
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+  }
+}
+
+function releaseBackendChangeListener() {
+  if (typeof window === "undefined" || typeof window.removeEventListener !== "function") {
+    return;
+  }
+  backendChangeSubscribers = Math.max(0, backendChangeSubscribers - 1);
+  if (backendChangeSubscribers === 0) {
+    window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onBackendActionItemsChanged);
+  }
+}
+
+async function loadBackendItems(): Promise<{
+  items: ActionItem[];
+  failure: string | null;
+}> {
   const legacy = readStoredItems();
   try {
     const result = await listActionItems();
@@ -140,14 +338,126 @@ export async function refreshActionBoardItems(): Promise<ActionItem[]> {
       actionBoardStorage.writeText(ITEMS_MIGRATED_KEY, "true");
       actionBoardStorage.remove(ITEMS_KEY);
     }
-    writeCachedItems(loaded);
-    return loaded;
+    return { items: loaded, failure: null };
   } catch (error) {
     console.warn("Action Board SQLite persistence unavailable; using local cache.", error);
-    const fallback = legacy.length ? legacy : readCachedItems();
-    writeCachedItems(fallback);
-    return fallback;
+    return {
+      items: legacy.length ? legacy : readCachedItems(),
+      failure: failureText(error),
+    };
   }
+}
+
+/**
+ * Update one action item through the store. Same contract as the host's
+ * `updateActionItem`: it resolves with exactly the item the backend returned
+ * and rejects with the backend's error unchanged. On success that item
+ * replaces its row in the one cache (subscribers are notified), so the
+ * writer's views are consistent before the backend's change event lands. A
+ * cache write that fails is logged; the call still resolves with the item.
+ */
+// Per item, the order this store sent its writes. A write's result enters the
+// cache only if no later write of the same item was cached first, so a late
+// answer to an older write never puts an older row back (its outcome is still
+// returned to its caller as it was).
+const itemWritesSent = new Map<string, number>();
+const itemWritesCached = new Map<string, number>();
+
+export async function updateActionBoardItem(
+  id: string,
+  patch: Partial<PersistedActionItem>,
+): Promise<PersistedActionItem> {
+  const order = (itemWritesSent.get(id) ?? 0) + 1;
+  itemWritesSent.set(id, order);
+  beginPersist();
+  try {
+    const updated = await updateActionItem(id, patch);
+    // The backend write succeeded; failing to cache it is not a failed write.
+    try {
+      if (order > (itemWritesCached.get(id) ?? 0)) {
+        itemWritesCached.set(id, order);
+        applyPersistedItem(updated);
+      }
+    } catch (error) {
+      console.warn("Action Board could not cache an updated item.", error);
+    }
+    return updated;
+  } finally {
+    endPersist();
+  }
+}
+
+/** Persist a whole board item through the store writer (see updateActionBoardItem). */
+export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionItem> {
+  return updateActionBoardItem(item.id, toPersistedActionItem(item));
+}
+
+/**
+ * Delete one action item through the store. Resolves once the backend has
+ * deleted it (and drops it from the one cache); rejects with the backend's
+ * error unchanged and leaves the cache as it was. A task that has comment
+ * threads is refused unless `delete_threads` is passed (C37/C39): read the
+ * refusal with `commentThreadsBlockingDelete`.
+ */
+export async function deleteActionBoardItem(
+  id: string,
+  options: { delete_threads?: boolean } = {},
+): Promise<void> {
+  beginPersist();
+  try {
+    await deleteActionItem(id, options);
+    try {
+      localRevision += 1;
+      writeCachedItems(readCachedItems().filter((item) => item.id !== id));
+    } catch (error) {
+      console.warn("Action Board could not drop a deleted item from its cache.", error);
+    }
+  } finally {
+    endPersist();
+  }
+}
+
+/** The backend's words without the transport prefixes Electron and the bridge add. */
+export function backendRefusalText(error: unknown): string {
+  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+}
+
+// lens/domains/comments/threads.py CommentSubjectHasThreadsError, as
+// action_item_delete words it. Electron passes errors as text only (no code,
+// no count field), so this exact sentence is the one format recognised.
+const THREADS_REFUSAL =
+  /^action item (.+) has (\d+) comment threads?; pass delete_threads to delete them with it$/;
+
+/**
+ * The backend's refusal to delete `taskId` because it has comment threads,
+ * with the count it names (for the confirmation's wording only), or `null`
+ * for any other text, including the same sentence about another task. This
+ * never grants anything: only the user's confirmation sends `delete_threads`.
+ */
+export function commentThreadsBlockingDelete(
+  error: unknown,
+  taskId: string,
+): { count: number } | null {
+  const match = THREADS_REFUSAL.exec(backendRefusalText(error));
+  if (!match || match[1] !== taskId) return null;
+  return { count: Number(match[2]) };
+}
+
+function applyPersistedItem(persisted: PersistedActionItem) {
+  const item = normalizeActionItem(persisted);
+  if (!item) return;
+  localRevision += 1;
+  const current = readCachedItems();
+  const index = current.findIndex((candidate) => candidate.id === item.id);
+  writeCachedItems(
+    index === -1
+      ? [item, ...current]
+      : current.map((candidate, position) => (position === index ? item : candidate)),
+  );
 }
 
 export const __actionBoardStoreTest = {
@@ -193,4 +503,331 @@ function toPersistedActionItem(item: ActionItem): PersistedActionItem {
       }),
     ),
   };
+}
+
+// --- Tracks ----------------------------------------------------------------
+//
+// Tracks (C37) live in the same store, beside the items: one cache key
+// (`tracks:cache:v1`, every project's tracks from one read), the same window
+// listener, the same fences. A read is single-flight with one trailing read;
+// its result is applied only if no local track write was made or is still
+// persisting and no other window rewrote the cache since it started. Writers
+// resolve with exactly what the backend returned (and put it in the cache) or
+// reject with the backend's error unchanged, leaving the cache as it was.
+
+export type ActionTracksSource = Pick<
+  LensRuntimeContract["actionItems"],
+  "listTracks" | "createTrack" | "updateTrack" | "reorderTracks" | "deleteTrack"
+>;
+
+const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
+
+let tracksSource: ActionTracksSource | null = null;
+// Bumped whenever the bound source changes (another runtime, or none). A read
+// or write publishes into the cache or the status only for the generation it
+// started under; a replaced source's late answer, success or failure, is
+// dropped there (a write still resolves with its true outcome).
+let tracksSourceGeneration = 0;
+
+function bindTracksSource(next: ActionTracksSource | null) {
+  if (next === tracksSource) return;
+  tracksSource = next;
+  tracksSourceGeneration += 1;
+}
+let trackSubscribers = 0;
+let tracksLocalRevision = 0;
+let pendingTrackWrites = 0;
+let refreshTracksAfterWrites = false;
+let tracksRefreshRequested = false;
+let tracksRefreshLoop: Promise<void> | null = null;
+let tracksReadFailure: string | null = null;
+const tracksStatusListeners = new Set<() => void>();
+let cachedTracksRead: { raw: string | null; tracks: ActionTrack[] } | null = null;
+
+function isTrack(value: unknown): value is ActionTrack {
+  if (!value || typeof value !== "object") return false;
+  const track = value as Partial<ActionTrack>;
+  return typeof track.id === "string" && typeof track.project_id === "string";
+}
+
+/** Every project's tracks, structurally shared like the items. */
+export function readActionBoardTracks(): ActionTrack[] {
+  const raw = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  if (cachedTracksRead && cachedTracksRead.raw === raw) return cachedTracksRead.tracks;
+  const parsed = actionBoardStorage.readJson<unknown[]>(TRACKS_CACHE_KEY, []);
+  const fresh = Array.isArray(parsed) ? parsed.filter(isTrack) : [];
+  const previous = new Map((cachedTracksRead?.tracks ?? []).map((track) => [track.id, track] as const));
+  const tracks = fresh.map((track) => {
+    const known = previous.get(track.id);
+    return known && JSON.stringify(known) === JSON.stringify(track) ? known : track;
+  });
+  cachedTracksRead = { raw, tracks };
+  return tracks;
+}
+
+/** `stale` means the last tracks read failed; the tracks are the last ones loaded. */
+export function readActionBoardTracksStatus(): ProjectActionItemsReadStatus {
+  return tracksReadFailure === null
+    ? { state: "current" }
+    : { state: "stale", error: tracksReadFailure };
+}
+
+function setTracksReadFailure(next: string | null) {
+  if (next === tracksReadFailure) return;
+  tracksReadFailure = next;
+  for (const listener of [...tracksStatusListeners]) listener();
+}
+
+function writeCachedTracks(tracks: ActionTrack[]): unknown {
+  try {
+    actionBoardStorage.writeJson(TRACKS_CACHE_KEY, tracks);
+    return null;
+  } catch (error) {
+    console.warn("Action Board could not write its local track cache.", error);
+    return error ?? new Error("cache write failed");
+  }
+}
+
+/**
+ * Subscribe to the track cache through `source` (the runtime's actionItems).
+ * Holds the store's one backend change listener while subscribed; the
+ * returned function is idempotent.
+ */
+export function subscribeActionBoardTracks(source: ActionTracksSource, refresh: () => void) {
+  bindTracksSource(source);
+  const unsubscribeCache = actionBoardStorage.subscribe(TRACKS_CACHE_KEY, refresh);
+  const statusListener = () => refresh();
+  tracksStatusListeners.add(statusListener);
+  trackSubscribers += 1;
+  retainBackendChangeListener();
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    trackSubscribers = Math.max(0, trackSubscribers - 1);
+    if (trackSubscribers === 0) bindTracksSource(null);
+    tracksStatusListeners.delete(statusListener);
+    unsubscribeCache();
+    releaseBackendChangeListener();
+  };
+}
+
+export function refreshActionBoardTracks(): Promise<ActionTrack[]> {
+  tracksRefreshRequested = true;
+  if (!tracksRefreshLoop) tracksRefreshLoop = runTracksRefreshLoop();
+  return tracksRefreshLoop.then(() => readActionBoardTracks());
+}
+
+async function runTracksRefreshLoop(): Promise<void> {
+  try {
+    while (tracksRefreshRequested) {
+      tracksRefreshRequested = false;
+      await readTracksOnce();
+    }
+  } finally {
+    tracksRefreshLoop = null;
+  }
+}
+
+async function readTracksOnce(): Promise<void> {
+  // The source is captured for this read; with none bound (no runtime or no
+  // subscriber) the read fails visibly instead of reporting current tracks.
+  const source = tracksSource;
+  if (!source) {
+    setTracksReadFailure(NO_TRACK_SOURCE_ERROR);
+    return;
+  }
+  const generation = tracksSourceGeneration;
+  const startedAtRevision = tracksLocalRevision;
+  const startedAtCache = actionBoardStorage.readText(TRACKS_CACHE_KEY);
+  // A replaced source's answer is not this generation's: drop it, and read
+  // again through the current source if there is one.
+  const replaced = () => {
+    if (generation === tracksSourceGeneration) return false;
+    if (tracksSource) tracksRefreshRequested = true;
+    return true;
+  };
+  let next: ActionTrack[];
+  try {
+    const result = await source.listTracks();
+    next = (Array.isArray(result?.tracks) ? result.tracks : []).filter(isTrack);
+  } catch (error) {
+    if (replaced()) return;
+    console.warn("Action Board could not read its tracks.", error);
+    setTracksReadFailure(failureText(error));
+    return;
+  }
+  if (replaced()) return;
+  setTracksReadFailure(null);
+  if (pendingTrackWrites > 0) {
+    refreshTracksAfterWrites = true;
+    return;
+  }
+  if (
+    tracksLocalRevision !== startedAtRevision ||
+    actionBoardStorage.readText(TRACKS_CACHE_KEY) !== startedAtCache
+  ) {
+    tracksRefreshRequested = true;
+    return;
+  }
+  const cacheFailure = writeCachedTracks(next);
+  if (cacheFailure) setTracksReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
+}
+
+// Per track, the order this store sent its updates: an update's result enters
+// the cache only if no later update of the same track was cached first.
+const trackWritesSent = new Map<string, number>();
+const trackWritesCached = new Map<string, number>();
+
+async function writeTrack<T>(
+  run: () => Promise<T>,
+  applyResult: (result: T) => void,
+  trackId?: string,
+): Promise<T> {
+  const generation = tracksSourceGeneration;
+  const order = trackId === undefined ? 0 : (trackWritesSent.get(trackId) ?? 0) + 1;
+  if (trackId !== undefined) trackWritesSent.set(trackId, order);
+  pendingTrackWrites += 1;
+  try {
+    const result = await run();
+    // The backend write succeeded: that is the outcome, whatever happens to
+    // the cache. A write that started under a replaced source does not touch
+    // the replacement's cache (and is never retried); the current source's
+    // reads show its truth.
+    if (generation !== tracksSourceGeneration) return result;
+    if (trackId !== undefined) {
+      if (order <= (trackWritesCached.get(trackId) ?? 0)) return result;
+      trackWritesCached.set(trackId, order);
+    }
+    try {
+      tracksLocalRevision += 1;
+      applyResult(result);
+    } catch (error) {
+      console.warn("Action Board could not cache a track write.", error);
+    }
+    return result;
+  } finally {
+    pendingTrackWrites = Math.max(0, pendingTrackWrites - 1);
+    if (pendingTrackWrites === 0 && refreshTracksAfterWrites) {
+      refreshTracksAfterWrites = false;
+      void refreshActionBoardTracks();
+    }
+  }
+}
+
+function upsertCachedTrack(track: ActionTrack) {
+  const current = readActionBoardTracks();
+  const index = current.findIndex((candidate) => candidate.id === track.id);
+  writeCachedTracks(
+    index === -1
+      ? [...current, track]
+      : current.map((candidate, position) => (position === index ? track : candidate)),
+  );
+}
+
+export function createActionBoardTrack(
+  source: ActionTracksSource,
+  projectId: string,
+  input: ActionTrackCreateInput,
+): Promise<ActionTrack> {
+  return writeTrack(() => source.createTrack(projectId, input), upsertCachedTrack);
+}
+
+export function updateActionBoardTrack(
+  source: ActionTracksSource,
+  id: string,
+  patch: ActionTrackUpdateInput,
+): Promise<ActionTrack> {
+  return writeTrack(() => source.updateTrack(id, patch), upsertCachedTrack, id);
+}
+
+/** `trackIds` must list every track of the project (active and archived) once. */
+export function reorderActionBoardTracks(
+  source: ActionTracksSource,
+  projectId: string,
+  trackIds: string[],
+): Promise<ActionTrack[]> {
+  return writeTrack(
+    async () => (await source.reorderTracks(projectId, trackIds)).tracks,
+    (tracks) => {
+      const others = readActionBoardTracks().filter((track) => track.project_id !== projectId);
+      writeCachedTracks([...others, ...tracks]);
+    },
+  );
+}
+
+/**
+ * Delete a track. Its tasks stay in the project without a track; the result
+ * reports how many (`cleared_task_count`). The item cache drops the track
+ * from those tasks at once; the backend's change event re-reads both lists.
+ */
+export function deleteActionBoardTrack(
+  source: ActionTracksSource,
+  id: string,
+): Promise<ActionTrackDeleteResult> {
+  return writeTrack(
+    () => source.deleteTrack(id),
+    (result) => {
+      writeCachedTracks(readActionBoardTracks().filter((track) => track.id !== result.id));
+      const items = readCachedItems();
+      if (items.some((item) => item.trackId === result.id)) {
+        localRevision += 1;
+        writeCachedItems(
+          items.map((item) => (item.trackId === result.id ? { ...item, trackId: null } : item)),
+        );
+      }
+    },
+  );
+}
+
+export type ActionBoardTracks = {
+  tracks: ActionTrack[];
+  status: ProjectActionItemsReadStatus | { state: "unavailable" };
+  create: (projectId: string, input: ActionTrackCreateInput) => Promise<ActionTrack>;
+  update: (id: string, patch: ActionTrackUpdateInput) => Promise<ActionTrack>;
+  reorder: (projectId: string, trackIds: string[]) => Promise<ActionTrack[]>;
+  remove: (id: string) => Promise<ActionTrackDeleteResult>;
+};
+
+/**
+ * The track cache and its writers, bound to the runtime's actionItems. While
+ * `enabled` is false nothing is subscribed or read (a board with no project
+ * selected reads no tracks).
+ */
+export function useActionBoardTracks(enabled = true): ActionBoardTracks {
+  // A React hook feeding the store (as Projects does): the runtime is read
+  // here, never from the store's plain functions, and each writer below
+  // captures it for its one operation.
+  const runtime = useLensRuntimeOptional();
+  const runtimeSource = runtime?.actionItems ?? null;
+  const source = enabled ? runtimeSource : null;
+  const [tracks, setTracks] = useState<ActionTrack[]>(() => readActionBoardTracks());
+  const [status, setStatus] = useState(readActionBoardTracksStatus);
+
+  useEffect(() => {
+    if (!source) return;
+    const refresh = () => {
+      setTracks(readActionBoardTracks());
+      setStatus(readActionBoardTracksStatus());
+    };
+    const unsubscribe = subscribeActionBoardTracks(source, refresh);
+    refresh();
+    void refreshActionBoardTracks();
+    return unsubscribe;
+  }, [source]);
+
+  return useMemo(() => {
+    const unavailable = () => Promise.reject(new Error(NO_TRACK_SOURCE_ERROR));
+    return {
+      tracks,
+      // No runtime is an unavailable state, never "current".
+      status: enabled && !runtimeSource ? { state: "unavailable" as const } : status,
+      create: (projectId, input) =>
+        source ? createActionBoardTrack(source, projectId, input) : unavailable(),
+      update: (id, patch) => (source ? updateActionBoardTrack(source, id, patch) : unavailable()),
+      reorder: (projectId, trackIds) =>
+        source ? reorderActionBoardTracks(source, projectId, trackIds) : unavailable(),
+      remove: (id) => (source ? deleteActionBoardTrack(source, id) : unavailable()),
+    };
+  }, [enabled, runtimeSource, source, status, tracks]);
 }

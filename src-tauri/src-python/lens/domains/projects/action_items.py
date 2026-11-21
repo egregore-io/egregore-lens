@@ -1,16 +1,32 @@
 """Action item persistence commands for the projects domain.
 
 Portable — only SQLite + schemas. No runtime/session_manager coupling.
+
+Action items are non-rebuildable product data in the Lens store. An item may
+carry an optional ``trackId`` (``item_json``) mirrored in the ``track_id``
+column. The task/track/project invariant is checked inside each write
+transaction (the store does not enforce foreign keys):
+
+- a track set on an item belongs to the item's project (an item with no
+  project cannot have a track);
+- moving an item to another project clears its track unless the same write
+  names a track of the new project; echoing the old track does not count;
+- an unknown (or deleted) track id is refused.
 """
 from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
+from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
@@ -37,6 +53,35 @@ _PRIMITIVE_METADATA_TYPES = (str, int, float, bool, type(None))
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+@contextmanager
+def _write_transaction() -> Iterator[sqlite3.Connection]:
+    """One committed write under the store's write lock (``BEGIN IMMEDIATE``).
+
+    Every Action Board invariant that spans rows (task <-> track <-> project)
+    is checked inside this transaction, so a concurrent writer cannot slip in
+    between the check and the write. Any error rolls everything back.
+    """
+    conn = _connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def _read_connection() -> Iterator[sqlite3.Connection]:
+    conn = _connect_ui_cache_db()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
 
 def _json_text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
@@ -95,6 +140,8 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     parent_id = item.get("parent_id")
     item["parent_id"] = str(parent_id) if parent_id else None
     item["egregoreProjectId"] = str(item.get("egregoreProjectId") or item.get("project_id") or "")
+    track_id = item.get("trackId")
+    item["trackId"] = (track_id.strip() or None) if isinstance(track_id, str) else None
     item["repo"] = str(item.get("repo") or "")
     item["metadata"] = _flat_primitive_metadata(item.get("metadata"))
     item["owner"] = str(item.get("owner") or "unassigned")
@@ -122,22 +169,117 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["createdAt"] = item.get("createdAt") if isinstance(item.get("createdAt"), int) else now
     item["updatedAt"] = item.get("updatedAt") if isinstance(item.get("updatedAt"), int) else now
     item["completedAt"] = item.get("completedAt") if isinstance(item.get("completedAt"), int) else None
+    # The display alias lives only in the ref_number column, never in item_json.
+    item.pop("ref", None)
     return item
+
+
+def _requested_track_id(value: Any) -> str | None:
+    """A ``trackId`` from a caller: ``None``/empty means no track."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RuntimeError("invalid trackId")
+    track_id = value.strip()
+    if not track_id:
+        return None
+    if len(track_id) > ID_MAX or has_control_character(track_id):
+        raise RuntimeError("invalid trackId")
+    return track_id
+
+
+def _require_track_of_project(conn: Any, track_id: str, project_id: str) -> None:
+    if not project_id:
+        raise RuntimeError("an action item needs a project to have a track")
+    row = conn.execute(
+        "SELECT project_id FROM action_tracks WHERE id = ?",
+        (track_id,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError(f"action track not found: {track_id}")
+    if str(row[0]) != project_id:
+        raise RuntimeError(f"action track {track_id} belongs to another project")
+
+
+def _resolve_update_track(
+    conn: Any,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    project_id: str,
+) -> str | None:
+    """The item's track after an update, per the module invariant.
+
+    A ``trackId`` equal to the stored one is an echo (the board sends whole
+    items as patches), not a request, so it never pins a moved item to the
+    old project's track.
+    """
+    old_track = previous.get("trackId")
+    supplied = "trackId" in patch
+    requested = _requested_track_id(patch.get("trackId")) if supplied else old_track
+    is_request = supplied and requested != old_track
+    if is_request and requested is not None:
+        _require_track_of_project(conn, requested, project_id)
+        return requested
+    if project_id != previous.get("egregoreProjectId", ""):
+        return None
+    return requested
+
+
+def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
+    """Make every item of a track track-less, in the caller's transaction."""
+    rows = conn.execute(
+        "SELECT item_json, ref_number FROM action_items WHERE track_id = ? ORDER BY id",
+        (track_id,),
+    ).fetchall()
+    for row in rows:
+        item = _action_item_from_row(row).model_dump()
+        item["trackId"] = None
+        item["updatedAt"] = now_ms
+        _upsert_action_item(conn, _normalize_action_item_dict(item))
+    return len(rows)
+
+
+def _track_change_payload(previous_track: str | None, track: str | None) -> dict[str, Any]:
+    if previous_track == track:
+        return {}
+    return {"trackChanged": True, "trackId": track, "previousTrackId": previous_track}
 
 
 def _action_item_json(item: ActionItem) -> dict[str, Any]:
     return _normalize_action_item_dict(item.model_dump())
 
 
+def task_ref(ref_number: Any) -> str | None:
+    return None if ref_number is None else f"T-{int(ref_number)}"
+
+
+def _action_item_model(item: dict[str, Any], ref_number: Any) -> ActionItem:
+    return ActionItem(**item, ref=task_ref(ref_number))
+
+
 def _action_item_from_row(row: Any) -> ActionItem:
+    """``row`` is ``(item_json, ref_number)``."""
     try:
         payload = json.loads(str(row[0] or "{}"))
     except Exception:
         payload = {}
-    return ActionItem(**_normalize_action_item_dict(payload))
+    return _action_item_model(_normalize_action_item_dict(payload), row[1])
 
 
-def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
+def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
+    """Insert or update one item; returns its ``ref_number``.
+
+    A new row takes the next task number in the caller's transaction. An
+    existing row keeps its number: the update never touches the column.
+    """
+    existing = conn.execute(
+        "SELECT ref_number FROM action_items WHERE id = ?",
+        (item["id"],),
+    ).fetchone()
+    if existing is None:
+        ref_number: int | None = allocate_ref_number(conn, "task")
+    else:
+        ref_number = None if existing[0] is None else int(existing[0])
     now_s = float(item["updatedAt"]) / 1000
     created_s = float(item["createdAt"]) / 1000
     completed = item.get("completedAt")
@@ -147,9 +289,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             id, title, description, status, priority,
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
-            created_at, updated_at, completed_at
+            created_at, updated_at, completed_at, track_id, ref_number
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -164,7 +306,8 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             metadata_json = excluded.metadata_json,
             item_json = excluded.item_json,
             updated_at = excluded.updated_at,
-            completed_at = excluded.completed_at
+            completed_at = excluded.completed_at,
+            track_id = excluded.track_id
         """,
         (
             item["id"],
@@ -183,8 +326,11 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
             created_s,
             now_s,
             float(completed) / 1000 if isinstance(completed, int) else None,
+            item["trackId"],
+            ref_number,
         ),
     )
+    return ref_number
 
 
 # ---------------------------------------------------------------------------
@@ -192,9 +338,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    with _connect_ui_cache_db() as conn:
+    with _read_connection() as conn:
         rows = conn.execute(
-            "SELECT item_json FROM action_items ORDER BY updated_at DESC, created_at DESC"
+            "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
     return ActionItemsListResult(items=[_action_item_from_row(row) for row in rows])
 
@@ -203,11 +349,19 @@ async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
+    """Create (or replace, by id) an item. A given track must be of its project."""
+    track_id = _requested_track_id(body.item.trackId)
     item = _action_item_json(body.item)
-    with _connect_ui_cache_db() as conn:
-        _upsert_action_item(conn, item)
-    emit_change(app_handle, "action_items_changed", {"id": item["id"], "created": True})
-    return ActionItem(**item)
+    item["trackId"] = track_id
+    with _write_transaction() as conn:
+        if track_id is not None:
+            _require_track_of_project(conn, track_id, item["egregoreProjectId"])
+        ref_number = _upsert_action_item(conn, item)
+    payload: dict[str, Any] = {"id": item["id"], "created": True}
+    if track_id is not None:
+        payload["trackId"] = track_id
+    emit_change(app_handle, "action_items_changed", payload)
+    return _action_item_model(item, ref_number)
 
 
 async def action_item_update_impl(
@@ -217,9 +371,9 @@ async def action_item_update_impl(
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
-    with _connect_ui_cache_db() as conn:
+    with _write_transaction() as conn:
         row = conn.execute(
-            "SELECT item_json FROM action_items WHERE id = ?",
+            "SELECT item_json, ref_number FROM action_items WHERE id = ?",
             (action_id,),
         ).fetchone()
         if row is None:
@@ -233,19 +387,54 @@ async def action_item_update_impl(
         if patch.get("status") and patch.get("status") != "done":
             patch.setdefault("completedAt", None)
         item = _normalize_action_item_dict({**previous, **patch})
-        _upsert_action_item(conn, item)
-    emit_change(app_handle, "action_items_changed", {"id": item["id"], "updated": True})
-    return ActionItem(**item)
+        item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
+        ref_number = _upsert_action_item(conn, item)
+    emit_change(
+        app_handle,
+        "action_items_changed",
+        {
+            "id": item["id"],
+            "updated": True,
+            **_track_change_payload(previous.get("trackId"), item["trackId"]),
+        },
+    )
+    return _action_item_model(item, ref_number)
 
 
 async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
 ) -> bool:
+    """Delete an item. An item with comment threads needs ``delete_threads=True``.
+
+    Without the flag the delete is refused (``CommentSubjectHasThreadsError``
+    carries the thread count) and nothing is deleted. With it, the threads
+    about the item and all their rows go in the same transaction.
+    """
+    from lens.domains.comments.threads import delete_subject_threads
+
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
-    with _connect_ui_cache_db() as conn:
+    with _write_transaction() as conn:
+        threads_deleted = delete_subject_threads(
+            conn, "task", action_id, f"action item {action_id}", delete_threads=body.delete_threads
+        )
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
-    emit_change(app_handle, "action_items_changed", {"id": action_id, "deleted": True})
+    payload: dict[str, Any] = {"id": action_id, "deleted": True}
+    if threads_deleted:
+        payload["threadsDeleted"] = threads_deleted
+    emit_change(app_handle, "action_items_changed", payload)
+    if threads_deleted:
+        emit_change(
+            app_handle,
+            "comment_threads_changed",
+            {
+                "threadId": None,
+                "subjectKind": "task",
+                "subjectKey": action_id,
+                "change": "subject_deleted",
+                "threadCount": threads_deleted,
+            },
+        )
     return True

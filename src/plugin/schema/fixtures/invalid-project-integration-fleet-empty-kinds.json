@@ -1,0 +1,32 @@
+{
+  "name": "invalid-project-integration-fleet-empty-kinds",
+  "folder": "lens.badfleet",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badfleet",
+    "contributes.projectIntegrations[0].fleet.kinds",
+    "fleet.kinds must be a non-empty array of runtime link kinds",
+    "List the runtime link kinds that are Fleet members, e.g. [\"my-agent\"], or omit fleet"
+  ],
+  "raw": {
+    "id": "lens.badfleet",
+    "name": "Fleet provider",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "fleet": {
+            "kinds": [],
+            "label": "Nexus agent"
+          }
+        }
+      ]
+    }
+  }
+}

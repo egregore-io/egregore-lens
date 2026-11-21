@@ -112,8 +112,8 @@ separate from the live aggregate occurrence namespace. Raw occurrences and live
 aggregates are not one-to-one; there is no content/native-message-id alias or
 false claim that a live aggregate is durably committed. Saved evidence and live
 aggregates are distinguished in the UI: saved evidence retains its record
-renderer; sessions containing live aggregates show one compact Live view
-indicator with an accessible explanation. Projection metadata remains on
+renderer; live aggregates carry no session-level label (the former Live view
+indicator was removed by the owner's decision, 2026-11-21). Projection metadata remains on
 messages/tools, but provenance text is not inserted into message bodies or
 tool names. The shared chat-plane `system`
 layout envelope for the plugin evidence renderer is **not** a persisted PACT or

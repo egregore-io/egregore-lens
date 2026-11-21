@@ -1,0 +1,299 @@
+/* Comment threads shard (C40): CommentThreads, ReadOnlyCommentThreads and
+   their parts. Tokens only; density matches the Action Board detail panel.
+   Imported from CommentThreads.tsx and ReadOnlyCommentThreads.tsx. */
+
+@layer lens-features {
+  .lens-comments {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    min-width: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-comments-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-title {
+    margin: 0;
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+  }
+
+  .lens-comments-count {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-new {
+    margin-inline-start: auto;
+  }
+
+  .lens-comments-subject {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-subject[data-kind="task"] {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-subject-line {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-subject-alias,
+  .lens-comments-entry-alias,
+  .lens-comments-subject-range {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-comments-subject-title,
+  .lens-comments-subject-path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-subject-path {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-subject-quote {
+    margin: 0;
+    border-inline-start: 2px solid var(--lens-border-strong);
+    padding-inline-start: var(--lens-space-2);
+    color: var(--lens-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .lens-comments-unavailable,
+  .lens-comments-empty,
+  .lens-comments-recipients,
+  .lens-comments-delivery,
+  .lens-comments-ack,
+  .lens-comments-hint {
+    margin: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-ack:empty {
+    display: none;
+  }
+
+  .lens-comments-unavailable {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    padding: var(--lens-space-2);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-comments-notice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border-radius: var(--lens-radius-sm);
+    border: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-notice[data-tone="error"] {
+    border-color: var(--lens-status-danger);
+    color: var(--lens-status-danger);
+  }
+
+  .lens-comments-notice-detail {
+    color: var(--lens-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-comments-threads,
+  .lens-comments-entries,
+  ul.lens-comments-delivery {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lens-comments-threads {
+    gap: var(--lens-space-3);
+  }
+
+  .lens-comments-entries {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-thread {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-panel-alt);
+    padding: var(--lens-space-3);
+    min-width: 0;
+  }
+
+  .lens-comments-thread[data-state="closed"] {
+    background: var(--lens-surface-muted);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-comments-fold .lens-disclosure-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    padding-block-start: var(--lens-space-2);
+  }
+
+  .lens-comments-thread-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-thread-title {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-thread-actions {
+    margin-inline-start: auto;
+    display: inline-flex;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-comments-state {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-full);
+    padding: 0 var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-state[data-state="open"] {
+    border-color: var(--lens-accent-faint);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-comments-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-comments-alias-button {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-copy-status {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-entry {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    border-inline-start: 2px solid var(--lens-border-subtle);
+    padding-inline-start: var(--lens-space-2);
+  }
+
+  .lens-comments-entry[data-author="agent"] {
+    border-inline-start-color: var(--lens-accent);
+  }
+
+  .lens-comments-entry-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-author {
+    font-weight: 600;
+  }
+
+  .lens-comments-badge,
+  .lens-comments-time {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-entry-alias {
+    margin-inline-start: auto;
+  }
+
+  .lens-comments-body {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: var(--lens-line-normal);
+  }
+
+  .lens-comments-composer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-comments-input {
+    min-height: 4.5rem;
+    resize: vertical;
+  }
+
+  .lens-comments-composer-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-hint {
+    margin-inline-end: auto;
+  }
+
+  .lens-comments-more {
+    align-self: flex-start;
+  }
+
+  .lens-comments-recipients-label {
+    color: var(--lens-text-secondary);
+  }
+}

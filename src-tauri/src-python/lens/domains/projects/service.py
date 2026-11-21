@@ -11,7 +11,17 @@ from lens.schemas import (
     ActionItemDeleteArgs,
     ActionItemUpdateArgs,
     ActionItemsListResult,
+    ActionTrack,
+    ActionTrackCreateArgs,
+    ActionTrackDeleteArgs,
+    ActionTrackDeleteResult,
+    ActionTracksListArgs,
+    ActionTracksListResult,
+    ActionTracksReorderArgs,
+    ActionTrackUpdateArgs,
     AddProjectResourceArgs,
+    AddProjectRuntimeLinkArgs,
+    AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
     GetProjectArgs,
     Project,
@@ -30,18 +40,28 @@ from lens.schemas import (
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
     ProjectListResult,
+    ProjectManagerChangeArgs,
+    ProjectManagerGetArgs,
+    ProjectManagerSelectArgs,
+    ProjectManagerState,
+    ProjectManagerWriteResult,
     ProjectPlanCommentAddArgs,
     ProjectPlanCommentReplyArgs,
     ProjectPlanCommentResolveArgs,
     ProjectConciergeSessionArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
+    ProjectRuntimeLinkReceipt,
     ProjectStatusDigestArgs,
     ProjectStatusDigestResult,
     SessionMeta,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
+    RefLookupArgs,
+    RefLookupResult,
     RemoveProjectResourceArgs,
+    RemoveProjectRuntimeLinkArgs,
+    RemoveScopedProjectRuntimeLinkArgs,
     SetSessionProjectArgs,
     UpdateProjectArgs,
     UpdateProjectResourceArgs,
@@ -196,6 +216,69 @@ class ProjectsService(CommandService):
         from lens.domains.projects.crud import remove_project_resource_impl
         return await remove_project_resource_impl(body, app_handle)
 
+    # ------------------------------------------------------------------
+    # Project runtime links
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def add_project_runtime_link(self, body: AddProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.add_project_runtime_link"""
+        from lens.domains.projects.crud import add_project_runtime_link_impl
+        return await add_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def remove_project_runtime_link(self, body: RemoveProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.remove_project_runtime_link"""
+        from lens.domains.projects.crud import remove_project_runtime_link_impl
+        return await remove_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def add_scoped_project_runtime_link(self, body: AddScopedProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectRuntimeLinkReceipt:
+        """wire: projects.add_scoped_project_runtime_link"""
+        from lens.domains.projects.crud import add_scoped_project_runtime_link_impl
+        return await add_scoped_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def remove_scoped_project_runtime_link(self, body: RemoveScopedProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectRuntimeLinkReceipt:
+        """wire: projects.remove_scoped_project_runtime_link"""
+        from lens.domains.projects.crud import remove_scoped_project_runtime_link_impl
+        return await remove_scoped_project_runtime_link_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project manager designation (C41). Trusted Projects host only; not
+    # part of the scoped provider door.
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def project_manager_get(self, body: ProjectManagerGetArgs, app_handle: "AppHandle") -> ProjectManagerState:
+        """wire: projects.project_manager_get"""
+        from lens.domains.projects.project_manager import project_manager_get_impl
+        return await project_manager_get_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_initialise(self, body: ProjectManagerSelectArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_initialise"""
+        from lens.domains.projects.project_manager import project_manager_initialise_impl
+        return await project_manager_initialise_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_set(self, body: ProjectManagerSelectArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_set"""
+        from lens.domains.projects.project_manager import project_manager_set_impl
+        return await project_manager_set_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_clear(self, body: ProjectManagerChangeArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_clear"""
+        from lens.domains.projects.project_manager import project_manager_clear_impl
+        return await project_manager_clear_impl(body, app_handle)
+
+    @register_command
+    async def project_manager_reset_to_auto(self, body: ProjectManagerChangeArgs, app_handle: "AppHandle") -> ProjectManagerWriteResult:
+        """wire: projects.project_manager_reset_to_auto"""
+        from lens.domains.projects.project_manager import project_manager_reset_to_auto_impl
+        return await project_manager_reset_to_auto_impl(body, app_handle)
+
     @register_command
     async def set_session_project(self, body: SetSessionProjectArgs, app_handle: "AppHandle") -> bool:
         """wire: projects.set_session_project"""
@@ -229,3 +312,47 @@ class ProjectsService(CommandService):
         """wire: projects.action_item_delete"""
         from lens.domains.projects.action_items import action_item_delete_impl
         return await action_item_delete_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action Board tracks
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_tracks_list(self, body: ActionTracksListArgs, app_handle: "AppHandle") -> ActionTracksListResult:
+        """wire: projects.action_tracks_list"""
+        from lens.domains.projects.action_tracks import action_tracks_list_impl
+        return await action_tracks_list_impl(body, app_handle)
+
+    @register_command
+    async def action_track_create(self, body: ActionTrackCreateArgs, app_handle: "AppHandle") -> ActionTrack:
+        """wire: projects.action_track_create"""
+        from lens.domains.projects.action_tracks import action_track_create_impl
+        return await action_track_create_impl(body, app_handle)
+
+    @register_command
+    async def action_track_update(self, body: ActionTrackUpdateArgs, app_handle: "AppHandle") -> ActionTrack:
+        """wire: projects.action_track_update"""
+        from lens.domains.projects.action_tracks import action_track_update_impl
+        return await action_track_update_impl(body, app_handle)
+
+    @register_command
+    async def action_tracks_reorder(self, body: ActionTracksReorderArgs, app_handle: "AppHandle") -> ActionTracksListResult:
+        """wire: projects.action_tracks_reorder"""
+        from lens.domains.projects.action_tracks import action_tracks_reorder_impl
+        return await action_tracks_reorder_impl(body, app_handle)
+
+    @register_command
+    async def action_track_delete(self, body: ActionTrackDeleteArgs, app_handle: "AppHandle") -> ActionTrackDeleteResult:
+        """wire: projects.action_track_delete"""
+        from lens.domains.projects.action_tracks import action_track_delete_impl
+        return await action_track_delete_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Display aliases (T-12, TR-3)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def ref_lookup(self, body: RefLookupArgs, app_handle: "AppHandle") -> RefLookupResult:
+        """wire: projects.ref_lookup"""
+        from lens.domains.projects.refs import ref_lookup_impl
+        return await ref_lookup_impl(body, app_handle)

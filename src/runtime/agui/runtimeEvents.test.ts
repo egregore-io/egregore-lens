@@ -6,6 +6,61 @@ const custom = (name: string, value?: unknown): BaseEvent =>
   ({ type: "CUSTOM", name, value }) as unknown as BaseEvent;
 
 describe("decodeRuntimeEvent", () => {
+  it("wraps the projects_changed change notification with its payload", () => {
+    expect(
+      decodeRuntimeEvent(custom("projects_changed", { id: "p1", runtime_link_added: "l1" })),
+    ).toEqual({
+      kind: "projects.changed",
+      payload: { id: "p1", runtime_link_added: "l1" },
+    });
+  });
+
+  it("wraps the action_items_changed change notification with its payload", () => {
+    expect(
+      decodeRuntimeEvent(custom("action_items_changed", { id: "a1", created: true })),
+    ).toEqual({
+      kind: "action_items.changed",
+      payload: { id: "a1", created: true },
+    });
+  });
+
+  it("wraps the comment_threads_changed change notification with its payload", () => {
+    const value = {
+      threadId: "th1",
+      subjectKind: "task",
+      subjectKey: "a1",
+      change: "appended",
+      entryId: "e1",
+    };
+    expect(decodeRuntimeEvent(custom("comment_threads_changed", value))).toEqual({
+      kind: "comment_threads.changed",
+      payload: value,
+    });
+    // A task deleted with its threads has no thread id.
+    expect(
+      decodeRuntimeEvent(
+        custom("comment_threads_changed", {
+          threadId: null,
+          subjectKind: "task",
+          subjectKey: "a1",
+          change: "subject_deleted",
+          threadCount: 2,
+        }),
+      ),
+    ).toMatchObject({ kind: "comment_threads.changed", payload: { change: "subject_deleted" } });
+  });
+
+  it("keeps decoding sessions_changed and projects_changed beside action_items_changed", () => {
+    expect(decodeRuntimeEvent(custom("sessions_changed", { id: "s1" }))).toEqual({
+      kind: "sessions.changed",
+      payload: { id: "s1" },
+    });
+    expect(decodeRuntimeEvent(custom("projects_changed", { id: "p1" }))).toEqual({
+      kind: "projects.changed",
+      payload: { id: "p1" },
+    });
+  });
+
   it("wraps a control.request CUSTOM fact with its payload", () => {
     const out = decodeRuntimeEvent(
       custom("control.request", { request_id: "req-1", audience: "both" }),

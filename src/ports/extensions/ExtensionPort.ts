@@ -27,6 +27,7 @@ import type {
   ProjectMeta,
 } from "@/runtime/types/projects";
 import type {
+  PresentationMark,
   ProjectIntegrationContribution,
   ProjectIntegrationRegistry,
 } from "./ProjectIntegrationPort";
@@ -66,6 +67,60 @@ export type ExtensionHeaderControlsProps = {
   updateParams: (params: PaneParams, options?: SurfaceUpdateOptions) => void;
 };
 
+// --- surface header descriptor (C36, docs/contracts/surface-header-descriptor.md)
+
+/** Closed host allowlist of leading glyphs a descriptor may name. */
+export type SurfaceHeaderGlyphId =
+  | "agent"
+  | "chat"
+  | "thread"
+  | "terminal"
+  | "file"
+  | "folder"
+  | "web";
+
+export type SurfaceHeaderStatusTone = "neutral" | "positive" | "warning" | "danger";
+
+/**
+ * Declarative header presentation for ONE surface instance. All fields
+ * optional; the host enforces the bounds (title 120, subtitle 80, status label
+ * 40 code points after removing control characters and trimming; seed 256
+ * code points with no control characters; 1 KiB aggregate) and treats an
+ * over-bound or malformed descriptor as absent. No markup, images, handlers or
+ * sources. `status.tone` is presentation only.
+ */
+export type SurfaceHeaderDescriptor = Readonly<{
+  title?: string;
+  subtitle?: string;
+  /**
+   * Amendment 1: a host-drawn mark that replaces the `subtitle` text, which
+   * stays the fallback when the mark id is not in the host registry. A
+   * malformed mark is dropped on its own (the descriptor is kept).
+   */
+  subtitleMark?: PresentationMark;
+  leading?:
+    | Readonly<{ kind: "glyph"; id: SurfaceHeaderGlyphId }>
+    | Readonly<{ kind: "avatar"; seed: string }>;
+  status?: Readonly<{ tone: SurfaceHeaderStatusTone; label: string }>;
+}>;
+
+/** The pane instance a header handle is created for (one params generation). */
+export type SurfaceHeaderInstance = Readonly<{
+  surfaceInstanceId: string;
+  /** Read-only snapshot of the instance's string params for THIS generation. */
+  params: Readonly<Record<string, string>>;
+}>;
+
+export type SurfaceHeaderHandle = {
+  /** Stable reference until the descriptor changes; `null` means absent. */
+  getSnapshot(): SurfaceHeaderDescriptor | null;
+  subscribe(listener: () => void): () => void;
+  dispose?(): void;
+};
+
+/** Invoked by the host from a committed effect, once per instance generation. */
+export type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHandle;
+
 export type ExtensionSurfaceRenderProps = {
   chat: ChatContract | null;
   contract: SurfaceContract;
@@ -95,6 +150,15 @@ export type ExtensionSurfaceContribution = {
   description: string;
   HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
   HeaderRightControls?: ComponentType<ExtensionHeaderControlsProps>;
+  /**
+   * Declares that this surface supplies a header descriptor for the H0 title
+   * seat (the same field and value as the manifest's `"header": "descriptor"`).
+   * Registration requires `headerFactory` exactly when declared and rejects it
+   * together with an explicit `HeaderControls` title seat.
+   */
+  header?: "descriptor";
+  /** The instance-bound descriptor factory for a `header: "descriptor"` surface. */
+  headerFactory?: SurfaceHeaderFactory;
   /** Companion surfaces (opened programmatically with params, e.g. the
    * project wiki) set this false to stay out of user-facing launchers. */
   listed?: boolean;

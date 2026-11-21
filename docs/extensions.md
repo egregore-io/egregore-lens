@@ -160,6 +160,41 @@ contract.capabilities.layout.available &&
   });
 ```
 
+### Header title presentation (C36)
+
+A main surface may supply live header presentation instead of only a static
+title: a title, a leading glyph or identicon avatar, a subtitle and a status.
+Declare it, then bind an instance-bound factory:
+
+```jsonc
+// lens-plugin.json, contributes.surfaces[]
+{ "id": "conversation", "slot": "main", "headerInset": "under", "header": "descriptor" }
+```
+
+```ts
+ctx.surfaces.bind("conversation", Conversation, {
+  header: (instance) => ({            // once per pane instance + params generation
+    getSnapshot: () => descriptorFor(instance.params),   // stable until it changes
+    subscribe: (listener) => store.subscribe(listener),
+    dispose: () => {},                // optional
+  }),
+});
+```
+
+Bundled contributions use `header: "descriptor"` plus `headerFactory`. The
+host renders the descriptor through the generated header chip (an explicit
+`HeaderControls` still wins and cannot be combined with it), bounds every field
+(title 120, subtitle 80, status label 40, seed 256, 1 KiB total), drops
+anything malformed, and falls back to the instance title and logo. Draw-only
+presentation: no markup, images or handlers, and nothing is persisted. Avatars
+use the kernel identicon from `@lens/plugin`; the seed is yours to derive. See
+`docs/contracts/surface-header-descriptor.md`.
+
+The first consumer is the Nexus conversation surface: the agent's current name,
+identicon, harness and presence, resolved only from the pane's captured
+`{gatewayUrl, agentId, sessionId}`; threads and DMs show their title only, and a
+pane linked on another Gateway keeps its plain title.
+
 Command, modal, toast, and dock contribution types also expose scoped contract
 fields. Their active host paths are still compatibility-oriented until those
 affordances are rendered by extension hosts rather than merely registered.
@@ -170,7 +205,7 @@ Action Board is the first installed bundled extension:
 
 - Extension id: `lens.action-board`
 - Surface id: `action-board`
-- Primary surface: Action Board list/kanban/calendar workspace
+- Primary surface: Action Board list/kanban/calendar/projects workspace
 - Side drawer: Action detail
 - Assistant: Action Board aided capture
 - Current connected source: Linear manual links
@@ -361,8 +396,8 @@ The declaration is neutral manifest data:
         "id": "nexus",
         "contract": "lens.project-nexus",
         "version": 1,
-        "title": "Project threads",
-        "goToLabel": "Go to thread"
+        "title": "Agents and threads",
+        "goToLabel": "Open"
       }
     ]
   }
@@ -374,17 +409,147 @@ Plugin code binds behavior during activation:
 ```tsx
 ctx.projectIntegrations.bind("nexus", {
   Render: ProjectThreads,
-  open: ({ projectId, selectedId }) => ({
-    extensionId: "lens.nexus",
-    surfaceId: "nexus-conversation",
-    params: {
-      mode: "thread",
-      projectId,
-      ...(selectedId ? { target: selectedId } : {}),
-    },
-  }),
+  // selectedId is a runtime link id here. The host only calls open for a link
+  // of projectId and passes the project's current links.
+  open: ({ projectId, selectedId, runtimeLinks = [] }) => {
+    const link = runtimeLinks.find((item) => item.id === selectedId);
+    return {
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      params: {
+        mode: "thread",
+        projectId,
+        ...(link ? { target: link.target_id } : {}),
+      },
+    };
+  },
 });
 ```
+
+The `open` input is `{ projectId, selectedId, runtimeLinks? }`. Each Projects
+slot defines what `selectedId` means. For Action Board it is an item id, and
+the host passes it through unchanged. For Nexus it is a runtime link id: the
+host disables Go-to unless that id is a link of the rendered project. When the
+provider is not ready, Projects opens the provider's first surface with
+`projectId` only and never forwards `selectedId` as a target. The provider
+still checks a link's `source` against its own current source before opening
+it.
+
+### Writing runtime links
+
+An integration that links its own targets to a project declares the kinds it
+writes in its manifest entry:
+
+```json
+{
+  "id": "nexus",
+  "contract": "lens.project-nexus",
+  "version": 1,
+  "title": "Agents and threads",
+  "goToLabel": "Open",
+  "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] }
+}
+```
+
+Only then does its `Render` receive `runtimeLinkActions`:
+
+```tsx
+const result = await props.runtimeLinkActions?.add({
+  kind: "nexus-thread",
+  source: gatewayUrl, // stored verbatim; a locator, never a credential
+  targetId: thread.name,
+});
+if (result?.status === "committed") {
+  // result.receipt: {id, kind, source, targetId, role, createdAt, updatedAt}
+} else if (result?.code === "retired" && result.committed) {
+  // written, but this project view or activation is gone: do not apply
+}
+await props.runtimeLinkActions?.remove({ id: link.id });
+```
+
+The host captures the rendered project and stamps each write with the plugin
+id and integration id from its registry. This stamp records ownership, not an
+installation identity or an authorization. A plugin cannot supply a project,
+an owner or extra kinds, and `bind()` cannot declare the capability. `remove`
+only matches links that this integration wrote in this project; any other link
+id returns `not_found`. Results are a committed receipt or a typed refusal
+(`kind_not_declared`, `invalid`, `owner_conflict`, `not_found`, `retired`,
+`unavailable`, `unknown`). A callback kept past a project switch, plugin retry
+or deactivation returns `retired`, with `committed` true only if the write
+landed. After a write the host refreshes the project, and the provider sees the
+change through `runtimeLinks`. Legacy links without a source or owner are
+passed through for display as unresolved, and the provider cannot remove them.
+See
+[project-runtime-link-port.md](./contracts/project-runtime-link-port.md).
+
+#### The Nexus provider
+
+`lens.nexus` declares `nexus-agent` and `nexus-thread`. Its panel has a
+**Link agent** picker over the agents its store already shows for the
+connected Gateway. Only members that carry a durable Gateway `agentId` are
+offered. Linking writes `{kind: "nexus-agent", source: status.gatewayUrl,
+targetId: agentId, metadata: {label: name}}`. The source is the exact string
+the store reports. Before calling `add`, the panel checks that raw string: it
+must not be empty, contain control characters or whitespace, exceed 512
+characters, or carry userinfo, a query or a fragment, and it must be an
+http(s) URL with a local Gateway host. It never rewrites the string into a
+different one.
+
+A linked agent resolves only on the same source and only by an exact
+`agentId` in the current roster. It shows the member's current name and
+presence. If the source differs, Nexus is not connected, the agent is missing
+or the match is ambiguous, the row reads unavailable. It is never matched to a
+member with the same name. A null source reads "Unresolved source — relink
+required", with no open and no remove. Unlink appears only on links this
+integration stamped. Links written through the trusted Projects path are
+listed as "Linked outside this panel". Every refusal is shown, and none is
+retried.
+
+Selection is a link id. `open` reads the link from the `runtimeLinks` passed
+to it. For an agent link it captures the matching member's current session
+and returns `nexus-conversation` with `{mode: "session", target: <current
+name>, agentId, sessionId, gatewayUrl, projectId}`. That pane stays on the
+captured Gateway: every request carries it, and while a different Gateway is
+connected the pane shows that it is linked elsewhere instead of loading.
+Stored thread links are listed, but they are not opened or previewed until
+thread routes are source-fenced. In every other case `open` returns the Nexus
+home (`nexus`, `{projectId}`). It never opens a substitute, and opening never
+launches, revives, attaches a terminal or sends. There is no Link thread
+control.
+
+#### Linked members in the project Fleet
+
+An integration can project some of its link kinds into the project's Fleet.
+It declares them in the manifest. The host must know them even while the
+plugin is not active:
+
+```json
+{ "id": "nexus", "...": "...",
+  "fleet": { "kinds": ["nexus-agent"], "label": "Nexus agent" } }
+```
+
+Then the plugin binds a read-only source over its existing store:
+
+```tsx
+ctx.projectIntegrations.bind("nexus", {
+  Render, open,
+  fleet: {
+    // The host passes this project's links of the declared kinds.
+    getSnapshot: (links) => links.map((link) => ({
+      linkId: link.id, label: currentName(link), state: "online", // | "offline" | "unavailable" | "unresolved"
+    })),
+    subscribe: store.subscribe,
+    refresh: async (links) => { await store.refresh(); return rowsFor(links); },
+  },
+});
+```
+
+The Fleet (the project rail and the dashboard Fleet widget) lists these
+members after the native sessions. They never count as running. Clicking one
+calls the integration's `open` with its link id. The host ignores rows for
+link ids that are not this project's links of a declared kind. It shows a
+null-source link as unresolved. When the provider cannot answer, it lists the
+links from their stored `metadata.label` as "<plugin name> unavailable".
 
 Projects resolves through the host. It never imports Action Board or Nexus
 stores, routes, or backend adapters. Resolution is explicit: missing, disabled,

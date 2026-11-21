@@ -4,7 +4,13 @@
 // import-path change only. No implementation lives here: nexus consumes
 // these types; the host implements them.
 import type { ComponentType } from "react";
-import type { PluginInteropAPI } from "@lens/plugin";
+import type {
+  PluginInteropAPI,
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+} from "@lens/plugin";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
@@ -60,39 +66,187 @@ export type SurfaceRenderProps = {
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;
 export type SurfaceHeaderControls = ComponentType<ExtensionHeaderControlsProps>;
+export type {
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+};
 export type SurfaceBindOptions = {
   HeaderRightControls?: SurfaceHeaderControls;
+  /** C36 header descriptor factory; the manifest surface declares "header": "descriptor". */
+  header?: SurfaceHeaderFactory;
 };
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
+// --- project integration port (copy of src/ports/extensions/ProjectIntegrationPort.ts)
+export type ProjectRuntimeLinkMetadataValue = string | number | boolean | null;
+
+export type ProjectIntegrationRuntimeLink = Readonly<{
+  id: string;
+  project_id: string;
+  kind: string;
+  /** Where the target lives (e.g. a gateway URL); `null` on legacy rows. */
+  source: string | null;
+  target_id: string;
+  role: string;
+  created_at: number;
+  updated_at: number;
+  metadata: Record<string, unknown>;
+  /** Host-stamped owner; `null` when the row is unstamped or legacy. */
+  provider_id: string | null;
+  integration_id: string | null;
+}>;
+
+/**
+ * A runtime link write requested by a provider. There is no project, owner
+ * or kind list here: the host captures the rendered project and stamps the
+ * provider identity from its own registry; extra properties are ignored.
+ */
+export type ProjectRuntimeLinkAddInput = {
+  kind: string;
+  /** Opaque provider locator, stored verbatim. Never a credential. */
+  source: string;
+  targetId: string;
+  role?: string;
+  metadata?: Readonly<Record<string, ProjectRuntimeLinkMetadataValue>>;
+};
+
+export type ProjectRuntimeLinkRemoveInput = { id: string };
+
+/** Bounded result of a committed write; never the whole project detail. */
+export type RuntimeLinkReceipt = Readonly<{
+  id: string;
+  kind: string;
+  source: string;
+  targetId: string;
+  role: string;
+  createdAt: number;
+  updatedAt: number;
+}>;
+
+export type RuntimeLinkRefusalCode =
+  | "kind_not_declared"
+  | "invalid"
+  | "owner_conflict"
+  | "not_found"
+  | "retired"
+  | "unavailable"
+  | "unknown";
+
+export type RuntimeLinkRefusal =
+  | Readonly<{
+      status: "refused";
+      code: "retired";
+      committed: boolean;
+      message: string;
+    }>
+  | Readonly<{
+      status: "refused";
+      code: Exclude<RuntimeLinkRefusalCode, "retired">;
+      message: string;
+    }>;
+
+export type RuntimeLinkResult =
+  | Readonly<{ status: "committed"; receipt: RuntimeLinkReceipt }>
+  | RuntimeLinkRefusal;
+
+/** Host-provided, scoped runtime link writer for one rendered project. */
+export type ProjectRuntimeLinkActions = Readonly<{
+  add(input: ProjectRuntimeLinkAddInput): Promise<RuntimeLinkResult>;
+  remove(input: ProjectRuntimeLinkRemoveInput): Promise<RuntimeLinkResult>;
+}>;
+
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
-  runtimeLinks: readonly Readonly<{
-    id: string;
-    project_id: string;
-    kind: string;
-    target_id: string;
-    role: string;
-    created_at: number;
-    updated_at: number;
-    metadata: Record<string, unknown>;
-  }>[];
+  runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;
+  /** Present only for an integration whose manifest declares runtime link writes. */
+  runtimeLinkActions?: ProjectRuntimeLinkActions;
 };
+
+export type ProjectIntegrationOpenTarget = {
+  extensionId: string;
+  surfaceId: string;
+  params: Record<string, string>;
+  /**
+   * Optional pane title (for example the opened agent's current name).
+   * Display only: it is not part of the target's identity, source fences,
+   * navigation dedupe or permissions. The host bounds it (plain text, no
+   * control characters, length cap) and passes it to canonical navigation;
+   * absent means the surface's own label, as before.
+   */
+  title?: string;
+};
+
+export type ProjectIntegrationOpenInput = {
+  projectId: string;
+  /**
+   * Item selection (Action Board): an item id. Runtime link selection
+   * (Nexus): a link id from `runtimeLinks`; the host only calls open when the
+   * id is a link of `projectId`.
+   */
+  selectedId: string | null;
+  /** The host's current runtime links of `projectId`. */
+  runtimeLinks?: readonly ProjectIntegrationRuntimeLink[];
+};
+
+/**
+ * One linked target as a Fleet member. `online` means connected or present,
+ * NOT working; `offline` needs provider evidence; anything else the provider
+ * cannot establish is `unavailable`.
+ */
+export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
+
+/** Copy of the host's bounded presentation mark (C36/C35 Amendment 1):
+ *  id ≤ 64, label ≤ 80, tooltip ≤ 40 code points, host-validated. */
+export type PresentationMark = Readonly<{
+  id: string;
+  label: string;
+  tooltip: string;
+  emphasis?: "normal" | "muted";
+}>;
+
+export type ProjectFleetLinkRow = Readonly<{
+  linkId: string;
+  label: string;
+  state: ProjectFleetLinkState;
+  detail?: string;
+  /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
+  detailMark?: PresentationMark;
+}>;
+
+/**
+ * Read-only Fleet projection over the project's runtime links. The host
+ * passes the project's current links of the declared Fleet kinds on every
+ * read and admits only rows for those link ids. `null` means the provider
+ * cannot project right now.
+ */
+export type ProjectFleetSource = {
+  getSnapshot(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): readonly ProjectFleetLinkRow[] | null;
+  subscribe(listener: () => void): () => void;
+  refresh(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectFleetLinkRow[] | null>;
+};
+
+export type ProjectActionItemsSource = {
+  getSnapshot(): readonly PersistedActionItem[];
+  subscribe(listener: () => void): () => void;
+  refresh(): Promise<readonly PersistedActionItem[]>;
+};
+
+/** What a plugin binds; identity, labels and declared capabilities come from the manifest. */
 export type ProjectIntegrationBinding = {
   Render: ComponentType<ProjectIntegrationRenderProps>;
-  actionItems?: {
-    getSnapshot(): readonly PersistedActionItem[];
-    subscribe(listener: () => void): () => void;
-    refresh(): Promise<readonly PersistedActionItem[]>;
-  };
-  open(input: { projectId: string; selectedId: string | null }): {
-    extensionId: string;
-    surfaceId: string;
-    params: Record<string, string>;
-  };
+  actionItems?: ProjectActionItemsSource;
+  /** Fleet projection; its kinds and label are declared in the manifest. */
+  fleet?: ProjectFleetSource;
+  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 

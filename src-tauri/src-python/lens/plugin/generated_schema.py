@@ -20,21 +20,30 @@ PLUGIN_LOGO_MAX_LENGTH = 256
 PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$"
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
+# Same token rule as Projects runtime link storage (kind, role, owner).
+RUNTIME_LINK_KIND_PATTERN_SOURCE = "^[a-z0-9][a-z0-9._-]{0,63}$"
+RUNTIME_LINK_KIND_PATTERN = re.compile(RUNTIME_LINK_KIND_PATTERN_SOURCE)
 
 KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "plugins:discover", "plugins:invoke", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
 SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
+SURFACE_HEADERS = ("descriptor",)
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
-PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "fleet"))
+PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(("write",))
+PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(("kinds", "label"))
+PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64
+# Unicode category Cc, as the Projects locator rule.
+FLEET_LABEL_CONTROL = re.compile(r"[\u0000-\u001f\u007f-\u009f]")
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
 PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
 SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
@@ -129,6 +138,10 @@ GATE_FIXES = {
   "surfaceNonMainHeaderRightControls": {
     "violation": "HeaderRightControls are only valid for main surfaces",
     "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
+  },
+  "surfaceHeaderInvalid": {
+    "violation": "header must be \"descriptor\"",
+    "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -243,6 +256,34 @@ GATE_FIXES = {
   "projectIntegrationGoToLabelMissing": {
     "violation": "project integration Go-to label is missing",
     "fix": "Add goToLabel"
+  },
+  "projectIntegrationRuntimeLinksObject": {
+    "violation": "runtimeLinks must be an object",
+    "fix": "Use { \"write\": [\"<kind>\", ...] }"
+  },
+  "projectIntegrationRuntimeLinksWriteInvalid": {
+    "violation": "runtimeLinks.write must be a non-empty array of runtime link kinds",
+    "fix": "List the kinds this integration writes, e.g. [\"nexus-thread\"], or omit runtimeLinks to stay read-only"
+  },
+  "projectIntegrationRuntimeLinkKindInvalid": {
+    "violation": "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+    "fix": "Use a lowercase token such as \"nexus-thread\""
+  },
+  "projectIntegrationRuntimeLinkKindDuplicate": {
+    "violation": "duplicate runtime link kind",
+    "fix": "List each kind once"
+  },
+  "projectIntegrationFleetObject": {
+    "violation": "fleet must be an object",
+    "fix": "Use { \"kinds\": [\"<kind>\", ...], \"label\": \"<label>\" }"
+  },
+  "projectIntegrationFleetKindsInvalid": {
+    "violation": "fleet.kinds must be a non-empty array of runtime link kinds",
+    "fix": "List the runtime link kinds that are Fleet members, e.g. [\"my-agent\"], or omit fleet"
+  },
+  "projectIntegrationFleetLabelInvalid": {
+    "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
+    "fix": "Use a short human label such as \"Linked agent\""
   },
   "settingObject": {
     "violation": "settings contribution must be an object",
@@ -382,6 +423,7 @@ class SurfaceContribution(_Model):
     header_right_controls: bool | None = Field(
         default=None, alias="headerRightControls"
     )
+    header: Literal["descriptor"] | None = None
     presentation: Literal["chat", "view", "inspector"] | None = None
     region_claim: Literal["shared", "exclusive"] | None = Field(
         default=None, alias="regionClaim"
@@ -407,12 +449,25 @@ class CommandContribution(_Model):
     title: str
 
 
+class ProjectIntegrationRuntimeLinks(_Model):
+    write: list[str] = Field(min_length=1)
+
+
+class ProjectIntegrationFleet(_Model):
+    kinds: list[str] = Field(min_length=1)
+    label: str = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
+    runtime_links: ProjectIntegrationRuntimeLinks | None = Field(
+        default=None, alias="runtimeLinks"
+    )
+    fleet: ProjectIntegrationFleet | None = None
 
 
 class AgentToolContribution(_Model):
@@ -703,6 +758,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 )
             if slot != "main" and "headerRightControls" in surface_record:
                 return _gate(folder, locus, "surfaceNonMainHeaderRightControls")
+            if "header" in surface_record and (
+                not isinstance(surface_record["header"], str)
+                or surface_record["header"] not in SURFACE_HEADERS
+            ):
+                return _gate(folder, f"{locus}.header", "surfaceHeaderInvalid")
             if not _string(surface_record.get("label")):
                 return _gate(folder, locus, "surfaceLabelMissing")
             chrome = surface_record.get("chrome")
@@ -859,6 +919,66 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")
             if not _string(integration_record.get("goToLabel")):
                 return _gate(folder, f"{locus}.goToLabel", "projectIntegrationGoToLabelMissing")
+            if "runtimeLinks" in integration_record:
+                links_locus = f"{locus}.runtimeLinks"
+                links_record = _record(integration_record["runtimeLinks"])
+                if links_record is None:
+                    return _gate(folder, links_locus, "projectIntegrationRuntimeLinksObject")
+                links_extra = _extra_key(links_record, PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS)
+                if links_extra:
+                    return _gate(folder, f"{links_locus}.{links_extra}", "extraField")
+                write = links_record.get("write")
+                if not isinstance(write, list) or not write:
+                    return _gate(
+                        folder,
+                        f"{links_locus}.write",
+                        "projectIntegrationRuntimeLinksWriteInvalid",
+                    )
+                seen_kinds: set[str] = set()
+                for kind_index, kind in enumerate(write):
+                    kind_locus = f"{links_locus}.write[{kind_index}]"
+                    if not isinstance(kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(kind):
+                        return _gate(folder, kind_locus, "projectIntegrationRuntimeLinkKindInvalid")
+                    if kind in seen_kinds:
+                        return _gate(
+                            folder,
+                            kind_locus,
+                            "projectIntegrationRuntimeLinkKindDuplicate",
+                            f'duplicate runtime link kind "{kind}"',
+                        )
+                    seen_kinds.add(kind)
+            if "fleet" in integration_record:
+                fleet_locus = f"{locus}.fleet"
+                fleet_record = _record(integration_record["fleet"])
+                if fleet_record is None:
+                    return _gate(folder, fleet_locus, "projectIntegrationFleetObject")
+                fleet_extra = _extra_key(fleet_record, PROJECT_INTEGRATION_FLEET_FIELDS)
+                if fleet_extra:
+                    return _gate(folder, f"{fleet_locus}.{fleet_extra}", "extraField")
+                fleet_kinds = fleet_record.get("kinds")
+                if not isinstance(fleet_kinds, list) or not fleet_kinds:
+                    return _gate(folder, f"{fleet_locus}.kinds", "projectIntegrationFleetKindsInvalid")
+                seen_fleet_kinds: set[str] = set()
+                for kind_index, kind in enumerate(fleet_kinds):
+                    kind_locus = f"{fleet_locus}.kinds[{kind_index}]"
+                    if not isinstance(kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(kind):
+                        return _gate(folder, kind_locus, "projectIntegrationRuntimeLinkKindInvalid")
+                    if kind in seen_fleet_kinds:
+                        return _gate(
+                            folder,
+                            kind_locus,
+                            "projectIntegrationRuntimeLinkKindDuplicate",
+                            f'duplicate runtime link kind "{kind}"',
+                        )
+                    seen_fleet_kinds.add(kind)
+                fleet_label = fleet_record.get("label")
+                if (
+                    not isinstance(fleet_label, str)
+                    or not fleet_label.strip()
+                    or len(fleet_label) > PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH
+                    or FLEET_LABEL_CONTROL.search(fleet_label)
+                ):
+                    return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

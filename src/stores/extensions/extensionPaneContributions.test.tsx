@@ -119,6 +119,8 @@ describe("extension pane contributions", () => {
         "HeaderControls",
         "HeaderRightControls",
         "Render",
+        "header",
+        "headerFactory",
         "cardinality",
         "companionOf",
         "description",
@@ -141,6 +143,16 @@ describe("extension pane contributions", () => {
     expect(
       EXTENSION_PANE_ADAPTER_FIELD_POLICY.HeaderRightControls,
     ).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+    // C36: the descriptor declaration and factory feed the synthesized
+    // HeaderControls title seat.
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.header).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.headerFactory).toMatchObject({
       destination: "pane-contribution",
       required: false,
     });

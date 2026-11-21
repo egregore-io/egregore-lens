@@ -158,7 +158,30 @@ Enforcement:
 - Tests: `src/plugin/__tests__/registerManifestPlugins.test.tsx` and
   `plugins/lens.nexus/ui/index.test.tsx`.
 
-## 6. Out of scope
+## 6. Surface header descriptor (C36)
+
+Contract: [surface-header-descriptor.md](./surface-header-descriptor.md).
+
+For an extension surface the `{kind: "contribution"}` title source is the
+synthesized `HeaderControls` from `extensionPaneContributions.tsx`. The record
+shape does not change. Inside that seat:
+
+1. an explicit custom `HeaderControls` keeps precedence (unchanged);
+2. otherwise a surface that declares `header: "descriptor"` (manifest or
+   bundled) fills only the auto-generated chip with its live, bounded
+   descriptor (title, glyph or identicon leading, subtitle, status), with
+   field-level fallback to the instance title and the extension logo;
+3. no descriptor, or an absent, invalid or throwing one: the generated chip
+   exactly as before.
+
+Seating stays contribution-static (the declaration is registration truth);
+the descriptor is INSTANCE presentation state, read live, never written to
+the layout, surface params or any title store. `HeaderRightControls` and the
+right-zone record are unchanged. The right-region tab title and icon keep
+their instance/contribution source in v1. A surface cannot declare both an
+explicit `HeaderControls` and a descriptor (registration error).
+
+## 7. Out of scope
 
 Any AppHeader visual redesign; the wire (wire v2 renders the real AppHeader and
 inherits this contract for free).

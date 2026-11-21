@@ -29,6 +29,7 @@ import {
   assertPluginNamespaceUnique,
   assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
+import { assertSurfaceHeaderDeclaration } from "./surfaceHeaderDescriptor";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
 const disabledExtensionIds = new Set<string>();
@@ -134,6 +135,7 @@ export function registerBundledExtension(
         }
         assertSurfaceDeclaresHeaderInset(contribution);
         assertHeaderRightControlsMainSurface(contribution);
+        assertSurfaceHeaderDeclaration(meta.id, contribution);
         surfaces.registry.register(contribution);
       },
     };

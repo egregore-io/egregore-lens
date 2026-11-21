@@ -22,6 +22,7 @@ import {
   makeThreadBriefSurface,
 } from "./components/Conversation";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
+import { makeConversationHeader } from "./conversationHeader";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
@@ -223,6 +224,8 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
       HeaderRightControls: makeConversationHeaderRightControls(ui),
+      // C36: the agent's name, avatar, harness and presence in the H0 title.
+      header: makeConversationHeader(ui),
     });
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));

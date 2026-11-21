@@ -1,6 +1,6 @@
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Columns3, CalendarDays, List, Search } from "lucide-react";
+import { Columns3, CalendarDays, List, ListTree, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -18,38 +18,70 @@ import {
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
-  actionToDraft,
   filterActionItems,
   filterTitle,
   getActionBoardRouteState,
+  normalizeActionItem,
   parseActionText,
+  projectTracks,
   type ActionFilter,
   type ActionItem,
   type ActionSource,
   type ActionStatus,
+  type ActionTrackTab,
   type ActionView,
   type CaptureMode,
   type DraftAction,
 } from "./actionBoardModel";
 import {
+  backendRefusalText,
   clearSelectedActionId,
+  commentThreadsBlockingDelete,
+  deleteActionBoardItem,
   hideActionBoardDetail,
   listenSelectedActionIdChange,
   readActionBoardAssistantSessionId,
   readSelectedActionId,
+  saveActionBoardItem,
   usePersistentActionItems,
+  useActionBoardTracks,
   useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
   writeSelectedActionId,
 } from "./actionBoardStore";
+import type { ActionTrack } from "@/runtime/types/projects";
+import {
+  ActionBoardTrackBar,
+  ActionBoardTrackHeader,
+  ActionBoardTrackOverview,
+} from "./ActionBoardTracks";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
-import { ActionDetail } from "./ActionBoardDetail";
+import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
+import {
+  draftConflicts,
+  draftEditorFor,
+  editDraft,
+  beginDraftSave,
+  isDraftDirty,
+  reconcileDraftEditor,
+  settleDraftSave,
+  takeOtherDraftValue,
+} from "./actionBoardDraft";
+import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
 import {
   CalendarProjection,
   EmptyActionBoard,
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
+
+const backendText = backendRefusalText;
+
+/** The tab to show: a track that no longer exists falls back to All tasks. */
+function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
+  if (tab === "overview" || tab === "none" || tab === "all") return tab;
+  return tracks.some((track) => track.id === tab) ? tab : "all";
+}
 
 export function ActionBoardSurface({
   contract,
@@ -84,8 +116,57 @@ export function ActionBoardSurface({
     },
     [contract, updateParams],
   );
-  const { filter, routeProject, routeProjectId, search, view } =
-    getActionBoardRouteState(surfaceParams);
+  const route = getActionBoardRouteState(surfaceParams);
+  const { filter, routeTrack, search, view } = route;
+  // The Projects view spans every project: a project left in the route does
+  // not scope it. It reads every project's tracks (the store's one read).
+  const projectsView = view === "projects";
+  const routeProjectId = projectsView ? "" : route.routeProjectId;
+  const routeProject = projectsView ? "" : route.routeProject;
+  const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
+  const tracksOfProject = useMemo(
+    () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
+    [routeProjectId, tracksApi.tracks],
+  );
+  const trackTab = resolveTrackTab(routeTrack, tracksOfProject);
+  const currentTrack = tracksOfProject.find((track) => track.id === trackTab) ?? null;
+  const projectItems = useMemo(
+    () => (routeProjectId ? items.filter((item) => item.egregoreProjectId === routeProjectId) : []),
+    [items, routeProjectId],
+  );
+  const [trackNotice, setTrackNotice] = useState<string | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  useEffect(() => {
+    setTrackNotice(null);
+    setTrackError(null);
+  }, [routeProjectId]);
+  const selectTrackTab = useCallback(
+    (tab: ActionTrackTab) => {
+      setTrackError(null);
+      updateSurfaceParams({ track: tab });
+    },
+    [updateSurfaceParams],
+  );
+  // Track writes answer late. Each callback is bound to the project shown
+  // when it was handed out, and is dropped once another project is shown, so
+  // a late answer never moves the route or speaks for the wrong project.
+  const shownProjectRef = useRef(routeProjectId);
+  shownProjectRef.current = routeProjectId;
+  const trackCallbacks = useMemo(() => {
+    const projectId = routeProjectId;
+    const shown = () => shownProjectRef.current === projectId;
+    return {
+      select: (tab: ActionTrackTab) => {
+        if (shown()) selectTrackTab(tab);
+      },
+      notice: (text: string | null) => {
+        if (shown()) setTrackNotice(text);
+      },
+      error: (text: string | null) => {
+        if (shown()) setTrackError(text);
+      },
+    };
+  }, [routeProjectId, selectTrackTab]);
 
   const detailRequested = surfaceParams.detail === "1";
 
@@ -142,8 +223,9 @@ export function ActionBoardSurface({
         routeProject,
         routeProjectId,
         search,
+        track: trackTab,
       }),
-    [filter, items, routeProject, routeProjectId, search],
+    [filter, items, routeProject, routeProjectId, search, trackTab],
   );
 
   const selectAction = useCallback((id: string) => {
@@ -279,8 +361,66 @@ export function ActionBoardSurface({
       <main className="u-stack u-min-w-0 u-flex-1">
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
+            {routeProjectId ? (
+              <ActionBoardTrackBar
+                key={routeProjectId}
+                api={tracksApi}
+                activeTab={trackTab}
+                onSelectTab={trackCallbacks.select}
+                projectId={routeProjectId}
+                tracks={tracksOfProject}
+                notice={trackNotice}
+                error={trackError}
+                onNotice={trackCallbacks.notice}
+                onError={trackCallbacks.error}
+              />
+            ) : null}
             <div className="lens-board-scroll u-min-h-0 u-flex-1 u-scroll-y">
-              {filteredItems.length === 0 ? (
+              {routeProjectId && trackTab === "overview" ? (
+                <ActionBoardTrackOverview
+                  key={routeProjectId}
+                  api={tracksApi}
+                  items={projectItems}
+                  projectId={routeProjectId}
+                  projectName={routeProject}
+                  tracks={tracksOfProject}
+                  onSelectTab={trackCallbacks.select}
+                  onNotice={trackCallbacks.notice}
+                  onError={trackCallbacks.error}
+                />
+              ) : null}
+              {currentTrack ? (
+                <ActionBoardTrackHeader
+                  key={currentTrack.id}
+                  api={tracksApi}
+                  items={projectItems}
+                  projectName={routeProject}
+                  track={currentTrack}
+                  onError={trackCallbacks.error}
+                  onDeleted={(text) => {
+                    trackCallbacks.notice(text);
+                    trackCallbacks.select("overview");
+                  }}
+                />
+              ) : null}
+              {routeProjectId && trackTab === "overview" ? null : projectsView ? (
+                <ActionBoardProjectsView
+                  items={items}
+                  tracks={tracksApi.tracks}
+                  tracksStatus={tracksApi.status}
+                  filter={filter}
+                  search={search}
+                  selectedId={selectedId}
+                  onMove={moveAction}
+                  onSelect={openActionDetail}
+                />
+              ) : filteredItems.length === 0 &&
+                routeProjectId &&
+                trackTab !== "all" ? (
+                <p className="lens-board-track-note lens-board-track-empty">
+                  {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
+                </p>
+              ) : filteredItems.length === 0 ? (
                 <EmptyActionBoard
                   onCreate={() => createAction()}
                   onCreateLinear={() => createAction("linear")}
@@ -337,6 +477,7 @@ const VIEW_TOGGLES: Array<{
   { id: "list", Icon: List, label: "List" },
   { id: "kanban", Icon: Columns3, label: "Board" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
+  { id: "projects", Icon: ListTree, label: "Projects" },
 ];
 
 export function ActionBoardHeaderControls({
@@ -346,8 +487,17 @@ export function ActionBoardHeaderControls({
 }: ExtensionHeaderControlsProps) {
   const [items] = usePersistentActionItems();
   const surfaceParams = contract?.params ?? pane.params ?? {};
-  const { filter, routeProject, routeProjectId, search, view } =
-    getActionBoardRouteState(surfaceParams);
+  const route = getActionBoardRouteState(surfaceParams);
+  const { filter, routeTrack, search, view } = route;
+  // As on the surface: the Projects view is not scoped to a project.
+  const projectsView = view === "projects";
+  const routeProjectId = projectsView ? "" : route.routeProjectId;
+  const routeProject = projectsView ? "" : route.routeProject;
+  const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
+  const trackTab = resolveTrackTab(
+    routeTrack,
+    routeProjectId ? projectTracks(tracks, routeProjectId) : [],
+  );
   const filteredItems = useMemo(
     () =>
       filterActionItems(items, {
@@ -355,8 +505,9 @@ export function ActionBoardHeaderControls({
         routeProject,
         routeProjectId,
         search,
+        track: trackTab,
       }),
-    [filter, items, routeProject, routeProjectId, search],
+    [filter, items, routeProject, routeProjectId, search, trackTab],
   );
 
   const setActionRoute = useCallback(
@@ -422,7 +573,10 @@ export function ActionBoardHeaderControls({
             aria-pressed={view === id}
             className="lens-board-view-btn"
             data-active={view === id ? "true" : "false"}
-            onClick={() => setActionRoute({ view: id })}
+            onClick={() =>
+              // Projects spans every project, so choosing it leaves the project.
+              setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
+            }
           >
             <Icon className="lens-board-rail-heading-glyph" />
             {label}
@@ -435,13 +589,21 @@ export function ActionBoardHeaderControls({
 
 
 export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderProps) {
-  const [items, setItems] = usePersistentActionItems();
+  const [items] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
   );
-  const [draft, setDraft] = useState<DraftAction>(EMPTY_DRAFT);
-  const [dirty, setDirty] = useState(false);
+  // The draft is owned per field by the user's edits (see actionBoardDraft):
+  // store refreshes, including the echo of this editor's own save, only
+  // update fields the user has not changed since the value last sent or seen.
+  const [editor, setEditor] = useState(() => draftEditorFor(null));
+  const draft = editor.draft;
+  const dirty = isDraftDirty(editor);
+  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const { tracks, status: tracksStatus } = useActionBoardTracks();
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
   const selected = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
@@ -467,14 +629,20 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   }, [closeDetail, selectedId]);
 
   useEffect(() => {
-    if (!selected) {
-      setDraft(EMPTY_DRAFT);
-      setDirty(false);
-      return;
-    }
-    setDraft(actionToDraft(selected));
-    setDirty(false);
+    setEditor((current) => reconcileDraftEditor(current, selected));
   }, [selected]);
+
+  // A visit is one stay on one selected task. Every async answer below is
+  // applied only within the visit, and a save's only while it is the newest
+  // save request, so nothing settles an editor or shows an error for a task
+  // or a draft the user has moved on from.
+  const visitRef = useRef(0);
+  const saveRequestRef = useRef(0);
+  useEffect(() => {
+    visitRef.current += 1;
+    setSaveError(null);
+    setDeleteState({ phase: "idle", error: null });
+  }, [selectedId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -490,44 +658,117 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     };
   }, []);
 
+  // Save goes through the store writer: it resolves with the backend's item
+  // (which replaces the row in the one cache) or rejects with the backend's
+  // refusal, which is shown while the user's values stay theirs and unsaved.
   const saveSelected = useCallback(() => {
     if (!selected) return;
     const now = Date.now();
-    setItems((current) =>
-      current.map((item) =>
-        item.id === selected.id
-          ? {
-              ...item,
-              ...draft,
-              title: draft.title.trim() || "Untitled action",
-              updatedAt: now,
-            }
-          : item,
-      ),
+    const saved: DraftAction = {
+      ...draft,
+      title: draft.title.trim() || "Untitled action",
+    };
+    const visit = visitRef.current;
+    saveRequestRef.current += 1;
+    const request = saveRequestRef.current;
+    const itemId = selected.id;
+    setEditor((current) => beginDraftSave(current, saved, request));
+    setSaveError(null);
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === itemId;
+    // Settle exactly this request's revision. An accepted save settles from
+    // its own result: the item cache may be stale (a cache write can fail
+    // after the backend accepted), so it is never read here; later cache
+    // changes reach the editor through the store as usual.
+    const settle = (outcome: "accepted" | "refused", accepted: ActionItem | null) =>
+      setEditor((current) =>
+        current.itemId === itemId ? settleDraftSave(current, request, outcome, accepted) : current,
+      );
+    saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
+      (result) => {
+        if (inVisit()) settle("accepted", normalizeActionItem(result));
+      },
+      (error: unknown) => {
+        if (!inVisit()) return;
+        settle("refused", null);
+        if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
+      },
     );
-    setDirty(false);
-  }, [draft, selected, setItems]);
+  }, [draft, selected]);
 
-  const deleteSelected = useCallback(() => {
-    if (!selected) return;
-    setItems((current) => current.filter((item) => item.id !== selected.id));
+  const finishDelete = useCallback(() => {
     clearSelectedActionId();
     setSelectedId(null);
     closeDetail();
-  }, [closeDetail, selected, setItems]);
+  }, [closeDetail]);
+
+  // A task with comment threads is refused unless delete_threads is passed.
+  // The task is captured at the click; every answer is applied only while
+  // that task is still the selection (read from the selection store), and
+  // the flag is sent only from the confirmation, for the captured task.
+  // Nothing retries on its own.
+  const deleteSelected = useCallback(() => {
+    if (!selected) return;
+    const taskId = selected.id;
+    const alias = selected.ref ?? null;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === taskId;
+    setDeleteState({ phase: "busy", taskId });
+    deleteActionBoardItem(taskId).then(
+      () => {
+        if (inVisit()) finishDelete();
+      },
+      (error: unknown) => {
+        if (!inVisit()) return;
+        const blocking = commentThreadsBlockingDelete(error, taskId);
+        setDeleteState(
+          blocking
+            ? { phase: "confirm-threads", taskId, alias, count: blocking.count, busy: false, error: null }
+            : { phase: "idle", error: `Not deleted: ${backendText(error)}` },
+        );
+      },
+    );
+  }, [finishDelete, selected]);
+
+  const deleteSelectedWithThreads = useCallback(() => {
+    if (deleteState.phase !== "confirm-threads" || deleteState.busy) return;
+    const confirmed = deleteState;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && readSelectedActionId() === confirmed.taskId;
+    if (!inVisit()) {
+      setDeleteState({ phase: "idle", error: null });
+      return;
+    }
+    setDeleteState({ ...confirmed, busy: true, error: null });
+    deleteActionBoardItem(confirmed.taskId, { delete_threads: true }).then(
+      () => {
+        if (inVisit()) finishDelete();
+      },
+      (error: unknown) => {
+        if (!inVisit()) return;
+        setDeleteState({ ...confirmed, busy: false, error: backendText(error) });
+      },
+    );
+  }, [deleteState, finishDelete]);
 
   return (
     <ActionDetail
+      conflicts={conflicts}
+      deleteState={deleteState}
       dirty={dirty}
       draft={draft}
       projects={projects}
       projectNameById={projectNameById}
+      saveError={saveError}
       selected={selected}
-      onChange={(patch) => {
-        setDraft((current) => ({ ...current, ...patch }));
-        setDirty(true);
-      }}
+      tracks={tracks}
+      tracksUnavailable={tracksStatus.state === "unavailable"}
+      onChange={(patch) => setEditor((current) => editDraft(current, patch))}
+      onUseOtherVersion={(field) =>
+        setEditor((current) => takeOtherDraftValue(current, field))
+      }
       onDelete={deleteSelected}
+      onCancelDelete={() => setDeleteState({ phase: "idle", error: null })}
+      onConfirmDeleteThreads={deleteSelectedWithThreads}
       onClose={closeDetail}
       onSave={saveSelected}
     />

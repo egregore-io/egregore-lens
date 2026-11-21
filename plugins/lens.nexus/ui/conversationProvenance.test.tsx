@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
@@ -71,24 +71,17 @@ async function mount(options: {
   return { ui, view };
 }
 
-it("shows one compact provenance label with a keyboard-accessible explanation across live updates", async () => {
+it("shows live rows and saved evidence without any session-level Live view label", async () => {
   const { ui } = await mount();
-  const indicator = screen.getByText("Live view");
-  expect(screen.getAllByText("Live view")).toHaveLength(1);
-  expect(indicator.tabIndex).toBe(0);
+  expect(screen.queryByText("Live view")).toBeNull();
+  expect(screen.queryByRole("tooltip")).toBeNull();
   expect(screen.getByText("first live reply")).toBeTruthy();
   expect(screen.getByText("second live reply")).toBeTruthy();
   expect(screen.getByRole("region", { name: "Saved source evidence" })).toBeTruthy();
-  await act(async () => indicator.focus());
-  const tooltip = await screen.findByRole("tooltip");
-  expect(tooltip.textContent).toBe("Live rows are not saved evidence records. Saved evidence is labeled separately; this view does not confirm complete recording.");
-  expect(indicator.getAttribute("aria-describedby")).toBe(tooltip.id);
-  fireEvent.keyDown(indicator, { key: "Escape" });
-  expect(screen.queryByRole("tooltip")).toBeNull();
   act(() => ui.sessionStream.apply({ session: ui.sessionLaneKey("one", authority), op: "upsert",
     row: { id: "third", role: "agent", when: 4, text: "third live reply" } }));
-  expect(screen.getAllByText("Live view")).toHaveLength(1);
-  expect(screen.queryByText(/Live view · aggregate/)).toBeNull();
+  expect(screen.getByText("third live reply")).toBeTruthy();
+  expect(screen.queryByText(/Live view/)).toBeNull();
 });
 
 it("leaves an evidence-only session unlabelled as live", async () => {
@@ -97,21 +90,22 @@ it("leaves an evidence-only session unlabelled as live", async () => {
   expect(screen.queryByText("Live view")).toBeNull();
 });
 
-it.each(["thread", "dm"] as const)("does not add the session indicator to %s conversations", async mode => {
+it.each(["thread", "dm"] as const)("does not add a session indicator to %s conversations", async mode => {
   await mount({ mode });
   expect(screen.queryByText("Live view")).toBeNull();
 });
 
-it("keeps a real recording warning visible alongside the live indicator", async () => {
+it("keeps a real recording warning visible with live content", async () => {
   await mount({ warning: "Gateway recording gap: source_gap" });
   expect(screen.getByTestId("recording-warning-banner").textContent).toContain("Gateway recording gap: source_gap");
-  expect(screen.getAllByText("Live view")).toHaveLength(1);
+  expect(screen.getByText("first live reply")).toBeTruthy();
+  expect(screen.queryByText("Live view")).toBeNull();
 });
 
-it("keeps a history failure visible while live content and its indicator remain available", async () => {
+it("keeps a history failure visible while live content remains available", async () => {
   await mount({ historyError: "Gateway recording unavailable" });
   expect(screen.getByText("Could not load history for one")).toBeTruthy();
   expect(screen.getByText("Gateway recording unavailable")).toBeTruthy();
   expect(screen.getByText("first live reply")).toBeTruthy();
-  expect(screen.getAllByText("Live view")).toHaveLength(1);
+  expect(screen.queryByText("Live view")).toBeNull();
 });

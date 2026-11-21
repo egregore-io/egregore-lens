@@ -17,7 +17,7 @@
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
@@ -42,12 +42,28 @@ import type {
   ExtensionHeaderControlsProps,
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
 } from "@/ports/extensions/ExtensionPort";
+import { validateSurfaceHeaderDescriptor } from "@/stores/extensions/surfaceHeaderDescriptor";
+import {
+  captureHeaderHandle,
+  cleanUpOnce,
+  providerStep,
+  type CapturedHeaderHandle,
+} from "@/stores/extensions/surfaceHeaderProviderStep";
 import type {
   ProjectIntegrationBinding,
+  ProjectActionItemsReadStatus,
   ProjectActionItemsSource,
+  ProjectFleetSource,
   ProjectIntegrationContribution,
   ProjectIntegrationRenderProps,
+  ProjectRuntimeLinkActions,
+  ProjectRuntimeLinkAddInput,
+  ProjectRuntimeLinkRemoveInput,
+  RuntimeLinkRefusal,
+  RuntimeLinkResult,
 } from "@/ports";
 import type { PluginStorage } from "./storage";
 import {
@@ -476,6 +492,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
       .filter((surface) => surface.headerRightControls === true)
       .map((surface) => surface.id),
   );
+  const declaredSurfaceHeader = new Set(
+    (manifest.contributes?.surfaces ?? [])
+      .filter((surface) => surface.header === "descriptor")
+      .map((surface) => surface.id),
+  );
   const declaredRail = new Set(
     (manifest.contributes?.rail ?? []).map((rail) => rail.id),
   );
@@ -501,14 +522,39 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
     manifest,
     plugins: interop.api,
     surfaces: {
-      bind: (id, render, options = {}) => {
+      bind: (id, render, rawOptions) => {
         assertDeclared("surfaces", declaredSurfaces, id);
+        // Bound fields are read exactly ONCE, here, into a frozen plain
+        // snapshot; nothing later (seats, lazy header handles, activation
+        // listeners) touches the plugin's object or its getters again.
+        const options = snapshotSurfaceBindOptions(rawOptions, (message) =>
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+              ` options could not be read: ${message}`,
+          ),
+        );
         if (options.HeaderRightControls && !declaredSurfaceHeaderRight.has(id)) {
           bindErrors.push(
             `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
               ` binds HeaderRightControls but the manifest surface does not` +
               ` declare "headerRightControls": true.`,
           );
+        }
+        // C36: a header descriptor factory exactly when declared, both ways
+        // (the declared-but-unbound direction is checked after activate()).
+        if (options.header !== undefined) {
+          if (!declaredSurfaceHeader.has(id)) {
+            bindErrors.push(
+              `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+                ` binds a header factory but the manifest surface does not` +
+                ` declare "header": "descriptor".`,
+            );
+          } else if (typeof options.header !== "function") {
+            bindErrors.push(
+              `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+                ` header must be a factory function (instance) => handle.`,
+            );
+          }
         }
         binds.surfaces.set(id, { Render: render, options });
       },
@@ -691,6 +737,19 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
             ` headerRightControls but activate() did not bind one.` +
             ` Pass { HeaderRightControls } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
+        );
+      }
+    }
+    for (const surface of manifest.contributes?.surfaces ?? []) {
+      if (
+        surface.header === "descriptor" &&
+        binds.surfaces.has(surface.id) &&
+        binds.surfaces.get(surface.id)?.options.header === undefined
+      ) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
+            ` "header": "descriptor" but activate() did not bind a header factory.` +
+            ` Pass { header } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
         );
       }
     }
@@ -917,6 +976,208 @@ function makeLazySurfaceHeaderRightControls(
   };
 }
 
+/**
+ * C36: the manifest surface's header descriptor factory, reachable before
+ * activation. The host calls it from a committed effect once per pane instance
+ * and params generation; the returned handle follows the CURRENT ready
+ * activation. Each time the activation changes (ready, deactivated, retried)
+ * the previous provider handle is unsubscribed and disposed exactly once and
+ * its notifications are fenced; a new one is created from the new binding.
+ * Provider throws stay inside this handle (the host isolates the rest).
+ */
+/** Read the plugin's bind options once into a frozen plain record. */
+function snapshotSurfaceBindOptions(
+  raw: SurfaceBindOptions | undefined,
+  fail: (message: string) => void,
+): SurfaceBindOptions {
+  if (raw === undefined || raw === null) return Object.freeze({});
+  try {
+    const HeaderRightControls = raw.HeaderRightControls;
+    const header = raw.header;
+    return Object.freeze({
+      ...(HeaderRightControls !== undefined ? { HeaderRightControls } : {}),
+      ...(header !== undefined ? { header } : {}),
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+    return Object.freeze({});
+  }
+}
+
+function makeLazySurfaceHeader(
+  manifest: PluginManifest,
+  surfaceId: string,
+  entries: PluginEntries,
+): SurfaceHeaderFactory {
+  return (instance) => {
+    type Inner = {
+      activation: Activation & { status: "ready" };
+      handle: CapturedHeaderHandle | null;
+      unsubscribe: unknown;
+      failed: boolean;
+      raw: unknown;
+      snapshot: SurfaceHeaderDescriptor | null;
+    };
+    const UNREAD = Symbol("unread");
+    let inner: Inner | null = null;
+    let disposed = false;
+    const listeners = new Set<() => void>();
+    const emit = () => {
+      for (const listener of [...listeners]) listener();
+    };
+    // The exact captured record of THIS activation; checked after each
+    // contained provider step (surfaceHeaderProviderStep.ts).
+    const liveFor = (record: Inner) => () =>
+      inner === record && !disposed && isCurrentActivation(manifest.id, record.activation);
+    const retireInner = () => {
+      const current = inner;
+      inner = null;
+      if (!current) return;
+      // Provider cleanups, once each; nothing is adopted after them.
+      cleanUpOnce(current.unsubscribe);
+      cleanUpOnce(current.handle?.dispose);
+    };
+    const rebind = () => {
+      if (disposed) return;
+      const activation = getActivation(manifest.id);
+      const ready =
+        activation.status === "ready" && isCurrentActivation(manifest.id, activation)
+          ? activation
+          : null;
+      if (inner && inner.activation === ready) return;
+      if (!inner && !ready) return;
+      retireInner();
+      // The bound options were snapshotted once at bind: plain host data.
+      const bound = ready?.binds.surfaces.get(surfaceId)?.options.header;
+      if (ready && typeof bound === "function") {
+        const record: Inner = {
+          activation: ready,
+          handle: null,
+          unsubscribe: null,
+          failed: false,
+          raw: UNREAD,
+          snapshot: null,
+        };
+        inner = record;
+        const live = liveFor(record);
+        // Retirement-safe acquisition: a contained step (the factory call,
+        // the capture transaction reading the handle's methods once, the
+        // subscribe call) can retire this record, e.g. by an activation
+        // retry. The record is checked after each step, before adoption and
+        // before the next ordinary call; late resources are cleaned once and
+        // never attached; the successor record is never touched.
+        const made = providerStep(live, () => bound(instance));
+        if (!made.current) {
+          disposeLateHeaderHandle(made.value);
+          return;
+        }
+        if (!made.ok) {
+          record.failed = true;
+          emit();
+          return;
+        }
+        const produced = made.value;
+        const captured = providerStep(live, () => captureHeaderHandle(produced));
+        if (!captured.current) {
+          cleanUpOnce(captured.value?.dispose);
+          return;
+        }
+        record.handle = captured.ok ? captured.value : null;
+        if (!record.handle?.usable) {
+          record.failed = true;
+          emit();
+          return;
+        }
+        const handle = record.handle;
+        const subscribed = providerStep(live, () =>
+          handle.subscribe(() => {
+            if (inner === record && !disposed) emit();
+          }),
+        );
+        if (!subscribed.current) {
+          // retireInner already disposed the attached handle.
+          cleanUpOnce(subscribed.value);
+          return;
+        }
+        if (!subscribed.ok) record.failed = true;
+        else record.unsubscribe = subscribed.value;
+      }
+      emit();
+    };
+    // Runs inside the SHARED activation listener loop: it must never throw,
+    // or one header handle would break every other plugin's activation.
+    const bind = () => {
+      try {
+        rebind();
+      } catch {
+        retireInner();
+      }
+    };
+    let unsubscribeActivation: () => void = () => undefined;
+    try {
+      unsubscribeActivation = subscribeActivation(bind);
+      if (getActivation(manifest.id).status === "idle") void ensureActivated(manifest, entries);
+      bind();
+    } catch (error) {
+      // Construction failed: leave nothing installed, then let the host see
+      // the throw (it treats the descriptor as absent).
+      disposed = true;
+      unsubscribeActivation();
+      retireInner();
+      throw error;
+    }
+    return {
+      // Two contained steps, each checked before its result is used: the
+      // provider's getSnapshot call, then the validation transaction (each
+      // field of the returned descriptor read once into a frozen copy). A
+      // value produced while its activation retired is never returned. The
+      // result is a frozen plain descriptor, so the host's own validation
+      // runs no provider code.
+      getSnapshot: () => {
+        const record = inner;
+        if (!record || record.failed || !record.handle?.usable) return null;
+        const live = liveFor(record);
+        const handle = record.handle;
+        const got = providerStep(live, () => handle.getSnapshot());
+        if (!got.current || !got.ok) return null;
+        if (got.value === record.raw) return record.snapshot;
+        const raw = got.value;
+        const checked = providerStep(live, () => validateSurfaceHeaderDescriptor(raw));
+        if (!checked.current) return null;
+        record.raw = raw;
+        record.snapshot = checked.ok ? checked.value : null;
+        return record.snapshot;
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        try {
+          unsubscribeActivation();
+        } finally {
+          retireInner();
+          listeners.clear();
+        }
+      },
+    };
+  };
+}
+
+/** A handle that arrived after its record retired: read `dispose` once and call it. */
+function disposeLateHeaderHandle(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  let dispose: unknown;
+  try {
+    dispose = (value as { dispose?: unknown }).dispose;
+  } catch {
+    return;
+  }
+  cleanUpOnce(dispose, value);
+}
+
 function makeLazyRail(
   manifest: PluginManifest,
   railId: string,
@@ -934,22 +1195,151 @@ function makeLazyRail(
   };
 }
 
+// --- runtime link write fence -------------------------------------------------
+// A ready activation is current while it is still the plugin's published
+// activation and its generation has not been dropped by deactivation.
+function isCurrentActivation(pluginId: string, activation: Activation): boolean {
+  return getActivation(pluginId) === activation && activationGenerations.has(pluginId);
+}
+
+function retiredRuntimeLinkCall(committed: boolean): RuntimeLinkRefusal {
+  return Object.freeze({
+    status: "refused",
+    code: "retired",
+    committed,
+    message: committed
+      ? "The link was written, but the plugin was reloaded or turned off before the result returned."
+      : "The plugin was reloaded or turned off; this link action is no longer valid.",
+  });
+}
+
+/**
+ * Wraps the host's writer for one ready activation. Checked before the call
+ * and again before returning: a stale callback never reaches the host, and a
+ * late result keeps only its commit disposition, not its provider data.
+ */
+function fenceRuntimeLinkActions(
+  actions: ProjectRuntimeLinkActions,
+  isCurrent: () => boolean,
+): ProjectRuntimeLinkActions {
+  // Caller-supplied fields are read exactly once, HERE, into a plain
+  // getter-free snapshot; only then is the activation checked. The host reads
+  // that snapshot, checks its project visit and dispatches to storage in the
+  // same synchronous turn (`call` runs before this function's first await),
+  // so no plugin code can retire the activation between the last check and
+  // the storage call.
+  const run = async <T,>(
+    extract: () => T,
+    call: (snapshot: T) => Promise<RuntimeLinkResult>,
+  ): Promise<RuntimeLinkResult> => {
+    let snapshot: T;
+    try {
+      snapshot = extract();
+    } catch {
+      return Object.freeze({
+        status: "refused",
+        code: "invalid",
+        message: "The link request could not be read.",
+      });
+    }
+    if (!isCurrent()) return retiredRuntimeLinkCall(false);
+    let result: RuntimeLinkResult;
+    try {
+      result = await call(snapshot);
+    } catch {
+      result = Object.freeze({
+        status: "refused",
+        code: "unknown",
+        message: "The outcome of the link request is unknown.",
+      });
+    }
+    if (isCurrent()) return result;
+    if (result.status === "committed") return retiredRuntimeLinkCall(true);
+    if (result.code === "retired" || result.code === "unknown") return result;
+    return retiredRuntimeLinkCall(false);
+  };
+  return Object.freeze({
+    add: (input) => run(() => snapshotAddInput(input), (snapshot) => actions.add(snapshot)),
+    remove: (input) => run(() => snapshotRemoveInput(input), (snapshot) => actions.remove(snapshot)),
+  });
+}
+
+/** Reads each known add field once; anything that is not an object passes through for the host to refuse. */
+function snapshotAddInput(raw: unknown): ProjectRuntimeLinkAddInput {
+  if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkAddInput;
+  const input = raw as Record<string, unknown>;
+  const kind = input.kind;
+  const source = input.source;
+  const targetId = input.targetId;
+  const role = input.role;
+  const metadata = input.metadata;
+  const metadataCopy =
+    typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
+      ? Object.freeze(Object.fromEntries(Object.entries(metadata)))
+      : metadata;
+  return Object.freeze({
+    kind,
+    source,
+    targetId,
+    ...(role !== undefined ? { role } : {}),
+    ...(metadata !== undefined ? { metadata: metadataCopy } : {}),
+  }) as unknown as ProjectRuntimeLinkAddInput;
+}
+
+function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
+  if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkRemoveInput;
+  return Object.freeze({ id: (raw as Record<string, unknown>).id }) as ProjectRuntimeLinkRemoveInput;
+}
+
 function makeLazyProjectIntegration(
   manifest: PluginManifest,
   integration: NonNullable<PluginManifest["contributes"]["projectIntegrations"]>[number],
   entries: PluginEntries,
 ): ProjectIntegrationContribution {
   const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+  // The write capability comes from the validated manifest closure only; a
+  // binding cannot add or widen it.
+  const declaredWriteKinds = integration.runtimeLinks?.write;
+  const runtimeLinkWrite = declaredWriteKinds
+    ? Object.freeze({ kinds: Object.freeze([...declaredWriteKinds]) })
+    : undefined;
+  // Fleet kinds and label also come from the manifest only, so the host can
+  // list linked entries while the provider is not ready. Without a
+  // declaration no Fleet source is exposed, whatever the binding supplies.
+  const fleetDeclaration = integration.fleet
+    ? Object.freeze({
+        kinds: Object.freeze([...integration.fleet.kinds]),
+        label: integration.fleet.label,
+      })
+    : undefined;
 
-  function ManifestProjectIntegration(props: ProjectIntegrationRenderProps) {
+  function ManifestProjectIntegration({
+    runtimeLinkActions,
+    ...props
+  }: ProjectIntegrationRenderProps) {
     const activation = useActivation(manifest, entries);
+    // Stripped for every integration that did not declare the capability.
+    const fencedActions = useMemo(
+      () =>
+        runtimeLinkWrite && runtimeLinkActions && activation.status === "ready"
+          ? fenceRuntimeLinkActions(runtimeLinkActions, () =>
+              isCurrentActivation(manifest.id, activation),
+            )
+          : undefined,
+      [activation, runtimeLinkActions],
+    );
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
     if (activation.status !== "ready") return null;
     const binding = activation.binds.projectIntegrations.get(integration.id);
     if (!binding) return null;
-    return <binding.Render {...props} />;
+    return (
+      <binding.Render
+        {...props}
+        {...(fencedActions ? { runtimeLinkActions: fencedActions } : {})}
+      />
+    );
   }
 
   return {
@@ -958,6 +1348,7 @@ function makeLazyProjectIntegration(
     version: integration.version,
     title: integration.title,
     goToLabel: integration.goToLabel,
+    ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
@@ -969,6 +1360,9 @@ function makeLazyProjectIntegration(
       },
     },
     actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
+    ...(fleetDeclaration
+      ? { fleetDeclaration, fleet: makeLazyProjectFleet(manifest, integration.id, entries) }
+      : {}),
     Render: ManifestProjectIntegration,
     open: (input) => {
       const activation = getActivation(manifest.id);
@@ -978,13 +1372,12 @@ function makeLazyProjectIntegration(
           ?.open(input);
         if (target) return target;
       }
+      // Not ready: open the provider's own home. The opaque selectedId is
+      // never forwarded as a target, so nothing substitutes for the provider.
       return {
         extensionId: manifest.id,
         surfaceId: firstSurfaceId,
-        params: {
-          projectId: input.projectId,
-          ...(input.selectedId ? { target: input.selectedId } : {}),
-        },
+        params: { projectId: input.projectId },
       };
     },
     sessionProvenance: (sessionIds) => {
@@ -1010,6 +1403,49 @@ function boundProjectActionItems(
   return activation.binds.projectIntegrations.get(integrationId)?.actionItems;
 }
 
+/**
+ * The current provider's action items read status, as ONE contained
+ * transaction over provider-controlled objects. The binding, its actionItems
+ * source, the readStatus property and the returned status may all be getters
+ * or proxies that throw or retire the activation. So: look up the source,
+ * capture readStatus once, call it, read `state` and `error` once each into
+ * plain values, and only then check, from host state alone, that the exact
+ * activation and binding captured at the start are still current. Any throw,
+ * any retirement or rebinding, or any other shape yields `undefined`.
+ */
+function readProjectActionItemsStatus(
+  pluginId: string,
+  integrationId: string,
+): ProjectActionItemsReadStatus | undefined {
+  try {
+    const activation = getActivation(pluginId);
+    if (activation.status !== "ready") return undefined;
+    const bindings = activation.binds.projectIntegrations;
+    const binding = bindings.get(integrationId);
+    if (!binding) return undefined;
+    const source: unknown = binding.actionItems;
+    if (!source || typeof source !== "object") return undefined;
+    const read: unknown = (source as { readStatus?: unknown }).readStatus;
+    if (typeof read !== "function") return undefined;
+    const raw: unknown = Reflect.apply(read, source, []);
+    if (!raw || typeof raw !== "object") return undefined;
+    const state: unknown = (raw as { state?: unknown }).state;
+    let status: ProjectActionItemsReadStatus | undefined;
+    if (state === "current") {
+      status = { state: "current" };
+    } else if (state === "stale") {
+      const error: unknown = (raw as { error?: unknown }).error;
+      if (typeof error === "string") status = { state: "stale", error };
+    }
+    // Host state only: no provider getter is read from here on.
+    if (!isCurrentActivation(pluginId, activation)) return undefined;
+    if (bindings.get(integrationId) !== binding) return undefined;
+    return status;
+  } catch {
+    return undefined;
+  }
+}
+
 function makeLazyProjectActionItems(
   manifest: PluginManifest,
   integrationId: string,
@@ -1028,6 +1464,12 @@ function makeLazyProjectActionItems(
         )?.refresh()) ?? EMPTY_PROJECT_ACTION_ITEMS
       );
     },
+    // Only the CURRENT activation's source can say whether its items are
+    // current. No provider (not active, loading, failed, retired) or one that
+    // does not implement readStatus reports nothing; a provider's throw, an
+    // unknown shape, or a retirement during the read also reports nothing.
+    // Never a fabricated status.
+    readStatus: () => readProjectActionItemsStatus(manifest.id, integrationId),
     subscribe: (listener) => {
       let source: ProjectActionItemsSource | undefined;
       let unsubscribeSource: () => void = () => undefined;
@@ -1046,6 +1488,91 @@ function makeLazyProjectActionItems(
       bindSource();
       return () => {
         unsubscribeSource();
+        unsubscribeActivation();
+      };
+    },
+  };
+}
+
+function boundProjectFleet(
+  pluginId: string,
+  integrationId: string,
+): ProjectFleetSource | undefined {
+  const activation = getActivation(pluginId);
+  if (activation.status !== "ready") return undefined;
+  return activation.binds.projectIntegrations.get(integrationId)?.fleet;
+}
+
+/**
+ * The provider's Fleet source, reachable before activation. Not ready means
+ * `null` (the host then lists stored labels as unavailable). Reads always go
+ * to the CURRENT activation's source; a refresh that resolves after its
+ * activation was replaced returns the current source's snapshot instead of
+ * the retired one's rows.
+ */
+function makeLazyProjectFleet(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+): ProjectFleetSource {
+  // A bound source whose subscribe threw cannot be trusted to notify: it
+  // projects nothing (null) until a later activation binds a new source.
+  const failedSources = new WeakSet<ProjectFleetSource>();
+  const usable = () => {
+    const source = boundProjectFleet(manifest.id, integrationId);
+    return source && !failedSources.has(source) ? source : undefined;
+  };
+  const safeSnapshot = (
+    source: ProjectFleetSource | undefined,
+    links: Parameters<ProjectFleetSource["getSnapshot"]>[0],
+  ) => {
+    try {
+      return source?.getSnapshot(links) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    getSnapshot: (links) => safeSnapshot(usable(), links),
+    refresh: async (links) => {
+      await ensureActivated(manifest, entries);
+      const activation = getActivation(manifest.id);
+      const source = usable();
+      if (!source) return null;
+      const rows = await source.refresh(links);
+      if (isCurrentActivation(manifest.id, activation)) return rows;
+      return safeSnapshot(usable(), links);
+    },
+    subscribe: (listener) => {
+      let source: ProjectFleetSource | undefined;
+      let unsubscribeSource: () => void = () => undefined;
+      const release = () => {
+        try {
+          unsubscribeSource();
+        } catch {
+          // A provider's failing cleanup stays inside the provider.
+        }
+        unsubscribeSource = () => undefined;
+      };
+      const bindSource = () => {
+        const next = boundProjectFleet(manifest.id, integrationId);
+        if (next === source) return;
+        release();
+        source = next;
+        if (next) {
+          try {
+            const unsubscribe = next.subscribe(listener);
+            unsubscribeSource = typeof unsubscribe === "function" ? unsubscribe : () => undefined;
+          } catch {
+            failedSources.add(next);
+          }
+        }
+        listener();
+      };
+      const unsubscribeActivation = subscribePluginActivation(manifest.id, bindSource);
+      bindSource();
+      return () => {
+        release();
         unsubscribeActivation();
       };
     },
@@ -1167,6 +1694,12 @@ export function registerManifestPlugins(options?: {
                       surface.id,
                       entries,
                     ),
+                  }
+                : {}),
+              ...(surface.header === "descriptor"
+                ? {
+                    header: "descriptor" as const,
+                    headerFactory: makeLazySurfaceHeader(manifest, surface.id, entries),
                   }
                 : {}),
               Render: makeLazySurface(manifest, surface.id, entries),

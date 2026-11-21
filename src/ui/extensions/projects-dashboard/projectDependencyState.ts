@@ -48,6 +48,11 @@ const OFFICIAL = {
   },
 } as const;
 
+/** Every official project integration slot, in a stable order. */
+export const OFFICIAL_PROJECT_INTEGRATION_IDS = Object.freeze(
+  Object.keys(OFFICIAL) as ProjectIntegrationId[],
+);
+
 export function officialProjectIntegration(
   registered: readonly OwnedProjectIntegration[],
   id: ProjectIntegrationId,

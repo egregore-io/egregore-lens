@@ -19,9 +19,11 @@ import {
   SOURCE_LABEL,
   STATUS_LABEL,
   KANBAN_STATUSES,
+  STATUS_GROUP_ORDER,
   actionDisplayTitle,
   addDays,
   assigneeLabel,
+  byTriageOrder,
   toDateKey,
   waitingOnLabel,
   type ActionItem,
@@ -30,6 +32,7 @@ import {
 import type { ProjectMeta } from "@/ui/extensions/host";
 import {
   AssigneeAvatar,
+  CopyAlias,
   Pill,
   PriorityGlyph,
   StatusRing,
@@ -129,24 +132,8 @@ export function TickTickActionList({
   );
 }
 
-const STATUS_GROUP_ORDER: ActionStatus[] = [
-  "in_progress",
-  "in_review",
-  "blocked",
-  "todo",
-  "backlog",
-  "done",
-];
-
-const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 } as const;
-
-function byTriageOrder(a: ActionItem, b: ActionItem) {
-  const priorityDelta = PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority];
-  if (priorityDelta) return priorityDelta;
-  return b.updatedAt - a.updatedAt;
-}
-
-function TriageRow({
+/** One list row; the Projects view renders the same row. */
+export function TriageRow({
   item,
   onMove,
   onSelect,
@@ -184,6 +171,7 @@ function TriageRow({
       >
         <StatusRing status={item.status} />
       </button>
+      {item.ref ? <CopyAlias alias={item.ref} what="task" className="lens-board-triage-ref" /> : null}
       <span className="lens-board-triage-title">{title}</span>
       {item.linearKey ? (
         <span className="lens-board-triage-key">{item.linearKey}</span>
@@ -326,6 +314,9 @@ export function KanbanBoard({
                         />
                         <div className="u-min-w-0 u-flex-1">
                           <div className="lens-board-kanban-card-title">
+                            {item.ref ? (
+                              <CopyAlias alias={item.ref} what="task" className="lens-board-kanban-card-ref" />
+                            ) : null}
                             {actionDisplayTitle(item)}
                           </div>
                           <div className="lens-board-kanban-card-desc">

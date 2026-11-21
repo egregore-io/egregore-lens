@@ -125,14 +125,31 @@ derived from the subject at creation that never changes afterwards.
 Append-only: body and authorship never change, no verb edits or deletes a
 comment, and a trigger refuses `UPDATE`. Each comment records `kind`
 (`note | ask | reply | system`), `author {type: user | agent, id, label}` and
-its provenance `source`: `local_user` (always user-authored, no relay ids) or
+its provenance `source`: `local_user` (always user-authored, no relay ids),
 `relay` (must carry `relay_provider_id` and `relay_message_id`, unique
-together). Table CHECKs enforce both. `comments.entry_append` accepts only
-`note`, `ask` and `system`, forbids extra fields, and defaults the author to
-`{id: "user", label: "User"}`: no local verb can record an agent reply.
-`note`/`ask` need an open thread; `system` may go on a closed one. Body: 1 to
-8000 characters, not blank, plain text, newline and tab the only control
-characters allowed.
+together) or `local_reply_door` (an agent-authored `reply` carrying
+`reply_to_entry_id` and its `reply_capability_id`, unique). Table CHECKs
+enforce all three. `local_reply_door` means a valid local reply capability
+presented by a same-user peer under the same profile binding; the author id
+and label come from the capability's captured recipient (host state), never
+from the caller, and it is never described as broker-authenticated proof of
+authorship. `comments.entry_append` accepts only `note`, `ask` and `system`,
+forbids extra fields, and defaults the author to `{id: "user", label:
+"User"}`: no local verb can record an agent reply. `note`/`ask` need an open
+thread; `system` may go on a closed one. Body: 1 to 8000 characters, not
+blank, plain text, newline and tab the only control characters allowed.
+
+**Metadata v1** (`lens/domains/comments/metadata.py`), immutable with its
+comment and read back as `metadata` (legacy comments read as empty):
+`{"v": 1, "mentions": [{"recipient": {project_id, kind, source, target_id},
+"label"}]}`. Unknown keys are refused at every level; at most 32 mentions;
+recipient fields are bounded like recipients; a label is 1 to 120 characters
+on one line and display-only; a duplicated identity, or one label for two
+identities, is refused; canonical UTF-8 at most 16 KiB. Omitted, `{"v": 1}`
+and `{"v": 1, "mentions": []}` all store `{"mentions":[],"v":1}`. Mentions are
+allowed only on human `note`/`ask` (each must name the thread's project) and
+on door replies (informational only: a reply's mentions never create
+recipients or capabilities).
 
 ## Recipients and delivery shape (no sending)
 
@@ -145,12 +162,38 @@ live alias. At most 32 are active per thread. Removal is a tombstone
 again returns it.
 
 At send admission (`admit_comment_for_delivery`, not a wire verb) a comment's
-recipients are frozen into a deduplicated snapshot
-(`comment_entry_recipients`) with `agent_id`/`session_id` evidence. Only
-recipients active at that moment can be admitted; a comment is admitted once
-and its snapshot is never rewritten (trigger). Later recipient changes never
-touch earlier snapshots and never cause earlier comments to be sent. Each
-snapshot row has its own append-only receipts (`record_comment_receipt`, not
+recipients are frozen into one snapshot (`comment_entry_recipients`) built
+from its defaults (`{thread_recipient_id, label, agent_id?, session_id?}`,
+`origin = 'thread'`) plus its mentions (`origin = 'mention'`, with the
+mention's ordinal and evidence). Mentions are for that comment only and never
+become thread recipients. Admission takes a host-constructed
+`AdmissionAuthority` (below) and is checked inside its transaction:
+
+- The entry is a local `note` or `ask`, and the authority checks pass.
+- The normalised request (entry and thread ids; the authority's kind, uid,
+  store identity, profile binding and ref; every default with its recipient
+  row identity, label and evidence; every mention from the frozen metadata
+  with its evidence; sorted by identity) is digested into
+  `comment_entry_admissions.request_digest`. An identical repeat returns the
+  frozen result with no side effects (nothing renewed, resurrected or minted,
+  no event); anything else is refused with code `frozen`.
+- Snapshot rows without an admission row (admitted before v2) are
+  `historical`: never labelled and never given a capability.
+- New issuance only: the thread is open; each default is an active recipient
+  of this thread and has a label; each mention exactly matches a
+  `project_runtime_links` row of the thread's captured project, whose id is
+  recorded (membership only, not eligibility, liveness or permission);
+  recipients merge by identity, a default also mentioned keeping
+  `origin = 'thread'` and the default's label; 1 to 32 recipients. Every new
+  row (`admission_version = 2`) carries a frozen label.
+
+The snapshot is never rewritten (trigger). Later recipient changes never touch
+earlier snapshots and never cause earlier comments to be sent. Admission
+returns, per recipient, `{snapshot_id, origin, recipient, label, link_id,
+mention_ordinal, request_id, capability_state, expires_at_ms,
+credential_path, credential: present | unavailable}`, never the secret or its
+digest, and emits `admitted` once. Each snapshot row has its own append-only
+receipts (`record_comment_receipt`, not
 a wire verb): `not_sent`, `accepted_by_bus` (needs the bus's `provider_id`
 and `message_id`), `failed`, `unknown`; no `delivered` state. A provider
 message id belongs to one snapshot row. Idempotency compares the complete
@@ -161,6 +204,119 @@ evidence, including a changed detail or an older state seen again, is
 appended as a new immutable receipt and becomes the latest (the highest
 per-recipient `number`). There are no replay fields or logic.
 
+## Reply capabilities and the local reply door (no wire verbs)
+
+Admission mints one reply capability per snapshot row
+(`comment_reply_capabilities`, `lens/domains/comments/capabilities.py`): a
+32-byte secret whose digest only is stored,
+`sha256("lens.comment-reply.v2\0" + profile_binding + "\0" +
+store_identity_id + "\0" + secret)`, a 128-bit `request_id`, a fixed 24-hour
+lifetime (`expires_at_ms = issued_at_ms + 86400000`) and single use. Per-state
+CHECKs make `issued`, `consumed` (with `reply_entry_id` and
+`submission_digest`) and `revoked` (with a reason) exact, and a transition
+trigger allows only `issued` to `consumed` or `revoked` with every other
+column unchanged (compared with `IS NOT`): the binding, digest, times, target
+identity, link, label and authority are immutable. Authority kinds are a
+closed set in code.
+
+**Store identity and profile binding.** `lens_store_identity` is one random
+row per database file (a trigger refuses UPDATE and DELETE). The profile
+binding is derived by the host from the configured data home, never stored as
+a source of truth or read from callers: `"pb1:" + sha256_hex(
+"lens.profile-binding.v1\0" + fsencode(realpath(LENS_DATA_HOME)) + "\0" +
+str(geteuid()))`, unavailable when the data home is not a directory owned by
+this user. Device and inode numbers are left out. A capability is valid only
+under the binding it was issued with: moving, renaming or cloning a data home
+(or copying its database and credential files elsewhere) invalidates
+outstanding capabilities (`invalid_capability`, consumed-receipt recovery
+included), which are reported `credential: unavailable`, never transferred,
+reissued or reminted, and whose files the new location's reconciliation
+removes. Restoring a data home in place is the same profile.
+
+**Trusted inputs** (`lens/domains/comments/authority.py`), frozen types that
+only host code holding a private token can construct, never from wire data,
+JSON or caller fields:
+
+- `AdmissionAuthority {kind, account_uid, store_identity_id, profile_binding,
+  ref}`. The only kind is `host_local_user` (the backend acting on the OS
+  user's explicit Send) with `ref = None`; the uid, store identity and a
+  freshly recomputed binding are checked inside the transaction; any other
+  kind (including a future grant kind until C34 can verify one) is refused.
+- `ReplyPeer {uid, pid, transport = 'unix_socket', store_identity_id,
+  profile_binding}`, to be built by the slice-2 socket ingress from peer
+  credentials. The uid, store identity and binding must match this process,
+  the database and the capability.
+
+In this slice no production code constructs either; tests use a fixture
+factory.
+
+**Credential files.** `<data home>/comment-reply/credentials/<request_id>`,
+two lines (`lens-comment-reply-v1`, the base64url secret). The data home and
+both subdirectories must be real directories (checked with `lstat`, never a
+symlink) owned by this user with no group or other bits; the subdirectories
+are created 0700 if missing; otherwise nothing is issued and the transaction
+rolls back, and nothing else's directory is chmodded or adopted. Inside the
+issuing transaction, before commit: each file is created with
+`O_EXCL|O_NOFOLLOW` mode 0600 through the directory handle, written and
+fsynced, then the directory is fsynced. A crash before commit leaves files
+with no row (no authority); after commit an identical repeat returns the
+frozen result; a file later missing, corrupt or unsafe is reported
+`unavailable`, never reminted (whoever already holds the token may still reply
+until expiry or revocation). **Reconciliation**
+(`reconcile_reply_credentials`, once per store and profile per process, before
+the first issuance or reply) holds `BEGIN IMMEDIATE`, the issuers' writer
+lock, through every row check, unlink and the directory fsync, so it can never
+catch an issuer between its fsync and its commit; a busy store skips it until
+the next start. It examines at most 10,000 entries without following
+symlinks, leaves (and logs) anything that is not a private regular file of
+this user, keeps a file only when its row is `issued` under the current
+binding, unlinks every other one, and never changes or mints a row. A file is
+also unlinked after its capability becomes terminal; that is tidying only, and
+no authority depends on a file's absence.
+
+**Local reply admission** (`admit_local_reply(request_id, token, body,
+metadata, peer)`, for the slice-2 ingress only). Before the transaction
+(nothing consumed on failure): request-id format, a 32-byte token, the peer
+checks, the body (1 to 8000 characters) and metadata rules, a 64 KiB bound on
+the parts, and `submission_digest = sha256("lens.comment-reply.submission.v1\0"
++ u64be(len(body_utf8)) + body_utf8 + canonical_metadata_json)` (the body as
+given; omitted metadata equals empty). Inside one transaction: the capability
+is found and its digest recomputed with the current binding and store
+identity and compared in constant time (unknown id, wrong token, or a binding
+or store mismatch: `invalid_capability`); a consumed capability with an
+identical submission returns the same minimal receipt even after expiry or
+close, with no append, no content and no event (a different one:
+`conflict`); `revoked` and `expired` refuse; the snapshot row, comment and
+thread must still exist and the thread be open (`thread_closed`), and a
+mention capability's link must still exist (`revoked`); the reply is appended
+(`kind = 'reply'`, `author_type = 'agent'`, author from the capability,
+`source = 'local_reply_door'`, `reply_to_entry_id`, `reply_capability_id`,
+the canonical metadata, the next `#m`) and the capability consumed; then
+`reply {entryId}` is emitted and the file unlinked. The receipt is
+`{request_id, reply_entry_id, reply_ref, accepted_at_ms}`, identical on
+recovery. Concurrent identical submissions consume once and the others
+recover the same receipt. Refusals (`ReplyRefused`) carry only a code; no
+secret, digest or content is returned, logged, put in an error or an event.
+
+**Revocation** moves only `issued` capabilities, in the triggering write's
+transaction, and is never undone (reopening a thread resurrects nothing):
+thread close (`thread_closed`), recipient removal for snapshot rows of that
+recipient (`recipient_removed`), explicit `cancel_reply_capability`
+(`cancelled`), and `revoke_for_authority(ref)` (`access_revoked`, wired when
+verifiable grants exist). Deleting a subject deletes its capabilities and
+admissions with its threads; deleted targets are never recreated. Runtime-link
+deletion (`target_deleted`) is integrated with the project-management slice,
+not here.
+
+**Refusal codes:** `invalid_capability`, `expired`, `revoked`, `conflict`,
+`thread_closed` (replies), `frozen`, `historical` (admission,
+`CommentAdmissionRefused`). None reveals content.
+
+**Not built in this slice:** any wire verb that issues capabilities, admits
+comments or accepts replies; issuance from the UI or the wire; live sending;
+reply intake (the socket ingress and helper command). These wait for
+bundled-consumer admission (C34) and socket peer validation.
+
 ## Verbs
 
 | Wire | Arguments | Result |
@@ -168,7 +324,7 @@ per-recipient `number`). There are no replay fields or logic.
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
 | `comments.thread_open` | `{subject, title?, recipients?}` | `CommentThread` |
-| `comments.entry_append` | `{thread_id, kind, body, author?}` | `CommentEntry` |
+| `comments.entry_append` | `{thread_id, kind, body, author?, metadata?}` | `CommentEntry` |
 | `comments.thread_close` / `comments.thread_reopen` | `{thread_id}` | `CommentThread` (idempotent) |
 | `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients}` |
 | `comments.recipient_add` | `{thread_id, recipient}` | `CommentThreadRecipient` |
@@ -188,7 +344,7 @@ table.
 
 Writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
 subjectKey, change: opened | appended | closed | reopened | recipient_added |
-recipient_removed | admitted | receipt, entryId?, recipientId?}`; a task
+recipient_removed | admitted | receipt | reply, entryId?, recipientId?}`; a task
 deleted with its threads emits `{threadId: null, subjectKind: "task",
 subjectKey, change: "subject_deleted", threadCount}`. The renderer receives
 it through the global AG-UI bridge as `LENS_COMMENT_THREADS_REFRESH_EVENT`;

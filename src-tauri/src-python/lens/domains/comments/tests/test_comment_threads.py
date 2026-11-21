@@ -218,10 +218,20 @@ def _remove_recipient(thread_id: str, recipient_id: str) -> Any:
 
 
 def _admit(entry_id: str, recipients: list[dict[str, Any]]) -> Any:
-    from lens.domains.comments.threads import admit_comment_for_delivery
+    """Admit with a test-built host authority; returns the frozen snapshot rows."""
+    import lens.stores.scaffold_cache as sc_mod
+    from lens.domains.comments import threads
+    from lens.domains.comments.tests.test_comment_admission import trusted_authority
     from lens.schemas import CommentAdmissionArgs
 
-    return _run(admit_comment_for_delivery(CommentAdmissionArgs(entry_id=entry_id, recipients=recipients), _FakeHandle()))
+    chosen = [{"label": "Recipient", **item} for item in recipients]
+    body = CommentAdmissionArgs(entry_id=entry_id, recipients=chosen)
+    _run(threads.admit_comment_for_delivery(body, trusted_authority(sc_mod.UI_CACHE_DB_PATH), _FakeHandle()))
+    conn = sqlite3.connect(sc_mod.UI_CACHE_DB_PATH)
+    try:
+        return threads._snapshots(conn, [entry_id]).get(entry_id, [])
+    finally:
+        conn.close()
 
 
 def _receipt(entry_recipient_id: str, state: str, **args: Any) -> Any:
@@ -620,8 +630,9 @@ def test_admission_freezes_a_snapshot_that_later_changes_never_touch(tmp_path, e
     paul, bob = _recipients(thread.id)
     entry = _append(thread.id, "ask", "Review?")
 
+    with pytest.raises(RuntimeError, match="named twice"):
+        _admit(entry.id, [{"thread_recipient_id": paul.id}, {"thread_recipient_id": paul.id}])
     snapshot = _admit(entry.id, [
-        {"thread_recipient_id": paul.id, "agent_id": "agent-paul", "session_id": "s-1"},
         {"thread_recipient_id": paul.id, "agent_id": "agent-paul", "session_id": "s-1"},
         {"thread_recipient_id": bob.id},
     ])
@@ -657,7 +668,7 @@ def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_pat
     with pytest.raises(RuntimeError, match="only local note and ask comments are delivered"):
         _admit(system.id, [{"thread_recipient_id": _recipients(one.id)[0].id}])
     (paul,) = _recipients(one.id)
-    with pytest.raises(RuntimeError, match="named twice with different evidence"):
+    with pytest.raises(RuntimeError, match="named twice"):
         _admit(entry.id, [
             {"thread_recipient_id": paul.id, "agent_id": "a"},
             {"thread_recipient_id": paul.id, "agent_id": "b"},

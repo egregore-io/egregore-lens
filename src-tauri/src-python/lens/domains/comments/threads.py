@@ -31,6 +31,7 @@ subjectKind, subjectKey, change, entryId?, recipientId?}``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -49,9 +50,12 @@ from lens.domains.projects.action_board_rules import (
     single_line_text,
 )
 from lens.domains.comments.availability import require_available
+from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
+from lens.domains.comments.metadata import validate_v1 as validate_metadata
 from lens.domains.projects.action_items import _read_connection, _write_transaction
 from lens.schemas import (
     CommentAdmissionArgs,
+    CommentAdmissionResult,
     CommentAuthor,
     CommentEntriesListArgs,
     CommentEntriesListResult,
@@ -109,14 +113,34 @@ _ENTRY_COLUMNS = (
     "id, thread_id, number, kind, author_type, author_id, author_label, source, "
     "relay_provider_id, relay_message_id, body, created_at"
 )
+#: Read shape of a comment: the v1 columns plus the v2 metadata and reply fields.
+_ENTRY_READ_COLUMNS = _ENTRY_COLUMNS + ", metadata_json, reply_to_entry_id, reply_capability_id"
 _RECIPIENT_COLUMNS = "id, thread_id, project_id, kind, source, target_id, added_at, removed_at"
 _SNAPSHOT_COLUMNS = (
     "id, entry_id, thread_recipient_id, project_id, kind, source, target_id, "
     "agent_id, session_id, admitted_at"
 )
+_SNAPSHOT_READ_COLUMNS = _SNAPSHOT_COLUMNS + ", origin, mention_ordinal, link_id, label"
+#: At most this many recipients in one comment's effective snapshot.
+_ADMISSION_MAX = 32
 _RECEIPT_COLUMNS = (
     "id, entry_recipient_id, number, state, provider_id, message_id, detail, recorded_at"
 )
+
+
+class CommentAdmissionRefused(RuntimeError):
+    """An admission refused with a C39 code (``frozen`` or ``historical``)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def capabilities() -> Any:
+    """The capabilities module (imported late: it imports this one)."""
+    from lens.domains.comments import capabilities as module
+
+    return module
 
 
 class CommentSubjectHasThreadsError(RuntimeError):
@@ -217,7 +241,7 @@ def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRe
         return {}
     marks = ", ".join("?" for _ in entry_ids)
     rows = conn.execute(
-        f"SELECT {_SNAPSHOT_COLUMNS} FROM comment_entry_recipients"
+        f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
         f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
         entry_ids,
     ).fetchall()
@@ -243,12 +267,16 @@ def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRe
     for row in rows:
         (
             snapshot_id, entry_id, thread_recipient_id, project_id, kind, source,
-            target_id, agent_id, session_id, admitted_at,
+            target_id, agent_id, session_id, admitted_at, origin, mention_ordinal, link_id, label,
         ) = row
         out.setdefault(str(entry_id), []).append(
             CommentEntryRecipient(
                 id=str(snapshot_id),
-                thread_recipient_id=str(thread_recipient_id),
+                origin=str(origin),
+                thread_recipient_id=None if thread_recipient_id is None else str(thread_recipient_id),
+                mention_ordinal=None if mention_ordinal is None else int(mention_ordinal),
+                link_id=None if link_id is None else str(link_id),
+                label=None if label is None else str(label),
                 recipient=_identity(project_id, kind, source, target_id),
                 agent_id=None if agent_id is None else str(agent_id),
                 session_id=None if session_id is None else str(session_id),
@@ -266,6 +294,7 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
         (
             entry_id, thread_id, number, kind, author_type, author_id, author_label,
             source, relay_provider_id, relay_message_id, body, created_at,
+            metadata_json, reply_to_entry_id, reply_capability_id,
         ) = row
         entries.append(
             CommentEntry(
@@ -283,6 +312,9 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
                 ),
                 body=str(body),
                 created_at=_project_ms(created_at),
+                metadata=parse_stored_metadata(metadata_json),
+                reply_to_entry_id=None if reply_to_entry_id is None else str(reply_to_entry_id),
+                reply_capability_id=None if reply_capability_id is None else str(reply_capability_id),
                 recipients=snapshots.get(str(entry_id), []),
             )
         )
@@ -310,7 +342,7 @@ def _entry_page(
     """The ``limit`` newest comments numbered below ``before``, oldest first."""
     rows = conn.execute(
         f"""
-        SELECT {_ENTRY_COLUMNS} FROM comment_entries
+        SELECT {_ENTRY_READ_COLUMNS} FROM comment_entries
         WHERE thread_id = ? AND (? IS NULL OR number < ?)
         ORDER BY number DESC
         LIMIT ?
@@ -324,7 +356,7 @@ def _entry_page(
 
 def _read_entry(conn: Any, thread: CommentThread, number: int) -> CommentEntry | None:
     row = conn.execute(
-        f"SELECT {_ENTRY_COLUMNS} FROM comment_entries WHERE thread_id = ? AND number = ?",
+        f"SELECT {_ENTRY_READ_COLUMNS} FROM comment_entries WHERE thread_id = ? AND number = ?",
         (thread.id, number),
     ).fetchone()
     return None if row is None else _entries_from_rows(conn, [row], thread)[0]
@@ -590,18 +622,25 @@ async def comment_entry_append_impl(
         raise RuntimeError("comment body cannot be empty")
     author_id = single_line_text(body.author.id, "author id", max_len=_AUTHOR_ID_MAX, required=True)
     author_label = single_line_text(body.author.label, "author label", max_len=_AUTHOR_LABEL_MAX, required=True)
+    metadata = validate_metadata(body.metadata)
+    if metadata["mentions"] and body.kind not in _DELIVERABLE_KINDS:
+        raise RuntimeError("mentions are allowed only on note and ask comments")
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         if thread.state == "closed" and body.kind != "system":
             raise RuntimeError(f"comment thread is closed: {thread_id}")
+        for item in metadata["mentions"]:
+            if item["recipient"]["project_id"] != thread.project_id:
+                raise RuntimeError("a mention must name the thread's project")
         entry_id = uuid.uuid4().hex
         number = thread.entry_count + 1
         conn.execute(
             f"""
-            INSERT INTO comment_entries ({_ENTRY_COLUMNS})
-            VALUES (?, ?, ?, ?, 'user', ?, ?, 'local_user', NULL, NULL, ?, ?)
+            INSERT INTO comment_entries ({_ENTRY_COLUMNS}, metadata_json)
+            VALUES (?, ?, ?, ?, 'user', ?, ?, 'local_user', NULL, NULL, ?, ?, ?)
             """,
-            (entry_id, thread_id, number, body.kind, author_id, author_label, text, time.time()),
+            (entry_id, thread_id, number, body.kind, author_id, author_label, text, time.time(),
+             canonical_json(metadata)),
         )
         entry = _read_entry(conn, thread, number)
     assert entry is not None
@@ -619,8 +658,12 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
             "UPDATE comment_threads SET state = ?, closed_at = ? WHERE id = ?",
             (state, time.time() if state == "closed" else None, thread_id),
         )
+        revoked: list[str] = []
+        if state == "closed":
+            revoked = capabilities().revoke_issued(conn, "thread_id = ?", (thread_id,), "thread_closed")
         thread = _require_thread(conn, thread_id)
     emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, change))
+    capabilities().tidy_credentials(revoked)
     return thread
 
 
@@ -678,10 +721,17 @@ async def comment_recipient_remove_impl(
         if row is None:
             raise RuntimeError(f"comment thread recipient not found: {recipient_id}")
         changed = row[7] is None
+        revoked: list[str] = []
         if changed:
             conn.execute(
                 "UPDATE comment_thread_recipients SET removed_at = ? WHERE id = ?",
                 (time.time(), recipient_id),
+            )
+            revoked = capabilities().revoke_issued(
+                conn,
+                "entry_recipient_id IN (SELECT id FROM comment_entry_recipients WHERE thread_recipient_id = ?)",
+                (recipient_id,),
+                "recipient_removed",
             )
             row = conn.execute(
                 f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ?",
@@ -689,6 +739,7 @@ async def comment_recipient_remove_impl(
             ).fetchone()
     if changed:
         emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "recipient_removed", recipientId=recipient_id))
+    capabilities().tidy_credentials(revoked)
     return _recipient_from_row(row)
 
 
@@ -696,62 +747,224 @@ async def comment_recipient_remove_impl(
 # Send-side shapes (for the future relay; deliberately not wire verbs)
 # ---------------------------------------------------------------------------
 
+def _admission_request(
+    conn: Any,
+    entry: tuple[Any, ...],
+    thread: CommentThread,
+    defaults: list[tuple[str, str, str | None, str | None]],
+    mention_evidence: dict[int, tuple[str | None, str | None]],
+    authority: Any,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The complete normalised request, plus the default and mention parts."""
+    default_parts = []
+    for recipient_id, label, agent_id, session_id in defaults:
+        row = conn.execute(
+            f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ? AND thread_id = ?",
+            (recipient_id, thread.id),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
+        default_parts.append({
+            "origin": "thread",
+            "thread_recipient_id": recipient_id,
+            "mention_ordinal": None,
+            "identity": list(row[2:6]),
+            "label": label,
+            "agent_id": agent_id,
+            "session_id": session_id,
+            "_active": row[7] is None,
+        })
+    mentions = parse_stored_metadata(entry[3])["mentions"]
+    unknown = sorted(set(mention_evidence) - set(range(1, len(mentions) + 1)))
+    if unknown:
+        raise RuntimeError(f"the comment has no mention {unknown[0]}")
+    mention_parts = []
+    for ordinal, item in enumerate(mentions, start=1):
+        agent_id, session_id = mention_evidence.get(ordinal, (None, None))
+        r = item["recipient"]
+        mention_parts.append({
+            "origin": "mention",
+            "thread_recipient_id": None,
+            "mention_ordinal": ordinal,
+            "identity": [r["project_id"], r["kind"], r["source"], r["target_id"]],
+            "label": item["label"],
+            "agent_id": agent_id,
+            "session_id": session_id,
+        })
+    request = {
+        "v": 2,
+        "entry_id": str(entry[0]),
+        "thread_id": thread.id,
+        "authority": {
+            "kind": authority.kind,
+            "account_uid": authority.account_uid,
+            "store_identity_id": authority.store_identity_id,
+            "profile_binding": authority.profile_binding,
+            "ref": authority.ref,
+        },
+        "recipients": sorted(
+            ({k: v for k, v in part.items() if not k.startswith("_")} for part in default_parts + mention_parts),
+            key=lambda part: (part["identity"], part["origin"], part["thread_recipient_id"] or "",
+                              part["mention_ordinal"] or 0),
+        ),
+    }
+    return request, default_parts, mention_parts
+
+
 async def admit_comment_for_delivery(
     body: CommentAdmissionArgs,
+    authority: Any,
     app_handle: "AppHandle",
-) -> list[CommentEntryRecipient]:
-    """Freeze a comment's recipient snapshot. Sends nothing.
+) -> CommentAdmissionResult:
+    """Freeze a comment's recipient snapshot and mint one reply capability per
+    recipient. Sends nothing.
 
-    Only a local ``note``/``ask`` can be admitted, once. Every named thread
-    recipient must be ACTIVE on the comment's thread now (removed recipients
-    have no authority for new comments). Duplicates collapse. The snapshot is
-    never rewritten, and later recipient changes never reach it.
+    ``authority`` is a host-constructed ``AdmissionAuthority`` (never built
+    from wire data). The normalised request (entry, thread, authority,
+    defaults with their thread-recipient rows and labels, mentions with their
+    ordinals, all evidence) is digested; an identical repeat returns the
+    frozen result with no side effects, anything else is refused as frozen.
+    A comment with snapshot rows but no admission row (admitted before v2) is
+    historical and never given capabilities. New issuance requires an open
+    thread, active defaults, mentions matching a runtime link of the thread's
+    captured project (link id recorded), and 1 to 32 recipients after merging
+    by identity (a default also mentioned keeps the default's label).
     """
+    from lens.domains.comments.authority import check_authority
+
+    caps = capabilities()
     entry_id = entity_id(body.entry_id, "comment id")
-    if not body.recipients:
-        raise RuntimeError("admission needs at least one recipient")
-    if len(body.recipients) > _ACTIVE_RECIPIENTS_MAX:
-        raise RuntimeError(f"admission takes at most {_ACTIVE_RECIPIENTS_MAX} recipients")
-    wanted: dict[str, tuple[str | None, str | None]] = {}
+    if len(body.recipients) > _ADMISSION_MAX or len(body.mentions) > _ADMISSION_MAX:
+        raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
+    defaults: list[tuple[str, str, str | None, str | None]] = []
+    seen_defaults: set[str] = set()
     for item in body.recipients:
         recipient_id = entity_id(item.thread_recipient_id, "thread recipient id")
-        evidence = (
+        if recipient_id in seen_defaults:
+            raise RuntimeError(f"recipient {recipient_id} is named twice")
+        seen_defaults.add(recipient_id)
+        defaults.append((
+            recipient_id,
+            single_line_text(item.label, "recipient label", max_len=_AUTHOR_LABEL_MAX, required=True),
+            _optional_evidence(item.agent_id, "agent_id"),
+            _optional_evidence(item.session_id, "session_id"),
+        ))
+    mention_evidence: dict[int, tuple[str | None, str | None]] = {}
+    for item in body.mentions:
+        if type(item.ordinal) is not int or item.ordinal < 1 or item.ordinal in mention_evidence:
+            raise RuntimeError("mention evidence needs distinct positive ordinals")
+        mention_evidence[item.ordinal] = (
             _optional_evidence(item.agent_id, "agent_id"),
             _optional_evidence(item.session_id, "session_id"),
         )
-        if wanted.setdefault(recipient_id, evidence) != evidence:
-            raise RuntimeError(f"recipient {recipient_id} is named twice with different evidence")
-    now = time.time()
-    with _comment_write() as conn:
-        entry = conn.execute(
-            "SELECT thread_id, kind, source FROM comment_entries WHERE id = ?", (entry_id,)
-        ).fetchone()
-        if entry is None:
-            raise RuntimeError(f"comment not found: {entry_id}")
-        if str(entry[1]) not in _DELIVERABLE_KINDS or str(entry[2]) != "local_user":
-            raise RuntimeError("only local note and ask comments are delivered")
-        thread = _require_thread(conn, str(entry[0]))
-        if conn.execute(
-            "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
-        ).fetchone() is not None:
-            raise RuntimeError("comment already admitted; its recipient snapshot is frozen")
-        for recipient_id, (agent_id, session_id) in wanted.items():
-            row = conn.execute(
-                f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ? AND thread_id = ?",
-                (recipient_id, thread.id),
+    caps.reconcile_once()
+    written: list[str] = []
+    replayed = False
+    try:
+        with _comment_write() as conn:
+            entry = conn.execute(
+                "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
+                (entry_id,),
             ).fetchone()
-            if row is None or row[7] is not None:
-                raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
-            conn.execute(
-                f"""
-                INSERT OR IGNORE INTO comment_entry_recipients ({_SNAPSHOT_COLUMNS}, origin)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'thread')
-                """,
-                (uuid.uuid4().hex, entry_id, recipient_id, *row[2:6], agent_id, session_id, now),
+            if entry is None:
+                raise RuntimeError(f"comment not found: {entry_id}")
+            if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
+                raise RuntimeError("only local note and ask comments are delivered")
+            check_authority(conn, authority)
+            thread = _require_thread(conn, str(entry[1]))
+            request, default_parts, mention_parts = _admission_request(
+                conn, entry, thread, defaults, mention_evidence, authority
             )
-        snapshot = _snapshots(conn, [entry_id]).get(entry_id, [])
-    emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=entry_id))
-    return snapshot
+            digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
+            existing = conn.execute(
+                "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+            ).fetchone()
+            if existing is not None:
+                if str(existing[0]) != digest:
+                    raise CommentAdmissionRefused(
+                        "frozen", "comment already admitted; its recipient snapshot is frozen"
+                    )
+                replayed = True
+            else:
+                if conn.execute(
+                    "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+                ).fetchone() is not None:
+                    raise CommentAdmissionRefused(
+                        "historical", "comment was admitted before reply capabilities existed; it is historical"
+                    )
+                _issue(conn, thread, entry_id, digest, authority, default_parts, mention_parts, written)
+            result = caps.admission_result(conn, entry_id, replayed=replayed)
+    except BaseException:
+        caps._discard_files_after_rollback(written)
+        raise
+    if not replayed:
+        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=entry_id))
+    return result
+
+
+def _issue(
+    conn: Any,
+    thread: CommentThread,
+    entry_id: str,
+    digest: str,
+    authority: Any,
+    default_parts: list[dict[str, Any]],
+    mention_parts: list[dict[str, Any]],
+    written: list[str],
+) -> None:
+    """New issuance inside the admission transaction. Every credential file
+    written is appended to ``written`` (discarded if the transaction fails)."""
+    caps = capabilities()
+    if thread.state != "open":
+        raise RuntimeError(f"comment thread is closed: {thread.id}")
+    effective: dict[tuple[str, ...], dict[str, Any]] = {}
+    for part in default_parts:
+        if not part["_active"]:
+            raise RuntimeError(f"recipient {part['thread_recipient_id']} is not an active recipient of this thread")
+        effective.setdefault(tuple(part["identity"]), dict(part, link_id=None))
+    for part in mention_parts:
+        project_id, kind, source, target_id = part["identity"]
+        linked = conn.execute(
+            "SELECT id FROM project_runtime_links WHERE project_id = ? AND kind = ? AND source = ?"
+            " AND target_id = ? ORDER BY id LIMIT 1",
+            (project_id, kind, source, target_id),
+        ).fetchone()
+        if linked is None or thread.project_id is None or project_id != thread.project_id:
+            raise RuntimeError(
+                f"mention {part['mention_ordinal']} does not match a runtime link of the thread's project"
+            )
+        effective.setdefault(tuple(part["identity"]), dict(part, link_id=str(linked[0])))
+    if not effective:
+        raise RuntimeError("admission needs at least one recipient")
+    if len(effective) > _ADMISSION_MAX:
+        raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
+    now = time.time()
+    now_ms = caps._now_ms()
+    conn.execute(
+        """
+        INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,
+            authority_kind, authority_account_uid, authority_ref, request_digest, recipient_count,
+            admitted_at_ms)
+        VALUES (?, 2, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (entry_id, thread.id, authority.store_identity_id, authority.kind, authority.account_uid,
+         authority.ref, digest, len(effective), now_ms),
+    )
+    issued = []
+    for identity, part in effective.items():
+        snapshot_id = uuid.uuid4().hex
+        conn.execute(
+            f"""
+            INSERT INTO comment_entry_recipients ({_SNAPSHOT_COLUMNS}, origin, mention_ordinal, link_id,
+                label, admission_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+            """,
+            (snapshot_id, entry_id, part["thread_recipient_id"], *identity, part["agent_id"],
+             part["session_id"], now, part["origin"], part["mention_ordinal"], part["link_id"],
+             part["label"]),
+        )
+        issued.append((snapshot_id, identity, part))
+    caps.mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, written)
 
 
 async def record_comment_receipt(
@@ -861,6 +1074,8 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
 
     Without ``delete_threads`` a subject that has threads cannot be deleted
     (``CommentSubjectHasThreadsError`` with the count) and nothing changes.
+    With it, reply capabilities, admissions, receipts, snapshots, comments,
+    recipients and threads are all deleted in the caller's transaction.
     """
     (count,) = conn.execute(
         "SELECT COUNT(*) FROM comment_threads WHERE subject_kind = ? AND subject_key = ?",
@@ -874,6 +1089,10 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     threads = "SELECT id FROM comment_threads WHERE subject_kind = ? AND subject_key = ?"
     entries = f"SELECT id FROM comment_entries WHERE thread_id IN ({threads})"
     snapshots = f"SELECT id FROM comment_entry_recipients WHERE entry_id IN ({entries})"
+    # Capabilities and admissions go first, in the same transaction: a deleted
+    # target can never accept a reply and is never recreated.
+    conn.execute(f"DELETE FROM comment_reply_capabilities WHERE thread_id IN ({threads})", (kind, key))
+    conn.execute(f"DELETE FROM comment_entry_admissions WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_entry_receipts WHERE entry_recipient_id IN ({snapshots})", (kind, key))
     conn.execute(f"DELETE FROM comment_entry_recipients WHERE entry_id IN ({entries})", (kind, key))
     conn.execute(f"DELETE FROM comment_entries WHERE thread_id IN ({threads})", (kind, key))

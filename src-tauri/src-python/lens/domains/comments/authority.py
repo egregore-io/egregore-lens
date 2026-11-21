@@ -1,4 +1,5 @@
-"""Host-trusted inputs for comment delivery: the profile binding.
+"""Host-trusted inputs for comment delivery: the profile binding, and the
+AdmissionAuthority and ReplyPeer types.
 
 The profile binding identifies the exact Lens data home (profile) this process
 runs for. It is derived by the host from the configured data home, never
@@ -17,7 +18,9 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 class ProfileBindingUnavailable(RuntimeError):
@@ -54,3 +57,88 @@ def profile_binding_or_unavailable() -> str:
         return profile_binding()
     except ProfileBindingUnavailable:
         return "pb-unavailable:" + os.path.realpath(_data_home())
+
+
+# ---------------------------------------------------------------------------
+# Trusted inputs. Constructed only by host code holding ``_HOST``; never from
+# wire data, JSON or caller fields. In this slice no production code path
+# constructs either (tests use a fixture factory): issuance from the UI or the
+# wire, live sending and reply intake wait for bundled-consumer admission (C34)
+# and socket peer validation (slice 2).
+# ---------------------------------------------------------------------------
+
+_HOST = object()
+
+#: Authority kinds a capability may be issued under. ``bundled_consumer_grant``
+#: stays refused until C34 can supply a verifiable grant.
+SUPPORTED_AUTHORITY_KINDS = frozenset({"host_local_user"})
+
+
+@dataclass(frozen=True)
+class AdmissionAuthority:
+    """Who is admitting a comment for delivery: the backend acting on the OS
+    user's explicit Send (``host_local_user``)."""
+
+    kind: str
+    account_uid: int
+    store_identity_id: str
+    profile_binding: str
+    ref: str | None
+    _token: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._token is not _HOST:
+            raise TypeError("AdmissionAuthority is constructed only by the host")
+
+
+@dataclass(frozen=True)
+class ReplyPeer:
+    """The verified local peer that presented a reply (built by the socket ingress)."""
+
+    uid: int
+    pid: int
+    transport: str
+    store_identity_id: str
+    profile_binding: str
+    _token: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self._token is not _HOST:
+            raise TypeError("ReplyPeer is constructed only by the host")
+
+
+def read_store_identity(conn: Any) -> str:
+    row = conn.execute("SELECT id FROM lens_store_identity WHERE singleton = 1").fetchone()
+    if row is None:
+        raise RuntimeError("the store identity is missing")
+    return str(row[0])
+
+
+def check_authority(conn: Any, authority: object) -> None:
+    """Verify a trusted authority inside the admission transaction."""
+    if not isinstance(authority, AdmissionAuthority):
+        raise RuntimeError("admission needs a host-constructed authority")
+    if authority.kind not in SUPPORTED_AUTHORITY_KINDS:
+        raise RuntimeError("unsupported authority kind")
+    if authority.account_uid != os.geteuid():
+        raise RuntimeError("the authority account does not match this process")
+    if authority.store_identity_id != read_store_identity(conn):
+        raise RuntimeError("the authority store identity does not match this store")
+    if authority.profile_binding != profile_binding():
+        raise RuntimeError("the authority profile binding does not match this data home")
+    if authority.kind == "host_local_user" and authority.ref is not None:
+        raise RuntimeError("a host_local_user authority ref must be empty")
+
+
+def peer_problem(peer: object) -> str | None:
+    """Pre-transaction peer checks (uid and profile binding)."""
+    if not isinstance(peer, ReplyPeer) or peer.transport != "unix_socket":
+        return "peer"
+    if peer.uid != os.geteuid():
+        return "peer"
+    try:
+        if peer.profile_binding != profile_binding():
+            return "peer"
+    except ProfileBindingUnavailable:
+        return "peer"
+    return None

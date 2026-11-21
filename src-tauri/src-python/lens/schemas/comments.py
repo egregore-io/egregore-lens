@@ -65,8 +65,15 @@ class CommentEntryRecipient(BaseModel):
     """
 
     id: str
-    thread_recipient_id: str
+    #: ``thread`` (a thread recipient) or ``mention`` (comment-only).
+    origin: str = "thread"
+    thread_recipient_id: str | None = None
+    mention_ordinal: int | None = None
+    #: The project runtime link a mention matched at admission.
+    link_id: str | None = None
     recipient: CommentRecipientIdentity
+    #: Frozen display label (display only, never identity); None on legacy rows.
+    label: str | None = None
     agent_id: str | None = None
     session_id: str | None = None
     admitted_at: int
@@ -94,9 +101,14 @@ class CommentEntry(BaseModel):
     ``id`` is the immutable primary id; ``ref`` (``TH-<n>#<number>``) is a
     display alias unique within this Lens data root only. ``source`` is the
     authorship provenance: ``local_user`` (typed in this Lens; always
-    ``author.type == "user"``) or ``relay`` (arrived through a provider;
-    carries ``relay``). ``recipients`` is the frozen delivery snapshot,
-    empty until the comment is admitted for sending.
+    ``author.type == "user"``), ``relay`` (arrived through a provider;
+    carries ``relay``) or ``local_reply_door`` (a valid local reply capability
+    presented by a same-user peer under this data home: the author is the
+    capability's captured recipient, never caller-supplied, and this is not
+    broker-authenticated proof of authorship). ``recipients`` is the frozen
+    delivery snapshot, empty until the comment is admitted for sending.
+    ``metadata`` is the comment's immutable v1 metadata (legacy comments read
+    as empty).
     """
 
     id: str
@@ -109,6 +121,9 @@ class CommentEntry(BaseModel):
     relay: CommentRelayRef | None = None
     body: str
     created_at: int
+    metadata: dict[str, Any] = {"mentions": [], "v": 1}
+    reply_to_entry_id: str | None = None
+    reply_capability_id: str | None = None
     recipients: list[CommentEntryRecipient] = []
 
 
@@ -219,6 +234,8 @@ class CommentEntryAppendArgs(BaseModel):
     kind: str
     body: str
     author: CommentLocalAuthor = CommentLocalAuthor()
+    #: Metadata v1 (``{"v": 1, "mentions": [...]}``); omitted means empty.
+    metadata: dict[str, Any] | None = None
 
 
 class CommentThreadStateArgs(BaseModel):
@@ -248,18 +265,74 @@ class CommentRecipientRemoveArgs(BaseModel):
 
 
 class CommentAdmissionRecipient(BaseModel):
-    """One thread recipient admitted for a comment, with resolved evidence."""
+    """One default (thread) recipient admitted for a comment, with its frozen
+    label and resolved evidence."""
+
+    model_config = ConfigDict(extra="forbid")
 
     thread_recipient_id: str
+    label: str
+    agent_id: str | None = None
+    session_id: str | None = None
+
+
+class CommentMentionEvidence(BaseModel):
+    """Resolved evidence for the comment's mention at ``ordinal`` (1-based)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ordinal: int
     agent_id: str | None = None
     session_id: str | None = None
 
 
 class CommentAdmissionArgs(BaseModel):
-    """Freeze a comment's recipient snapshot (send-side; not a wire verb)."""
+    """Freeze a comment's recipient snapshot (send-side; not a wire verb).
+
+    The snapshot is the defaults plus the comment's mentions, deduplicated.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     entry_id: str
-    recipients: list[CommentAdmissionRecipient]
+    recipients: list[CommentAdmissionRecipient] = []
+    mentions: list[CommentMentionEvidence] = []
+
+
+class CommentAdmittedRecipient(BaseModel):
+    """One admitted recipient and its reply capability. Never carries the
+    secret or its digest."""
+
+    snapshot_id: str
+    origin: str
+    recipient: CommentRecipientIdentity
+    label: str
+    link_id: str | None = None
+    mention_ordinal: int | None = None
+    request_id: str
+    capability_state: str
+    expires_at_ms: int
+    credential_path: str
+    #: ``present`` or ``unavailable`` (missing, corrupt, unsafe, or bound to
+    #: another data home). An unavailable credential is never reminted.
+    credential: str
+
+
+class CommentAdmissionResult(BaseModel):
+    entry_id: str
+    admitted_at_ms: int
+    #: True when this call returned an earlier identical admission unchanged.
+    replayed: bool = False
+    recipients: list[CommentAdmittedRecipient] = []
+
+
+class CommentReplyReceipt(BaseModel):
+    """The minimal receipt of an accepted local reply (no content)."""
+
+    request_id: str
+    reply_entry_id: str
+    reply_ref: str
+    accepted_at_ms: int
 
 
 class CommentReceiptArgs(BaseModel):

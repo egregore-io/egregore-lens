@@ -1,6 +1,7 @@
 // Guard (C37, Projects view): the Action Board gets projects only through the
-// bundled-extension host door (`listProjects` from src/ui/extensions/host.ts,
-// the runtime `projects.list` binding) and follows them only through the
+// bundled-extension host door (`useProjectsListReader` for the Projects view,
+// bound to its runtime's `projects.list`; the legacy `listProjects` for the
+// surface's existing one-shot read) and follows them only through the
 // bridged `projects_changed` event (`LENS_PROJECTS_REFRESH_EVENT`, C35). It
 // imports no Projects feature or extension code, and Projects imports no
 // Action Board code: between the two, the project integration port is the
@@ -63,31 +64,45 @@ describe("Action Board projects seam", () => {
   });
 
   it("lists projects only through the host door, which is the runtime projects binding", () => {
+    // The Projects view reads through the instance-bound reader; the surface's
+    // existing one-shot read (list colours, assistant) keeps the legacy door.
+    const readers = sourceFiles(BOARD).filter((file) => /\buseProjectsListReader\b/.test(read(file)));
+    expect(readers).toEqual([`${BOARD}/actionBoardProjectsSource.ts`]);
     const callers = sourceFiles(BOARD).filter((file) => /\blistProjects\b/.test(read(file)));
-    expect(callers).toEqual([
-      `${BOARD}/ActionBoardSurface.tsx`,
-      `${BOARD}/actionBoardProjectsSource.ts`,
-    ]);
-    for (const file of callers) {
+    expect(callers).toEqual([`${BOARD}/ActionBoardSurface.tsx`]);
+    for (const [file, name] of [
+      [readers[0], "useProjectsListReader"],
+      [callers[0], "listProjects"],
+    ] as const) {
       expect(read(file), file).toMatch(
-        /import\s*\{[^}]*\blistProjects\b[^}]*\}\s*from\s*["']@\/ui\/extensions\/host["']/,
+        new RegExp(String.raw`import\s*\{[^}]*\b${name}\b[^}]*\}\s*from\s*["']@\/ui\/extensions\/host["']`),
       );
     }
     const direct = sourceFiles(BOARD).filter((file) =>
-      /\bprojects\s*\.\s*list\s*\(|projects\.list_projects|getLensRuntime\s*\(/.test(read(file)),
+      /\bprojects\s*\.\s*list\s*\(|projects\.list_projects|getLensRuntime\s*\(|useLensRuntime(Optional)?\s*\(\s*\)\s*\??\.\s*projects/.test(
+        read(file),
+      ),
     );
     expect(direct).toEqual([]);
 
-    // The door re-exports the runtime binding, not Projects UI code.
+    // The door re-exports the runtime bindings, not Projects UI code.
     const host = read("src/ui/extensions/host.ts");
-    const block = [...host.matchAll(/export\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)].find((match) =>
-      /\blistProjects\b/.test(match[1]),
-    );
-    // (A regex, not a string: this file sits under the extension import scan.)
-    expect(block?.[2]).toMatch(/^@\/stores\/extensions\/extensionRuntime$/);
-    expect(read("src/stores/extensions/extensionRuntime.ts")).toMatch(
+    for (const name of ["listProjects", "useProjectsListReader"]) {
+      const block = [...host.matchAll(/export\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)].find((match) =>
+        new RegExp(String.raw`\b${name}\b`).test(match[1]),
+      );
+      // (A regex, not a string: this file sits under the extension import scan.)
+      expect(block?.[2], name).toMatch(/^@\/stores\/extensions\/extensionRuntime$/);
+    }
+    const runtime = read("src/stores/extensions/extensionRuntime.ts");
+    // The legacy door is unchanged: it resolves the installed runtime per call.
+    expect(runtime).toMatch(
       /export const listProjects[^=]*=\s*\(\.\.\.args\)\s*=>\s*getLensRuntime\(\)\.projects\.list\(/,
     );
+    // The reader is bound to the runtime the hook resolved; it never re-resolves.
+    const reader = runtime.slice(runtime.indexOf("export function useProjectsListReader"));
+    expect(reader).toMatch(/useLensRuntimeOptional\(\)/);
+    expect(reader.slice(0, reader.indexOf("\n}\n"))).not.toMatch(/getLensRuntime/);
   });
 
   it("follows project changes only through the bridged projects_changed event", () => {

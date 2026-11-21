@@ -14,6 +14,8 @@ export {
   listActionItems,
   listProjectDocs,
   listProjects,
+  // Instance-bound projects reader (C37 Projects view); listProjects stays as is.
+  useProjectsListReader,
   onTurnComplete,
   openProjectWorkspaceFolder,
   promoteProjectDoc,
@@ -43,6 +45,7 @@ export {
   type ProjectGitChange,
   type ProjectGitChangesResult,
   type ProjectMeta,
+  type ProjectsListReader,
   type ProjectResource,
   type ProjectStatusDigestResult,
   type ProjectPlanComment,

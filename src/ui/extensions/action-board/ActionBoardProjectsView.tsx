@@ -147,6 +147,11 @@ export function ActionBoardProjectsView({
               Could not refresh projects ({status.error}). Showing the last loaded projects.
             </p>
           ) : null}
+          {status.state === "unavailable" ? (
+            <p className="lens-board-track-note" data-tone="error" role="alert">
+              Projects are not available in this window.
+            </p>
+          ) : null}
           {tracksStatus.state === "unavailable" ? (
             <p className="lens-board-track-note" data-tone="error" role="alert">
               Tracks are not available in this window.

@@ -214,16 +214,22 @@ The fourth view (`view=projects`, a restorable route value like `list`,
 (`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
 
 - Projects, in the app's project order, come through the bundled-extension
-  host door: `listProjects` in `src/ui/extensions/host.ts`, the runtime
-  `projects.list`. They are re-read on the bridged `projects_changed` event
-  (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)), one
-  read at a time with one trailing read for a burst, so an older answer never
-  replaces a newer one; a failed read keeps the last projects and says so.
-  Reads belong to the runtime's projects source bound when they started
-  (captured by the hook, as the store binds its track source): when the
-  runtime is replaced, the old generation's late answer and queued trailing
-  read are dropped, its projects are no longer shown, and the new source
-  reads at once.
+  host door: `useProjectsListReader()` in `src/ui/extensions/host.ts`
+  (defined in `src/stores/extensions/extensionRuntime.ts`), which returns
+  the runtime `projects.list` of the runtime the view rendered under (the
+  nearest `LensRuntimeProvider`'s), or `null` with no runtime. Calling it
+  never re-resolves the global runtime: a sibling provider's runtime, or one
+  installed later, never answers the view. The legacy `listProjects` door,
+  which resolves the installed runtime on every call, is unchanged for its
+  existing callers. Projects are re-read on the bridged `projects_changed`
+  event (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)),
+  one read at a time with one trailing read for a burst, so an older answer
+  never replaces a newer one; a failed read keeps the last projects and says
+  so. Reads belong to the reader captured when they started: when it is
+  replaced, the old generation's late answer and queued trailing read are
+  dropped, its projects are no longer shown, and the new reader reads at
+  once. With no reader nothing is read and the view says "Projects are not
+  available in this window."
   The Action Board imports no Projects code and Projects imports no Action
   Board code (guard: `actionBoardProjectsSeam.test.ts`). A task whose project
   id is not in the list keeps a group, named from the task, after them.

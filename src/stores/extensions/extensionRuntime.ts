@@ -1,4 +1,5 @@
-import { getLensRuntime, type LensRuntimeContract } from "@/runtime";
+import { useMemo } from "react";
+import { getLensRuntime, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 
 type AgentsRuntime = LensRuntimeContract["agents"];
 type ChatRuntime = LensRuntimeContract["chat"];
@@ -15,6 +16,22 @@ export const getMessages: ChatRuntime["getMessages"] = (...args) =>
   getLensRuntime().chat.getMessages(...args);
 export const listProjects: ProjectsRuntime["list"] = (...args) =>
   getLensRuntime().projects.list(...args);
+
+/** Reads the projects list from one runtime instance (see useProjectsListReader). */
+export type ProjectsListReader = ProjectsRuntime["list"];
+
+/**
+ * A projects list reader bound to the runtime this hook resolved when it
+ * rendered (the nearest LensRuntimeProvider's), or null when there is none.
+ * Unlike `listProjects`, calling it never re-resolves the global runtime, so
+ * another runtime installed later, or a sibling provider's, cannot answer it.
+ * Its identity is stable while that runtime's projects binding is, so a
+ * consumer can key its reads on it.
+ */
+export function useProjectsListReader(): ProjectsListReader | null {
+  const projects = useLensRuntimeOptional()?.projects ?? null;
+  return useMemo(() => (projects ? (...args) => projects.list(...args) : null), [projects]);
+}
 export const getProject: ProjectsRuntime["get"] = (...args) =>
   getLensRuntime().projects.get(...args);
 export const ensureProjectConciergeSession: ProjectsRuntime["ensureConciergeSession"] = (...args) =>

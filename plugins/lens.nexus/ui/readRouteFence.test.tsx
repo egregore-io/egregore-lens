@@ -513,3 +513,90 @@ describe("a retired request's settlement leaves its replacement alone", () => {
     expect(calls(h.invoke, "commands")).toHaveLength(2);
   });
 });
+
+// Ported from the owner's probe (probe.test.ts): an explicit authority never
+// degrades to a name read, even when the roster removes or replaces it.
+describe("explicit authority never degrades to name reads", () => {
+  const MALFORMED = [
+    { agentId: "a_one", sessionId: "", gatewayUrl: A },
+    { agentId: "", sessionId: "s_one", gatewayUrl: A },
+  ];
+
+  it("a retained captured observer's poll after roster removal sends no name read and keeps exact history", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ui, invoke, setRoster } = await harness();
+      const release = ui.retainSessionObserver("one", S1.sessionId, { ...S1, gatewayUrl: A });
+      try {
+        await setRoster([]);
+        invoke.mockClear();
+        await vi.advanceTimersByTimeAsync(2000);
+        // Live read: exact selectors or nothing, never the name.
+        expect(calls(invoke, "observe_tail")).toEqual([]);
+        // Recorded history for the exact session stays readable.
+        expect(calls(invoke, "session_transcript").length).toBeGreaterThan(0);
+        for (const args of calls(invoke, "session_transcript")) {
+          expect(args).toMatchObject({ name: "one", ...S1, expectedGatewayUrl: A });
+        }
+      } finally {
+        release();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(MALFORMED)("malformed explicit authority %j reads nothing on any read route", async (authority) => {
+    const { ui, invoke } = await harness();
+    await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+    await ui.refreshSessionModelCatalog("one", authority).catch(() => undefined);
+    ui.ensureCommandCatalog("one", authority);
+    await settle();
+    for (const verb of ["observe_tail", "models", "commands", "session_transcript"]) {
+      expect(calls(invoke, verb)).toEqual([]);
+    }
+  });
+
+  it.each(MALFORMED)("a retained observer with malformed authority %j polls nothing by name", async (authority) => {
+    vi.useFakeTimers();
+    try {
+      const { ui, invoke } = await harness();
+      const release = ui.retainSessionObserver("one", null, authority);
+      try {
+        invoke.mockClear();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(calls(invoke, "observe_tail")).toEqual([]);
+        expect(calls(invoke, "session_transcript")).toEqual([]);
+      } finally {
+        release();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a valid captured selection absent from the roster sends no name read; its exact history stays readable", async () => {
+    const { ui, invoke } = await harness();
+    const gone = { agentId: "a_gone", sessionId: "s_gone", gatewayUrl: A };
+    await ui.refreshSessionDelta("one", gone).catch(() => undefined);
+    await ui.refreshSessionModelCatalog("one", gone).catch(() => undefined);
+    ui.ensureCommandCatalog("one", gone);
+    await settle();
+    for (const verb of ["observe_tail", "models", "commands"]) {
+      // Zero reads, and in particular never a name-only selector.
+      expect(calls(invoke, verb)).toEqual([]);
+    }
+    expect(calls(invoke, "session_transcript")).toEqual([
+      expect.objectContaining({ name: "one", agentId: "a_gone", sessionId: "s_gone", expectedGatewayUrl: A }),
+    ]);
+  });
+
+  it("a malformed explicit command authority does not dispatch", async () => {
+    const { ui, invoke } = await harness();
+    invoke.mockClear();
+    await expect(
+      ui.send("session", "one", "/compact", { sessionAuthority: MALFORMED[0]! }),
+    ).rejects.toThrow();
+    expect(invoke.mock.calls).toEqual([]);
+  });
+});

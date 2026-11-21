@@ -812,6 +812,8 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): () => void {
     const exact = normalizeSessionLaneAuthority(authority);
+    // A malformed explicit authority observes nothing (never by name).
+    if (authority !== undefined && !exact) return () => undefined;
     // A captured lane observes only its own source, and only while connected to it.
     if (exact && !this.laneSourceCurrent(exact)) return () => undefined;
     const gateway =
@@ -1229,11 +1231,18 @@ export class NexusUi {
     const activityReadCurrent = this.sessionStream.captureActivityRead(key);
     // Start observe first. Posting is never the operation that wakes this lane;
     // live mutations can arrive while the isolated PACT reader hydrates.
-    const observe = this.readSessionSource<{
-      events: NexusStreamRow[];
-      turnActive?: boolean;
-      queue?: unknown;
-    }>("observe_tail", this.sessionReadArgs(target, authority));
+    // An explicit authority that no longer names an exact roster session
+    // observes nothing (never by name); its exact history read below stands.
+    const observeArgs = this.sessionReadArgs(target, authority);
+    const observe = observeArgs
+      ? this.readSessionSource<{
+          events: NexusStreamRow[];
+          turnActive?: boolean;
+          queue?: unknown;
+        }>("observe_tail", observeArgs)
+      : Promise.reject(
+          new Error("Live session read requires the exact selected agent and runtime session"),
+        );
     const pact = this.readSessionHistory(
       target, authority, { direction: "before", limit: 80 },
     );
@@ -2644,7 +2653,7 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): {
     key: string;
-    args: ReturnType<NexusUi["sessionReadArgs"]>;
+    args: NonNullable<ReturnType<NexusUi["sessionReadArgs"]>>;
     agentId: string | null;
     sessionId: string | null;
   } | null {
@@ -2654,6 +2663,7 @@ export class NexusUi {
       return null;
     }
     const args = this.sessionReadArgs(target, exact ?? undefined);
+    if (!args) return null;
     const gateway = this.laneGateway(exact) ?? "";
     const agentId = args.agentId ?? null;
     const sessionId = args.sessionId ?? null;
@@ -2772,7 +2782,8 @@ export class NexusUi {
       undefined,
       authority,
     );
-    if (!binding) {
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) {
       throw new Error(
         "session model catalog requires a connected gateway, stable agent id, and runtime session id",
       );
@@ -2780,10 +2791,7 @@ export class NexusUi {
     const requestGeneration = this.beginSessionModelCatalogRequest(binding);
     let catalog: unknown;
     try {
-      catalog = await this.ctx.backend.invoke(
-        "models",
-        this.sessionReadArgs(target, authority),
-      );
+      catalog = await this.ctx.backend.invoke("models", args);
     } catch (error) {
       if (
         this.isCurrentSessionModelCatalogRequest(
@@ -3302,14 +3310,23 @@ export class NexusUi {
   /** Args for the read routes the backend source-checks (`models`,
    * `observe_tail`, `commands`): the existing args plus, for a lane with a
    * captured Gateway, that Gateway as `expectedGatewayUrl`. A lane without
-   * one sends exactly the existing args (omission stays legal there). */
+   * one sends exactly the existing args (omission stays legal there).
+   * An explicit authority reads only its own exact session: malformed, or no
+   * longer in the roster, it is refused (null) and never becomes a name read.
+   * Recorded history keeps its own exact selectors (sessionHistoryArgs). */
   private sessionReadArgs(
     target: string,
     authority?: NexusSessionLaneAuthority,
-  ): ReturnType<NexusUi["sessionBackendArgs"]> & { expectedGatewayUrl?: string } {
-    const args = this.sessionBackendArgs(target, authority);
-    const captured = normalizeSessionLaneAuthority(authority)?.gatewayUrl;
-    return captured ? { ...args, expectedGatewayUrl: captured } : args;
+  ): (ReturnType<NexusUi["sessionBackendArgs"]> & { expectedGatewayUrl?: string }) | null {
+    if (authority === undefined) return this.sessionBackendArgs(target);
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (!exact || !this.memberForAgent(target, exact)) return null;
+    return {
+      ...this.sessionBackendArgs(target, exact),
+      agentId: exact.agentId,
+      sessionId: exact.sessionId,
+      ...(exact.gatewayUrl ? { expectedGatewayUrl: exact.gatewayUrl } : {}),
+    };
   }
 
   /** Capture dispatch selectors once; later roster/config changes cannot retarget them. */

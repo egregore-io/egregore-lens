@@ -2,7 +2,7 @@
 // The project-scoped rail's Fleet section: native running sessions behave as
 // before, provider-linked members render beside them, never count as running
 // and open only through the integration seat with their link id.
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProjectMeta, SessionMeta } from "@/ports";
@@ -180,4 +180,57 @@ it("opens a linked agent through the integration seat and never the native sessi
   // Native rows are unchanged: they still open the project profile.
   fireEvent.click(screen.getByRole("button", { name: "session run-1" }));
   expect(openProjectProfile).toHaveBeenCalledWith({ projectId: "p1" });
+});
+
+// C35 Amendment 1: a host-drawn mark replaces the detail text in the row.
+const ONLINE_MARK = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
+const OFFLINE_MARK = { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } as const;
+
+it("draws the detail mark instead of the detail text, keeping the dot and the non-online word", () => {
+  linked.members = [
+    member({ linkId: "l1", label: "trisha", detail: "codex", detailMark: ONLINE_MARK }),
+    member({ linkId: "l2", label: "bo", state: "offline", statusLabel: "offline", detail: "codex", detailMark: OFFLINE_MARK }),
+  ];
+  renderRail([]);
+  const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
+  // No duplicated harness text: the mark has no text of its own.
+  expect(rows.map((row) => row.textContent)).toEqual(["trisha", "booffline"]);
+  expect(rows[0]!.getAttribute("aria-label")).toBe("trisha, codex, online");
+  expect(rows[0]!.querySelector(".lens-rail-lane-dot")).not.toBeNull();
+  const normal = rows[0]!.querySelector('[data-presentation-mark="codex"]') as HTMLElement;
+  const muted = rows[1]!.querySelector('[data-presentation-mark="codex"]') as HTMLElement;
+  expect(normal.getAttribute("data-emphasis")).toBe("normal");
+  expect(normal.querySelector("svg")).not.toBeNull();
+  expect(muted.getAttribute("data-emphasis")).toBe("muted");
+  expect(muted.style.filter).toBe("grayscale(1)");
+});
+
+it("falls back to the detail text for an unknown mark id", () => {
+  linked.members = [member({ linkId: "l1", label: "trisha", detail: "codex", detailMark: { ...ONLINE_MARK, id: "Claude-Code" } })];
+  renderRail([]);
+  const row = within(screen.getByLabelText("Linked agents")).getByRole("button");
+  expect(row.textContent).toBe("trishacodex");
+  expect(row.querySelector("svg")).toBeNull();
+});
+
+it("keeps the row the only tab stop and its click, Enter and focus behaviour", async () => {
+  const target = member({ linkId: "l1", label: "trisha", detail: "codex", detailMark: ONLINE_MARK });
+  linked.members = [target];
+  renderRail([]);
+  const row = screen.getByRole("button", { name: "trisha, codex, online" });
+  // Informational mark: no nested button, no tab stop of its own.
+  expect(row.querySelectorAll("button")).toHaveLength(0);
+  expect(row.querySelector("[tabindex]")).toBeNull();
+  fireEvent.click(row.querySelector('[data-presentation-mark="codex"]')!);
+  expect(linked.open).toHaveBeenCalledWith(target);
+  linked.open.mockClear();
+  // A native button activates on Enter as a click; the handler is unchanged.
+  fireEvent.keyDown(row, { key: "Enter" });
+  fireEvent.click(row);
+  expect(linked.open).toHaveBeenCalledWith(target);
+  // Focusing the row shows the mark's tooltip.
+  act(() => row.focus());
+  expect((await screen.findByRole("tooltip")).textContent).toBe("Online");
+  act(() => row.blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
 });

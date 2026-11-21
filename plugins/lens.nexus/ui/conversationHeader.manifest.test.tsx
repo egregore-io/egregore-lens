@@ -115,8 +115,8 @@ describe("Nexus conversation header through the lazy manifest registration", () 
     render(<Right active pane={THREAD_PANE} updateParams={() => {}} />);
     await waitFor(() => expect(screen.getByText("◇ 2 members")).toBeTruthy());
     await waitFor(() => expect(field("title")?.textContent).toBe("one"));
-    expect(field("subtitle")?.textContent).toBe("claude");
-    expect(screen.getByRole("img", { name: "Status: online" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Claude, online" }).getAttribute("data-presentation-mark")).toBe("claude-code");
+    expect(field("status")).toBeNull();
     expect(field("avatar")?.innerHTML).toBe(
       renderToStaticMarkup(<Identicon seed="identity-one" className="lens-shell-glyph-sm u-shrink-0" />),
     );
@@ -151,7 +151,8 @@ describe("Nexus conversation header through the lazy manifest registration", () 
     await waitFor(() => expect(field("title")).toBeNull());
     render(<Right active pane={THREAD_PANE} updateParams={() => {}} />);
     await waitFor(() => expect(field("title")?.textContent).toBe("renamed"));
-    expect(field("subtitle")?.textContent).toBe("codex");
-    expect(screen.getByRole("img", { name: "Status: offline" })).toBeTruthy();
+    const mark = screen.getByRole("img", { name: "Codex, offline" });
+    expect(mark.getAttribute("data-presentation-mark")).toBe("codex");
+    expect(mark.getAttribute("data-emphasis")).toBe("muted");
   });
 });

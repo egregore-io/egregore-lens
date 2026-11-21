@@ -17,6 +17,7 @@ import {
 } from "./model";
 import type { NexusSnapshot } from "./store";
 import { conversationTitle } from "./runtime";
+import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -236,7 +237,13 @@ export function projectNexusFleetRows(
       // Detail = the harness of the EXACT resolved member, worded like the
       // members list chip; none when the member reports no harness.
       const harness = member.agent?.trim() ? harnessKind(member.agent) : null;
-      const detail = harness ? { detail: harness } : {};
+      // Amendment 1: the provider mark replaces that text, only for a mapped
+      // harness and only from a roster read from the link's own source (the
+      // header's provenance rule); the detail stays its fallback text.
+      const mark = harness && rosterFromCapturedSource(snapshot, resolution.gatewayUrl)
+        ? memberPresenceMark(member)
+        : null;
+      const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
       if (isLivePresence(member.presence)) {
         return { linkId: link.id, label: member.name, state: "online", ...detail };
       }

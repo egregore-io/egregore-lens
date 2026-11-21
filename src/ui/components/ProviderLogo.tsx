@@ -21,6 +21,16 @@ const REGISTRY: Record<string, LogoMark> = (() => {
   return out;
 })();
 
+/**
+ * Exact-id membership in the shipped provider mark registry (no case folding,
+ * no `:model` stripping). Hosts validate a presentation mark id with this
+ * BEFORE rendering `ProviderLogo`, so the legacy family extraction below can
+ * never widen a closed mark-id set.
+ */
+export function isProviderLogoId(id: unknown): id is string {
+  return typeof id === "string" && Object.prototype.hasOwnProperty.call(REGISTRY, id);
+}
+
 function extractFamily(providerKey: string): string {
   // Strip the model id (after `:`); keep the full provider prefix
   // (including `-oauth`) so OAuth-backed extensions can map to their own

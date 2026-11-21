@@ -173,3 +173,32 @@ describe("surface header declaration gate (registration)", () => {
     ).toThrow(/header must be "descriptor"/);
   });
 });
+
+describe("surface header subtitle mark (Amendment 1)", () => {
+  const mark = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" };
+
+  it("keeps a valid mark beside its fallback subtitle", () => {
+    expect(v({ subtitle: "codex", subtitleMark: mark })).toEqual({ subtitle: "codex", subtitleMark: mark });
+    expect(v({ subtitle: "codex", subtitleMark: { ...mark, id: "Claude-Code" } })?.subtitleMark?.id).toBe("Claude-Code");
+  });
+
+  it.each([
+    ["an over-long label", { ...mark, label: "l".repeat(81) }],
+    ["an extra field", { ...mark, href: "x" }],
+    ["a bad emphasis", { ...mark, emphasis: "loud" }],
+    ["a string", "codex"],
+  ])("drops %s on its own and keeps the descriptor", (_label, raw) => {
+    expect(v({ title: "bob", subtitle: "codex", subtitleMark: raw })).toEqual({ title: "bob", subtitle: "codex" });
+  });
+
+  it("counts the mark inside the 1 KiB aggregate", () => {
+    const k = "\u96ea";
+    const big = {
+      title: k.repeat(120),
+      subtitle: k.repeat(80),
+      subtitleMark: { id: "codex", label: k.repeat(80), tooltip: k.repeat(40) },
+    };
+    expect(v({ title: big.title, subtitle: big.subtitle })).not.toBeNull();
+    expect(v(big)).toBeNull();
+  });
+});

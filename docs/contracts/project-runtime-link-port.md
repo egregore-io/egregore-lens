@@ -444,6 +444,24 @@ links that providers declare as Fleet members (for example linked agents).
   like the members-list chip (`harnessKind(member.agent)`, e.g. "claude"). It
   is absent when the member reports no harness or the link does not resolve.
   `refresh` is the store's own refresh.
+- **Detail mark (Amendment 1).** A row may carry `detailMark`, the shared
+  bounded presentation mark of C36 (`{id, label ≤ 80, tooltip ≤ 40, emphasis:
+  "normal" | "muted"}`). It counts inside the row bounds and is validated once
+  by the host when the row is admitted (`buildProjectFleetLinkMembers`); a
+  malformed mark is dropped on its own and the row stays. The rail row and the
+  dashboard Fleet widget render it through the same renderer
+  (`src/ui/workbench/chrome/header/PresentationMark.tsx`) in place of the
+  detail text, which stays its fallback for an id outside the host registry
+  of shipped provider marks (`isProviderLogoId`, exact ids). The dot, the
+  non-online state word, the row's accessible name and title, and its click
+  and keyboard behaviour are unchanged. The mark is informational: no button,
+  no tab stop of its own, and its tooltip (the existing tooltip primitive)
+  shows on hover and while the row has focus. Nexus sets it only for claude
+  (`claude-code`), codex and opencode, with the same evidence and roster
+  provenance as the header (label "<Harness>, online|offline|status
+  unknown", tooltip "Online" | "Offline" | "Status unknown", muted unless
+  online or busy); a row that does not resolve, or whose roster was not read
+  from the link's source, has no mark.
 
 ## Not covered
 

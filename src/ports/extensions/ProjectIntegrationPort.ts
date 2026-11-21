@@ -121,11 +121,29 @@ export type ProjectRuntimeLinkWriteCapability = Readonly<{
  */
 export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
 
+/**
+ * A bounded presentation mark (C36 Amendment 1 / C35): a host-drawn brand mark
+ * that REPLACES the plain text it accompanies (header `subtitleMark`, Fleet
+ * `detailMark`). `id` must be an exact id of the host's closed registry of
+ * shipped provider marks; anything else falls back to the plain text. `label`
+ * (≤ 80 code points) is the accessible name, `tooltip` (≤ 40) the visible hover
+ * text. `emphasis` is presentation only (default "normal"). No URL, path,
+ * component, handler or markup can be expressed.
+ */
+export type PresentationMark = Readonly<{
+  id: string;
+  label: string;
+  tooltip: string;
+  emphasis?: "normal" | "muted";
+}>;
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
   detail?: string;
+  /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
+  detailMark?: PresentationMark;
 }>;
 
 /**

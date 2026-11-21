@@ -11,8 +11,9 @@
 // logo; never a successor's, a same-named agent's or another Gateway's
 // identity. Presence is offline only on explicit offline evidence. Threads
 // and DMs carry a title only. Updates ride the existing store subscription.
-import { harnessKind, isLivePresence } from "./model";
+import { harnessKind, isLivePresence, type NexusMember } from "./model";
 import type {
+  PresentationMark,
   SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
   SurfaceHeaderInstance,
@@ -29,7 +30,7 @@ import { avatarForMember, type NexusSnapshot } from "./store";
  * exactly when the latest commit carries no members error; anything else is
  * cached truth and must not be shown as this source's identity.
  */
-function rosterFromCapturedSource(snapshot: NexusSnapshot, gatewayUrl: string): boolean {
+export function rosterFromCapturedSource(snapshot: NexusSnapshot, gatewayUrl: string): boolean {
   const status = snapshot.status;
   return (
     status?.connected === true &&
@@ -43,6 +44,39 @@ function presenceStatus(presence: string | null | undefined): SurfaceHeaderDescr
   if (isLivePresence(presence)) return { tone: "positive", label: "online" };
   if (presence === "offline") return { tone: "neutral", label: "offline" };
   return { tone: "neutral", label: "unknown" };
+}
+
+// Amendment 1: the ONLY harness → host mark mapping. Anything else (hermes,
+// pi, egregore, human, other) has no mark and keeps its plain text.
+const HARNESS_MARKS: Readonly<Partial<Record<string, { id: string; name: string }>>> = {
+  claude: { id: "claude-code", name: "Claude" },
+  codex: { id: "codex", name: "Codex" },
+  opencode: { id: "opencode", name: "OpenCode" },
+};
+
+/**
+ * The provider mark of an EXACT, provenance-checked member: harness + state in
+ * the accessible label, the state alone as the tooltip, emphasis from the same
+ * presence evidence (all three from one read, never mixed). Online or busy is
+ * normal "Online"; explicit "offline" is muted "Offline"; anything else is
+ * muted "Status unknown", never offline. `null` for an unmapped harness.
+ */
+export function memberPresenceMark(member: NexusMember): PresentationMark | null {
+  const harness = member.agent?.trim() ? harnessKind(member.agent) : null;
+  const mapped = harness ? HARNESS_MARKS[harness] : undefined;
+  if (!mapped) return null;
+  if (isLivePresence(member.presence)) {
+    return { id: mapped.id, label: `${mapped.name}, online`, tooltip: "Online", emphasis: "normal" };
+  }
+  if (member.presence === "offline") {
+    return { id: mapped.id, label: `${mapped.name}, offline`, tooltip: "Offline", emphasis: "muted" };
+  }
+  return {
+    id: mapped.id,
+    label: `${mapped.name}, status unknown`,
+    tooltip: "Status unknown",
+    emphasis: "muted",
+  };
 }
 
 function conversationHeaderDescriptor(
@@ -66,11 +100,14 @@ function conversationHeaderDescriptor(
   // Worded like the members-list chip (and the Fleet detail); none when the
   // member reports no harness.
   const harness = member.agent?.trim() ? harnessKind(member.agent) : null;
+  const mark = memberPresenceMark(member);
   return {
     title: conversationTitle("session", member.name),
     leading: { kind: "avatar", seed: avatarForMember(member, ui.store.getSnapshot().avatars).seed },
     ...(harness ? { subtitle: harness } : {}),
-    status: presenceStatus(member.presence),
+    // The mark carries presence (label, tooltip, emphasis), so the separate
+    // status word is omitted; without a mark the status stays.
+    ...(mark ? { subtitleMark: mark } : { status: presenceStatus(member.presence) }),
   };
 }
 

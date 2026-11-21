@@ -27,6 +27,7 @@ import type {
   ProjectMeta,
 } from "@/runtime/types/projects";
 import type {
+  PresentationMark,
   ProjectIntegrationContribution,
   ProjectIntegrationRegistry,
 } from "./ProjectIntegrationPort";
@@ -91,6 +92,12 @@ export type SurfaceHeaderStatusTone = "neutral" | "positive" | "warning" | "dang
 export type SurfaceHeaderDescriptor = Readonly<{
   title?: string;
   subtitle?: string;
+  /**
+   * Amendment 1: a host-drawn mark that replaces the `subtitle` text, which
+   * stays the fallback when the mark id is not in the host registry. A
+   * malformed mark is dropped on its own (the descriptor is kept).
+   */
+  subtitleMark?: PresentationMark;
   leading?:
     | Readonly<{ kind: "glyph"; id: SurfaceHeaderGlyphId }>
     | Readonly<{ kind: "avatar"; seed: string }>;

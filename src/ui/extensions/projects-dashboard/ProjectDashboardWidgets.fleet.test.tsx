@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectFleetLinkMember, ProjectFleetSessionMember } from "./projectFleet";
@@ -87,4 +87,30 @@ it("renders linked members with their own state and opens them only through open
   fireEvent.click(screen.getByTitle("Open in Nexus"));
   expect(fleet.openLink).toHaveBeenCalledWith(linkMember);
   expect(openProjectProfile).not.toHaveBeenCalled();
+});
+
+it("draws the same detail mark as the rail, through the shared renderer", async () => {
+  const linkMember: ProjectFleetLinkMember = {
+    kind: "link", id: "link:x:nexus:l3", linkId: "l3", extensionId: "lens.nexus", integrationId: "nexus",
+    label: "cy", kindLabel: "Nexus agent", providerTitle: "Nexus", state: "offline", statusLabel: "offline",
+    detail: "codex", live: true, openable: true,
+    detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" },
+  };
+  fleet.members = [linkMember];
+  fleet.linkedCount = 1;
+  const Fleet = fleetWidget();
+  render(<Fleet detail={null} projects={[]} scope={{ kind: "project", projectId: "p1" }} session={{ available: false }} />);
+  const row = screen.getByTitle("Open in Nexus");
+  // The mark replaces the detail text; the non-online word stays.
+  expect(screen.queryByText("codex")).toBeNull();
+  expect(screen.getByText("offline")).toBeTruthy();
+  const mark = screen.getByRole("img", { name: "Codex, offline" });
+  expect(mark.getAttribute("data-presentation-mark")).toBe("codex");
+  expect(mark.getAttribute("data-emphasis")).toBe("muted");
+  expect(mark.hasAttribute("tabindex")).toBe(false);
+  expect(row.querySelectorAll("button")).toHaveLength(0);
+  fireEvent.click(mark);
+  expect(fleet.openLink).toHaveBeenCalledWith(linkMember);
+  act(() => row.focus());
+  expect((await screen.findByRole("tooltip")).textContent).toBe("Offline");
 });

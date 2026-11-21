@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -18,6 +19,7 @@ import { useBusActivity } from "./useBusActivity";
 import { useFleetActivity } from "./useFleetActivity";
 import type { ProjectFleetSessionMember } from "./projectFleet";
 import { useProjectFleet } from "./useProjectFleet";
+import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 
 export function registerProjectDashboardWidgets(host: ExtensionHost): void {
   host.dashboardWidgets.register({
@@ -138,6 +140,8 @@ function FleetWidget({
   const { openProjectProfile } = useProjectProfileNavigation();
   const fleet = useProjectFleet({ detail, projects, scope, session });
   const visible = fleet.members.slice(0, 5);
+  // A linked row owns the focus; its mark's tooltip follows that focus.
+  const [focusedLinkId, setFocusedLinkId] = useState<string | null>(null);
   const openSessionMember = (member: ProjectFleetSessionMember) => {
     const projectId =
       scope.kind === "project" ? scope.projectId : member.session.project_id;
@@ -169,10 +173,23 @@ function FleetWidget({
             disabled={!member.openable}
             title={`Open in ${member.providerTitle}`}
             onClick={() => fleet.openLink(member)}
+            onFocus={() => setFocusedLinkId(member.linkId)}
+            onBlur={() => setFocusedLinkId(null)}
           >
             <span className="lens-projects-status-dot" data-status={member.state} aria-hidden="true" />
             <span className="lens-projects-row-title">{member.label}</span>
-            <span className="lens-projects-where">{member.detail ?? member.kindLabel}</span>
+            <span className="lens-projects-where">
+              {member.detailMark ? (
+                <PresentationMarkView
+                  mark={member.detailMark}
+                  fallbackText={member.detail ?? member.kindLabel}
+                  focusable={false}
+                  open={focusedLinkId === member.linkId}
+                />
+              ) : (
+                member.detail ?? member.kindLabel
+              )}
+            </span>
             {member.state === "online" ? null : (
               <span className="lens-projects-tail" data-status={member.state}>
                 {member.statusLabel}

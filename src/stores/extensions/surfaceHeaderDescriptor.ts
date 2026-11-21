@@ -13,6 +13,7 @@ import type {
   SurfaceHeaderGlyphId,
   SurfaceHeaderStatusTone,
 } from "@/ports";
+import { validatePresentationMark } from "@/ui/workbench/chrome/header/PresentationMark";
 
 export const SURFACE_HEADER_BOUNDS = Object.freeze({
   title: 120,
@@ -44,7 +45,7 @@ const TONES: ReadonlySet<string> = new Set<SurfaceHeaderStatusTone>([
   "danger",
 ]);
 
-const DESCRIPTOR_FIELDS = new Set(["title", "subtitle", "leading", "status"]);
+const DESCRIPTOR_FIELDS = new Set(["title", "subtitle", "subtitleMark", "leading", "status"]);
 const LEADING_FIELDS = new Set(["kind", "id", "seed"]);
 const GLYPH_FIELDS = new Set(["kind", "id"]);
 const AVATAR_FIELDS = new Set(["kind", "seed"]);
@@ -134,12 +135,19 @@ export function validateSurfaceHeaderDescriptor(raw: unknown): SurfaceHeaderDesc
     const out: {
       title?: string;
       subtitle?: string;
+      subtitleMark?: NonNullable<SurfaceHeaderDescriptor["subtitleMark"]>;
       leading?: NonNullable<SurfaceHeaderDescriptor["leading"]>;
       status?: NonNullable<SurfaceHeaderDescriptor["status"]>;
     } = {};
     if (record.title !== undefined) out.title = plainText(record.title, SURFACE_HEADER_BOUNDS.title);
     if (record.subtitle !== undefined) {
       out.subtitle = plainText(record.subtitle, SURFACE_HEADER_BOUNDS.subtitle);
+    }
+    if (record.subtitleMark !== undefined) {
+      // Amendment 1: a malformed mark is dropped ON ITS OWN; the subtitle
+      // text (its fallback) and the rest of the descriptor are kept.
+      const mark = validatePresentationMark(record.subtitleMark);
+      if (mark) out.subtitleMark = mark;
     }
     if (record.leading !== undefined) out.leading = readLeading(record.leading);
     if (record.status !== undefined) out.status = readStatus(record.status);

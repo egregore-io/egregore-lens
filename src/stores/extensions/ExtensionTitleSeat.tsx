@@ -16,6 +16,7 @@ import type {
   SurfaceHeaderStatusTone,
 } from "@/ports";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceHeaderDescriptor,
   type SurfaceHeaderRegistration,
@@ -130,7 +131,16 @@ export function ExtensionDescriptorTitle({
           <Icon className="lens-shell-glyph-sm u-shrink-0" />
         )}
         <span className="u-truncate" data-surface-header="title">{title}</span>
-        {descriptor.subtitle ? (
+        {descriptor.subtitleMark ? (
+          // Amendment 1: the mark REPLACES the subtitle text; that text is
+          // its fallback when the mark id is not in the host registry.
+          <span className="u-row u-shrink-0" data-surface-header="subtitle-mark" style={SECONDARY_TEXT}>
+            <PresentationMarkView
+              mark={descriptor.subtitleMark}
+              fallbackText={descriptor.subtitle ?? descriptor.subtitleMark.label}
+            />
+          </span>
+        ) : descriptor.subtitle ? (
           <span className="u-truncate" data-surface-header="subtitle" style={SECONDARY_TEXT}>
             {descriptor.subtitle}
           </span>

@@ -200,11 +200,21 @@ export type ProjectIntegrationOpenInput = {
  */
 export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
 
+/** Copy of the host's bounded presentation mark (C36/C35 Amendment 1). */
+export type PresentationMark = Readonly<{
+  id: string;
+  label: string;
+  tooltip: string;
+  emphasis?: "normal" | "muted";
+}>;
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
   detail?: string;
+  /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
+  detailMark?: PresentationMark;
 }>;
 
 /**

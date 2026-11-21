@@ -525,9 +525,10 @@ describe("Nexus project integration: fleet source", () => {
         runtimeLink("nexus-thread", "thread-one"),
       ]),
     ).toEqual([
-      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "codex" },
-      { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex" },
-      { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex" },
+      // Amendment 1: the mark carries harness + state; the detail is its fallback.
+      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
+      { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },
       { linkId: "link-a_elsewhere", label: "elsewhere", state: "unavailable" },
       { linkId: "link-a_legacy", label: "legacy", state: "unresolved" },
@@ -547,10 +548,42 @@ describe("Nexus project integration: fleet source", () => {
     expect(
       binding.fleet!.getSnapshot([agentLink("a_cl"), agentLink("a_odd"), agentLink("a_none")]),
     ).toEqual([
-      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude" },
+      { linkId: "link-a_cl", label: "cl", state: "online", detail: "claude", detailMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" } },
+      // No mark for an unmapped harness: the plain text stays.
       { linkId: "link-a_odd", label: "odd", state: "online", detail: "other" },
       { linkId: "link-a_none", label: "none", state: "online" },
     ]);
+  });
+
+  it("maps only claude, codex and opencode to marks; other harnesses keep their text", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({
+        members: [
+          member({ name: "oc", agentId: "a_oc", sessionId: "s1", agent: "opencode" }),
+          member({ name: "he", agentId: "a_he", sessionId: "s2", agent: "hermes" }),
+          member({ name: "pi", agentId: "a_pi", sessionId: "s3", agent: "pi" }),
+        ],
+      }),
+    );
+    expect(
+      binding.fleet!.getSnapshot([agentLink("a_oc"), agentLink("a_he"), agentLink("a_pi")]),
+    ).toEqual([
+      { linkId: "link-a_oc", label: "oc", state: "online", detail: "opencode", detailMark: { id: "opencode", label: "OpenCode, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_he", label: "he", state: "online", detail: "hermes" },
+      { linkId: "link-a_pi", label: "pi", state: "online", detail: "pi" },
+    ]);
+  });
+
+  it("gives no mark from a roster that was not read from the link's source", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({
+        members: [member({ name: "ada", agentId: "a_ada", sessionId: "s1" })],
+        errors: { members: "roster unavailable" },
+      }),
+    );
+    const [row] = binding.fleet!.getSnapshot([agentLink("a_ada")])!;
+    expect(row).not.toHaveProperty("detailMark");
+    expect(row?.detail).toBe("codex");
   });
 
   it("is unavailable, never offline, while no Gateway is connected", () => {
@@ -577,7 +610,7 @@ describe("Nexus project integration: fleet source", () => {
     binding.fleet!.subscribe(listener);
     expect(subscribe).toHaveBeenCalledWith(listener);
     await expect(binding.fleet!.refresh([agentLink("a_ada")])).resolves.toEqual([
-      { linkId: "link-a_ada", label: "ada", state: "online", detail: "codex" },
+      { linkId: "link-a_ada", label: "ada", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });

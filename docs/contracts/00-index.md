@@ -156,6 +156,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36/C35 Amendment 1 (provider mark): one shared bounded
+  presentation mark (`{id, label ≤ 80, tooltip ≤ 40, emphasis}`) for the header
+  `subtitleMark` and the Fleet `detailMark`, validated once by the host, exact
+  ids from the shipped provider marks (`isProviderLogoId`), rendered by one
+  renderer in the header, the rail Fleet row and the dashboard Fleet widget in
+  place of the harness text (text fallback for an unknown id, malformed marks
+  dropped alone). Informational only, tooltip primitive on hover and focus,
+  muted = grayscale at the new foundation token `--lens-mark-muted-opacity`.
+  Nexus maps claude/codex/opencode only, muted unless online or busy, worded
+  Online / Offline / Status unknown, and omits its header status when a mark is
+  present.
+
 - 2026-11-21 — C36 documentation correction (no runtime change): the
   provider-interaction rule is described as it runs. A step is one provider
   call or one contained read transaction (`captureHeaderHandle` reads a

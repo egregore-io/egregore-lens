@@ -118,8 +118,11 @@ describe("Nexus conversation header descriptor", () => {
       title: "one",
       leading: { kind: "avatar", seed: avatarForMember(exact, ui.store.getSnapshot().avatars).seed },
       subtitle: "claude",
-      status: { tone: "positive", label: "online" },
+      // Amendment 1: the mark replaces the harness text and carries presence,
+      // so the separate status word is omitted.
+      subtitleMark: { id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal" },
     });
+    expect(handle.getSnapshot()).not.toHaveProperty("status");
     expect((handle.getSnapshot()?.leading as { seed: string }).seed).toBe("identity-one");
   });
 
@@ -136,9 +139,19 @@ describe("Nexus conversation header descriptor", () => {
     expect(listener).toHaveBeenCalled();
     expect(handle.getSnapshot()?.title).toBe("uno");
     await refresh({ members: [member({ name: "uno", presence: "offline" })] });
-    expect(handle.getSnapshot()?.status).toEqual({ tone: "neutral", label: "offline" });
+    expect(handle.getSnapshot()?.subtitleMark).toEqual({
+      id: "claude-code", label: "Claude, offline", tooltip: "Offline", emphasis: "muted",
+    });
     await refresh({ members: [member({ name: "uno", presence: "busy" })] });
-    expect(handle.getSnapshot()?.status).toEqual({ tone: "positive", label: "online" });
+    expect(handle.getSnapshot()?.subtitleMark).toEqual({
+      id: "claude-code", label: "Claude, online", tooltip: "Online", emphasis: "normal",
+    });
+    await refresh({ members: [member({ name: "uno", presence: "unknown" })] });
+    expect(handle.getSnapshot()?.subtitleMark).toEqual({
+      id: "claude-code", label: "Claude, status unknown", tooltip: "Status unknown", emphasis: "muted",
+    });
+    await refresh({ members: [member({ name: "uno", presence: "online" })] });
+    expect(handle.getSnapshot()?.subtitleMark?.emphasis).toBe("normal");
     unsubscribe();
     listener.mockClear();
     await refresh({ members: [member({ name: "again" })] });
@@ -265,17 +278,49 @@ describe("Nexus conversation header roster provenance", () => {
     ["", "an empty presence"],
     ["idle", "an unrecognised presence"],
   ])("never reads %j (%s) as offline", async (presence) => {
-    const { ui } = await harness([member({ presence })]);
-    const descriptor = makeConversationHeader(ui)(instance(LINKED)).getSnapshot();
-    expect(descriptor?.title).toBe("one");
-    expect(descriptor?.status?.label).not.toBe("offline");
+    // With a mark: muted, worded "status unknown".
+    const marked = await harness([member({ presence })]);
+    const withMark = makeConversationHeader(marked.ui)(instance(LINKED)).getSnapshot();
+    expect(withMark?.title).toBe("one");
+    expect(withMark?.subtitleMark).toEqual({
+      id: "claude-code", label: "Claude, status unknown", tooltip: "Status unknown", emphasis: "muted",
+    });
+    // Without a mark (unmapped harness): the status word, never "offline".
+    const plain = await harness([member({ presence, agent: "hermes" })]);
+    const descriptor = makeConversationHeader(plain.ui)(instance(LINKED)).getSnapshot();
+    expect(descriptor?.subtitle).toBe("hermes");
+    expect(descriptor).not.toHaveProperty("subtitleMark");
     expect(descriptor?.status).toEqual({ tone: "neutral", label: "unknown" });
   });
 
   it("renders offline only for explicit offline evidence", async () => {
-    const { ui } = await harness([member({ presence: "offline" })]);
+    const { ui } = await harness([member({ presence: "offline", agent: "pi" })]);
     expect(makeConversationHeader(ui)(instance(LINKED)).getSnapshot()?.status)
       .toEqual({ tone: "neutral", label: "offline" });
+  });
+
+  it("maps only claude, codex and opencode to marks", async () => {
+    for (const [agent, id, name] of [["claude", "claude-code", "Claude"], ["codex", "codex", "Codex"], ["opencode", "opencode", "OpenCode"]] as const) {
+      const { ui } = await harness([member({ agent })]);
+      expect(makeConversationHeader(ui)(instance(LINKED)).getSnapshot()?.subtitleMark)
+        .toEqual({ id, label: `${name}, online`, tooltip: "Online", emphasis: "normal" });
+    }
+    for (const agent of ["hermes", "pi", "egregore", "something-new"]) {
+      const { ui } = await harness([member({ agent })]);
+      const descriptor = makeConversationHeader(ui)(instance(LINKED)).getSnapshot();
+      expect(descriptor).not.toHaveProperty("subtitleMark");
+      expect(descriptor?.status).toEqual({ tone: "positive", label: "online" });
+    }
+  });
+
+  it("drops the mark with the identity when the source becomes unavailable", async () => {
+    const { ui, refresh } = await harness([member()]);
+    const handle = makeConversationHeader(ui)(instance(LINKED));
+    expect(handle.getSnapshot()?.subtitleMark?.id).toBe("claude-code");
+    await refresh({ failMembers: true });
+    expect(handle.getSnapshot()).toBeNull();
+    await refresh({ failMembers: false, gateway: B });
+    expect(handle.getSnapshot()).toBeNull();
   });
 });
 
@@ -315,17 +360,26 @@ describe("Nexus conversation header through the host seat", () => {
     const field = (name: string) =>
       view.container.querySelector(`[data-surface-header="${name}"]`);
     expect(field("title")?.textContent).toBe("one");
-    expect(field("subtitle")?.textContent).toBe("claude");
-    expect(screen.getByRole("img", { name: "Status: online" })).toBeTruthy();
+    // The mark replaces the harness text: drawn, named, no duplicate text,
+    // no separate status word.
+    expect(field("subtitle")).toBeNull();
+    expect(field("status")).toBeNull();
+    const mark = screen.getByRole("img", { name: "Claude, online" });
+    expect(mark.getAttribute("data-presentation-mark")).toBe("claude-code");
+    expect(mark.getAttribute("data-emphasis")).toBe("normal");
+    expect(mark.querySelector("svg")).not.toBeNull();
+    expect(view.container.querySelector(".lens-header-chip")?.textContent).toBe("one");
     expect(field("avatar")?.innerHTML).toBe(
       renderToStaticMarkup(<Identicon seed="identity-one" className="lens-shell-glyph-sm u-shrink-0" />),
     );
     await refresh({ members: [member({ name: "uno", presence: "offline" })] });
     expect(field("title")?.textContent).toBe("uno");
-    expect(screen.getByRole("img", { name: "Status: offline" })).toBeTruthy();
+    const offline = screen.getByRole("img", { name: "Claude, offline" });
+    expect(offline.getAttribute("data-emphasis")).toBe("muted");
     await refresh({ gateway: B });
     expect(field("title")).toBeNull();
     expect(field("avatar")).toBeNull();
+    expect(field("subtitle-mark")).toBeNull();
     expect(view.container.querySelector(".lens-header-chip .u-truncate")?.textContent).toBe("Nexus");
     expect(field("avatar")).toBeNull();
   });

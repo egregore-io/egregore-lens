@@ -25,6 +25,7 @@ import { useProjectProfileNavigation } from "../projectProfileNavigation";
 import type { RailBandKind } from "@/ui/workbench/contracts";
 import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/projectFleet";
 import { useProjectLinkedFleetForProject } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -764,6 +765,9 @@ function FleetLinkRow({
   // Presence is the dot; a state word appears only when not online.
   const secondary = member.detail ?? member.kindLabel;
   const stateWord = member.state === "online" ? null : member.statusLabel;
+  // The row owns the focus; the mark is not a tab stop of its own, so the
+  // row's focus also shows the mark's tooltip.
+  const [focused, setFocused] = useState(false);
   return (
     <button
       type="button"
@@ -775,10 +779,23 @@ function FleetLinkRow({
       aria-label={[member.label, secondary, member.statusLabel].join(", ")}
       title={`Open in ${member.providerTitle}`}
       onClick={onOpen}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
     >
       <span className="lens-rail-lane-dot" data-status={member.state} aria-hidden="true" />
       <span className="lens-rail-lane-name u-truncate">{member.label}</span>
-      <span className="lens-rail-fleet-link-kind">{secondary}</span>
+      <span className="lens-rail-fleet-link-kind">
+        {member.detailMark ? (
+          <PresentationMarkView
+            mark={member.detailMark}
+            fallbackText={secondary}
+            focusable={false}
+            open={focused}
+          />
+        ) : (
+          secondary
+        )}
+      </span>
       {stateWord ? (
         <span className="lens-rail-lane-status" data-status={member.state}>
           {stateWord}

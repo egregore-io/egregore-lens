@@ -111,6 +111,9 @@
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;
     --lens-warning-faint: rgba(245, 158, 11, 0.15);
+    /* Muted presentation mark (C36/C35 mark emphasis): grayscale at this
+       opacity, shared by every theme. */
+    --lens-mark-muted-opacity: 0.55;
     --lens-project-red: #ef4444;
     --lens-project-orange: #f97316;
     --lens-project-amber: #f59e0b;

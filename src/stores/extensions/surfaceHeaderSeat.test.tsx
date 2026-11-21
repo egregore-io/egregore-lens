@@ -851,3 +851,70 @@ describe("C36 status tone colours resolve to shipped theme tokens", () => {
     },
   );
 });
+
+describe("C36 Amendment 1: subtitle mark in the header", () => {
+  const ONLINE = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
+  const OFFLINE = { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } as const;
+
+  function renderDescriptor(descriptor: Record<string, unknown>, id: string) {
+    const provider = fakeProvider(() => descriptor as SurfaceHeaderDescriptor);
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    return { view: render(<Header target={pane(extension, id)} />), provider };
+  }
+
+  it("replaces the subtitle text with the drawn mark: no duplicated harness text", () => {
+    const { view } = renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-known");
+    const chip = view.container.querySelector(".lens-header-chip") as HTMLElement;
+    expect(chip.querySelector('[data-surface-header="subtitle"]')).toBeNull();
+    const mark = screen.getByRole("img", { name: "Codex, online" });
+    expect(mark.closest('[data-surface-header="subtitle-mark"]')).not.toBeNull();
+    expect(mark.querySelector("svg")).not.toBeNull();
+    expect(chip.textContent).toBe("bob");
+  });
+
+  it("shows the subtitle text for an unknown mark id, with the same name and tooltip", async () => {
+    const { view } = renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: { ...ONLINE, id: "codex:gpt-5" } }, "s-mark-unknown");
+    const mark = screen.getByRole("img", { name: "Codex, online" });
+    expect(mark.querySelector("svg")).toBeNull();
+    expect(view.container.querySelector(".lens-header-chip")?.textContent).toBe("bobcodex");
+    act(() => mark.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Online");
+  });
+
+  it("keeps the plain subtitle when the mark is malformed, without discarding the header", () => {
+    const { view } = renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: { ...ONLINE, src: "x" } }, "s-mark-bad");
+    expect(view.container.querySelector('[data-surface-header="title"]')?.textContent).toBe("bob");
+    expect(view.container.querySelector('[data-surface-header="subtitle"]')?.textContent).toBe("codex");
+    expect(screen.queryByRole("img", { name: "Codex, online" })).toBeNull();
+  });
+
+  it("is a keyboard tab stop whose focus shows the tooltip; never a button", async () => {
+    renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-focus");
+    const mark = screen.getByRole("img", { name: "Codex, offline" });
+    expect(mark.getAttribute("tabindex")).toBe("0");
+    expect(document.querySelector(".lens-header-chip button")).toBeNull();
+    act(() => mark.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Offline");
+  });
+
+  it("draws normal and muted emphasis without touching the title's contrast", () => {
+    renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: ONLINE }, "s-mark-normal");
+    renderDescriptor({ title: "ann", subtitle: "codex", subtitleMark: OFFLINE }, "s-mark-muted");
+    const normal = screen.getByRole("img", { name: "Codex, online" });
+    const muted = screen.getByRole("img", { name: "Codex, offline" });
+    expect(normal.getAttribute("data-emphasis")).toBe("normal");
+    expect(normal.style.filter).toBe("");
+    expect(muted.getAttribute("data-emphasis")).toBe("muted");
+    expect(muted.style.filter).toBe("grayscale(1)");
+    expect(muted.style.opacity).toBe("var(--lens-mark-muted-opacity)");
+    for (const title of document.querySelectorAll('[data-surface-header="title"]')) {
+      expect((title as HTMLElement).getAttribute("style")).toBeNull();
+    }
+  });
+
+  it("adds no core rule hiding a provider's status beside a mark", () => {
+    renderDescriptor({ title: "bob", subtitle: "codex", subtitleMark: ONLINE, status: { tone: "positive", label: "online" } }, "s-mark-status");
+    expect(screen.getByRole("img", { name: "Status: online" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Codex, online" })).toBeTruthy();
+  });
+});

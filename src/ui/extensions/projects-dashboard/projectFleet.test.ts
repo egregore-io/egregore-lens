@@ -168,6 +168,26 @@ describe("project dashboard fleet model", () => {
 });
 
 describe("project fleet: provider-linked members", () => {
+  it("admits a detail mark validated once and drops a malformed one on its own", () => {
+    const mark = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [link("l1"), link("l2", { target_id: "a_two" }), link("l3", { target_id: "a_three" })],
+      providers: [provider([
+        { linkId: "l1", label: "ada", state: "online", detail: "codex", detailMark: mark },
+        { linkId: "l2", label: "bo", state: "online", detail: "codex", detailMark: { ...mark, label: "l".repeat(81) } as never },
+        { linkId: "l3", label: "cy", state: "online", detail: "codex", detailMark: { ...mark, onClick: "x" } as never },
+      ])],
+    });
+    const byLink = new Map(members.map((member) => [member.linkId, member]));
+    expect(byLink.get("l1")?.detailMark).toEqual(mark);
+    expect(Object.isFrozen(byLink.get("l1")?.detailMark)).toBe(true);
+    for (const id of ["l2", "l3"]) {
+      expect(byLink.get(id)).not.toHaveProperty("detailMark");
+      expect(byLink.get(id)?.detail).toBe("codex");
+    }
+  });
+
   it("lists a trusted-path (unstamped) linked agent with the provider's live row", () => {
     const members = buildProjectFleetLinkMembers({
       projectId: "p1",

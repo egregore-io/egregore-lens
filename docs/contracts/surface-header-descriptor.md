@@ -251,6 +251,44 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   members read of ONE refresh, the frontend cannot tell; closing that needs
   the backend to tag the roster with its source.
 
+## Amendment 1: provider mark in place of the harness text
+
+- `subtitleMark?: PresentationMark` (`{id, label, tooltip, emphasis?}`, type in
+  `src/ports/extensions/ProjectIntegrationPort.ts`, shared with the Fleet's
+  `detailMark`) REPLACES only the subtitle text, which stays its fallback. The
+  title, avatar and any `status` are unchanged; core adds no rule hiding a
+  provider's status beside a mark.
+- Host validation (`validatePresentationMark`,
+  `src/ui/workbench/chrome/header/PresentationMark.tsx`): plain object with only
+  those fields; `label` ≤ 80 and `tooltip` ≤ 40 code points after removing
+  control characters and trimming, both non-empty; `emphasis` `normal`
+  (default) or `muted`. A malformed mark is dropped ON ITS OWN; the descriptor
+  is kept. The mark counts inside the 1 KiB aggregate.
+- `id` is checked EXACTLY against the host's closed registry of shipped
+  provider marks (`isProviderLogoId` in `src/ui/components/ProviderLogo.tsx`)
+  before `ProviderLogo` is called, so its legacy family extraction never widens
+  the set (`Claude-Code`, `codex:gpt-5` are unknown). An unknown id keeps the
+  subtitle text visible with the same accessible name and tooltip.
+- Rendering: a `role="img"` element named by `label`, never a button and with
+  no click action; the drawn asset is `aria-hidden`. In the header it is a tab
+  stop; inside an interactive Fleet row it is not, and the row's focus opens
+  its tooltip. The tooltip is the existing tooltip primitive (hover and
+  keyboard focus), not a native title.
+- Emphasis: `normal` draws the brand mark unmodified (currentColor marks take
+  `--lens-text-primary`, so Codex follows the theme); `muted` is one shared
+  treatment, `filter: grayscale(1)` at `--lens-mark-muted-opacity` (a new
+  foundation token, 0.55, declared in `tokens.css` and the registry). Fallback
+  text and the title are never dimmed. Tests resolve the tokens in light and
+  dark and check that claude-code, codex and opencode stay perceivable (normal
+  ≥ 2.5:1, muted ≥ 1.5:1 against `--lens-bg-primary`, muted below normal).
+- Nexus maps ONLY claude → `claude-code`, codex → `codex`, opencode →
+  `opencode` (no generic OpenAI mark, no invented marks; other harnesses keep
+  their text and status). From one presence read: online or busy → `normal`,
+  tooltip "Online"; explicit offline → `muted`, "Offline"; anything else →
+  `muted`, "Status unknown"; label "<Harness>, online|offline|status unknown".
+  With a mark Nexus omits its own `status`; without one the status stays.
+  Unavailable identity or roster provenance: no descriptor, hence no mark.
+
 ## Implementation
 
 - Types: `src/ports/extensions/ExtensionPort.ts` (`SurfaceHeaderDescriptor`,

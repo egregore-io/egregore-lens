@@ -1,10 +1,12 @@
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
+  PresentationMark,
   ProjectFleetDeclaration,
   ProjectFleetLinkRow,
   ProjectFleetLinkState,
   ProjectIntegrationId,
 } from "@/ports";
+import { validatePresentationMark } from "@/ui/workbench/chrome/header/PresentationMark";
 import type {
   ProjectDetail,
   ProjectMeta,
@@ -54,6 +56,11 @@ export type ProjectFleetLinkMember = {
   statusLabel: string;
   /** Provider-supplied detail of a live row (rendered instead of kindLabel). */
   detail: string | null;
+  /**
+   * Host-validated mark that replaces the detail text (C35 Amendment 1); the
+   * detail (else kindLabel) stays its fallback text. Live rows only.
+   */
+  detailMark?: PresentationMark;
   /** True only for a row reported by a ready provider. */
   live: boolean;
   /** Unresolved links (no source) are listed but not opened. */
@@ -186,6 +193,8 @@ export function buildProjectFleetLinkMembers({
         state,
         statusLabel: state,
         detail: boundedText(row.detail),
+        // Validated once here; a malformed mark is dropped on its own.
+        ...withDetailMark(row.detailMark),
         live: true,
         openable: state !== "unresolved",
       });
@@ -199,6 +208,11 @@ export function buildProjectFleetLinkMembers({
       a.linkId.localeCompare(b.linkId)
     );
   });
+}
+
+function withDetailMark(raw: unknown): { detailMark?: PresentationMark } {
+  const mark = validatePresentationMark(raw);
+  return mark ? { detailMark: mark } : {};
 }
 
 function linkStateWeight(state: ProjectFleetLinkState): number {

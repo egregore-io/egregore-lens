@@ -157,6 +157,17 @@ carry a `tracks` array. `PersistedActionItem` and the board's `ActionItem`
 carry an optional `trackId`; `normalizeActionItem` maps a missing, empty or
 non-string value to `null` and leaves every other field as before.
 
+The thread verbs are `listThreads(task_id, {entry_limit?, thread_limit?,
+threads_before?})`, `listThreadEntries(thread_id, {before?, limit?})`,
+`openThread(task_id, title?)`, `appendThreadEntry(thread_id, {kind, body,
+author?})` (`kind` typed as `note | ask | system`), `closeThread(thread_id)`
+and `reopenThread(thread_id)`. List results always carry arrays and a numeric
+cursor or `null`. `delete(id, {delete_threads?})` sends the flag only when
+given. Read types (`ActionItemThread`, `ActionItemThreadEntry`,
+`ActionItemThreadEntryReceipt`, `ActionItemThreadsChangedPayload`) live in
+`tauriDomains.ts` and `src/runtime/types/projects.ts`. No frontend listener
+for `action_item_threads_changed` exists yet.
+
 ## Change events
 
 Track writes emit `action_items_changed` after commit with

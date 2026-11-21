@@ -164,6 +164,12 @@ export interface LensActionItemsRuntime {
   updateTrack: typeof Domain.updateActionTrack;
   reorderTracks: typeof Domain.reorderActionTracks;
   deleteTrack: typeof Domain.deleteActionTrack;
+  listThreads: typeof Domain.listActionItemThreads;
+  listThreadEntries: typeof Domain.listActionItemThreadEntries;
+  openThread: typeof Domain.openActionItemThread;
+  appendThreadEntry: typeof Domain.appendActionItemThreadEntry;
+  closeThread: typeof Domain.closeActionItemThread;
+  reopenThread: typeof Domain.reopenActionItemThread;
 }
 
 export interface LensProfilesRuntime {

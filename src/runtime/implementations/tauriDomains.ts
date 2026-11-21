@@ -469,6 +469,95 @@ export interface ActionTrackDeleteResult {
   cleared_task_count: number;
 }
 
+export type ActionItemThreadState = "open" | "closed";
+export type ActionItemThreadEntryKind = "note" | "ask" | "reply" | "system";
+/** Kinds the local append verb accepts; `reply` arrives only through a relay. */
+export type ActionItemThreadLocalEntryKind = "note" | "ask" | "system";
+/** Authorship provenance: typed in this Lens, or carried in by a relay. */
+export type ActionItemThreadEntrySource = "local_user" | "relay";
+/** Evidence-backed delivery states; there is deliberately no "delivered". */
+export type ActionItemThreadReceiptState = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+
+export interface ActionItemThreadAuthor {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+}
+
+/** One piece of delivery evidence; a separate record, never an entry rewrite. */
+export interface ActionItemThreadEntryReceipt {
+  id: string;
+  entry_id: string;
+  state: ActionItemThreadReceiptState;
+  target: Record<string, unknown>;
+  provider_id: string | null;
+  message_id: string | null;
+  detail: string;
+  recorded_at: number;
+}
+
+/** Append-only: body and authorship never change. `number` is its ordinal in the thread. */
+export interface ActionItemThreadEntry {
+  id: string;
+  thread_id: string;
+  number: number;
+  kind: ActionItemThreadEntryKind;
+  author: ActionItemThreadAuthor;
+  source: ActionItemThreadEntrySource;
+  relay: { provider_id: string; message_id: string } | null;
+  body: string;
+  created_at: number;
+  /** The latest receipt, or `null` when no delivery was ever attempted. */
+  delivery: ActionItemThreadEntryReceipt | null;
+}
+
+/** A comment thread on one task. `number` is its ordinal in the task. */
+export interface ActionItemThread {
+  id: string;
+  task_id: string;
+  number: number;
+  title: string | null;
+  state: ActionItemThreadState;
+  created_at: number;
+  closed_at: number | null;
+  entry_count: number;
+}
+
+/** A thread with its newest entries (oldest first); `entries_before` pages older ones. */
+export interface ActionItemThreadPage {
+  thread: ActionItemThread;
+  entries: ActionItemThreadEntry[];
+  entries_before: number | null;
+}
+
+export interface ActionItemThreadsListResult {
+  task_id: string;
+  threads: ActionItemThreadPage[];
+  threads_before: number | null;
+}
+
+export interface ActionItemThreadEntriesListResult {
+  thread_id: string;
+  entries: ActionItemThreadEntry[];
+  before: number | null;
+}
+
+/** A locally typed, user-authored entry. The author defaults to the local user. */
+export interface ActionItemThreadAppendInput {
+  kind: ActionItemThreadLocalEntryKind;
+  body: string;
+  author?: { id: string; label: string };
+}
+
+/** Payload of the `action_item_threads_changed` change event. */
+export interface ActionItemThreadsChangedPayload {
+  taskId: string;
+  threadId: string | null;
+  change: "opened" | "appended" | "closed" | "reopened" | "receipt" | "task_deleted";
+  entryId?: string;
+  threadCount?: number;
+}
+
 export interface SaveSessionResult {
   session_id: string;
   meta: SessionMeta;
@@ -828,8 +917,18 @@ export async function updateActionItem(
   return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
 }
 
-export async function deleteActionItem(id: string): Promise<boolean> {
-  return invokeBackend<boolean>("projects.action_item_delete", { id });
+/**
+ * Deleting an item that has comment threads is refused unless
+ * `delete_threads` is true; then its threads, entries and receipts go too.
+ */
+export async function deleteActionItem(
+  id: string,
+  options: { delete_threads?: boolean } = {},
+): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_delete", {
+    id,
+    ...(options.delete_threads !== undefined ? { delete_threads: options.delete_threads } : {}),
+  });
 }
 
 function actionTracksResult(result: unknown): ActionTracksListResult {
@@ -885,6 +984,73 @@ export async function reorderActionTracks(
 
 export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
   return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
+}
+
+function definedArgs(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter((entry) => entry[1] !== undefined));
+}
+
+/** A task's threads, newest first, each with its newest entries. */
+export async function listActionItemThreads(
+  task_id: string,
+  options: { entry_limit?: number; thread_limit?: number; threads_before?: number } = {},
+): Promise<ActionItemThreadsListResult> {
+  const result = (await invokeBackend<ActionItemThreadsListResult>(
+    "projects.action_item_threads_list",
+    { task_id, ...definedArgs(options) },
+  )) as Partial<ActionItemThreadsListResult> | null;
+  return {
+    task_id: result?.task_id ?? task_id,
+    threads: Array.isArray(result?.threads) ? result.threads : [],
+    threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+  };
+}
+
+/** Older entries of a thread: the newest `limit` numbered below `before`. */
+export async function listActionItemThreadEntries(
+  thread_id: string,
+  options: { before?: number; limit?: number } = {},
+): Promise<ActionItemThreadEntriesListResult> {
+  const result = (await invokeBackend<ActionItemThreadEntriesListResult>(
+    "projects.action_item_thread_entries_list",
+    { thread_id, ...definedArgs(options) },
+  )) as Partial<ActionItemThreadEntriesListResult> | null;
+  return {
+    thread_id: result?.thread_id ?? thread_id,
+    entries: Array.isArray(result?.entries) ? result.entries : [],
+    before: typeof result?.before === "number" ? result.before : null,
+  };
+}
+
+export async function openActionItemThread(
+  task_id: string,
+  title?: string,
+): Promise<ActionItemThread> {
+  return invokeBackend<ActionItemThread>("projects.action_item_thread_open", {
+    task_id,
+    ...definedArgs({ title }),
+  });
+}
+
+/** Append a local entry; the backend refuses `reply` and any authorship override. */
+export async function appendActionItemThreadEntry(
+  thread_id: string,
+  input: ActionItemThreadAppendInput,
+): Promise<ActionItemThreadEntry> {
+  return invokeBackend<ActionItemThreadEntry>("projects.action_item_thread_append", {
+    thread_id,
+    kind: input.kind,
+    body: input.body,
+    ...definedArgs({ author: input.author }),
+  });
+}
+
+export async function closeActionItemThread(thread_id: string): Promise<ActionItemThread> {
+  return invokeBackend<ActionItemThread>("projects.action_item_thread_close", { thread_id });
+}
+
+export async function reopenActionItemThread(thread_id: string): Promise<ActionItemThread> {
+  return invokeBackend<ActionItemThread>("projects.action_item_thread_reopen", { thread_id });
 }
 
 export async function updateProject(

@@ -176,7 +176,7 @@ describe("side-panel tab titles", () => {
     expect(tabLabels(view.container)).toEqual(["ada (renamed)", "bob"]);
   });
 
-  it("truncates a long title visually and keeps it whole for the close label", () => {
+  it("ellipsises a long title visually and keeps it whole for the close label", () => {
     const { view, current } = mount();
     const long = `agent-${"x".repeat(200)}`;
     openChooser(current, { title: long, target: "long" });

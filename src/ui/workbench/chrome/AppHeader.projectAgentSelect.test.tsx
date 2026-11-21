@@ -35,9 +35,12 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
-import { AppHeader } from "@/ui/workbench/chrome/AppHeader";
+import { AppHeader } from "./AppHeader";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
-import { useProjectLinkedFleet, type ProjectLinkedFleet } from "./useProjectLinkedFleet";
+import {
+  useProjectLinkedFleet,
+  type ProjectLinkedFleet,
+} from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
 
 const PROVIDER = "lens.nexus";
 const GATEWAY = "http://127.0.0.1:7777";

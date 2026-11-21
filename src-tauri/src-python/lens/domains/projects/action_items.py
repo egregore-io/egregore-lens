@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
@@ -37,6 +40,35 @@ _PRIMITIVE_METADATA_TYPES = (str, int, float, bool, type(None))
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+@contextmanager
+def _write_transaction() -> Iterator[sqlite3.Connection]:
+    """One committed write under the store's write lock (``BEGIN IMMEDIATE``).
+
+    Every Action Board invariant that spans rows (task <-> track <-> project)
+    is checked inside this transaction, so a concurrent writer cannot slip in
+    between the check and the write. Any error rolls everything back.
+    """
+    conn = _connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def _read_connection() -> Iterator[sqlite3.Connection]:
+    conn = _connect_ui_cache_db()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
 
 def _json_text(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)

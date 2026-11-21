@@ -445,18 +445,23 @@ Run in background:
 Current implementation status:
 
 - Done: bundled extension registry contribution, generic extension surface mounting,
-  browser-persisted local action items, TickTick-style List view, Kanban view,
+  action items persisted in the Lens store, TickTick-style List view, Kanban view,
   Calendar projection, Projects projection, shared detail editor, manual Linear
   linking fields, Egregore project selection, local background-run metadata, and
   quick-add parsing for owner/project/due/priority/repo/file hints.
-- Not done: backend IPC action item store, TickTick API sync, Linear API sync,
+- Storage (see `docs/contracts/action-board-store.md`): action items live in the
+  `action_items` table of `cache/ui-cache.sqlite3` behind the
+  `projects.action_item*` IPC verbs; legacy localStorage items are migrated once
+  and localStorage is only a fallback read cache. Despite the file name these
+  tables are non-rebuildable product data. Tracks (`action_tracks`, per project)
+  have backend storage and verbs; no UI uses them yet.
+- Not done: TickTick API sync, Linear API sync,
   true drag/reorder operations, extension pin persistence, selected-item context
   contribution, durable action event log/pub-sub dispatch, background Egregore run
   queue integration, source poll adapters, and review/run automation policy.
 
-1. Add action item persistence. Current slice uses browser localStorage; promote
-   this to a Lens-owned backend store before treating it as durable workspace
-   state.
+1. Add action item persistence. Done: the Lens store via IPC (see Storage
+   above).
 2. Add a durable action event log and in-process subscriber dispatcher.
 3. Add IPC operations once the local board shape stabilizes.
 4. Add Linear-linked action item fields and source filtering.

@@ -437,6 +437,65 @@ class ActionItemDeleteArgs(BaseModel):
     id: str
 
 
+class ActionTrack(BaseModel):
+    """A track (epic/category) inside one project. Non-rebuildable product data.
+
+    ``position`` orders tracks within their project. ``state`` is ``active``
+    or ``archived``; archiving is the normal way to retire a track.
+    """
+
+    id: str
+    project_id: str
+    name: str
+    summary: str = ""
+    position: int
+    state: str = "active"
+    created_at: int
+    updated_at: int
+
+
+class ActionTracksListArgs(BaseModel):
+    """``project_id`` lists one project's tracks; ``None`` lists every track."""
+
+    project_id: str | None = None
+
+
+class ActionTracksListResult(BaseModel):
+    tracks: list[ActionTrack] = []
+
+
+class ActionTrackCreateArgs(BaseModel):
+    project_id: str
+    name: str
+    summary: str = ""
+
+
+class ActionTrackUpdateArgs(BaseModel):
+    """Fields left as ``None`` are not changed."""
+
+    id: str
+    name: str | None = None
+    summary: str | None = None
+    state: str | None = None
+
+
+class ActionTracksReorderArgs(BaseModel):
+    """``track_ids`` must list every track of the project exactly once."""
+
+    project_id: str
+    track_ids: list[str]
+
+
+class ActionTrackDeleteArgs(BaseModel):
+    id: str
+
+
+class ActionTrackDeleteResult(BaseModel):
+    id: str
+    project_id: str
+    cleared_task_count: int = 0
+
+
 class UpdateProjectArgs(BaseModel):
     project_id: str
     name: str | None = None

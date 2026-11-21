@@ -11,6 +11,14 @@ from lens.schemas import (
     ActionItemDeleteArgs,
     ActionItemUpdateArgs,
     ActionItemsListResult,
+    ActionTrack,
+    ActionTrackCreateArgs,
+    ActionTrackDeleteArgs,
+    ActionTrackDeleteResult,
+    ActionTracksListArgs,
+    ActionTracksListResult,
+    ActionTracksReorderArgs,
+    ActionTrackUpdateArgs,
     AddProjectResourceArgs,
     AddProjectRuntimeLinkArgs,
     AddScopedProjectRuntimeLinkArgs,
@@ -262,3 +270,37 @@ class ProjectsService(CommandService):
         """wire: projects.action_item_delete"""
         from lens.domains.projects.action_items import action_item_delete_impl
         return await action_item_delete_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action Board tracks
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_tracks_list(self, body: ActionTracksListArgs, app_handle: "AppHandle") -> ActionTracksListResult:
+        """wire: projects.action_tracks_list"""
+        from lens.domains.projects.action_tracks import action_tracks_list_impl
+        return await action_tracks_list_impl(body, app_handle)
+
+    @register_command
+    async def action_track_create(self, body: ActionTrackCreateArgs, app_handle: "AppHandle") -> ActionTrack:
+        """wire: projects.action_track_create"""
+        from lens.domains.projects.action_tracks import action_track_create_impl
+        return await action_track_create_impl(body, app_handle)
+
+    @register_command
+    async def action_track_update(self, body: ActionTrackUpdateArgs, app_handle: "AppHandle") -> ActionTrack:
+        """wire: projects.action_track_update"""
+        from lens.domains.projects.action_tracks import action_track_update_impl
+        return await action_track_update_impl(body, app_handle)
+
+    @register_command
+    async def action_tracks_reorder(self, body: ActionTracksReorderArgs, app_handle: "AppHandle") -> ActionTracksListResult:
+        """wire: projects.action_tracks_reorder"""
+        from lens.domains.projects.action_tracks import action_tracks_reorder_impl
+        return await action_tracks_reorder_impl(body, app_handle)
+
+    @register_command
+    async def action_track_delete(self, body: ActionTrackDeleteArgs, app_handle: "AppHandle") -> ActionTrackDeleteResult:
+        """wire: projects.action_track_delete"""
+        from lens.domains.projects.action_tracks import action_track_delete_impl
+        return await action_track_delete_impl(body, app_handle)

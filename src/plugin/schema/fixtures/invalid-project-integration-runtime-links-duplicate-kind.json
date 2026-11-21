@@ -1,0 +1,34 @@
+{
+  "name": "invalid-project-integration-runtime-links-duplicate-kind",
+  "folder": "lens.badlinks",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badlinks",
+    "contributes.projectIntegrations[0].runtimeLinks.write[1]",
+    "duplicate runtime link kind \"nexus-thread\"",
+    "List each kind once"
+  ],
+  "raw": {
+    "id": "lens.badlinks",
+    "name": "Runtime link writer",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "runtimeLinks": {
+            "write": [
+              "nexus-thread",
+              "nexus-thread"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

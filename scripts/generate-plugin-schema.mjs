@@ -53,6 +53,8 @@ const context = {
   railFields: fieldNames(defs.rail),
   commandFields: fieldNames(defs.command),
   projectIntegrationFields: fieldNames(defs.projectIntegration),
+  projectIntegrationRuntimeLinksFields: fieldNames(defs.projectIntegrationRuntimeLinks),
+  runtimeLinkKindPattern: defs.runtimeLinkKind.pattern,
   agentToolFields: fieldNames(defs.agentTool),
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
@@ -87,6 +89,9 @@ export const PLUGIN_LOGO_MAX_LENGTH = ${c.pluginLogoMaxLength};
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)};
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
+/** Same token rule as Projects runtime link storage (kind, role, owner). */
+export const RUNTIME_LINK_KIND_PATTERN_SOURCE = ${q(c.runtimeLinkKindPattern)};
+export const RUNTIME_LINK_KIND_PATTERN = new RegExp(RUNTIME_LINK_KIND_PATTERN_SOURCE);
 
 export const PLUGIN_CAPABILITIES = ${json(c.capabilities)} as const;
 export const PLUGIN_SLOTS = ${json(c.slots)} as const;
@@ -102,6 +107,7 @@ const SURFACE_FIELDS = ${json(c.surfaceFields)} as const;
 const RAIL_FIELDS = ${json(c.railFields)} as const;
 const COMMAND_FIELDS = ${json(c.commandFields)} as const;
 const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
+const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = ${json(c.projectIntegrationRuntimeLinksFields)} as const;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
@@ -140,12 +146,19 @@ export interface PluginCommandContribution {
   title: string;
 }
 
+export interface PluginProjectIntegrationRuntimeLinks {
+  /** Runtime link kinds this integration may write through the host door. */
+  write: readonly string[];
+}
+
 export interface PluginProjectIntegrationContribution {
   id: "action-board" | "nexus";
   contract: "lens.project-action-board" | "lens.project-nexus";
   version: number;
   title: string;
   goToLabel: string;
+  /** Absent: read-only. Present: the declared runtime link write capability. */
+  runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
 }
 
 export interface PluginAgentToolContribution {
@@ -737,6 +750,37 @@ export function validateRawPluginManifest(
       if (!stringValue(integration.goToLabel)) {
         return fail(folder, \`\${locus}.goToLabel\`, "projectIntegrationGoToLabelMissing");
       }
+      if (integration.runtimeLinks !== undefined) {
+        const linksLocus = \`\${locus}.runtimeLinks\`;
+        if (!isRecord(integration.runtimeLinks)) {
+          return fail(folder, linksLocus, "projectIntegrationRuntimeLinksObject");
+        }
+        const linksExtra = firstExtraKey(
+          integration.runtimeLinks,
+          PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS,
+        );
+        if (linksExtra) return fail(folder, \`\${linksLocus}.\${linksExtra}\`, "extraField");
+        const write = integration.runtimeLinks.write;
+        if (!Array.isArray(write) || write.length === 0) {
+          return fail(folder, \`\${linksLocus}.write\`, "projectIntegrationRuntimeLinksWriteInvalid");
+        }
+        const seenKinds = new Set<string>();
+        for (const [kindIndex, kind] of (write as unknown[]).entries()) {
+          const kindLocus = \`\${linksLocus}.write[\${kindIndex}]\`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              \`duplicate runtime link kind "\${kind}"\`,
+            );
+          }
+          seenKinds.add(kind);
+        }
+      }
     }
 
     for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
@@ -926,6 +970,9 @@ PLUGIN_LOGO_MAX_LENGTH = ${c.pluginLogoMaxLength}
 PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)}
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
+# Same token rule as Projects runtime link storage (kind, role, owner).
+RUNTIME_LINK_KIND_PATTERN_SOURCE = ${q(c.runtimeLinkKindPattern)}
+RUNTIME_LINK_KIND_PATTERN = re.compile(RUNTIME_LINK_KIND_PATTERN_SOURCE)
 
 KNOWN_CAPABILITIES: frozenset[str] = frozenset(${pyTuple(c.capabilities)})
 PLUGIN_SLOTS = ${pyTuple(c.slots)}
@@ -941,6 +988,7 @@ SURFACE_FIELDS = frozenset(${pyTuple(c.surfaceFields)})
 RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
 COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
 PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
+PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(${pyTuple(c.projectIntegrationRuntimeLinksFields)})
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
@@ -1002,12 +1050,19 @@ class CommandContribution(_Model):
     title: str
 
 
+class ProjectIntegrationRuntimeLinks(_Model):
+    write: list[str] = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
+    runtime_links: ProjectIntegrationRuntimeLinks | None = Field(
+        default=None, alias="runtimeLinks"
+    )
 
 
 class AgentToolContribution(_Model):
@@ -1454,6 +1509,34 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")
             if not _string(integration_record.get("goToLabel")):
                 return _gate(folder, f"{locus}.goToLabel", "projectIntegrationGoToLabelMissing")
+            if "runtimeLinks" in integration_record:
+                links_locus = f"{locus}.runtimeLinks"
+                links_record = _record(integration_record["runtimeLinks"])
+                if links_record is None:
+                    return _gate(folder, links_locus, "projectIntegrationRuntimeLinksObject")
+                links_extra = _extra_key(links_record, PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS)
+                if links_extra:
+                    return _gate(folder, f"{links_locus}.{links_extra}", "extraField")
+                write = links_record.get("write")
+                if not isinstance(write, list) or not write:
+                    return _gate(
+                        folder,
+                        f"{links_locus}.write",
+                        "projectIntegrationRuntimeLinksWriteInvalid",
+                    )
+                seen_kinds: set[str] = set()
+                for kind_index, kind in enumerate(write):
+                    kind_locus = f"{links_locus}.write[{kind_index}]"
+                    if not isinstance(kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(kind):
+                        return _gate(folder, kind_locus, "projectIntegrationRuntimeLinkKindInvalid")
+                    if kind in seen_kinds:
+                        return _gate(
+                            folder,
+                            kind_locus,
+                            "projectIntegrationRuntimeLinkKindDuplicate",
+                            f'duplicate runtime link kind "{kind}"',
+                        )
+                    seen_kinds.add(kind)
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

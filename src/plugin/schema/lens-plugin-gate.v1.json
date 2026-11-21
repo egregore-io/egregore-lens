@@ -199,6 +199,22 @@
       "violation": "project integration Go-to label is missing",
       "fix": "Add goToLabel"
     },
+    "projectIntegrationRuntimeLinksObject": {
+      "violation": "runtimeLinks must be an object",
+      "fix": "Use { \"write\": [\"<kind>\", ...] }"
+    },
+    "projectIntegrationRuntimeLinksWriteInvalid": {
+      "violation": "runtimeLinks.write must be a non-empty array of runtime link kinds",
+      "fix": "List the kinds this integration writes, e.g. [\"nexus-thread\"], or omit runtimeLinks to stay read-only"
+    },
+    "projectIntegrationRuntimeLinkKindInvalid": {
+      "violation": "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+      "fix": "Use a lowercase token such as \"nexus-thread\""
+    },
+    "projectIntegrationRuntimeLinkKindDuplicate": {
+      "violation": "duplicate runtime link kind",
+      "fix": "List each kind once"
+    },
     "settingObject": {
       "violation": "settings contribution must be an object",
       "fix": "Use a settings contribution object"

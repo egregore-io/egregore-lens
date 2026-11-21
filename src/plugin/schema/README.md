@@ -20,6 +20,16 @@ node scripts/generate-plugin-schema.mjs
 
 Use `--check` in CI to fail if generated files drift from the schema.
 
+## Project integration runtime-link writes
+
+A `contributes.projectIntegrations[]` entry may declare
+`"runtimeLinks": { "write": ["<kind>", ...] }`. The list is non-empty and
+unique, and every kind matches `^[a-z0-9][a-z0-9._-]{0,63}$`, the same token
+rule Projects runtime-link storage enforces (a Python test pins the two
+together). No other `runtimeLinks` field is accepted. Omitting `runtimeLinks`
+keeps the integration read-only. The declaration is read by the host from the
+manifest only; a plugin cannot add it at bind time.
+
 ## Plugin interop v1
 
 `interop` is optional. `exports` declares versioned contracts and their named

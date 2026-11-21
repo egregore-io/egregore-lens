@@ -305,6 +305,9 @@ export const PLUGIN_LOGO_MAX_LENGTH = 256;
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
 export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
 export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
+/** Same token rule as Projects runtime link storage (kind, role, owner). */
+export const RUNTIME_LINK_KIND_PATTERN_SOURCE = "^[a-z0-9][a-z0-9._-]{0,63}$";
+export const RUNTIME_LINK_KIND_PATTERN = new RegExp(RUNTIME_LINK_KIND_PATTERN_SOURCE);
 
 export const PLUGIN_CAPABILITIES = [
   "storage",
@@ -413,7 +416,11 @@ const PROJECT_INTEGRATION_FIELDS = [
   "contract",
   "version",
   "title",
-  "goToLabel"
+  "goToLabel",
+  "runtimeLinks"
+] as const;
+const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
+  "write"
 ] as const;
 const AGENT_TOOL_FIELDS = [
   "id",
@@ -671,6 +678,22 @@ const GATE_FIXES = {
     "violation": "project integration Go-to label is missing",
     "fix": "Add goToLabel"
   },
+  "projectIntegrationRuntimeLinksObject": {
+    "violation": "runtimeLinks must be an object",
+    "fix": "Use { \"write\": [\"<kind>\", ...] }"
+  },
+  "projectIntegrationRuntimeLinksWriteInvalid": {
+    "violation": "runtimeLinks.write must be a non-empty array of runtime link kinds",
+    "fix": "List the kinds this integration writes, e.g. [\"nexus-thread\"], or omit runtimeLinks to stay read-only"
+  },
+  "projectIntegrationRuntimeLinkKindInvalid": {
+    "violation": "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+    "fix": "Use a lowercase token such as \"nexus-thread\""
+  },
+  "projectIntegrationRuntimeLinkKindDuplicate": {
+    "violation": "duplicate runtime link kind",
+    "fix": "List each kind once"
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -811,12 +834,19 @@ export interface PluginCommandContribution {
   title: string;
 }
 
+export interface PluginProjectIntegrationRuntimeLinks {
+  /** Runtime link kinds this integration may write through the host door. */
+  write: readonly string[];
+}
+
 export interface PluginProjectIntegrationContribution {
   id: "action-board" | "nexus";
   contract: "lens.project-action-board" | "lens.project-nexus";
   version: number;
   title: string;
   goToLabel: string;
+  /** Absent: read-only. Present: the declared runtime link write capability. */
+  runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
 }
 
 export interface PluginAgentToolContribution {
@@ -1407,6 +1437,37 @@ export function validateRawPluginManifest(
       }
       if (!stringValue(integration.goToLabel)) {
         return fail(folder, `${locus}.goToLabel`, "projectIntegrationGoToLabelMissing");
+      }
+      if (integration.runtimeLinks !== undefined) {
+        const linksLocus = `${locus}.runtimeLinks`;
+        if (!isRecord(integration.runtimeLinks)) {
+          return fail(folder, linksLocus, "projectIntegrationRuntimeLinksObject");
+        }
+        const linksExtra = firstExtraKey(
+          integration.runtimeLinks,
+          PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS,
+        );
+        if (linksExtra) return fail(folder, `${linksLocus}.${linksExtra}`, "extraField");
+        const write = integration.runtimeLinks.write;
+        if (!Array.isArray(write) || write.length === 0) {
+          return fail(folder, `${linksLocus}.write`, "projectIntegrationRuntimeLinksWriteInvalid");
+        }
+        const seenKinds = new Set<string>();
+        for (const [kindIndex, kind] of (write as unknown[]).entries()) {
+          const kindLocus = `${linksLocus}.write[${kindIndex}]`;
+          if (typeof kind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(kind)) {
+            return fail(folder, kindLocus, "projectIntegrationRuntimeLinkKindInvalid");
+          }
+          if (seenKinds.has(kind)) {
+            return fail(
+              folder,
+              kindLocus,
+              "projectIntegrationRuntimeLinkKindDuplicate",
+              `duplicate runtime link kind "${kind}"`,
+            );
+          }
+          seenKinds.add(kind);
+        }
       }
     }
 

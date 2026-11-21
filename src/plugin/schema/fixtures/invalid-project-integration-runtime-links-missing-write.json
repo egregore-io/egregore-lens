@@ -1,0 +1,28 @@
+{
+  "name": "invalid-project-integration-runtime-links-missing-write",
+  "folder": "lens.badlinks",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badlinks",
+    "contributes.projectIntegrations[0].runtimeLinks.write",
+    "runtimeLinks.write must be a non-empty array of runtime link kinds"
+  ],
+  "raw": {
+    "id": "lens.badlinks",
+    "name": "Runtime link writer",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [
+        {
+          "id": "nexus",
+          "contract": "lens.project-nexus",
+          "version": 1,
+          "title": "Project threads",
+          "goToLabel": "Go to thread",
+          "runtimeLinks": {}
+        }
+      ]
+    }
+  }
+}

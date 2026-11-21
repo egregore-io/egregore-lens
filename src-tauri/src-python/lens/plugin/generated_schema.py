@@ -20,6 +20,9 @@ PLUGIN_LOGO_MAX_LENGTH = 256
 PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$"
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
+# Same token rule as Projects runtime link storage (kind, role, owner).
+RUNTIME_LINK_KIND_PATTERN_SOURCE = "^[a-z0-9][a-z0-9._-]{0,63}$"
+RUNTIME_LINK_KIND_PATTERN = re.compile(RUNTIME_LINK_KIND_PATTERN_SOURCE)
 
 KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "plugins:discover", "plugins:invoke", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "events:session-stream", "events:runtime-snapshot", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
@@ -34,7 +37,8 @@ CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrat
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
-PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks"))
+PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(("write",))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
 PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
 SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
@@ -244,6 +248,22 @@ GATE_FIXES = {
     "violation": "project integration Go-to label is missing",
     "fix": "Add goToLabel"
   },
+  "projectIntegrationRuntimeLinksObject": {
+    "violation": "runtimeLinks must be an object",
+    "fix": "Use { \"write\": [\"<kind>\", ...] }"
+  },
+  "projectIntegrationRuntimeLinksWriteInvalid": {
+    "violation": "runtimeLinks.write must be a non-empty array of runtime link kinds",
+    "fix": "List the kinds this integration writes, e.g. [\"nexus-thread\"], or omit runtimeLinks to stay read-only"
+  },
+  "projectIntegrationRuntimeLinkKindInvalid": {
+    "violation": "runtime link kind must match [a-z0-9][a-z0-9._-]{0,63}",
+    "fix": "Use a lowercase token such as \"nexus-thread\""
+  },
+  "projectIntegrationRuntimeLinkKindDuplicate": {
+    "violation": "duplicate runtime link kind",
+    "fix": "List each kind once"
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -407,12 +427,19 @@ class CommandContribution(_Model):
     title: str
 
 
+class ProjectIntegrationRuntimeLinks(_Model):
+    write: list[str] = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
     version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
+    runtime_links: ProjectIntegrationRuntimeLinks | None = Field(
+        default=None, alias="runtimeLinks"
+    )
 
 
 class AgentToolContribution(_Model):
@@ -859,6 +886,34 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")
             if not _string(integration_record.get("goToLabel")):
                 return _gate(folder, f"{locus}.goToLabel", "projectIntegrationGoToLabelMissing")
+            if "runtimeLinks" in integration_record:
+                links_locus = f"{locus}.runtimeLinks"
+                links_record = _record(integration_record["runtimeLinks"])
+                if links_record is None:
+                    return _gate(folder, links_locus, "projectIntegrationRuntimeLinksObject")
+                links_extra = _extra_key(links_record, PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS)
+                if links_extra:
+                    return _gate(folder, f"{links_locus}.{links_extra}", "extraField")
+                write = links_record.get("write")
+                if not isinstance(write, list) or not write:
+                    return _gate(
+                        folder,
+                        f"{links_locus}.write",
+                        "projectIntegrationRuntimeLinksWriteInvalid",
+                    )
+                seen_kinds: set[str] = set()
+                for kind_index, kind in enumerate(write):
+                    kind_locus = f"{links_locus}.write[{kind_index}]"
+                    if not isinstance(kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(kind):
+                        return _gate(folder, kind_locus, "projectIntegrationRuntimeLinkKindInvalid")
+                    if kind in seen_kinds:
+                        return _gate(
+                            folder,
+                            kind_locus,
+                            "projectIntegrationRuntimeLinkKindDuplicate",
+                            f'duplicate runtime link kind "{kind}"',
+                        )
+                    seen_kinds.add(kind)
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

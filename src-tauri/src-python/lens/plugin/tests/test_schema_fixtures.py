@@ -50,6 +50,16 @@ def test_shared_schema_fixture_corpus(tmp_path: Path, fixture: dict) -> None:
         assert expected in message
 
 
+def test_runtime_link_kind_rule_matches_projects_storage() -> None:
+    # The manifest write declaration and the Projects storage slice must
+    # accept exactly the same kind tokens; drift would let a manifest declare
+    # a kind storage refuses, or the reverse.
+    from lens.domains.projects.crud import _RUNTIME_LINK_TOKEN_RULE
+    from lens.plugin.generated_schema import RUNTIME_LINK_KIND_PATTERN_SOURCE
+
+    assert RUNTIME_LINK_KIND_PATTERN_SOURCE == f"^{_RUNTIME_LINK_TOKEN_RULE}$"
+
+
 # Regression: every REAL bundled plugin manifest must validate against the
 # backend PluginManifest Pydantic model. This catches the extra=forbid trap —
 # where a new manifest field is added to the frontend + the PANE_PICKER_FIELDS

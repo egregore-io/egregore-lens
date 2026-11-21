@@ -151,6 +151,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — Plugin manifest schema: `projectIntegrations[].runtimeLinks.write`
+  declares the runtime link kinds an integration may write (non-empty, unique,
+  Projects storage token rule; extra=forbid both sides, shared fixtures). The
+  declaration alone grants nothing until the host write port consumes it.
+
 - 2026-11-20 — C32 defines automatic local-operator control authentication:
   Gateway mode/identity proof, absent-explicit-credentials-only bootstrap,
   backend-only scoped token and bounded refresh. Recording credentials remain

@@ -742,9 +742,16 @@ async def record_comment_receipt(
     """Append delivery evidence for one snapshot recipient. Sends nothing.
 
     ``accepted_by_bus`` needs the bus's ``provider_id`` and ``message_id``;
-    ``not_sent`` cannot carry a message id. An identical receipt is returned
-    instead of duplicated; a provider message id already used by another
-    snapshot recipient is refused.
+    ``not_sent`` cannot carry a message id. A provider message id already
+    used by another snapshot recipient is refused.
+
+    Idempotency compares the complete normalised evidence ``(state,
+    provider_id, message_id, detail)`` with this recipient's LATEST receipt,
+    inside the transaction; ``None`` equals only ``None``. An identical repeat
+    returns that stored row and emits no event. Any other evidence (a changed
+    detail, provider or message id, or an older state seen again) is appended
+    as a new immutable row, which becomes the latest. Nothing is ever dropped
+    or rewritten.
     """
     snapshot_id = entity_id(body.entry_recipient_id, "comment recipient id")
     if body.state not in _RECEIPT_STATES:
@@ -773,19 +780,32 @@ async def record_comment_receipt(
             "SELECT thread_id FROM comment_entries WHERE id = ?", (str(snapshot[0]),)
         ).fetchone()
         thread = _require_thread(conn, str(thread_row[0]))
-        existing = None
         if message_id is not None:
-            owners = conn.execute(
-                f"""
-                SELECT {_RECEIPT_COLUMNS} FROM comment_entry_receipts
-                WHERE provider_id IS ? AND message_id = ?
-                ORDER BY entry_recipient_id, number
+            foreign = conn.execute(
+                """
+                SELECT 1 FROM comment_entry_receipts
+                WHERE provider_id IS ? AND message_id = ? AND entry_recipient_id <> ?
+                LIMIT 1
                 """,
-                (provider_id, message_id),
-            ).fetchall()
-            if any(str(row[1]) != snapshot_id for row in owners):
+                (provider_id, message_id, snapshot_id),
+            ).fetchone()
+            if foreign is not None:
                 raise RuntimeError(f"message {message_id} already belongs to another comment recipient")
-            existing = next((row for row in owners if str(row[3]) == body.state), None)
+        latest = conn.execute(
+            f"""
+            SELECT {_RECEIPT_COLUMNS} FROM comment_entry_receipts
+            WHERE entry_recipient_id = ?
+            ORDER BY number DESC
+            LIMIT 1
+            """,
+            (snapshot_id,),
+        ).fetchone()
+        existing = (
+            latest
+            if latest is not None
+            and (latest[3], latest[4], latest[5], latest[6]) == (body.state, provider_id, message_id, detail)
+            else None
+        )
         if existing is not None:
             receipt = _receipt_from_row(existing)
         else:

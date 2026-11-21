@@ -618,6 +618,83 @@ def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_pat
     assert _tables(tmp_path)["comment_entry_recipients"] == []
 
 
+def _one_snapshot() -> Any:
+    thread = _open_task(recipients=[_identity()])
+    entry = _append(thread.id, "ask", "Review?")
+    return thread, _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])[0]
+
+
+def _receipt_events(events: list[tuple[str, dict[str, Any], int]]) -> int:
+    return sum(1 for payload, _count in _thread_events(events) if payload["change"] == "receipt")
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"state": "not_sent", "detail": "no gateway"},
+        {"state": "not_sent"},
+        {"state": "failed", "provider_id": "lens.nexus", "message_id": "m-1", "detail": "boom"},
+        {"state": "unknown", "message_id": "m-2"},
+        {"state": "accepted_by_bus", "provider_id": "lens.nexus", "message_id": "m-3"},
+    ],
+)
+def test_an_identical_repeat_returns_the_stored_receipt_without_an_event(tmp_path, events, evidence):
+    _thread, snapshot = _one_snapshot()
+    first = _receipt(snapshot.id, **evidence)
+    emitted = _receipt_events(events)
+
+    again = _receipt(snapshot.id, **evidence)
+
+    assert again == first
+    assert len(_tables(tmp_path)["comment_entry_receipts"]) == 1
+    assert _receipt_events(events) == emitted == 1
+
+
+def test_changed_evidence_appends_a_receipt_and_keeps_both(tmp_path, events):
+    thread, snapshot = _one_snapshot()
+    first = _receipt(snapshot.id, "failed", provider_id="lens.nexus", message_id="m-1", detail="first error")
+    second = _receipt(snapshot.id, "failed", provider_id="lens.nexus", message_id="m-1", detail="different error")
+
+    assert second.id != first.id
+    assert (first.detail, second.detail) == ("first error", "different error")
+    rows = _tables(tmp_path)["comment_entry_receipts"]
+    assert sorted(row[6] for row in rows) == ["different error", "first error"]
+    # The latest receipt (highest per-recipient number) is the delivery.
+    assert _entries(thread.id).entries[0].recipients[0].delivery == second
+    assert _receipt_events(events) == 2
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"state": "unknown"}, {"state": "unknown", "provider_id": "lens.nexus"}),
+        ({"state": "unknown", "provider_id": "lens.nexus"}, {"state": "unknown"}),
+        ({"state": "unknown", "message_id": "m-1"}, {"state": "unknown", "provider_id": "lens.nexus", "message_id": "m-1"}),
+        ({"state": "unknown"}, {"state": "unknown", "message_id": "m-2"}),
+        ({"state": "not_sent"}, {"state": "not_sent", "detail": "x"}),
+        ({"state": "not_sent"}, {"state": "failed"}),
+    ],
+)
+def test_null_and_empty_fields_are_compared_exactly(tmp_path, events, first, second):
+    thread, snapshot = _one_snapshot()
+    a = _receipt(snapshot.id, **first)
+    b = _receipt(snapshot.id, **second)
+    assert a.id != b.id
+    assert len(_tables(tmp_path)["comment_entry_receipts"]) == 2
+    assert _entries(thread.id).entries[0].recipients[0].delivery == b
+
+
+def test_a_repeat_after_different_evidence_is_new_evidence(tmp_path, events):
+    """Only a repeat of the LATEST receipt is a duplicate; an older state seen
+    again is a new observation and becomes the delivery."""
+    thread, snapshot = _one_snapshot()
+    _receipt(snapshot.id, "not_sent", detail="no gateway")
+    _receipt(snapshot.id, "failed", detail="timeout")
+    third = _receipt(snapshot.id, "not_sent", detail="no gateway")
+    assert len(_tables(tmp_path)["comment_entry_receipts"]) == 3
+    assert _entries(thread.id).entries[0].recipients[0].delivery == third
+
+
 def test_receipts_are_per_recipient_evidence(tmp_path, events):
     thread = _open_task(recipients=[_identity("paul"), _identity("bob")])
     entry = _append(thread.id, "ask", "Review?")

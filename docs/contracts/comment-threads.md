@@ -93,8 +93,13 @@ touch earlier snapshots and never cause earlier comments to be sent. Each
 snapshot row has its own append-only receipts (`record_comment_receipt`, not
 a wire verb): `not_sent`, `accepted_by_bus` (needs the bus's `provider_id`
 and `message_id`), `failed`, `unknown`; no `delivered` state. A provider
-message id belongs to one snapshot row; recording an identical receipt again
-returns the stored one. There are no replay fields or logic.
+message id belongs to one snapshot row. Idempotency compares the complete
+evidence `(state, provider_id, message_id, detail)` with that recipient's
+latest receipt inside the transaction (`null` equals only `null`): an
+identical repeat returns the stored row and emits no event. Any other
+evidence, including a changed detail or an older state seen again, is
+appended as a new immutable receipt and becomes the latest (the highest
+per-recipient `number`). There are no replay fields or logic.
 
 ## Verbs
 

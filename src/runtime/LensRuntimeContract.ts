@@ -167,6 +167,19 @@ export interface LensActionItemsRuntime {
   deleteTrack: typeof Domain.deleteActionTrack;
 }
 
+/** Core comment threads (wire domain `comments`). */
+export interface LensCommentsRuntime {
+  listThreads: typeof Domain.listCommentThreads;
+  listEntries: typeof Domain.listCommentEntries;
+  openThread: typeof Domain.openCommentThread;
+  append: typeof Domain.appendComment;
+  closeThread: typeof Domain.closeCommentThread;
+  reopenThread: typeof Domain.reopenCommentThread;
+  listRecipients: typeof Domain.listCommentRecipients;
+  addRecipient: typeof Domain.addCommentRecipient;
+  removeRecipient: typeof Domain.removeCommentRecipient;
+}
+
 export interface LensProfilesRuntime {
   list: typeof Domain.listProfiles;
   getManagerSnapshot: typeof Domain.getProfileManagerSnapshot;
@@ -272,6 +285,7 @@ export interface LensRuntimeContract {
   sessions: LensSessionsRuntime;
   projects: LensProjectsRuntime;
   actionItems: LensActionItemsRuntime;
+  comments: LensCommentsRuntime;
   themes: LensThemesRuntime;
   profiles: LensProfilesRuntime;
   providers: LensProvidersRuntime;

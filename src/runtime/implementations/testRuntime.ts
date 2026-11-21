@@ -39,6 +39,7 @@ export function createTestRuntime(
     sessions: unsupportedDomain("sessions"),
     projects: unsupportedDomain("projects"),
     actionItems: unsupportedDomain("actionItems"),
+    comments: unsupportedDomain("comments"),
     themes: unsupportedDomain("themes"),
     profiles: unsupportedDomain("profiles"),
     providers: unsupportedDomain("providers"),

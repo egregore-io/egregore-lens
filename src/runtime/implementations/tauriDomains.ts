@@ -472,10 +472,198 @@ export interface ActionTrackUpdateInput {
 /** What a display alias names in this Lens data root. */
 export interface RefLookupResult {
   ref: string;
-  kind: "task" | "track";
+  kind: "task" | "track" | "comment_thread" | "comment";
   task: PersistedActionItem | null;
   track: ActionTrack | null;
+  thread: CommentThread | null;
+  comment: CommentEntry | null;
 }
+
+// ----- Comment threads (core `comments` domain) ---------------------------
+//
+// Threads about a typed subject, append-only comments, explicit recipients.
+// Storing or listing never reads files, sends messages or edits anything.
+// `id`s are immutable primary ids; `ref`s (`TH-<n>`, `TH-<n>#<m>`) are
+// display aliases unique within this Lens data root only.
+
+export interface CommentTaskSubject {
+  kind: "task";
+  v: 1;
+  /** The task's stable primary id. */
+  taskId: string;
+}
+
+/**
+ * CodeMirror convention: 1-based lines, 0-based UTF-16 columns, start
+ * inclusive, end exclusive. Without columns: whole lines, inclusive.
+ */
+export interface CommentFileRange {
+  startLine: number;
+  endLine: number;
+  startColumn?: number;
+  endColumn?: number;
+}
+
+/**
+ * A captured reference to a span of a file: not permission to read the path
+ * and not proof the file still matches. `path` is relative and normalised.
+ */
+export interface CommentFileRangeSubject {
+  kind: "file_range";
+  v: 1;
+  projectId?: string;
+  resourceId?: string;
+  path: string;
+  range: CommentFileRange;
+  quote: string;
+  revision?: string;
+  contentHash?: string;
+  before?: string;
+  after?: string;
+  headingPath?: string[];
+  language?: string;
+}
+
+export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject;
+
+/** The key fields that select a subject's threads. */
+export type CommentSubjectFilter =
+  | { kind: "task"; taskId: string }
+  | { kind: "file_range"; projectId?: string; path: string };
+
+/** An opaque project runtime-link identity; stored verbatim, never resolved. */
+export interface CommentRecipientIdentity {
+  project_id: string;
+  kind: string;
+  source: string;
+  target_id: string;
+}
+
+export interface CommentThreadRecipient {
+  id: string;
+  thread_id: string;
+  recipient: CommentRecipientIdentity;
+  added_at: number;
+  /** Tombstone: removed recipients keep history and gain no new comments. */
+  removed_at: number | null;
+}
+
+/** Evidence-backed delivery states; there is deliberately no "delivered". */
+export type CommentReceiptState = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+
+export interface CommentReceipt {
+  id: string;
+  entry_recipient_id: string;
+  state: CommentReceiptState;
+  provider_id: string | null;
+  message_id: string | null;
+  detail: string;
+  recorded_at: number;
+}
+
+/** A recipient frozen into one comment's delivery snapshot. */
+export interface CommentEntryRecipient {
+  id: string;
+  thread_recipient_id: string;
+  recipient: CommentRecipientIdentity;
+  agent_id: string | null;
+  session_id: string | null;
+  admitted_at: number;
+  delivery: CommentReceipt | null;
+}
+
+export interface CommentAuthor {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+}
+
+export type CommentKind = "note" | "ask" | "reply" | "system";
+/** Kinds the local append verb accepts; `reply` arrives only through a relay. */
+export type CommentLocalKind = "note" | "ask" | "system";
+
+/** Append-only: body and authorship never change. */
+export interface CommentEntry {
+  id: string;
+  ref: string;
+  thread_id: string;
+  number: number;
+  kind: CommentKind;
+  author: CommentAuthor;
+  /** Authorship provenance: typed in this Lens, or carried in by a relay. */
+  source: "local_user" | "relay";
+  relay: { provider_id: string; message_id: string } | null;
+  body: string;
+  created_at: number;
+  /** The frozen delivery snapshot; empty until the comment is admitted. */
+  recipients: CommentEntryRecipient[];
+}
+
+export interface CommentThread {
+  id: string;
+  ref: string;
+  subject_kind: string;
+  subject_key: string;
+  subject: CommentSubject | Record<string, unknown>;
+  /** `T-<n>` for task subjects. */
+  subject_ref: string | null;
+  /** Derived from the subject at creation; never changes. */
+  project_id: string | null;
+  title: string | null;
+  state: "open" | "closed";
+  created_at: number;
+  closed_at: number | null;
+  entry_count: number;
+}
+
+export interface CommentThreadPage {
+  thread: CommentThread;
+  entries: CommentEntry[];
+  entries_before: number | null;
+}
+
+export interface CommentThreadsListResult {
+  threads: CommentThreadPage[];
+  threads_before: number | null;
+}
+
+export interface CommentEntriesListResult {
+  thread_id: string;
+  entries: CommentEntry[];
+  before: number | null;
+}
+
+export interface CommentRecipientsListResult {
+  thread_id: string;
+  recipients: CommentThreadRecipient[];
+}
+
+export interface CommentAppendInput {
+  kind: CommentLocalKind;
+  body: string;
+  author?: { id: string; label: string };
+}
+
+/** Payload of the `comment_threads_changed` change event. */
+export interface CommentThreadsChangedPayload {
+  threadId: string | null;
+  subjectKind: string;
+  subjectKey: string;
+  change:
+    | "opened"
+    | "appended"
+    | "closed"
+    | "reopened"
+    | "recipient_added"
+    | "recipient_removed"
+    | "admitted"
+    | "receipt"
+    | "subject_deleted";
+  entryId?: string;
+  recipientId?: string;
+  threadCount?: number;
+}
+
 
 /** Deleting a track never deletes tasks; `cleared_task_count` became track-less. */
 export interface ActionTrackDeleteResult {
@@ -843,8 +1031,18 @@ export async function updateActionItem(
   return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
 }
 
-export async function deleteActionItem(id: string): Promise<boolean> {
-  return invokeBackend<boolean>("projects.action_item_delete", { id });
+/**
+ * Deleting an item that is the subject of comment threads is refused unless
+ * `delete_threads` is true; then those threads go with it.
+ */
+export async function deleteActionItem(
+  id: string,
+  options: { delete_threads?: boolean } = {},
+): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_delete", {
+    id,
+    ...(options.delete_threads !== undefined ? { delete_threads: options.delete_threads } : {}),
+  });
 }
 
 /**
@@ -908,6 +1106,105 @@ export async function reorderActionTracks(
 
 export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
   return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
+}
+
+function definedArgs(values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter((entry) => entry[1] !== undefined));
+}
+
+/** Threads by subject and/or project, newest first (at least one filter). */
+export async function listCommentThreads(
+  filter: { subject?: CommentSubjectFilter; project_id?: string },
+  options: { entry_limit?: number; thread_limit?: number; threads_before?: number } = {},
+): Promise<CommentThreadsListResult> {
+  const result = (await invokeBackend<CommentThreadsListResult>("comments.threads_list", {
+    ...definedArgs(filter),
+    ...definedArgs(options),
+  })) as Partial<CommentThreadsListResult> | null;
+  return {
+    threads: Array.isArray(result?.threads) ? result.threads : [],
+    threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+  };
+}
+
+/** Older comments of a thread: the newest `limit` numbered below `before`. */
+export async function listCommentEntries(
+  thread_id: string,
+  options: { before?: number; limit?: number } = {},
+): Promise<CommentEntriesListResult> {
+  const result = (await invokeBackend<CommentEntriesListResult>("comments.entries_list", {
+    thread_id,
+    ...definedArgs(options),
+  })) as Partial<CommentEntriesListResult> | null;
+  return {
+    thread_id: result?.thread_id ?? thread_id,
+    entries: Array.isArray(result?.entries) ? result.entries : [],
+    before: typeof result?.before === "number" ? result.before : null,
+  };
+}
+
+/** `recipients` is the caller's explicit selection (copied, never a live alias). */
+export async function openCommentThread(
+  subject: CommentSubject,
+  options: { title?: string; recipients?: CommentRecipientIdentity[] } = {},
+): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_open", {
+    subject,
+    ...definedArgs(options),
+  });
+}
+
+/** Append a local comment; the backend refuses `reply` and any authorship override. */
+export async function appendComment(
+  thread_id: string,
+  input: CommentAppendInput,
+): Promise<CommentEntry> {
+  return invokeBackend<CommentEntry>("comments.entry_append", {
+    thread_id,
+    kind: input.kind,
+    body: input.body,
+    ...definedArgs({ author: input.author }),
+  });
+}
+
+export async function closeCommentThread(thread_id: string): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_close", { thread_id });
+}
+
+export async function reopenCommentThread(thread_id: string): Promise<CommentThread> {
+  return invokeBackend<CommentThread>("comments.thread_reopen", { thread_id });
+}
+
+export async function listCommentRecipients(
+  thread_id: string,
+  options: { include_removed?: boolean } = {},
+): Promise<CommentRecipientsListResult> {
+  const result = (await invokeBackend<CommentRecipientsListResult>("comments.recipients_list", {
+    thread_id,
+    ...definedArgs(options),
+  })) as Partial<CommentRecipientsListResult> | null;
+  return {
+    thread_id: result?.thread_id ?? thread_id,
+    recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+  };
+}
+
+export async function addCommentRecipient(
+  thread_id: string,
+  recipient: CommentRecipientIdentity,
+): Promise<CommentThreadRecipient> {
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", { thread_id, recipient });
+}
+
+/** Tombstones the recipient; history is kept. */
+export async function removeCommentRecipient(
+  thread_id: string,
+  recipient_id: string,
+): Promise<CommentThreadRecipient> {
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_remove", {
+    thread_id,
+    recipient_id,
+  });
 }
 
 export async function updateProject(

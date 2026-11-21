@@ -121,3 +121,18 @@ recipient_removed | admitted | receipt, entryId?, recipientId?}`; a task
 deleted with its threads emits `{threadId: null, subjectKind: "task",
 subjectKey, change: "subject_deleted", threadCount}`. No frontend listener
 exists yet.
+
+## Runtime contract
+
+`LensRuntimeContract.comments` (`LensCommentsRuntime`) binds the verbs as
+`listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
+threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
+`openThread(subject, {title?, recipients?})`, `append(thread_id, {kind, body,
+author?})` (`kind` typed `note | ask | system`), `closeThread`,
+`reopenThread`, `listRecipients(thread_id, {include_removed?})`,
+`addRecipient(thread_id, recipient)` and `removeRecipient(thread_id,
+recipient_id)`. Omitted options are not sent; list results always carry
+arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
+snapshot and receipt types are exported from `src/runtime/types/comments.ts`.
+`actionItems.delete(id, {delete_threads?})` sends the flag only when given,
+and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.

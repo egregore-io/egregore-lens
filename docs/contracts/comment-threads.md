@@ -5,7 +5,7 @@ UI and no sending.
 Owner: core Lens (`lens/domains/comments`, wire domain `comments`, runtime
 namespace `comments`). A future core UI under `src/ui/features/comments`
 consumes it through a port.
-Registry: [00-index.md](./00-index.md) (row C38)
+Registry: [00-index.md](./00-index.md) (row C39)
 
 A comment thread is a core, reusable discussion attached to a typed subject:
 a task today, a range of a file, later other kinds. It is stored in the Lens

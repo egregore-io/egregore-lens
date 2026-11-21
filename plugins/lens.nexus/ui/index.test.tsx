@@ -53,6 +53,7 @@ vi.mock("@/stores/ai/providers", () => ({
 afterEach(() => {
   plugin.deactivate?.();
   cleanup();
+  vi.useRealTimers();
   document.body.innerHTML = "";
   mockListProviders.mockClear();
   attachmentRuntime.current = null;
@@ -157,6 +158,7 @@ function fakeCtx(
     invoke,
     kv,
     eventUnsubscribers,
+    eventStreams: () => [...eventHandlers.keys()],
     emitEvent: (stream: string, event: unknown) => {
       for (const handler of eventHandlers.get(stream) ?? []) handler(event);
     },
@@ -193,6 +195,7 @@ const CONNECTED = {
     connected: true,
     gatewayUrl: "http://g",
     writeAuthenticated: true,
+    recordingMode: "gateway",
   },
   threads: {
     threads: [{ name: "core-leads", members: ["earl", "hugo"], lastAt: null }],
@@ -295,11 +298,12 @@ function exactHugoStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
-  it("disposes fleet, session-stream, and PACT subscriptions on deactivate", () => {
-    const { ctx, eventUnsubscribers } = fakeCtx();
+  it("disposes fleet and session-stream subscriptions on deactivate", () => {
+    const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);
 
-    expect(eventUnsubscribers).toHaveLength(3);
+    expect(eventStreams()).toEqual(["fleet", "session-stream"]);
+    expect(eventUnsubscribers).toHaveLength(2);
     plugin.deactivate?.();
     expect(
       eventUnsubscribers.every(
@@ -444,8 +448,8 @@ describe("activate", () => {
     expect(first?.chatId).not.toBe(second?.chatId);
   });
 
-  it("opens side chats with resolver-owned conversation bindings", () => {
-    const { ctx } = fakeCtx();
+  it("opens side chats with resolver-owned conversation bindings", async () => {
+    const { ctx, bound } = fakeCtx({ responses: CONNECTED });
     const retargets: unknown[] = [];
     const onRetarget = (event: Event) => {
       if (event instanceof CustomEvent) retargets.push(event.detail);
@@ -453,6 +457,9 @@ describe("activate", () => {
     window.addEventListener("lens:nexus-side-chat-params", onRetarget);
     try {
       plugin.activate(ctx);
+      const Dashboard = bound.surfaces.get("nexus")!;
+      render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+      await screen.findByText("Gateway: http://g");
 
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
@@ -492,12 +499,12 @@ describe("activate", () => {
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus-side-chat",
-        { mode: "session", target: "hugo" },
+        { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
         {
           title: "hugo",
           chatBinding: {
             resolverId: "lens.nexus.conversation",
-            target: { mode: "session", target: "hugo" },
+            target: { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
             bindingRef: {
               subject: {
                 kind: "lens.plugins.nexus.agent",
@@ -512,13 +519,13 @@ describe("activate", () => {
       );
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus-side-chat",
-        { mode: "session", target: "atlas" },
+        { mode: "session", target: "atlas", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
         expect.objectContaining({
           title: "atlas",
           placement: "split",
           chatBinding: expect.objectContaining({
             resolverId: "lens.nexus.conversation",
-            target: { mode: "session", target: "atlas" },
+            target: { mode: "session", target: "atlas", gatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" },
           }),
         }),
       );
@@ -529,8 +536,12 @@ describe("activate", () => {
   });
 
   it("routes side-chat author hovercards to a separate pane through plugin nav", async () => {
-    const { ctx } = fakeCtx();
+    const { ctx, bound } = fakeCtx({ responses: CONNECTED });
     plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
+    dashboard.unmount();
 
     render(
       <ChannelMessageTurn
@@ -553,13 +564,13 @@ describe("activate", () => {
 
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
       "nexus-side-chat",
-      { mode: "session", target: "hugo" },
+      { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
       expect.objectContaining({
         title: "hugo",
         placement: "split",
         chatBinding: expect.objectContaining({
           resolverId: "lens.nexus.conversation",
-          target: { mode: "session", target: "hugo" },
+          target: { mode: "session", target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
         }),
       }),
     );
@@ -1991,25 +2002,28 @@ describe("conversation", () => {
       observe_tail: { events: [], live: true },
       observe_stop: { ok: true },
     };
-    const { ctx, emitEvent } = fakeCtx({ responses });
+    const { ctx } = fakeCtx({ responses });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
     const mount = () => render(<Conversation params={{ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
-    const view = mount();
-    await screen.findByText("readable saved history");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let view!: ReturnType<typeof mount>;
+    await act(async () => { view = mount(); });
+    expect(screen.getByText("readable saved history")).toBeTruthy();
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("Recording paused");
     expect(screen.getByTestId("recording-warning-banner").textContent).toContain("retained predecessor");
     expect(screen.queryByText("Could not load history for hugo")).toBeNull();
     expect(ctx.fail).not.toHaveBeenCalled();
     view.unmount();
     responses.session_transcript = saved;
-    const remounted = mount();
-    await screen.findByText("readable saved history");
+    let remounted!: ReturnType<typeof mount>;
+    await act(async () => { remounted = mount(); });
+    expect(screen.getByText("readable saved history")).toBeTruthy();
     expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
     responses.session_transcript = { ...saved, recording_warning: null };
-    act(() => emitEvent("pact", { session: "hugo" }));
-    await waitFor(() => expect(screen.queryByTestId("recording-warning-banner")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
     expect(screen.getByText("readable saved history")).toBeTruthy();
     remounted.unmount();
     ui.dispose();
@@ -2170,21 +2184,24 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
-      plugin.activate(ctx);
-      const Conversation = bound.surfaces.get("nexus-conversation")!;
-      render(
+      const { ctx, invoke } = fakeCtx({ responses });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const Conversation = makeConversation(ui);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let view!: ReturnType<typeof render>;
+      await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "hugo" }}
+          params={{ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
-      );
-      await screen.findByText("verified background history");
+      ); });
+      expect(screen.getByText("verified background history")).toBeTruthy();
 
       responses.session_transcript = new Error("background history failed");
-      act(() => emitEvent("pact", { session: "hugo" }));
-      expect((await screen.findByRole("alert")).textContent).toContain(
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(screen.getByRole("alert").textContent).toContain(
         "background history failed",
       );
       expect(screen.getByText("verified background history")).toBeTruthy();
@@ -2195,25 +2212,27 @@ describe("conversation", () => {
       responses.session_transcript = indexed
         ? { ...page, events: [], cursors: {} }
         : page;
-      act(() => emitEvent("pact", { session: "hugo" }));
-      await waitFor(() =>
-        expect(
-          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-        ).toHaveLength(reads + 1),
-      );
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry history" })); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.getByText("verified background history")).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 2);
+      view.unmount();
+      ui.dispose();
     },
   );
 
-  it("retries an empty mounted lane on a background PACT invalidation", async () => {
+  it("retries an empty mounted lane through explicit history recovery", async () => {
     const responses: Record<string, unknown> = {
       ...CONNECTED,
       session_transcript: new Error("empty lane history unavailable"),
       observe_tail: { events: [], turnActive: false },
       observe_stop: { ok: true },
     };
-    const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
+    const { ctx, bound, invoke } = fakeCtx({ responses });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
@@ -2225,7 +2244,7 @@ describe("conversation", () => {
     );
     await screen.findByRole("alert");
     responses.session_transcript = { events: [] };
-    act(() => emitEvent("pact", { session: "hugo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
     await waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
@@ -2235,7 +2254,7 @@ describe("conversation", () => {
   });
 
   it.each([false, true])(
-    "does not let stale bootstrap success clear a newer background history failure (retry=%s)",
+    "serializes background history behind pending bootstrap or explicit retry (retry=%s)",
     async (retry) => {
       let resolveOld!: (value: unknown) => void;
       const oldRead = new Promise((resolve) => {
@@ -2249,40 +2268,43 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
-      plugin.activate(ctx);
-      const Conversation = bound.surfaces.get("nexus-conversation")!;
-      render(
+      const { ctx, invoke } = fakeCtx({ responses });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      const Conversation = makeConversation(ui);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let view!: ReturnType<typeof render>;
+      await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "hugo" }}
+          params={{ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
-      );
+      ); });
       if (retry) {
-        await screen.findByRole("alert");
+        expect(screen.getByRole("alert").textContent).toContain("initial history failure");
         responses.session_transcript = () => oldRead;
-        fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry history" })); });
       }
-      await waitFor(() =>
-        expect(
-          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-        ).toHaveLength(retry ? 2 : 1),
-      );
+      const reads = retry ? 2 : 1;
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
       responses.session_transcript = new Error("newer background failure");
-      act(() => emitEvent("pact", { session: "hugo" }));
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        "newer background failure",
-      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads);
       await act(async () => resolveOld({ events: [] }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
       expect(screen.getByRole("alert").textContent).toContain(
         "newer background failure",
       );
+      view.unmount();
+      ui.dispose();
     },
   );
 
   it.each([false, true])(
-    "ignores stale background read outcomes (oldSucceeds=%s)",
+    "ignores old exact-lane background outcomes after replacement (oldSucceeds=%s)",
     async (oldSucceeds) => {
       let resolveOld!: (value: unknown) => void;
       let rejectOld!: (error: Error) => void;
@@ -2306,34 +2328,43 @@ describe("conversation", () => {
         observe_tail: { events: [], turnActive: false },
         observe_stop: { ok: true },
       };
-      const { ctx, bound, emitEvent, invoke } = fakeCtx({ responses });
-      plugin.activate(ctx);
-      const Conversation = bound.surfaces.get("nexus-conversation")!;
-      render(
+      const { ctx, invoke } = fakeCtx({ responses });
+      const ui = new NexusUi(ctx);
+      await ui.store.refresh();
+      // Both exact lanes already have verified history before either read races.
+      await ui.bootstrapSession("atlas", "e_51", true, { agentId: "a2", sessionId: "e_51" });
+      const Conversation = makeConversation(ui);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let view!: ReturnType<typeof render>;
+      await act(async () => { view = render(
         <Conversation
-          params={{ mode: "session", target: "hugo" }}
+          params={{ mode: "session", target: "hugo", agentId: "a1", sessionId: "s_475" }}
           updateParams={() => {}}
           active
         />,
-      );
-      await screen.findByText("verified concurrent history");
+      ); });
+      expect(screen.getByText("verified concurrent history")).toBeTruthy();
+      const reads = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").length;
       responses.session_transcript = () => oldRead;
-      act(() => emitEvent("pact", { session: "hugo" }));
-      await waitFor(() =>
-        expect(
-          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-        ).toHaveLength(2),
-      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 1);
       responses.session_transcript = oldSucceeds
         ? new Error("current background failure")
         : page;
-      await act(async () => emitEvent("pact", { session: "hugo" }));
-      await waitFor(() =>
-        expect(
-          invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-        ).toHaveLength(3),
-      );
-      if (oldSucceeds) await screen.findByRole("alert");
+      await act(async () => { view.rerender(
+        <Conversation
+          params={{ mode: "session", target: "atlas", agentId: "a2", sessionId: "e_51" }}
+          updateParams={() => {}}
+          active
+        />,
+      ); });
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 2);
+      expect(invoke).toHaveBeenLastCalledWith("session_transcript", expect.objectContaining({
+        expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51",
+      }));
+      if (oldSucceeds) expect(screen.getByRole("alert")).toBeTruthy();
       await act(async () => {
         if (oldSucceeds) resolveOld(page);
         else rejectOld(new Error("stale background failure"));
@@ -2348,6 +2379,8 @@ describe("conversation", () => {
         new Error("stale background failure"),
       );
       expect(screen.getByText("verified concurrent history")).toBeTruthy();
+      view.unmount();
+      ui.dispose();
     },
   );
 
@@ -2382,7 +2415,7 @@ describe("conversation", () => {
     intervalSpy.mockRestore();
   });
 
-  it("supplies the exact-session catalog to the shared picker and changes only desired state in flight", async () => {
+  it("supplies the exact-session catalog without treating a completed apply receipt as a live model report", async () => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -2454,6 +2487,7 @@ describe("conversation", () => {
     ).toBeNull();
     expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     emitEvent(
       "session-stream",
       exactHugoStreamMutation({
@@ -2505,7 +2539,11 @@ describe("conversation", () => {
         },
       }),
     );
-    await screen.findByTitle("Running target-model. Click to switch model.");
+    await act(async () => { await vi.advanceTimersByTimeAsync(30); });
+    expect(screen.queryByTitle("Running target-model. Click to switch model.")).toBeNull();
+    expect(screen.getByTitle(
+      "Selected target-model for the next turn. No model is reported as running. Click to switch model.",
+    )).toBeTruthy();
   });
 
   it.each([
@@ -2651,8 +2689,10 @@ describe("conversation", () => {
           .replaceAll("s_otto", "s_475")
           .replaceAll("cm_original", firstClientId),
       );
-      if (branch === "sparse_failed_then_terminal")
+      if (branch === "sparse_failed_then_terminal") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         outcome.sourceGeneration = "fixture-source";
+      }
       await act(async () => finishPrompt(outcome));
       if (branch === "sparse_failed_then_terminal") {
         const terminal = JSON.parse(
@@ -2689,10 +2729,10 @@ describe("conversation", () => {
             }),
           );
           await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 30));
+            await vi.advanceTimersByTimeAsync(30);
           });
           expect(
-            screen.getByLabelText("Queue state: Unconfirmed"),
+            screen.getByLabelText("Queue state: Reconnecting"),
           ).toBeTruthy();
           emitEvent(
             "session-stream",
@@ -2703,13 +2743,14 @@ describe("conversation", () => {
             }),
           );
           await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 6_000));
+            await vi.advanceTimersByTimeAsync(78_000);
           });
           expect(
             screen.getByLabelText("Queue state: Unconfirmed"),
           ).toBeTruthy();
           expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
         }
+        vi.useRealTimers();
       }
       expect(promptCalls).toHaveLength(1);
       expect((input as HTMLTextAreaElement).value).toBe("newer unrelated text");
@@ -3729,14 +3770,18 @@ describe("conversation", () => {
     },
   );
 
-  it("keeps explicit steering strict without submit-time polling", async () => {
+  it("keeps native steering acknowledgement reconciling without submit-time activity polling", async () => {
     const chatPlane = createChatPlaneContract();
     const builds = vi.spyOn(chatPlane, "buildConversation");
+    let steerClientId = "";
+    let resolveRecovery!: (value: unknown) => void;
+    const recovery = new Promise((resolve) => { resolveRecovery = resolve; });
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       chatPlane,
       responses: {
         ...CONNECTED,
         observe_tail: {
+          sourceGeneration: "fixture-source",
           events: [],
           live: true,
           turnActive: false,
@@ -3750,11 +3795,12 @@ describe("conversation", () => {
             commands: [],
           },
         },
-        steer: {
-          accepted: true,
-          delivery: "native_steer",
-          turnId: "turn_1",
-          sessionId: "s_475",
+        steer: (args: unknown) => {
+          steerClientId = (args as { clientMessageId: string }).clientMessageId;
+          return { accepted: true, delivery: "native_steer", turnId: "turn_1", sessionId: "s_475" };
+        },
+        submission_recovery: () => steerClientId ? recovery : {
+          sessionId: "s_475", sourceGeneration: "fixture-source", entries: [],
         },
       },
       identity: { name: "Earl Tan" },
@@ -3772,6 +3818,9 @@ describe("conversation", () => {
     const input = await screen.findByRole("textbox");
     const observeCallsBefore = invoke.mock.calls.filter(
       ([verb]) => verb === "observe_tail",
+    ).length;
+    const queueReadsBefore = invoke.mock.calls.filter(
+      ([verb]) => verb === "queue_snapshot",
     ).length;
     emitEvent(
       "session-stream",
@@ -3805,11 +3854,12 @@ describe("conversation", () => {
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
       ]);
-      expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+      expect(screen.getByLabelText("Queue state: Reconnecting")).toBeTruthy();
     });
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "observe_tail").length,
     ).toBe(observeCallsBefore);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "interrupt")).toEqual([]);
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
@@ -3830,14 +3880,37 @@ describe("conversation", () => {
         },
       }),
     );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    await act(async () => resolveRecovery({
+      sessionId: "s_475",
+      sourceGeneration: "fixture-source",
+      entries: [{
+        clientMessageId,
+        operation: "steer",
+        status: "accepted",
+        text: "look here next",
+        lookupSequence: 4,
+        lookupRevision: 4,
+        command: {
+          commandId: "cmd-steer-1", clientMessageId, sessionId: "s_475",
+          state: "completed", mode: "redirect", text: "look here next", createdAt: 1,
+          sequence: 4, revision: 4, correlationOwned: true,
+        },
+      }],
+    }));
     await waitFor(() =>
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
       ),
     );
+    expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "interrupt")).toEqual([]);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail")).toHaveLength(observeCallsBefore);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot")).toHaveLength(queueReadsBefore);
   });
 
-  it("routes the next composer attempt as a prompt after stale steer truth wins over a busy snapshot", async () => {
+  it.each([true, false])("only restores a stale-steer rejection with exact pre-submission proof (proved=%s)", async (proved) => {
     const chatPlane = createChatPlaneContract();
     const builds = vi.spyOn(chatPlane, "buildConversation");
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
@@ -3858,7 +3931,14 @@ describe("conversation", () => {
             commands: [],
           },
         },
-        steer: new Error("nexus.steer: no active turn to steer"),
+        steer: proved
+          ? (args: unknown) => ({
+              disposition: "rejected_before_submission",
+              clientMessageId: (args as { clientMessageId: string }).clientMessageId,
+              sessionId: "s_475",
+              error: "nexus.steer: no active turn to steer",
+            })
+          : new Error("nexus.steer: no active turn to steer"),
         queue_snapshot: {
           target: "hugo",
           sessionId: "s_475",
@@ -3909,12 +3989,21 @@ describe("conversation", () => {
     );
     fireEvent.change(input, { target: { value: "send this from Lens" } });
     await act(async () => {
-      await expect(
-        builds.mock.results.at(-1)!.value.core.composer.steer!({
+      const steering = builds.mock.results.at(-1)!.value.core.composer.steer!({
           text: "send this from Lens",
-        }),
-      ).rejects.toThrow("no active turn to steer");
+        });
+      if (proved) await expect(steering).rejects.toThrow("no active turn to steer");
+      else await expect(steering).resolves.toBeUndefined();
     });
+
+    if (!proved) {
+      expect(screen.getByLabelText("Queue state: Reconnecting")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry exact prompt" })).toBeNull();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "steer")).toHaveLength(1);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "interrupt")).toEqual([]);
+      expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+      return;
+    }
 
     await waitFor(() => expect(input.value).toBe("send this from Lens"));
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
@@ -4226,6 +4315,7 @@ describe("session inspect claims (thread lane)", () => {
         active
       />,
     );
+    await screen.findByPlaceholderText("Prompt session — injects a turn into hugo's session…");
     await waitFor(() => {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
@@ -4239,7 +4329,7 @@ describe("session inspect claims (thread lane)", () => {
         .openSurface,
     ).toHaveBeenCalledWith(
       "nexus-agent-brief",
-      { target: "hugo" },
+      { target: "hugo", gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
       { title: "hugo" },
     );
   });

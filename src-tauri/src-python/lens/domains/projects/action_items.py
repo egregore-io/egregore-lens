@@ -405,10 +405,36 @@ async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
 ) -> bool:
+    """Delete an item. An item with comment threads needs ``delete_threads=True``.
+
+    Without the flag the delete is refused (``CommentSubjectHasThreadsError``
+    carries the thread count) and nothing is deleted. With it, the threads
+    about the item and all their rows go in the same transaction.
+    """
+    from lens.domains.comments.threads import delete_subject_threads
+
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
-    with _connect_ui_cache_db() as conn:
+    with _write_transaction() as conn:
+        threads_deleted = delete_subject_threads(
+            conn, "task", action_id, f"action item {action_id}", delete_threads=body.delete_threads
+        )
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
-    emit_change(app_handle, "action_items_changed", {"id": action_id, "deleted": True})
+    payload: dict[str, Any] = {"id": action_id, "deleted": True}
+    if threads_deleted:
+        payload["threadsDeleted"] = threads_deleted
+    emit_change(app_handle, "action_items_changed", payload)
+    if threads_deleted:
+        emit_change(
+            app_handle,
+            "comment_threads_changed",
+            {
+                "threadId": None,
+                "subjectKind": "task",
+                "subjectKey": action_id,
+                "change": "subject_deleted",
+                "threadCount": threads_deleted,
+            },
+        )
     return True

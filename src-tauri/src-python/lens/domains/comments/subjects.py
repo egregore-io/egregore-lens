@@ -1,0 +1,223 @@
+"""Comment thread subjects: versioned, discriminated, bounded objects.
+
+A subject is ``{kind, v, ...}``. Each ``(kind, v)`` has a strict validator:
+every field is checked and bounded, unknown fields are refused, and the
+encoded subject is at most 16 KiB. Unknown kinds and versions are refused.
+Adding a kind is a code change here; the table needs no migration.
+
+``task`` v1: ``{kind: "task", v: 1, taskId}``, the task's stable primary id.
+
+``file_range`` v1: a CAPTURED reference to a span of a file. It is not
+permission to read the path and not proof that the file still matches; the
+``quote`` is kept so the comment stays meaningful after the file changes.
+
+- ``projectId?``: the Lens project the path is relative to.
+- ``resourceId?``: an opaque workspace/resource identity (for example a
+  project resource id); stored, never resolved.
+- ``path``: relative POSIX path, normalised (no ``.`` or empty segments),
+  no ``..``, no leading ``/``, no backslash, no drive letter.
+- ``range``: ``{startLine, endLine, startColumn?, endColumn?}`` in the
+  CodeMirror convention this repo's editor uses: lines are 1-based; columns
+  are 0-based offsets in UTF-16 code units within the line; the start
+  position is inclusive and the end position exclusive. Without columns the
+  range covers whole lines ``startLine`` to ``endLine`` inclusive.
+- ``quote``: the highlighted text when the thread was opened.
+- ``revision?`` (e.g. a commit) and ``contentHash?`` (e.g. ``sha256:<hex>``)
+  identify the content the range was captured against, when known.
+- ``before?``/``after?``: short context around the quote.
+- ``headingPath?``: markdown heading titles enclosing the range.
+- ``language?``: a language or mime-like token.
+
+Canonical keys (``subject_key``) make "threads for this task" and "threads
+for this file" one indexed lookup: task -> the task id; file_range ->
+``"<projectId or empty>:<path>"``.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from lens.domains.projects._helpers import _validate_project_id
+from lens.domains.projects.action_board_rules import (
+    entity_id,
+    has_control_character,
+    multiline_text,
+    single_line_text,
+)
+
+SUBJECT_MAX_BYTES = 16 * 1024
+_PATH_MAX = 1024
+_QUOTE_MAX = 4000
+_CONTEXT_MAX = 500
+_HEADINGS_MAX = 12
+_HEADING_MAX = 200
+_LINE_MAX = 10_000_000
+_COLUMN_MAX = 1_000_000
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,63}")
+_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}")
+_CONTENT_HASH = re.compile(r"[a-z0-9-]{1,16}:[A-Za-z0-9+/=_-]{1,128}")
+
+
+@dataclass(frozen=True)
+class Subject:
+    kind: str
+    version: int
+    key: str
+    value: dict[str, Any]
+    project_id: str | None
+    task_id: str | None = None
+
+    def json(self) -> str:
+        return json.dumps(self.value, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+def _fields(raw: dict[str, Any], required: set[str], optional: set[str], label: str) -> None:
+    keys = set(raw)
+    missing = required - keys
+    if missing:
+        raise RuntimeError(f"{label} subject is missing {', '.join(sorted(missing))}")
+    unknown = keys - required - optional
+    if unknown:
+        raise RuntimeError(f"{label} subject has unknown fields: {', '.join(sorted(unknown))}")
+
+
+def _int(value: Any, label: str, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise RuntimeError(f"{label} must be an integer from {low} to {high}")
+    return value
+
+
+def _path(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("file_range path cannot be empty")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise RuntimeError("file_range path is not valid text") from exc
+    if has_control_character(value) or "\\" in value:
+        raise RuntimeError("file_range path contains control characters or backslashes")
+    if value.startswith("/") or re.match(r"[A-Za-z]:", value):
+        raise RuntimeError("file_range path must be relative")
+    segments = [segment for segment in value.split("/") if segment not in ("", ".")]
+    if any(segment == ".." for segment in segments):
+        raise RuntimeError("file_range path cannot traverse with ..")
+    path = "/".join(segments)
+    if not path:
+        raise RuntimeError("file_range path cannot be empty")
+    if len(path) > _PATH_MAX:
+        raise RuntimeError(f"file_range path exceeds {_PATH_MAX} characters")
+    return path
+
+
+def _range(value: Any) -> dict[str, int]:
+    if not isinstance(value, dict):
+        raise RuntimeError("file_range range must be an object")
+    _fields(value, {"startLine", "endLine"}, {"startColumn", "endColumn"}, "file_range range")
+    out = {
+        "startLine": _int(value["startLine"], "range.startLine", 1, _LINE_MAX),
+        "endLine": _int(value["endLine"], "range.endLine", 1, _LINE_MAX),
+    }
+    for name in ("startColumn", "endColumn"):
+        if name in value:
+            out[name] = _int(value[name], f"range.{name}", 0, _COLUMN_MAX)
+    if ("startColumn" in out) != ("endColumn" in out):
+        raise RuntimeError("range needs both startColumn and endColumn, or neither")
+    start = (out["startLine"], out.get("startColumn", 0))
+    end = (out["endLine"], out.get("endColumn", 0))
+    if end < start:
+        raise RuntimeError("range end must not be before its start")
+    return out
+
+
+def _token(value: Any, pattern: re.Pattern[str], label: str) -> str:
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise RuntimeError(f"invalid {label}")
+    return value
+
+
+def _task_v1(raw: dict[str, Any]) -> Subject:
+    _fields(raw, {"kind", "v", "taskId"}, set(), "task")
+    task_id = entity_id(raw["taskId"], "subject taskId")
+    return Subject("task", 1, task_id, {"kind": "task", "v": 1, "taskId": task_id}, None, task_id)
+
+
+def _file_range_v1(raw: dict[str, Any]) -> Subject:
+    _fields(
+        raw,
+        {"kind", "v", "path", "range", "quote"},
+        {"projectId", "resourceId", "revision", "contentHash", "before", "after", "headingPath", "language"},
+        "file_range",
+    )
+    value: dict[str, Any] = {"kind": "file_range", "v": 1}
+    project_id = None
+    if "projectId" in raw:
+        project_id = _validate_project_id(raw["projectId"]) if isinstance(raw["projectId"], str) else None
+        if project_id is None:
+            raise RuntimeError("invalid project id")
+        value["projectId"] = project_id
+    if "resourceId" in raw:
+        value["resourceId"] = entity_id(raw["resourceId"], "subject resourceId")
+    value["path"] = _path(raw["path"])
+    value["range"] = _range(raw["range"])
+    quote = multiline_text(raw["quote"], "file_range quote", max_len=_QUOTE_MAX)
+    if not quote.strip():
+        raise RuntimeError("file_range quote cannot be empty")
+    value["quote"] = quote
+    if "revision" in raw:
+        value["revision"] = _token(raw["revision"], _REVISION, "file_range revision")
+    if "contentHash" in raw:
+        value["contentHash"] = _token(raw["contentHash"], _CONTENT_HASH, "file_range contentHash")
+    for name in ("before", "after"):
+        if name in raw:
+            value[name] = multiline_text(raw[name], f"file_range {name}", max_len=_CONTEXT_MAX)
+    if "headingPath" in raw:
+        headings = raw["headingPath"]
+        if not isinstance(headings, list) or len(headings) > _HEADINGS_MAX:
+            raise RuntimeError(f"file_range headingPath must be a list of at most {_HEADINGS_MAX}")
+        value["headingPath"] = [
+            single_line_text(item, "file_range heading", max_len=_HEADING_MAX, required=True)
+            for item in headings
+        ]
+    if "language" in raw:
+        value["language"] = _token(raw["language"], _TOKEN, "file_range language")
+    key = f"{project_id or ''}:{value['path']}"
+    return Subject("file_range", 1, key, value, project_id)
+
+
+_VALIDATORS = {("task", 1): _task_v1, ("file_range", 1): _file_range_v1}
+
+
+def validate_subject(raw: Any) -> Subject:
+    """Validate a full subject object; returns its canonical form and key."""
+    if not isinstance(raw, dict):
+        raise RuntimeError("comment subject must be an object")
+    kind, version = raw.get("kind"), raw.get("v")
+    if not isinstance(kind, str) or kind not in {k for k, _v in _VALIDATORS}:
+        raise RuntimeError("unsupported comment subject kind")
+    if type(version) is not int or (kind, version) not in _VALIDATORS:
+        raise RuntimeError(f"unsupported {kind} subject version")
+    subject = _VALIDATORS[(kind, version)](raw)
+    if len(subject.json().encode("utf-8")) > SUBJECT_MAX_BYTES:
+        raise RuntimeError(f"comment subject exceeds {SUBJECT_MAX_BYTES} bytes")
+    return subject
+
+
+def subject_filter(raw: Any) -> tuple[str, str]:
+    """``(kind, key)`` from a subject's key fields, for listing threads."""
+    if not isinstance(raw, dict):
+        raise RuntimeError("comment subject filter must be an object")
+    kind = raw.get("kind")
+    if kind == "task":
+        _fields(raw, {"kind", "taskId"}, {"v"}, "task filter")
+        return "task", entity_id(raw["taskId"], "subject taskId")
+    if kind == "file_range":
+        _fields(raw, {"kind", "path"}, {"v", "projectId"}, "file_range filter")
+        project_id = ""
+        if "projectId" in raw:
+            if not isinstance(raw["projectId"], str):
+                raise RuntimeError("invalid project id")
+            project_id = _validate_project_id(raw["projectId"])
+        return "file_range", f"{project_id}:{_path(raw['path'])}"
+    raise RuntimeError("unsupported comment subject kind")

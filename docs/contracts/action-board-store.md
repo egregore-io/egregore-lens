@@ -88,6 +88,14 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
 
+## Comment threads on tasks
+
+Discussions about a task are core [comment threads](./comment-threads.md)
+with a `task` subject, not Action Board tables. Deleting a task that has
+comment threads is refused with the thread count unless
+`projects.action_item_delete` is called with `delete_threads: true`, which
+deletes those threads with the task in one transaction.
+
 ## Display aliases
 
 Every record keeps its immutable opaque primary `id`. Tasks and tracks also

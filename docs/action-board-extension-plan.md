@@ -455,7 +455,9 @@ Current implementation status:
   and localStorage is only a fallback read cache. Despite the file name these
   tables are non-rebuildable product data. Tracks (`action_tracks`, per project)
   and an item's optional `trackId` (`action_items.track_id`) have backend
-  storage and verbs; no UI uses them yet.
+  storage and verbs, and tasks and tracks have `T-<n>`/`TR-<n>` display
+  aliases. Comments on a task use the core comment threads
+  (`docs/contracts/comment-threads.md`). No UI uses them yet.
 - Not done: TickTick API sync, Linear API sync,
   true drag/reorder operations, extension pin persistence, selected-item context
   contribution, durable action event log/pub-sub dispatch, background Egregore run

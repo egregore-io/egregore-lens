@@ -7,6 +7,7 @@ from ``common`` (and occasionally from each other), never the reverse.
 """
 
 from lens.schemas.common import *       # noqa: F401,F403
+from lens.schemas.comments import *     # noqa: F401,F403
 from lens.schemas.agents import *       # noqa: F401,F403
 from lens.schemas.context import *      # noqa: F401,F403
 from lens.schemas.display_shape import *  # noqa: F401,F403

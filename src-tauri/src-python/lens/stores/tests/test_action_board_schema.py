@@ -23,6 +23,7 @@ import pytest
 
 import lens.stores.action_board_schema as abs_mod
 import lens.stores.additive_schema as additive_mod
+import lens.stores.comment_threads_schema as cts_mod
 import lens.stores.scaffold_cache as sc
 
 _NEW_TABLES = ("action_tracks", "ref_counters")
@@ -127,6 +128,7 @@ def _make_previous_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert sc.UI_CACHE_DB_PATH == path
     with monkeypatch.context() as patch:
         patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", ())
+        patch.setattr(cts_mod, "_COMMENT_THREAD_OBJECTS", ())
         _open_store()
     conn = _raw(path)
     try:

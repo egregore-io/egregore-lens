@@ -18,6 +18,7 @@ from typing import Any
 from lens.appspace import CACHE_ROOT, LENS_DATA_HOME
 from lens.json_patch import _apply_json_patch, _make_json_patch
 from lens.stores.action_board_schema import ensure_action_board_schema
+from lens.stores.comment_threads_schema import ensure_comment_threads_schema
 
 logger = logging.getLogger(__name__)
 
@@ -668,8 +669,9 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         ON action_items (parent_id)
         """
     )
-    # Action Board product tables: non-rebuildable user data, not cache.
+    # Product tables: non-rebuildable user data, not cache.
     ensure_action_board_schema(conn)
+    ensure_comment_threads_schema(conn)
     return conn
 
 

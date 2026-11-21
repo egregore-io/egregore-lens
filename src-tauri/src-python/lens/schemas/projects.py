@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from lens.schemas.comments import CommentEntry, CommentThread
 from lens.schemas.common import SessionMeta
 
 
@@ -441,7 +442,15 @@ class ActionItemUpdateArgs(BaseModel):
 
 
 class ActionItemDeleteArgs(BaseModel):
+    """``delete_threads`` must be true to delete an item that has comment threads.
+
+    Without it, deleting an item that is the subject of comment threads is
+    refused and nothing is deleted; with it, those threads and all their rows
+    are deleted with the item in one transaction.
+    """
+
     id: str
+    delete_threads: bool = False
 
 
 class ActionTrack(BaseModel):
@@ -603,7 +612,8 @@ class ProjectRuntimeLinkReceipt(BaseModel):
 
 
 class RefLookupArgs(BaseModel):
-    """``ref`` is a display alias, matched exactly: ``T-<n>`` or ``TR-<n>``."""
+    """``ref`` is a display alias, matched exactly: ``T-<n>``, ``TR-<n>``,
+    ``TH-<n>`` or ``TH-<n>#<m>``."""
 
     ref: str
 
@@ -611,10 +621,13 @@ class RefLookupArgs(BaseModel):
 class RefLookupResult(BaseModel):
     """The record a display alias names in this Lens data root.
 
-    ``kind`` is ``task`` or ``track``; exactly that field is set.
+    ``kind`` is ``task``, ``track``, ``comment_thread`` or ``comment``. A
+    comment also carries its thread.
     """
 
     ref: str
     kind: str
     task: ActionItem | None = None
     track: ActionTrack | None = None
+    thread: CommentThread | None = None
+    comment: CommentEntry | None = None

@@ -296,6 +296,153 @@ def test_catalog_check_runs_no_interpreter_startup_hooks(tmp_path, caller, catal
     assert _sandboxes(tmp) == []
 
 
+# --- catalog discovery on every supported Python, without running site -------
+
+_OLDER_PYTHONS = ("3.11", "3.12", "3.13")
+_VALID_CATALOG = json.dumps({"p": {"id": "p", "models": {"m": {"id": "m"}}}})
+
+
+def _older_python(version: str) -> str | None:
+    """An installed interpreter for ``version``: on PATH, in /usr, or a uv install
+    beside the running interpreter's own (absolute paths; nothing is installed)."""
+
+    import shutil
+
+    candidates = [shutil.which(f"python{version}"), f"/usr/bin/python{version}", f"/usr/local/bin/python{version}"]
+    candidates += sorted(str(p) for p in Path(sys.base_prefix).parent.glob(f"cpython-{version}.*/bin/python{version}"))
+    for candidate in candidates:
+        if not candidate or not os.access(candidate, os.X_OK):
+            continue
+        probe = subprocess.run(
+            [candidate, "-I", "-S", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            capture_output=True, text=True, timeout=30, env=_minimal_env(),
+        )
+        if probe.returncode == 0 and probe.stdout.strip() == version:
+            return candidate
+    return None
+
+
+_OLDER = {version: _older_python(version) for version in _OLDER_PYTHONS}
+
+
+def _fake_egregore(root: Path) -> Path:
+    snapshot = root / "egregore" / "providers" / "catalog" / "models-snapshot.json"
+    snapshot.parent.mkdir(parents=True)
+    (root / "egregore" / "__init__.py").write_text("raise RuntimeError('egregore must not be imported here')\n")
+    snapshot.write_text(_VALID_CATALOG)
+    return snapshot
+
+
+def _venv_with_witness(tmp_path: Path, interpreter: str) -> tuple[Path, Path, Path]:
+    venv = tmp_path / "venv"
+    subprocess.run([interpreter, "-m", "venv", "--without-pip", str(venv)],
+                   check=True, capture_output=True, timeout=120, env=_minimal_env())
+    site_packages = next((venv / "lib").glob("python*/site-packages"))
+    witness = tmp_path / "startup-witness"
+    (site_packages / "startup_probe.pth").write_text(
+        f"import pathlib; pathlib.Path({str(witness)!r}).open('a').write('pth ran\\n')\n"
+    )
+    subprocess.run([str(venv / "bin" / "python"), "-c", "pass"], check=True, env=_minimal_env(), timeout=60)
+    assert witness.read_text().startswith("pth ran\n")  # control: an ordinary start runs it
+    witness.unlink()
+    return venv, site_packages, witness
+
+
+def test_at_least_one_older_python_is_exercised():
+    assert any(_OLDER.values()), "no Python 3.11, 3.12 or 3.13 runs here; the pre-3.14 controls prove nothing"
+
+
+@pytest.mark.parametrize("layout", ["pth-path-line", "symlink-in-site-packages"])
+@pytest.mark.parametrize("version", _OLDER_PYTHONS)
+def test_catalog_check_finds_egregore_in_an_older_python_venv(tmp_path, version, layout):
+    interpreter = _OLDER[version]
+    if interpreter is None:
+        pytest.skip(f"python{version} is not installed on this machine")
+    venv, site_packages, witness = _venv_with_witness(tmp_path, interpreter)
+    snapshot = _fake_egregore(tmp_path / "egregore-src")
+    if layout == "pth-path-line":
+        (site_packages / "egregore_src.pth").write_text(f"{tmp_path / 'egregore-src'}\n")
+    else:
+        (site_packages / "egregore").symlink_to(tmp_path / "egregore-src" / "egregore", target_is_directory=True)
+
+    proc = subprocess.run(
+        [str(venv / "bin" / "python"), "-I", "-S", "-B", str(TREE / "scripts" / "pytest_sandbox_guard.py"), "--check-catalog"],
+        capture_output=True, text=True, timeout=60, env=_minimal_env(),
+    )
+
+    assert not witness.exists()  # no .pth code ran
+    assert proc.returncode == 0, proc.stderr
+    assert Path(proc.stdout.strip()).resolve() == snapshot.resolve()
+
+
+@pytest.mark.parametrize("catalog", ["invalid", "undiscoverable"])
+@pytest.mark.parametrize("version", _OLDER_PYTHONS)
+def test_older_python_catalog_check_runs_no_startup_hooks(tmp_path, caller, version, catalog):
+    interpreter = _OLDER[version]
+    if interpreter is None:
+        pytest.skip(f"python{version} is not installed on this machine")
+    home, tmp = caller
+    venv, _site, witness = _venv_with_witness(tmp_path, interpreter)
+    env = _caller_env(home, tmp, LENS_TEST_PYTHON=str(venv / "bin" / "python"))
+    if catalog == "invalid":
+        bad = tmp_path / "invalid-models.json"
+        bad.write_text("not a models catalog\n")
+        env["LENS_TEST_MODELS_PATH"] = str(bad)
+
+    proc = _launch([str(SAFE_TARGET)], cwd=tmp_path, env=env)
+
+    assert not witness.exists()  # no .pth code ran before the catalog was validated
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert ("models catalog" if catalog == "invalid" else "egregore") in proc.stderr
+    assert _sandboxes(tmp) == []
+
+
+def _synthetic_venv(tmp_path: Path, cfg: str) -> tuple[Path, Path]:
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")  # only its location matters; never executed
+    (venv / "pyvenv.cfg").write_text(cfg)
+    site_packages = venv / "lib" / version / "site-packages"
+    site_packages.mkdir(parents=True)
+    return venv, site_packages
+
+
+@pytest.mark.parametrize("system_site", ["false", "true", "absent"])
+def test_catalog_discovery_reads_pyvenv_cfg_as_text(tmp_path, system_site):
+    guard = _load_guard()
+    cfg = "home = /nonexistent/bin\n"
+    if system_site != "absent":
+        cfg += f"include-system-site-packages = {system_site}\n"
+    venv, venv_site = _synthetic_venv(tmp_path, cfg)
+    base = tmp_path / "base"
+    base_site = base / "lib" / venv_site.parent.name / "site-packages"
+    base_site.mkdir(parents=True)
+
+    found = guard._site_package_dirs(executable=str(venv / "bin" / "python"), base_prefixes=(str(base),))
+
+    assert found[0] == venv_site  # the venv's own site-packages first
+    # Like site: system site-packages only when the venv says so (true when absent).
+    assert (base_site in found) is (system_site != "false")
+
+
+def test_catalog_discovery_refuses_a_pyvenv_cfg_without_home(tmp_path):
+    guard = _load_guard()
+    venv, _site = _synthetic_venv(tmp_path, "include-system-site-packages = false\n")
+    with pytest.raises(LookupError, match="home"):
+        guard._site_package_dirs(executable=str(venv / "bin" / "python"), base_prefixes=(str(tmp_path / "base"),))
+
+
+def test_catalog_discovery_outside_a_venv_uses_the_interpreter_install(tmp_path):
+    guard = _load_guard()
+    base = tmp_path / "install"
+    base_site = base / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    base_site.mkdir(parents=True)
+    (base / "bin").mkdir()
+    found = guard._site_package_dirs(executable=str(base / "bin" / "python3"), base_prefixes=(str(base),))
+    assert found == [base_site]
+
+
 # --- the launcher owns pytest's basetemp --------------------------------------
 
 _BASETEMP_PROBE = """

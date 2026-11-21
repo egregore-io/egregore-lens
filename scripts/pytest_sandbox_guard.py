@@ -168,19 +168,65 @@ def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
 # --- models catalog ---------------------------------------------------------
 
 
-def _site_package_dirs() -> list[Path]:
-    """The interpreter's own site-packages, found without running ``site``.
+def _pyvenv_cfg(executable: str) -> tuple[Path, Path, dict[str, str]] | None:
+    """The virtualenv ``executable`` belongs to, read the way ``site`` reads it.
 
-    ``sys.prefix`` already names the virtualenv under ``python -S``: the
-    interpreter reads pyvenv.cfg itself, before and without ``site``.
+    Uses the executable's own path, not its symlink target (a venv's python is
+    a symlink to the base interpreter): pyvenv.cfg next to it or one directory
+    up, parsed as ``key = value`` text. Returns (venv root, cfg path, keys).
     """
 
+    exe_dir = Path(os.path.dirname(os.path.abspath(executable)))
+    root = exe_dir.parent
+    for cfg in (exe_dir / "pyvenv.cfg", root / "pyvenv.cfg"):
+        if cfg.is_file():
+            keys: dict[str, str] = {}
+            for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "=" in line:
+                    key, _, value = line.partition("=")
+                    keys[key.strip().lower()] = value.strip()
+            return root, cfg, keys
+    return None
+
+
+def _site_package_dirs(
+    *,
+    executable: str | None = None,
+    base_prefixes: tuple[str, ...] | None = None,
+) -> list[Path]:
+    """The interpreter's site-packages, found without running ``site``.
+
+    ``sys.prefix`` cannot be trusted for this under ``python -S``: before
+    Python 3.14 it names the base install, not the venv, because ``site``
+    is what switches it. So the venv is found from ``sys.executable`` and its
+    pyvenv.cfg, read as text, which must name a ``home``. Its
+    ``include-system-site-packages`` is honoured as ``site`` honours it: the
+    base install's site-packages are searched too, after the venv's, unless
+    it is ``false`` (it defaults to true when absent). Outside a venv the
+    interpreter's own install is searched.
+    """
+
+    executable = sys.executable if executable is None else executable
+    base = (sys.base_prefix, sys.base_exec_prefix) if base_prefixes is None else base_prefixes
+    venv = _pyvenv_cfg(executable)
+    if venv is None:
+        prefixes = list(base)
+    else:
+        root, cfg, keys = venv
+        if not keys.get("home"):
+            raise LookupError(f"{cfg} has no 'home =' line, so it does not describe a virtualenv")
+        prefixes = [str(root)]
+        if keys.get("include-system-site-packages", "true").lower() != "false":
+            prefixes += list(base)
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    if "t" in getattr(sys, "abiflags", ""):
+        version += "t"  # free-threaded builds use pythonX.Yt
     found: list[Path] = []
-    for lib in ("lib", "lib64"):
-        path = Path(sys.prefix) / lib / version / "site-packages"
-        if path.is_dir() and all(not os.path.samefile(path, seen) for seen in found):
-            found.append(path)
+    for prefix in dict.fromkeys(prefixes):
+        for lib in dict.fromkeys((sys.platlibdir, "lib")):
+            path = Path(prefix) / lib / version / "site-packages"
+            if path.is_dir() and all(not os.path.samefile(path, seen) for seen in found):
+                found.append(path)
     return found
 
 
@@ -207,13 +253,15 @@ def bundled_catalog() -> Path:
     egregore package in site-packages and in the directories .pth files list.
     """
 
-    for site_dir in _site_package_dirs():
+    site_dirs = _site_package_dirs()
+    for site_dir in site_dirs:
         for base in (site_dir, *_pth_path_entries(site_dir)):
             if (base / "egregore" / "__init__.py").is_file():
                 return base / "egregore" / "providers" / "catalog" / "models-snapshot.json"
+    searched = ", ".join(map(str, site_dirs)) or f"no site-packages found for {sys.executable}"
     raise LookupError(
-        f"the egregore package was not found in {sys.prefix}'s site-packages or the directories "
-        "its .pth files list (searched without running site or any .pth code)"
+        f"the egregore package was not found in {searched} or the directories their .pth files "
+        "list (searched without running site or any .pth code)"
     )
 
 

@@ -238,7 +238,13 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   retry the previous provider handle is unsubscribed and disposed once and
   fenced, and a new one is made from the new binding. Bind-time and
   post-activation gates enforce declared exactly-when-bound both ways and a
-  function-valued `header`.
+  function-valued `header`. `ctx.surfaces.bind` reads the plugin's options
+  (`HeaderRightControls`, `header`) exactly once into a frozen plain snapshot;
+  a throwing read is a gate error for that plugin, and nothing later touches
+  the plugin's object or getters. The lazy handle's activation listener never
+  throws into the shared activation loop, and a failed construction leaves no
+  listener installed, so a broken header can never stop another plugin from
+  activating.
 - C9: `header` and `headerFactory` are classified `pane-contribution` in
   `src/stores/extensions/extensionPaneAdapterContract.ts`.
 

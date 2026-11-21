@@ -515,8 +515,17 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
     manifest,
     plugins: interop.api,
     surfaces: {
-      bind: (id, render, options = {}) => {
+      bind: (id, render, rawOptions) => {
         assertDeclared("surfaces", declaredSurfaces, id);
+        // Bound fields are read exactly ONCE, here, into a frozen plain
+        // snapshot; nothing later (seats, lazy header handles, activation
+        // listeners) touches the plugin's object or its getters again.
+        const options = snapshotSurfaceBindOptions(rawOptions, (message) =>
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+              ` options could not be read: ${message}`,
+          ),
+        );
         if (options.HeaderRightControls && !declaredSurfaceHeaderRight.has(id)) {
           bindErrors.push(
             `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
@@ -969,6 +978,25 @@ function makeLazySurfaceHeaderRightControls(
  * its notifications are fenced; a new one is created from the new binding.
  * Provider throws stay inside this handle (the host isolates the rest).
  */
+/** Read the plugin's bind options once into a frozen plain record. */
+function snapshotSurfaceBindOptions(
+  raw: SurfaceBindOptions | undefined,
+  fail: (message: string) => void,
+): SurfaceBindOptions {
+  if (raw === undefined || raw === null) return Object.freeze({});
+  try {
+    const HeaderRightControls = raw.HeaderRightControls;
+    const header = raw.header;
+    return Object.freeze({
+      ...(HeaderRightControls !== undefined ? { HeaderRightControls } : {}),
+      ...(header !== undefined ? { header } : {}),
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+    return Object.freeze({});
+  }
+}
+
 function makeLazySurfaceHeader(
   manifest: PluginManifest,
   surfaceId: string,
@@ -997,7 +1025,7 @@ function makeLazySurfaceHeader(
         // Same.
       }
     };
-    const bind = () => {
+    const rebind = () => {
       if (disposed) return;
       const activation = getActivation(manifest.id);
       const ready =
@@ -1024,9 +1052,28 @@ function makeLazySurfaceHeader(
       }
       emit();
     };
-    const unsubscribeActivation = subscribeActivation(bind);
-    if (getActivation(manifest.id).status === "idle") void ensureActivated(manifest, entries);
-    bind();
+    // Runs inside the SHARED activation listener loop: it must never throw,
+    // or one header handle would break every other plugin's activation.
+    const bind = () => {
+      try {
+        rebind();
+      } catch {
+        retireInner();
+      }
+    };
+    let unsubscribeActivation: () => void = () => undefined;
+    try {
+      unsubscribeActivation = subscribeActivation(bind);
+      if (getActivation(manifest.id).status === "idle") void ensureActivated(manifest, entries);
+      bind();
+    } catch (error) {
+      // Construction failed: leave nothing installed, then let the host see
+      // the throw (it treats the descriptor as absent).
+      disposed = true;
+      unsubscribeActivation();
+      retireInner();
+      throw error;
+    }
     return {
       getSnapshot: () => {
         const current = inner;
@@ -1040,9 +1087,12 @@ function makeLazySurfaceHeader(
       dispose: () => {
         if (disposed) return;
         disposed = true;
-        unsubscribeActivation();
-        retireInner();
-        listeners.clear();
+        try {
+          unsubscribeActivation();
+        } finally {
+          retireInner();
+          listeners.clear();
+        }
       },
     };
   };

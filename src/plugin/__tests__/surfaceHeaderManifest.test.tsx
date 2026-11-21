@@ -27,6 +27,10 @@ import {
   __resetPluginActivations,
   registerManifestPlugins,
 } from "../registerManifestPlugins";
+import {
+  acquireSurfaceHeaderOwner,
+  surfaceHeaderInstance,
+} from "@/stores/extensions/surfaceHeaderOwners";
 import type { LensPlugin } from "../plugin";
 import type { PluginContext } from "../context";
 
@@ -285,3 +289,108 @@ describe("C36 manifest header descriptor seat", () => {
     expect(chip()).toBe("Home title");
   });
 });
+
+describe("C36 lazy manifest header isolation", () => {
+  function registerCommandPlugin(id: string, declareHeader: boolean, activate: (ctx: PluginContext) => void) {
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: id, raw: {
+        id, name: id, version: "0.0.1", capabilities: [],
+        contributes: {
+          surfaces: [{ id: "home", label: "Home", slot: "main", chrome: "main", headerInset: "offset", ...(declareHeader ? { header: "descriptor" } : {}) }],
+          commands: [{ id: "start", title: "Start" }],
+        },
+      } }]),
+      entries: { [id]: async () => ({ default: { activate(ctx: PluginContext) {
+        activate(ctx);
+        ctx.commands.bind("start", () => {});
+      } } }) },
+    });
+    expect(result.failed).toEqual([]);
+    return listRegisteredExtensions().find((extension) => extension.id === id)!;
+  }
+
+  afterEach(async () => {
+    for (const id of ["lens.badheaderisolation", "lens.goodheaderisolation"]) {
+      await unregisterExtension(id);
+    }
+  });
+
+  it("a header getter that throws after bind never escapes into a sibling's activation", async () => {
+    let throwGetter = false;
+    let reads = 0;
+    let goodActivations = 0;
+    const header: SurfaceHeaderFactory = () => ({ getSnapshot: () => ({ title: "OK" }), subscribe: () => () => undefined });
+    const options = {
+      get header() {
+        reads += 1;
+        if (throwGetter) throw new Error("header getter boom");
+        return header;
+      },
+    };
+    const bad = registerCommandPlugin("lens.badheaderisolation", true, (ctx) =>
+      ctx.surfaces.bind("home", () => null, options));
+    await bad.commands[0]!.run({});
+    // The bound fields were snapshotted once, at bind.
+    expect(reads).toBe(1);
+    throwGetter = true;
+    const release = acquireSurfaceHeaderOwner(bad.surfaces[0]!.headerFactory!, surfaceHeaderInstance("pane-isolation", {}));
+    release();
+    expect(reads).toBe(1);
+    const good = registerCommandPlugin("lens.goodheaderisolation", false, (ctx) => {
+      goodActivations += 1;
+      ctx.surfaces.bind("home", () => null);
+    });
+    await expect(good.commands[0]!.run({})).resolves.toBeUndefined();
+    expect(goodActivations).toBe(1);
+  });
+
+  it("a getter that throws AT bind is a gate error for that plugin only", async () => {
+    const bad = registerCommandPlugin("lens.badheaderisolation", true, (ctx) =>
+      ctx.surfaces.bind("home", () => null, {
+        get header(): SurfaceHeaderFactory {
+          throw new Error("header getter boom");
+        },
+      }));
+    const Render = bad.surfaces[0]!.Render;
+    render(<Render {...({ chat: null, contract: {}, extension: {}, pane: { params: {} }, surface: {}, updateParams: () => {} } as unknown as ExtensionSurfaceRenderProps)} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+    expect(panel.textContent).toContain('surfaces.bind("home") options could not be read');
+    let goodActivations = 0;
+    const good = registerCommandPlugin("lens.goodheaderisolation", false, (ctx) => {
+      goodActivations += 1;
+      ctx.surfaces.bind("home", () => null);
+    });
+    await good.commands[0]!.run({});
+    expect(goodActivations).toBe(1);
+  });
+
+  it("a throwing bound factory or subscribe leaves no activation listener behind", async () => {
+    let mode: "factory" | "subscribe" = "factory";
+    const bad = registerCommandPlugin("lens.badheaderisolation", true, (ctx) =>
+      ctx.surfaces.bind("home", () => null, {
+        header: () => {
+          if (mode === "factory") throw new Error("factory boom");
+          return {
+            getSnapshot: () => ({ title: "x" }),
+            subscribe: () => {
+              throw new Error("subscribe boom");
+            },
+          };
+        },
+      }));
+    await bad.commands[0]!.run({});
+    for (const next of ["factory", "subscribe"] as const) {
+      mode = next;
+      const release = acquireSurfaceHeaderOwner(bad.surfaces[0]!.headerFactory!, surfaceHeaderInstance(`pane-${next}`, {}));
+      release();
+    }
+    let goodActivations = 0;
+    const good = registerCommandPlugin("lens.goodheaderisolation", false, (ctx) => {
+      goodActivations += 1;
+      ctx.surfaces.bind("home", () => null);
+    });
+    await expect(good.commands[0]!.run({})).resolves.toBeUndefined();
+    expect(goodActivations).toBe(1);
+  });
+});
+

@@ -158,6 +158,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction: manifest bind options are snapshotted once at
+  `ctx.surfaces.bind` (a throwing getter is that plugin's gate error); the lazy
+  header handle's activation listener is exception-safe and a failed
+  construction unsubscribes before rethrowing. Before, a header getter that
+  threw after bind escaped from the shared activation listener loop and
+  stopped a healthy sibling plugin from activating.
+
 - 2026-11-21 — C36 correction: header owners are registration-owned. Each
   owner follows the exact contribution registration its factory came from;
   removing the extension or replacing the contribution retires it through the

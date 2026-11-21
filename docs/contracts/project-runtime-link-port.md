@@ -177,14 +177,20 @@ type RuntimeLinkRefusal =
 | `owner_conflict` | Identity held by another owner or an unstamped row | no |
 | `not_found` | Remove matched no row of this project and owner (another provider's row, a legacy row, another project's row or an unknown id) | no |
 | `retired` | Project view or activation no longer current | `committed` field |
-| `unavailable` | The host could not send (no backend bridge) | no, nothing sent |
+| `unavailable` | The host could not send (no backend bridge), or storage refused a remove before writing anything because the link's reply capabilities could not be proven ([C39](./comment-threads.md)) | no |
 | `unknown` | Timeout or transport loss after dispatch | unknown |
 
 A committed add or remove returns exactly the seven receipt fields. A removal
 returns the receipt of the removed link. The bridge carries errors as messages,
 so the host recognises the stable storage refusal texts, for example the
-`runtime_link_owner_conflict` message. It maps any other failure after
-dispatch to `unknown`. `unknown` is never reported as committed or as not
+`runtime_link_owner_conflict` message. On remove only, the exact
+sentence `comment store unavailable: reply capabilities cannot be proven, so
+the runtime link was not removed`, after the bridge's envelope prefixes are
+stripped from a bridge-carried error, maps to `unavailable` with its own
+message, checked before the generic invalid texts; a partial or embedded
+match, any other comments text, a transport failure and a failed readback
+after a commit are never read as "not committed". It maps any other failure
+after dispatch to `unknown`. `unknown` is never reported as committed or as not
 committed, and the host never retries it.
 
 After a commit, while the project view is still current, the host reads the

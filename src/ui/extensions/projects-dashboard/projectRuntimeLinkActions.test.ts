@@ -448,3 +448,72 @@ describe("createProjectRuntimeLinkActions", () => {
     expect(storage.removeScopedRuntimeLink).toHaveBeenCalledTimes(2);
   });
 });
+
+// lens/domains/comments/capabilities.py RUNTIME_LINK_PROOF_REFUSAL: raised by
+// the delete core before it writes anything (C35/C39).
+const PROOF_REFUSAL =
+  "comment store unavailable: reply capabilities cannot be proven, so the runtime link was not removed";
+const REMOVE_VERB = "projects.remove_scoped_project_runtime_link";
+
+describe("createProjectRuntimeLinkActions: the comments proof refusal on remove", () => {
+  it("maps the definite pre-write refusal, in every bridge envelope, to unavailable", async () => {
+    for (const raw of [
+      `${REMOVE_VERB}: ${PROOF_REFUSAL}`,
+      `Error invoking remote method 'lens:invoke': Error: ${REMOVE_VERB}: ${PROOF_REFUSAL}`,
+      `RuntimeError: ${PROOF_REFUSAL}`,
+    ]) {
+      const { actions, storage, refreshDetail } = harness();
+      storage.removeScopedRuntimeLink.mockRejectedValueOnce(new Error(raw));
+      await expect(actions.remove({ id: "link-1" })).resolves.toStrictEqual({
+        status: "refused",
+        code: "unavailable",
+        message: "Comments are unavailable here, so the link was not removed.",
+      });
+      expect(refreshDetail).not.toHaveBeenCalled();
+    }
+  });
+
+  it("never treats an incidental or partial match as definitely not committed", async () => {
+    for (const raw of [
+      `${REMOVE_VERB}: database is locked; ${PROOF_REFUSAL}`,
+      `${REMOVE_VERB}: ${PROOF_REFUSAL} (after commit)`,
+      `${REMOVE_VERB}: comment store unavailable: unrecognised definition of comment_entries`,
+      `${REMOVE_VERB}: Comment store unavailable: reply capabilities cannot be proven, so the runtime link was not removed`,
+      `${REMOVE_VERB}: invalid link_id ${PROOF_REFUSAL}`,
+    ]) {
+      const { actions, storage } = harness();
+      storage.removeScopedRuntimeLink.mockRejectedValueOnce(new Error(raw));
+      const result = await actions.remove({ id: "link-1" });
+      expect(result, raw).not.toMatchObject({ code: "unavailable" });
+    }
+  });
+
+  it("leaves transport failures after dispatch unknown, even when they quote the refusal", async () => {
+    for (const error of [
+      new Error(`lens:invoke timed out after 30000ms while waiting for ${REMOVE_VERB}: ${PROOF_REFUSAL}`),
+      new Error(`Lens backend bridge exited: ${PROOF_REFUSAL}`),
+      `${REMOVE_VERB}: ${PROOF_REFUSAL}` as unknown as Error,
+    ]) {
+      const { actions, storage } = harness();
+      storage.removeScopedRuntimeLink.mockRejectedValueOnce(error);
+      await expect(actions.remove({ id: "link-1" })).resolves.toMatchObject({ code: "unknown" });
+    }
+  });
+
+  it("is recognised only on remove", async () => {
+    const { actions, storage } = harness();
+    storage.addScopedRuntimeLink.mockRejectedValueOnce(
+      new Error(`projects.add_scoped_project_runtime_link: ${PROOF_REFUSAL}`),
+    );
+    await expect(actions.add(ADD)).resolves.toMatchObject({ code: "unknown" });
+  });
+
+  it("keeps a committed remove committed when the readback fails with the same words", async () => {
+    const { actions, refreshDetail } = harness();
+    refreshDetail.mockRejectedValueOnce(new Error(`${REMOVE_VERB}: ${PROOF_REFUSAL}`));
+    await expect(actions.remove({ id: "link-1" })).resolves.toStrictEqual({
+      status: "committed",
+      receipt: RECEIPT,
+    });
+  });
+});

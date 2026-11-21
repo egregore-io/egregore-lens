@@ -6,7 +6,10 @@ session_id access via self.store.get("current_session_id") at the command layer.
 from __future__ import annotations
 
 import logging
+import math
+import re
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,6 +27,8 @@ from lens.domains.projects._helpers import (
 )
 from lens.schemas import (
     AddProjectResourceArgs,
+    AddProjectRuntimeLinkArgs,
+    AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
     GetProjectArgs,
     Project,
@@ -33,8 +38,12 @@ from lens.schemas import (
     ProjectResource,
     ProjectResourceRelation,
     ProjectRuntimeLink,
+    ProjectRuntimeLinkOwner,
+    ProjectRuntimeLinkReceipt,
     ProjectWorkLink,
     RemoveProjectResourceArgs,
+    RemoveProjectRuntimeLinkArgs,
+    RemoveScopedProjectRuntimeLinkArgs,
     SetSessionProjectArgs,
     UpdateProjectArgs,
     UpdateProjectResourceArgs,
@@ -97,17 +106,38 @@ def _project_resource_relation_from_row(row: Any) -> ProjectResourceRelation:
     )
 
 
+_RUNTIME_LINK_COLUMNS = (
+    "id, project_id, kind, source, target_id, role, metadata_json, "
+    "created_at, updated_at, provider_id, integration_id"
+)
+
+
 def _project_runtime_link_from_row(row: Any) -> ProjectRuntimeLink:
-    (link_id, project_id, kind, target_id, role, metadata_json, created_at, updated_at) = row
+    (
+        link_id,
+        project_id,
+        kind,
+        source,
+        target_id,
+        role,
+        metadata_json,
+        created_at,
+        updated_at,
+        provider_id,
+        integration_id,
+    ) = row
     return ProjectRuntimeLink(
         id=str(link_id),
         project_id=str(project_id),
         kind=str(kind),
+        source=None if source is None else str(source),
         target_id=str(target_id),
         role=str(role or "related"),
         created_at=_project_ms(created_at),
         updated_at=_project_ms(updated_at),
         metadata=_json_object(metadata_json),
+        provider_id=None if provider_id is None else str(provider_id),
+        integration_id=None if integration_id is None else str(integration_id),
     )
 
 
@@ -219,12 +249,11 @@ def _read_project_runtime_links(project_id: str) -> list[ProjectRuntimeLink]:
     try:
         with _connect_ui_cache_db() as conn:
             rows = conn.execute(
-                """
-                SELECT id, project_id, kind, target_id, role,
-                       metadata_json, created_at, updated_at
+                f"""
+                SELECT {_RUNTIME_LINK_COLUMNS}
                 FROM project_runtime_links
                 WHERE project_id = ?
-                ORDER BY updated_at DESC
+                ORDER BY updated_at DESC, id ASC
                 """,
                 (project_id,),
             ).fetchall()
@@ -503,6 +532,313 @@ async def remove_project_resource_impl(
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
     emit_change(app_handle, "projects_changed", {"id": project_id, "resource_removed": resource_id})
     return _read_project_detail(project_id)
+
+
+# ---------------------------------------------------------------------------
+# Runtime links
+#
+# Core storage is generic: it never interprets kind, source or target_id.
+# The provider that owns a kind validates its own targets.
+#
+# Identity of a scoped link: (project_id, kind, source, target_id), enforced
+# by the partial unique index idx_project_runtime_links_identity. Legacy rows
+# (source NULL) are outside that identity and are never rewritten here.
+#
+# Two write paths share one write core and one delete core:
+#   trusted (Projects host): rows it creates are unstamped (owner NULL); it may
+#     remove any row of the project, stamped or legacy, by (project_id, id).
+#   scoped (one provider integration): new rows are stamped with the owner;
+#     it may only update or remove rows carrying the same owner.
+# ---------------------------------------------------------------------------
+
+_RUNTIME_LINK_TOKEN_RULE = "[a-z0-9][a-z0-9._-]{0,63}"
+_RUNTIME_LINK_TOKEN = re.compile(_RUNTIME_LINK_TOKEN_RULE)
+_RUNTIME_LINK_LOCATOR_MAX = 512
+_RUNTIME_LINK_ID_MAX = 128
+_RUNTIME_LINK_METADATA_MAX_KEYS = 32
+_RUNTIME_LINK_METADATA_KEY_MAX = 64
+_RUNTIME_LINK_METADATA_MAX_BYTES = 4096
+_RUNTIME_LINK_METADATA_TYPES = (str, int, float, bool, type(None))
+# Ownership is host-stamped in its own columns; metadata may not mimic it.
+_RUNTIME_LINK_OWNER_KEYS = frozenset(
+    {"provider_id", "integration_id", "providerId", "integrationId"}
+)
+
+
+class ProjectRuntimeLinkConflictError(RuntimeError):
+    """A scoped add hit an identity this integration does not own.
+
+    Raised when the existing row belongs to another owner or is unstamped.
+    Nothing is written. The message does not name the existing owner.
+    """
+
+    code = "runtime_link_owner_conflict"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "project runtime link conflict: this identity is already linked "
+            "and is not owned by this integration"
+        )
+
+
+def _has_control_character(value: str) -> bool:
+    # Unicode category Cc: U+0000-U+001F and U+007F-U+009F.
+    return any(unicodedata.category(ch) == "Cc" for ch in value)
+
+
+def _runtime_link_token(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not _RUNTIME_LINK_TOKEN.fullmatch(value):
+        raise RuntimeError(f"invalid {label}: must match {_RUNTIME_LINK_TOKEN_RULE}")
+    return value
+
+
+def _runtime_link_locator(value: Any, field: str) -> str:
+    """Validate an opaque locator (``source`` or ``target_id``) and return it verbatim.
+
+    Structural rule only: at least one non-whitespace character, at most 512
+    Unicode code points, and no Cc control characters. It is never trimmed,
+    case-folded, normalised or truncated (``localhost`` and ``127.0.0.1``
+    stay distinct, ports are kept as given). There is no secret detection:
+    a locator is not a credential and not proof of authorization, and
+    callers must never put tokens, cookies or other secrets in it.
+    """
+    text = value if isinstance(value, str) else ""
+    if not text.strip():
+        raise RuntimeError(f"runtime link {field} cannot be empty")
+    if len(text) > _RUNTIME_LINK_LOCATOR_MAX:
+        raise RuntimeError(
+            f"runtime link {field} exceeds {_RUNTIME_LINK_LOCATOR_MAX} characters"
+        )
+    if _has_control_character(text):
+        raise RuntimeError(f"runtime link {field} contains control characters")
+    return text
+
+
+def _runtime_link_metadata_json(value: dict[str, Any]) -> str:
+    """Flat primitive map (the action-item rule) with explicit bounds."""
+    if len(value) > _RUNTIME_LINK_METADATA_MAX_KEYS:
+        raise RuntimeError(
+            f"runtime link metadata exceeds {_RUNTIME_LINK_METADATA_MAX_KEYS} keys"
+        )
+    for key, item in value.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or len(key) > _RUNTIME_LINK_METADATA_KEY_MAX
+            or _has_control_character(key)
+        ):
+            raise RuntimeError(
+                "runtime link metadata keys must be "
+                f"1-{_RUNTIME_LINK_METADATA_KEY_MAX} characters without control characters"
+            )
+        if key in _RUNTIME_LINK_OWNER_KEYS:
+            raise RuntimeError("runtime link metadata cannot carry owner fields")
+        if type(item) not in _RUNTIME_LINK_METADATA_TYPES:
+            raise RuntimeError("runtime link metadata values must be primitive")
+        if type(item) is float and not math.isfinite(item):
+            raise RuntimeError("runtime link metadata numbers must be finite")
+    text = _json_object_text(value)
+    if len(text.encode("utf-8")) > _RUNTIME_LINK_METADATA_MAX_BYTES:
+        raise RuntimeError(
+            f"runtime link metadata exceeds {_RUNTIME_LINK_METADATA_MAX_BYTES} bytes"
+        )
+    return text
+
+
+def _runtime_link_owner(owner: ProjectRuntimeLinkOwner) -> tuple[str, str]:
+    return (
+        _runtime_link_token(owner.provider_id, "runtime link owner provider_id"),
+        _runtime_link_token(owner.integration_id, "runtime link owner integration_id"),
+    )
+
+
+def _runtime_link_id(value: Any) -> str:
+    link_id = str(value or "").strip()
+    if not link_id:
+        raise RuntimeError("link_id cannot be empty")
+    if len(link_id) > _RUNTIME_LINK_ID_MAX or _has_control_character(link_id):
+        raise RuntimeError("invalid link_id")
+    return link_id
+
+
+def _runtime_link_receipt(link: ProjectRuntimeLink) -> ProjectRuntimeLinkReceipt:
+    return ProjectRuntimeLinkReceipt(
+        id=link.id,
+        kind=link.kind,
+        source=link.source or "",
+        targetId=link.target_id,
+        role=link.role,
+        createdAt=link.created_at,
+        updatedAt=link.updated_at,
+    )
+
+
+def _write_runtime_link(
+    body: AddProjectRuntimeLinkArgs,
+    owner: tuple[str, str] | None,
+) -> ProjectRuntimeLink:
+    """Insert or refresh one link inside a single committed write transaction.
+
+    Duplicate rule, on an identical (project_id, kind, source, target_id):
+    the existing row keeps its id and created_at; updated_at is refreshed;
+    role and metadata are replaced only when the request supplies them
+    (not None) and are left unchanged when omitted. Owner columns are never
+    changed by a duplicate add.
+
+    ``owner is None`` is the trusted path: a new row is unstamped. With an
+    owner, a new row is stamped, and a collision with a row that has another
+    owner or no owner raises ProjectRuntimeLinkConflictError with no write.
+    """
+    project_id = _validate_project_id(body.project_id)
+    kind = _runtime_link_token(body.kind, "runtime link kind")
+    source = _runtime_link_locator(body.source, "source")
+    target_id = _runtime_link_locator(body.target_id, "target_id")
+    role = None if body.role is None else _runtime_link_token(body.role, "runtime link role")
+    metadata_json = (
+        None if body.metadata is None else _runtime_link_metadata_json(body.metadata)
+    )
+    now = time.time()
+    with _connect_ui_cache_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+            raise RuntimeError(f"project not found: {project_id}")
+        existing = conn.execute(
+            """
+            SELECT id, provider_id, integration_id
+            FROM project_runtime_links
+            WHERE project_id = ? AND kind = ? AND source = ? AND target_id = ?
+            """,
+            (project_id, kind, source, target_id),
+        ).fetchone()
+        if existing is None:
+            link_id = uuid.uuid4().hex
+            conn.execute(
+                f"""
+                INSERT INTO project_runtime_links ({_RUNTIME_LINK_COLUMNS})
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    link_id,
+                    project_id,
+                    kind,
+                    source,
+                    target_id,
+                    role if role is not None else "related",
+                    metadata_json if metadata_json is not None else "{}",
+                    now,
+                    now,
+                    owner[0] if owner else None,
+                    owner[1] if owner else None,
+                ),
+            )
+        else:
+            link_id = str(existing[0])
+            if owner is not None and (existing[1], existing[2]) != owner:
+                raise ProjectRuntimeLinkConflictError()
+            conn.execute(
+                """
+                UPDATE project_runtime_links
+                SET updated_at = ?,
+                    role = COALESCE(?, role),
+                    metadata_json = COALESCE(?, metadata_json)
+                WHERE id = ?
+                """,
+                (now, role, metadata_json, link_id),
+            )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        row = conn.execute(
+            f"SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links WHERE id = ?",
+            (link_id,),
+        ).fetchone()
+    return _project_runtime_link_from_row(row)
+
+
+def _delete_runtime_link(
+    body: RemoveProjectRuntimeLinkArgs,
+    owner: tuple[str, str] | None,
+) -> ProjectRuntimeLink:
+    """Delete one link scoped by project and, for the scoped path, by owner.
+
+    Any miss (other project, other owner, unstamped or legacy row on the
+    scoped path, unknown id) reads as the same not-found error. The trusted
+    path additionally reports an unknown project as "project not found".
+    """
+    project_id = _validate_project_id(body.project_id)
+    link_id = _runtime_link_id(body.link_id)
+    now = time.time()
+    with _connect_ui_cache_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if owner is None:
+            if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+                raise RuntimeError(f"project not found: {project_id}")
+            row = conn.execute(
+                f"""
+                SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links
+                WHERE id = ? AND project_id = ?
+                """,
+                (link_id, project_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                f"""
+                SELECT {_RUNTIME_LINK_COLUMNS} FROM project_runtime_links
+                WHERE id = ? AND project_id = ? AND provider_id = ? AND integration_id = ?
+                """,
+                (link_id, project_id, owner[0], owner[1]),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError(f"project runtime link not found: {link_id}")
+        conn.execute("DELETE FROM project_runtime_links WHERE id = ?", (link_id,))
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return _project_runtime_link_from_row(row)
+
+
+async def add_project_runtime_link_impl(
+    body: AddProjectRuntimeLinkArgs,
+    app_handle: "AppHandle",
+) -> ProjectDetail:
+    """Trusted Projects path: add an unstamped link (see _write_runtime_link
+    for the duplicate rule). Emits projects_changed after commit."""
+    link = _write_runtime_link(body, owner=None)
+    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_added": link.id})
+    return _read_project_detail(link.project_id)
+
+
+async def remove_project_runtime_link_impl(
+    body: RemoveProjectRuntimeLinkArgs,
+    app_handle: "AppHandle",
+) -> ProjectDetail:
+    """Trusted Projects path: remove any link of the project by (project_id, id)."""
+    link = _delete_runtime_link(body, owner=None)
+    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_removed": link.id})
+    return _read_project_detail(link.project_id)
+
+
+async def add_scoped_project_runtime_link_impl(
+    body: AddScopedProjectRuntimeLinkArgs,
+    app_handle: "AppHandle",
+) -> ProjectRuntimeLinkReceipt:
+    """Scoped provider path: add a link stamped with ``body.owner``.
+
+    Same-owner duplicates follow the duplicate rule; a collision with another
+    owner's row or an unstamped row raises ProjectRuntimeLinkConflictError
+    and writes nothing. Returns a bounded receipt, not the project detail.
+    """
+    owner = _runtime_link_owner(body.owner)
+    link = _write_runtime_link(body, owner=owner)
+    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_added": link.id})
+    return _runtime_link_receipt(link)
+
+
+async def remove_scoped_project_runtime_link_impl(
+    body: RemoveScopedProjectRuntimeLinkArgs,
+    app_handle: "AppHandle",
+) -> ProjectRuntimeLinkReceipt:
+    """Scoped provider path: remove only when project_id, id and owner all match."""
+    owner = _runtime_link_owner(body.owner)
+    link = _delete_runtime_link(body, owner=owner)
+    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_removed": link.id})
+    return _runtime_link_receipt(link)
 
 
 # ---------------------------------------------------------------------------

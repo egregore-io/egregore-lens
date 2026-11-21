@@ -12,6 +12,8 @@ from lens.schemas import (
     ActionItemUpdateArgs,
     ActionItemsListResult,
     AddProjectResourceArgs,
+    AddProjectRuntimeLinkArgs,
+    AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
     GetProjectArgs,
     Project,
@@ -36,12 +38,15 @@ from lens.schemas import (
     ProjectConciergeSessionArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
+    ProjectRuntimeLinkReceipt,
     ProjectStatusDigestArgs,
     ProjectStatusDigestResult,
     SessionMeta,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
     RemoveProjectResourceArgs,
+    RemoveProjectRuntimeLinkArgs,
+    RemoveScopedProjectRuntimeLinkArgs,
     SetSessionProjectArgs,
     UpdateProjectArgs,
     UpdateProjectResourceArgs,
@@ -195,6 +200,34 @@ class ProjectsService(CommandService):
         """wire: projects.remove_project_resource"""
         from lens.domains.projects.crud import remove_project_resource_impl
         return await remove_project_resource_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project runtime links
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def add_project_runtime_link(self, body: AddProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.add_project_runtime_link"""
+        from lens.domains.projects.crud import add_project_runtime_link_impl
+        return await add_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def remove_project_runtime_link(self, body: RemoveProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.remove_project_runtime_link"""
+        from lens.domains.projects.crud import remove_project_runtime_link_impl
+        return await remove_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def add_scoped_project_runtime_link(self, body: AddScopedProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectRuntimeLinkReceipt:
+        """wire: projects.add_scoped_project_runtime_link"""
+        from lens.domains.projects.crud import add_scoped_project_runtime_link_impl
+        return await add_scoped_project_runtime_link_impl(body, app_handle)
+
+    @register_command
+    async def remove_scoped_project_runtime_link(self, body: RemoveScopedProjectRuntimeLinkArgs, app_handle: "AppHandle") -> ProjectRuntimeLinkReceipt:
+        """wire: projects.remove_scoped_project_runtime_link"""
+        from lens.domains.projects.crud import remove_scoped_project_runtime_link_impl
+        return await remove_scoped_project_runtime_link_impl(body, app_handle)
 
     @register_command
     async def set_session_project(self, body: SetSessionProjectArgs, app_handle: "AppHandle") -> bool:

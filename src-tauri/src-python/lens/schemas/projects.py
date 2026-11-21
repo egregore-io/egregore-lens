@@ -82,14 +82,28 @@ class ProjectResourceRelation(BaseModel):
 
 
 class ProjectRuntimeLink(BaseModel):
+    """A project's link to a runtime target owned by some provider.
+
+    Identity of a scoped link is ``(project_id, kind, source, target_id)``.
+    ``source`` is a locator for where the target lives (for example a
+    gateway URL), not a credential and not proof of authorization.
+    ``source`` is ``None`` on legacy rows written before it existed
+    ("unresolved"). ``provider_id``/``integration_id`` are host-stamped
+    ownership; ``None`` means the row is unstamped (trusted Projects path or
+    legacy).
+    """
+
     id: str
     project_id: str
     kind: str
+    source: str | None = None
     target_id: str
     role: str = "related"
     created_at: int
     updated_at: int
     metadata: dict[str, Any] = {}
+    provider_id: str | None = None
+    integration_id: str | None = None
 
 
 class ProjectWorkLink(BaseModel):
@@ -466,3 +480,54 @@ class UpdateProjectResourceArgs(BaseModel):
 
 class RemoveProjectResourceArgs(BaseModel):
     resource_id: str
+
+
+class AddProjectRuntimeLinkArgs(BaseModel):
+    """Add a runtime link through the trusted Projects path (no owner stamp).
+
+    ``source`` locates the target (for example a gateway URL) and is stored
+    verbatim. It must never carry tokens, cookies or other credentials.
+    ``role``/``metadata`` left as ``None`` mean "not supplied": a new link
+    gets ``"related"``/``{}``, an existing link keeps its values.
+    """
+
+    project_id: str
+    kind: str
+    source: str
+    target_id: str
+    role: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class RemoveProjectRuntimeLinkArgs(BaseModel):
+    project_id: str
+    link_id: str
+
+
+class ProjectRuntimeLinkOwner(BaseModel):
+    provider_id: str
+    integration_id: str
+
+
+class AddScopedProjectRuntimeLinkArgs(AddProjectRuntimeLinkArgs):
+    """Add a runtime link on behalf of one provider integration."""
+
+    owner: ProjectRuntimeLinkOwner
+
+
+class RemoveScopedProjectRuntimeLinkArgs(RemoveProjectRuntimeLinkArgs):
+    """Remove a runtime link only if this provider integration owns it."""
+
+    owner: ProjectRuntimeLinkOwner
+
+
+class ProjectRuntimeLinkReceipt(BaseModel):
+    """Bounded result of a scoped write; never the whole project detail."""
+
+    id: str
+    kind: str
+    source: str
+    targetId: str
+    role: str
+    createdAt: int
+    updatedAt: int

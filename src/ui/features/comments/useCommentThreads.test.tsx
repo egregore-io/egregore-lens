@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CommentsPortError,
   type CommentEntryView,
+  type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadView,
   type CommentsChange,
@@ -44,10 +45,12 @@ const page = { threads: [{ thread, entries: [], olderEntries: null }], olderThre
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function makePort() {
@@ -453,5 +456,164 @@ describe("useCommentThreads: a refused store latches its owner", () => {
     });
     await settle();
     expectLatched(hook);
+  });
+});
+
+describe("useCommentThreads: the latch opens only with an adopted page, and stale refusals still count", () => {
+  it("leaves both the published state and the dispatch latch closed after a malformed or unreadable recovery page", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const unreadable: unknown[] = [
+      { threads: null, olderThreads: null },
+      {
+        olderThreads: null,
+        get threads(): never {
+          throw new Error("unreadable page");
+        },
+      },
+      { threads: [{ thread: null, entries: [], olderEntries: null }], olderThreads: null },
+    ];
+    for (const bad of unreadable) {
+      const a = makePort();
+      const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+      await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+      vi.mocked(a.port.listThreads).mockRejectedValueOnce(refused());
+      act(() => a.emit("appended"));
+      await waitFor(() => expectLatched(hook));
+
+      // A fresh read after the refusal answers, but its page cannot be adopted.
+      vi.mocked(a.port.listThreads).mockResolvedValueOnce(bad as typeof page);
+      act(() => a.emit("appended"));
+      await waitFor(() =>
+        expect(hook.result.current.state.loadError?.message).toBe("Comments could not be read."),
+      );
+      expectLatched(hook);
+      await act(async () => {
+        await hook.result.current.appendTo("t1", "must not dispatch");
+        await hook.result.current.startThread("must not open");
+        await hook.result.current.closeThread("t1");
+      });
+      expect(a.port.appendComment).not.toHaveBeenCalled();
+      expect(a.port.openThread).not.toHaveBeenCalled();
+      expect(a.port.closeThread).not.toHaveBeenCalled();
+
+      // Control: a readable fresh page opens both together.
+      act(() => a.emit("appended"));
+      await waitFor(() => expect(hook.result.current.state.storeUnavailable).toBeNull());
+      expect(hook.result.current.state.loadError).toBeNull();
+      await act(async () => {
+        await hook.result.current.appendTo("t1", "now it may");
+      });
+      expect(a.port.appendComment).toHaveBeenCalledWith("t1", "now it may");
+      hook.unmount();
+    }
+  });
+
+  it("latches on a superseded recipient refusal, drops a superseded ordinary error, and recovers only on a read started after it", async () => {
+    for (const lateError of ["ordinary", "refusal"] as const) {
+      const a = makePort();
+      const late = deferred<CommentRecipientView[]>();
+      vi.mocked(a.port.listRecipients).mockReturnValueOnce(late.promise);
+      const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+      await waitFor(() => expect(a.port.listRecipients).toHaveBeenCalledTimes(1));
+      // A recipient change supersedes the first recipient read, and is served.
+      act(() => a.emit("recipient_added"));
+      await waitFor(() => expect(hook.result.current.state.threads[0]?.recipientsLoaded).toBe(true));
+      // A list read that starts before the late answer is still out.
+      const earlier = deferred<typeof page>();
+      vi.mocked(a.port.listThreads).mockReturnValueOnce(earlier.promise);
+      act(() => a.emit("appended"));
+      await act(async () => {
+        late.reject(lateError === "refusal" ? refused() : new CommentsPortError("failed", "database is locked"));
+        await late.promise.catch(() => undefined);
+      });
+      // The superseded read's content is dropped either way.
+      expect(hook.result.current.state.threads[0].recipientsError).toBeNull();
+      if (lateError === "ordinary") {
+        expect(hook.result.current.state.storeUnavailable).toBeNull();
+        hook.unmount();
+        continue;
+      }
+      // A refusal is evidence about the store, not stale content.
+      expectLatched(hook);
+      await act(async () => {
+        await hook.result.current.appendTo("t1", "must not dispatch");
+      });
+      expect(a.port.appendComment).not.toHaveBeenCalled();
+      // Neither the success already received nor a read already out satisfies recovery.
+      await act(async () => {
+        earlier.resolve(page);
+        await earlier.promise;
+      });
+      await settle();
+      expectLatched(hook);
+      act(() => a.emit("appended"));
+      await waitFor(() => expect(hook.result.current.state.storeUnavailable).toBeNull());
+      hook.unmount();
+    }
+  });
+
+  it("never latches the current owner on a refusal answered for an owner that is no longer current", async () => {
+    for (const change of ["port", "subject"] as const) {
+      const a = makePort();
+      const b = makePort();
+      const late = deferred<CommentRecipientView[]>();
+      vi.mocked(a.port.listRecipients).mockReturnValueOnce(late.promise);
+      const hook = renderHook(({ port, subject }) => useCommentThreads(port, subject), {
+        initialProps: { port: a.port, subject: subjectA },
+      });
+      await waitFor(() => expect(a.port.listRecipients).toHaveBeenCalledTimes(1));
+      const next = change === "port" ? { port: b.port, subject: subjectA } : { port: a.port, subject: subjectB };
+      hook.rerender(next);
+      await waitFor(() => expect(hook.result.current.state.threads[0]?.recipientsLoaded).toBe(true));
+      await act(async () => {
+        late.reject(refused());
+        await late.promise.catch(() => undefined);
+      });
+      await settle();
+      expect(hook.result.current.state.storeUnavailable).toBeNull();
+      await act(async () => {
+        await hook.result.current.appendTo("t1", "the new owner writes");
+      });
+      expect(next.port.appendComment).toHaveBeenCalledWith("t1", "the new owner writes");
+      hook.unmount();
+    }
+  });
+
+  it("latches on a superseded older-comments refusal and drops a superseded ordinary error", async () => {
+    for (const lateError of ["ordinary", "refusal"] as const) {
+      const a = makePort();
+      vi.mocked(a.port.listThreads).mockResolvedValue({
+        threads: [{ thread, entries: [entry], olderEntries: 1 }],
+        olderThreads: null,
+      });
+      const hook = renderHook(() => useCommentThreads(a.port, subjectA));
+      await waitFor(() => expect(hook.result.current.state.threads[0]?.olderEntries).toBe(1));
+      const first = deferred<{ threadId: string; entries: CommentEntryView[]; olderEntries: null }>();
+      vi.mocked(a.port.listEntries)
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ threadId: "t1", entries: [], olderEntries: null });
+      act(() => {
+        void hook.result.current.loadOlderEntries("t1");
+      });
+      // The thread leaves the list and comes back, so a second older read
+      // supersedes the first.
+      vi.mocked(a.port.listThreads).mockResolvedValueOnce({ threads: [], olderThreads: null });
+      act(() => a.emit("appended"));
+      await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(0));
+      act(() => a.emit("appended"));
+      await waitFor(() => expect(hook.result.current.state.threads).toHaveLength(1));
+      await act(async () => {
+        await hook.result.current.loadOlderEntries("t1");
+      });
+      expect(a.port.listEntries).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        first.reject(lateError === "refusal" ? refused() : new CommentsPortError("failed", "database is locked"));
+        await first.promise.catch(() => undefined);
+      });
+      expect(hook.result.current.state.threads[0].error).toBeNull();
+      if (lateError === "refusal") expectLatched(hook);
+      else expect(hook.result.current.state.storeUnavailable).toBeNull();
+      hook.unmount();
+    }
   });
 });

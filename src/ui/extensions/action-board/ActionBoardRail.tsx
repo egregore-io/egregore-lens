@@ -45,6 +45,7 @@ type ActionBoardFilter =
   | "today"
   | "next7"
   | "inbox"
+  | "noproject"
   | "staging"
   | "review"
   | "agent"
@@ -57,6 +58,7 @@ type ActionBoardCounts = {
   today: number;
   next7: number;
   inbox: number;
+  noProject: number;
   staging: number;
   review: number;
   agent: number;
@@ -174,6 +176,13 @@ export function ActionBoardRail({
             icon={<Archive className="lens-board-rail-heading-glyph" />}
             label="Inbox"
             onClick={() => openFilter("inbox")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "noproject"}
+            count={counts.noProject}
+            icon={<Circle className="lens-board-rail-heading-glyph" />}
+            label="No project"
+            onClick={() => openFilter("noproject")}
           />
         </div>
 
@@ -366,6 +375,7 @@ function readActionBoardCounts(): ActionBoardCounts {
     today: 0,
     next7: 0,
     inbox: 0,
+    noProject: 0,
     staging: 0,
     review: 0,
     agent: 0,
@@ -392,6 +402,7 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (dueDate === today) empty.today += 1;
       if (dueDate && dueDate >= today && dueDate <= weekEnd) empty.next7 += 1;
       if (!project) empty.inbox += 1;
+      if (!projectId) empty.noProject += 1;
       if (owner === "unassigned") empty.staging += 1;
       if (status === "in_review") empty.review += 1;
       if (owner === "agent" || owner === "mixed") empty.agent += 1;
@@ -584,6 +595,7 @@ function normalizeActionBoardFilter(
     "today",
     "next7",
     "inbox",
+    "noproject",
     "staging",
     "review",
     "agent",

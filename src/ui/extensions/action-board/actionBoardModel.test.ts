@@ -3,7 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_DRAFT,
   actionDisplayTitle,
+  filterActionItems,
+  filterTitle,
+  getActionBoardRouteState,
   normalizeActionItem,
+  projectTracks,
+  trackProgress,
   type ActionItem,
 } from "./actionBoardModel";
 
@@ -70,3 +75,72 @@ function action(patch: Partial<ActionItem> = {}): ActionItem {
     ...patch,
   };
 }
+
+describe("loose tasks and project tracks", () => {
+  const base = { ...EMPTY_DRAFT, createdAt: 1, updatedAt: 1 };
+  const items = [
+    { ...base, id: "loose", title: "Chore" },
+    { ...base, id: "named", title: "Named only", project: "Old project" },
+    { ...base, id: "p1-a", title: "A", project: "One", egregoreProjectId: "p1", trackId: "t1", status: "done" },
+    { ...base, id: "p1-b", title: "B", project: "One", egregoreProjectId: "p1", trackId: "t1" },
+    { ...base, id: "p1-c", title: "C", project: "One", egregoreProjectId: "p1", trackId: "t1", status: "cancelled" },
+    { ...base, id: "p1-d", title: "D", project: "One", egregoreProjectId: "p1" },
+    { ...base, id: "p2-a", title: "E", project: "Two", egregoreProjectId: "p2", trackId: "t9" },
+  ] as ActionItem[];
+  const route = { routeProject: "", routeProjectId: "", search: "" };
+
+  it("shows every task without a project id under No project, a project name alone included", () => {
+    const ids = filterActionItems(items, { ...route, filter: "noproject" }).map((item) => item.id);
+    expect(ids).toEqual(["loose", "named"]);
+    // The inbox keeps its meaning (no project name); a name-only task is no
+    // longer in neither list.
+    expect(filterActionItems(items, { ...route, filter: "inbox" }).map((item) => item.id)).toEqual([
+      "loose",
+    ]);
+    expect(filterTitle("noproject")).toBe("No project");
+    expect(getActionBoardRouteState({ filter: "noproject" }).filter).toBe("noproject");
+  });
+
+  it("filters a selected project's tasks by track tab", () => {
+    const inProject = { ...route, filter: "all" as const, routeProjectId: "p1" };
+    expect(filterActionItems(items, { ...inProject, track: "all" }).map((item) => item.id)).toEqual([
+      "p1-a",
+      "p1-b",
+      "p1-c",
+      "p1-d",
+    ]);
+    expect(filterActionItems(items, { ...inProject, track: "overview" })).toHaveLength(4);
+    expect(filterActionItems(items, { ...inProject, track: "t1" }).map((item) => item.id)).toEqual([
+      "p1-a",
+      "p1-b",
+      "p1-c",
+    ]);
+    expect(filterActionItems(items, { ...inProject, track: "none" }).map((item) => item.id)).toEqual([
+      "p1-d",
+    ]);
+    expect(getActionBoardRouteState({ projectId: "p1", track: "t1" }).routeTrack).toBe("t1");
+    expect(getActionBoardRouteState({ projectId: "p1" }).routeTrack).toBe("all");
+  });
+
+  it("counts a track's progress as done over its tasks, cancelled ones left out", () => {
+    expect(trackProgress(items, "t1")).toEqual({ done: 1, total: 2 });
+    expect(trackProgress(items, "t-empty")).toEqual({ done: 0, total: 0 });
+  });
+
+  it("orders a project's tracks by position", () => {
+    const track = (id: string, position: number, project_id = "p1") => ({
+      id,
+      ref: `TR-${id}`,
+      project_id,
+      name: id,
+      summary: "",
+      position,
+      state: "active" as const,
+      created_at: 1,
+      updated_at: 1,
+    });
+    expect(
+      projectTracks([track("b", 1), track("x", 0, "p2"), track("a", 0)], "p1").map((entry) => entry.id),
+    ).toEqual(["a", "b"]);
+  });
+});

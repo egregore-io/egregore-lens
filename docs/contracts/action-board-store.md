@@ -144,6 +144,29 @@ runtime's `actionItems`) resolve with exactly what the backend returned and
 put it in the cache, or reject with the backend's error and leave the cache
 as it was. Deleting a track also drops it from the cached items at once.
 
+## Board surface
+
+With a project selected, the Action Board shows that project's tracks as
+tabs (`ActionBoardTracks.tsx`): Overview, each active track in stored order
+(an archived track only while it is the open tab), No track, All tasks. The
+tab is the restorable route param `track` (`overview`, a track id, `none`,
+`all`); the default is All tasks, the board as before tracks, and an unknown
+or deleted track falls back to it. A track tab shows its name, `TR-<n>`
+alias, progress (done over its tasks; cancelled tasks count in neither), its
+summary (edited as the user's own draft: a refresh never writes over it) and
+its tasks in the List, Board and Calendar views. Overview lists active
+tracks with summary and progress, the No track count and the archived tracks
+(folded). Add track, rename, archive, restore, move up or down (sent as one
+full reorder: active tracks in the new order, then archived ones), and
+delete behind a confirmation that names the task count; the notice after a
+delete uses the backend's `cleared_task_count`. Every refusal is shown with
+the backend's message. A board with no project selected reads no tracks.
+
+Loose tasks: the filter `noproject` ("No project" in the rail) lists every
+task without a project id, including one that carries only a project name.
+Such a task used to appear in neither the inbox (which excludes any project
+name) nor a project board; stored data is not rewritten.
+
 ## Change events
 
 Track writes emit `action_items_changed` after commit with

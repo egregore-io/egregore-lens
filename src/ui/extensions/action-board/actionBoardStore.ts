@@ -670,10 +670,14 @@ export type ActionBoardTracks = {
 
 const NO_TRACK_SOURCE_ERROR = "Tracks are not available in this window.";
 
-/** The track cache and its writers, bound to the runtime's actionItems. */
-export function useActionBoardTracks(): ActionBoardTracks {
+/**
+ * The track cache and its writers, bound to the runtime's actionItems. While
+ * `enabled` is false nothing is subscribed or read (a board with no project
+ * selected reads no tracks).
+ */
+export function useActionBoardTracks(enabled = true): ActionBoardTracks {
   const runtime = useLensRuntimeOptional();
-  const source = runtime?.actionItems ?? null;
+  const source = enabled ? (runtime?.actionItems ?? null) : null;
   const [tracks, setTracks] = useState<ActionTrack[]>(() => readActionBoardTracks());
   const [status, setStatus] = useState(readActionBoardTracksStatus);
 

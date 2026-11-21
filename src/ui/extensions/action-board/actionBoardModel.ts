@@ -1,4 +1,5 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
+import type { ActionTrack } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
 
 export type ActionStatus =
@@ -26,12 +27,19 @@ export type ActionFilter =
   | "today"
   | "next7"
   | "inbox"
+  | "noproject"
   | "staging"
   | "review"
   | "agent"
   | "human"
   | "linear"
   | "done";
+
+/**
+ * A project's track tab: its overview, one track (by id), the tasks with no
+ * track, or all its tasks (the default, the board as before tracks).
+ */
+export type ActionTrackTab = "overview" | "none" | "all" | (string & {});
 
 export interface ActionItem {
   id: string;
@@ -406,6 +414,10 @@ export function getActionBoardRouteState(
     routeProjectId:
       typeof routeParams?.projectId === "string" ? routeParams.projectId : "",
     search: typeof routeParams?.q === "string" ? routeParams.q : "",
+    routeTrack:
+      typeof routeParams?.track === "string" && routeParams.track
+        ? (routeParams.track as ActionTrackTab)
+        : ("all" as ActionTrackTab),
     view: normalizeActionView(
       typeof routeParams?.view === "string" ? routeParams.view : undefined,
     ),
@@ -418,6 +430,7 @@ export function filterTitle(filter: ActionFilter) {
     today: "Today",
     next7: "Next 7 Days",
     inbox: "Inbox",
+    noproject: "No project",
     staging: "Unassigned",
     review: "Review",
     agent: "Agent",
@@ -434,6 +447,7 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
     "today",
     "next7",
     "inbox",
+    "noproject",
     "staging",
     "review",
     "agent",
@@ -458,11 +472,14 @@ export function filterActionItems(
     routeProject,
     routeProjectId,
     search,
+    track = "all",
   }: {
     filter: ActionFilter;
     routeProject: string;
     routeProjectId: string;
     search: string;
+    /** Applies only with a project selected; overview and all show every task. */
+    track?: ActionTrackTab;
   },
 ) {
   const query = search.trim().toLowerCase();
@@ -472,6 +489,16 @@ export function filterActionItems(
     if (routeProjectId && item.egregoreProjectId !== routeProjectId)
       return false;
     if (routeProject && item.project !== routeProject) return false;
+    if (routeProjectId && track === "none" && item.trackId) return false;
+    if (
+      routeProjectId &&
+      track !== "all" &&
+      track !== "overview" &&
+      track !== "none" &&
+      item.trackId !== track
+    ) {
+      return false;
+    }
     if (filter === "today" && item.dueDate !== today) return false;
     if (
       filter === "next7" &&
@@ -480,6 +507,8 @@ export function filterActionItems(
       return false;
     }
     if (filter === "inbox" && item.project) return false;
+    // Loose tasks: no linked project, whatever a stored project name says.
+    if (filter === "noproject" && item.egregoreProjectId) return false;
     if (filter === "staging" && item.owner !== "unassigned") return false;
     if (filter === "review" && item.status !== "in_review") return false;
     if (
@@ -656,4 +685,26 @@ export function parseJsonObjectFromText(
       return null;
     }
   }
+}
+
+/** A project's tracks (every state) in their stored order. */
+export function projectTracks(tracks: readonly ActionTrack[], projectId: string): ActionTrack[] {
+  return tracks
+    .filter((track) => track.project_id === projectId)
+    .sort((a, b) => a.position - b.position || a.created_at - b.created_at);
+}
+
+/** Done over the track's tasks; cancelled tasks count in neither. */
+export function trackProgress(
+  items: readonly ActionItem[],
+  trackId: string,
+): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const item of items) {
+    if (item.trackId !== trackId || item.status === "cancelled") continue;
+    total += 1;
+    if (item.status === "done") done += 1;
+  }
+  return { done, total };
 }

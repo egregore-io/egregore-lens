@@ -22,10 +22,12 @@ import {
   filterTitle,
   getActionBoardRouteState,
   parseActionText,
+  projectTracks,
   type ActionFilter,
   type ActionItem,
   type ActionSource,
   type ActionStatus,
+  type ActionTrackTab,
   type ActionView,
   type CaptureMode,
   type DraftAction,
@@ -37,10 +39,17 @@ import {
   readActionBoardAssistantSessionId,
   readSelectedActionId,
   usePersistentActionItems,
+  useActionBoardTracks,
   useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
   writeSelectedActionId,
 } from "./actionBoardStore";
+import type { ActionTrack } from "@/runtime/types/projects";
+import {
+  ActionBoardTrackBar,
+  ActionBoardTrackHeader,
+  ActionBoardTrackOverview,
+} from "./ActionBoardTracks";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import {
   draftConflicts,
@@ -58,6 +67,12 @@ import {
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
+
+/** The tab to show: a track that no longer exists falls back to All tasks. */
+function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
+  if (tab === "overview" || tab === "none" || tab === "all") return tab;
+  return tracks.some((track) => track.id === tab) ? tab : "all";
+}
 
 export function ActionBoardSurface({
   contract,
@@ -92,8 +107,32 @@ export function ActionBoardSurface({
     },
     [contract, updateParams],
   );
-  const { filter, routeProject, routeProjectId, search, view } =
+  const { filter, routeProject, routeProjectId, routeTrack, search, view } =
     getActionBoardRouteState(surfaceParams);
+  const tracksApi = useActionBoardTracks(Boolean(routeProjectId));
+  const tracksOfProject = useMemo(
+    () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
+    [routeProjectId, tracksApi.tracks],
+  );
+  const trackTab = resolveTrackTab(routeTrack, tracksOfProject);
+  const currentTrack = tracksOfProject.find((track) => track.id === trackTab) ?? null;
+  const projectItems = useMemo(
+    () => (routeProjectId ? items.filter((item) => item.egregoreProjectId === routeProjectId) : []),
+    [items, routeProjectId],
+  );
+  const [trackNotice, setTrackNotice] = useState<string | null>(null);
+  const [trackError, setTrackError] = useState<string | null>(null);
+  useEffect(() => {
+    setTrackNotice(null);
+    setTrackError(null);
+  }, [routeProjectId]);
+  const selectTrackTab = useCallback(
+    (tab: ActionTrackTab) => {
+      setTrackError(null);
+      updateSurfaceParams({ track: tab });
+    },
+    [updateSurfaceParams],
+  );
 
   const detailRequested = surfaceParams.detail === "1";
 
@@ -150,8 +189,9 @@ export function ActionBoardSurface({
         routeProject,
         routeProjectId,
         search,
+        track: trackTab,
       }),
-    [filter, items, routeProject, routeProjectId, search],
+    [filter, items, routeProject, routeProjectId, search, trackTab],
   );
 
   const selectAction = useCallback((id: string) => {
@@ -287,8 +327,53 @@ export function ActionBoardSurface({
       <main className="u-stack u-min-w-0 u-flex-1">
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
+            {routeProjectId ? (
+              <ActionBoardTrackBar
+                api={tracksApi}
+                activeTab={trackTab}
+                onSelectTab={selectTrackTab}
+                projectId={routeProjectId}
+                tracks={tracksOfProject}
+                notice={trackNotice}
+                error={trackError}
+                onNotice={setTrackNotice}
+                onError={setTrackError}
+              />
+            ) : null}
             <div className="lens-board-scroll u-min-h-0 u-flex-1 u-scroll-y">
-              {filteredItems.length === 0 ? (
+              {routeProjectId && trackTab === "overview" ? (
+                <ActionBoardTrackOverview
+                  api={tracksApi}
+                  items={projectItems}
+                  projectId={routeProjectId}
+                  projectName={routeProject}
+                  tracks={tracksOfProject}
+                  onSelectTab={selectTrackTab}
+                  onNotice={setTrackNotice}
+                  onError={setTrackError}
+                />
+              ) : null}
+              {currentTrack ? (
+                <ActionBoardTrackHeader
+                  key={currentTrack.id}
+                  api={tracksApi}
+                  items={projectItems}
+                  projectName={routeProject}
+                  track={currentTrack}
+                  onError={setTrackError}
+                  onDeleted={(text) => {
+                    setTrackNotice(text);
+                    selectTrackTab("overview");
+                  }}
+                />
+              ) : null}
+              {routeProjectId && trackTab === "overview" ? null : filteredItems.length === 0 &&
+                routeProjectId &&
+                trackTab !== "all" ? (
+                <p className="lens-board-track-note lens-board-track-empty">
+                  {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
+                </p>
+              ) : filteredItems.length === 0 ? (
                 <EmptyActionBoard
                   onCreate={() => createAction()}
                   onCreateLinear={() => createAction("linear")}
@@ -354,8 +439,13 @@ export function ActionBoardHeaderControls({
 }: ExtensionHeaderControlsProps) {
   const [items] = usePersistentActionItems();
   const surfaceParams = contract?.params ?? pane.params ?? {};
-  const { filter, routeProject, routeProjectId, search, view } =
+  const { filter, routeProject, routeProjectId, routeTrack, search, view } =
     getActionBoardRouteState(surfaceParams);
+  const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
+  const trackTab = resolveTrackTab(
+    routeTrack,
+    routeProjectId ? projectTracks(tracks, routeProjectId) : [],
+  );
   const filteredItems = useMemo(
     () =>
       filterActionItems(items, {
@@ -363,8 +453,9 @@ export function ActionBoardHeaderControls({
         routeProject,
         routeProjectId,
         search,
+        track: trackTab,
       }),
-    [filter, items, routeProject, routeProjectId, search],
+    [filter, items, routeProject, routeProjectId, search, trackTab],
   );
 
   const setActionRoute = useCallback(

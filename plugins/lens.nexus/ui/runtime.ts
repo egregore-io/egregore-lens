@@ -105,6 +105,14 @@ type NexusActiveLane = Readonly<{
   gatewayUrl?: string;
 }>;
 
+/** Who a command catalog, or its in-flight read, belongs to: the source epoch
+ * it was asked under and its exact session. The object is also the token. */
+type CommandCatalogOwner = Readonly<{
+  epoch: object;
+  agentId: string | null;
+  sessionId: string | null;
+}>;
+
 /** One bus message resolved by id (read_message verb) — the data behind the
  * opened nexus tool chip's envelope. */
 export type NexusResolvedMessage = {
@@ -442,6 +450,7 @@ export class NexusUi {
       }
       this.scheduleGatewayHistoryPoll();
       this.pruneSessionModelBindings();
+      this.pruneCommandCatalogs();
       const targets = new Set(this.sessionBindings.keys());
       for (const target of targets) this.reconcileSessionModelBinding(target);
       const connected = Boolean(this.store.getSnapshot().status?.connected);
@@ -2614,10 +2623,17 @@ export class NexusUi {
 
   // Discovered command catalogs per exact session identity (Gateway, agentId,
   // sessionId), never per display name; null = the gateway answered nothing
-  // (predates the command surface) — stay passthrough. The in-flight set uses
-  // the same identity, so requests dedupe only within one identity.
-  private commandCatalogs = new Map<string, NexusCommandCatalog | null>();
-  private commandCatalogFetches = new Set<string>();
+  // (predates the command surface) — stay passthrough. A cached catalog and
+  // its in-flight read each carry an owner token: the source epoch it was
+  // asked under (historySourceEpoch: replaced on a Gateway switch, a source
+  // generation replacement and sign-in) plus its exact session. An owner
+  // whose epoch was replaced, or whose session left the roster, is retired,
+  // and only the live token for a key may fill or clear that key.
+  private commandCatalogs = new Map<
+    string,
+    { owner: CommandCatalogOwner; catalog: NexusCommandCatalog | null }
+  >();
+  private commandCatalogFetches = new Map<string, CommandCatalogOwner>();
 
   /** The catalog identity and request args a lane may use right now, or null
    * when it may not read one: captured on another Gateway, or an exact
@@ -2626,7 +2642,12 @@ export class NexusUi {
   private commandCatalogRequest(
     target: string,
     authority?: NexusSessionLaneAuthority,
-  ): { key: string; args: ReturnType<NexusUi["sessionReadArgs"]> } | null {
+  ): {
+    key: string;
+    args: ReturnType<NexusUi["sessionReadArgs"]>;
+    agentId: string | null;
+    sessionId: string | null;
+  } | null {
     const exact = normalizeSessionLaneAuthority(authority);
     if (authority !== undefined && !exact) return null;
     if (exact && (!this.laneSourceCurrent(exact) || !this.memberForAgent(target, exact))) {
@@ -2643,7 +2664,30 @@ export class NexusUi {
           : [gateway, agentId, sessionId, target],
       ),
       args,
+      agentId,
+      sessionId,
     };
+  }
+
+  private commandCatalogLive(owner: CommandCatalogOwner): boolean {
+    if (owner.epoch !== this.historySourceEpoch) return false;
+    if (!owner.agentId || !owner.sessionId) return true;
+    return this.store.getSnapshot().members.some(
+      (member) =>
+        member.agentId === owner.agentId && member.sessionId === owner.sessionId,
+    );
+  }
+
+  /** Store-change seam (beside pruneSessionModelBindings): retire catalogs
+   * and in-flight reads whose source epoch was replaced or whose exact
+   * session left the roster, so an A→B→A or S1→S2→S1 return starts fresh. */
+  private pruneCommandCatalogs(): void {
+    for (const [key, entry] of this.commandCatalogs) {
+      if (!this.commandCatalogLive(entry.owner)) this.commandCatalogs.delete(key);
+    }
+    for (const [key, owner] of this.commandCatalogFetches) {
+      if (!this.commandCatalogLive(owner)) this.commandCatalogFetches.delete(key);
+    }
   }
 
   /** Fire-and-forget discovery (spec §13.6): routing always uses whatever is
@@ -2652,33 +2696,43 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): void {
+    // A read started while sign-in is changing would outlive its credentials.
+    if (this.sessionLoginPending) return;
     const request = this.commandCatalogRequest(target, authority);
     if (!request) return;
     const { key, args } = request;
-    if (this.commandCatalogs.has(key) || this.commandCatalogFetches.has(key)) {
-      return;
-    }
-    this.commandCatalogFetches.add(key);
-    const gateway = this.store.getSnapshot().status?.gatewayUrl;
-    // A late answer (or failure) belongs only to the identity that asked, and
-    // only while the connection and that lane's identity are unchanged;
-    // otherwise it is dropped and the current identity fetches its own.
-    const current = () =>
-      !this.disposed &&
-      this.store.getSnapshot().status?.gatewayUrl === gateway &&
-      this.commandCatalogRequest(target, authority)?.key === key;
+    const cached = this.commandCatalogs.get(key);
+    if (cached && this.commandCatalogLive(cached.owner)) return;
+    const pending = this.commandCatalogFetches.get(key);
+    if (pending && this.commandCatalogLive(pending)) return;
+    // Whatever older entry this key held is retired; this request owns it.
+    this.commandCatalogs.delete(key);
+    const owner: CommandCatalogOwner = {
+      epoch: this.historySourceEpoch,
+      agentId: request.agentId,
+      sessionId: request.sessionId,
+    };
+    this.commandCatalogFetches.set(key, owner);
+    // A late answer (or failure) fills the key only while this request is
+    // still its live owner and the lane still resolves to the same identity.
+    const accept = (catalog: NexusCommandCatalog | null) => {
+      if (
+        this.disposed ||
+        this.commandCatalogFetches.get(key) !== owner ||
+        !this.commandCatalogLive(owner) ||
+        this.commandCatalogRequest(target, authority)?.key !== key
+      )
+        return;
+      this.commandCatalogs.set(key, { owner, catalog });
+    };
     void this.ctx.backend
       .invoke<NexusCommandCatalog>("commands", args)
-      .then(
-        (catalog) => {
-          if (current()) this.commandCatalogs.set(key, catalog);
-        },
-        () => {
-          if (current()) this.commandCatalogs.set(key, null);
-        },
-      )
+      .then(accept, () => accept(null))
       .finally(() => {
-        this.commandCatalogFetches.delete(key);
+        // A retired request's cleanup never touches its replacement.
+        if (this.commandCatalogFetches.get(key) === owner) {
+          this.commandCatalogFetches.delete(key);
+        }
       });
   }
 
@@ -2687,7 +2741,8 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): NexusCommandCatalog | null {
     const request = this.commandCatalogRequest(target, authority);
-    return request ? (this.commandCatalogs.get(request.key) ?? null) : null;
+    const cached = request ? this.commandCatalogs.get(request.key) : undefined;
+    return cached && this.commandCatalogLive(cached.owner) ? cached.catalog : null;
   }
 
   sessionModelSnapshot(

@@ -40,7 +40,12 @@ afterEach(() => {
 });
 
 type Args = Record<string, unknown>;
-type HeldCatalog = { args: Args; resolve(): void; reject(error: Error): void };
+type HeldCatalog = {
+  args: Args;
+  resolve(): void;
+  resolveWith(value: unknown): void;
+  reject(error: Error): void;
+};
 
 /** The catalog a Gateway answers for the identity it was asked about. */
 function catalogOf(gateway: string, args: Args) {
@@ -90,7 +95,7 @@ async function harness(initial: { gateway?: string; members?: Ids[] } = {}) {
         const catalog = catalogOf(backend.gateway, args);
         if (!backend.holdCommands) return catalog;
         return new Promise((resolve, reject) =>
-          heldCatalogs.push({ args, resolve: () => resolve(catalog), reject }),
+          heldCatalogs.push({ args, resolve: () => resolve(catalog), resolveWith: resolve, reject }),
         );
       }
       case "command":
@@ -396,5 +401,115 @@ describe("claimLane", () => {
     expect(calls(invoke, "prompt")).toEqual([]);
     // Routed as a command up front: no prompt-queue placeholder was made.
     expect(ui.queueProjection("one", lane).messages).toEqual([]);
+  });
+});
+
+type Harness = Awaited<ReturnType<typeof harness>>;
+type Replacement = "gateway" | "session" | "auth";
+
+/** Replace the lane's source, session or authority and come back (ABA). */
+async function replaceAndReturn(h: Harness, change: Replacement) {
+  if (change === "gateway") {
+    await h.switchTo(B);
+    await h.switchTo(A);
+  }
+  if (change === "session") {
+    await h.setRoster([S2]);
+    await h.setRoster([S1]);
+  }
+  if (change === "auth") await h.ui.completeFirstBoot("operator", "test-only");
+}
+
+// Ported unchanged in substance from the owner's review witness
+// (catalog.test.tsx, "independent catalog lifetime regressions").
+describe("independent catalog lifetime regressions", () => {
+  it.each(["gateway", "session", "auth"] as const)("drops late successful catalog across %s ABA/epoch", async (change) => {
+    const h = await harness();
+    const lane = { ...S1, gatewayUrl: A };
+    h.backend.holdCommands = true;
+    h.ui.ensureCommandCatalog("one", lane);
+    await replaceAndReturn(h, change);
+    h.heldCatalogs[0]!.resolve();
+    await settle();
+    expect({
+      catalog: h.ui.commandCatalogFor("one", lane),
+      passthrough: h.ui.sessionTextUsesPrompt("one", "/compact", lane),
+    }).toEqual({ catalog: null, passthrough: true });
+  });
+
+  it.each(["gateway", "session", "auth"] as const)("late failure cannot poison retry after %s ABA/epoch", async (change) => {
+    const h = await harness();
+    const lane = { ...S1, gatewayUrl: A };
+    h.backend.holdCommands = true;
+    h.ui.ensureCommandCatalog("one", lane);
+    await replaceAndReturn(h, change);
+    h.heldCatalogs[0]!.reject(new Error("old source failed"));
+    await settle();
+    h.backend.holdCommands = false;
+    h.ui.ensureCommandCatalog("one", lane);
+    await settle();
+    expect(calls(h.invoke, "commands")).toHaveLength(2);
+    expect(h.ui.commandCatalogFor("one", lane)).not.toBeNull();
+  });
+
+  it("does not reuse cached catalog after authentication epoch changes", async () => {
+    const { ui, invoke } = await harness();
+    const lane = { ...S1, gatewayUrl: A };
+    ui.ensureCommandCatalog("one", lane);
+    await settle();
+    expect(ui.commandCatalogFor("one", lane)).not.toBeNull();
+    await ui.completeFirstBoot("operator", "test-only");
+    expect(ui.commandCatalogFor("one", lane)).toBeNull();
+    ui.ensureCommandCatalog("one", lane);
+    await settle();
+    expect(calls(invoke, "commands")).toHaveLength(2);
+  });
+
+  it("retired in-flight discovery does not suppress a new visit's discovery", async () => {
+    const { ui, invoke, backend, switchTo } = await harness();
+    const lane = { ...S1, gatewayUrl: A };
+    backend.holdCommands = true;
+    ui.ensureCommandCatalog("one", lane);
+    await switchTo(B);
+    await switchTo(A);
+    ui.ensureCommandCatalog("one", lane);
+    expect(calls(invoke, "commands")).toHaveLength(2);
+  });
+});
+
+describe("a retired request's settlement leaves its replacement alone", () => {
+  it.each([
+    ["gateway", "success"],
+    ["gateway", "failure"],
+    ["session", "success"],
+    ["session", "failure"],
+    ["auth", "success"],
+    ["auth", "failure"],
+  ] as const)("old request settles after its replacement started (%s, %s): replacement stays pending, deduped and kept", async (change, outcome) => {
+    const h = await harness();
+    const lane = { ...S1, gatewayUrl: A };
+    h.backend.holdCommands = true;
+    h.ui.ensureCommandCatalog("one", lane);
+    await replaceAndReturn(h, change);
+    h.ui.ensureCommandCatalog("one", lane);
+    expect(h.heldCatalogs).toHaveLength(2);
+
+    if (outcome === "success") {
+      h.heldCatalogs[0]!.resolveWith({ ...catalogOf(A, S1), catalogVersion: "old" });
+    } else {
+      h.heldCatalogs[0]!.reject(new Error("old source failed"));
+    }
+    await settle();
+    // The old completion cached nothing and its cleanup did not clear the
+    // replacement's in-flight entry: a further visit is still deduped.
+    expect(h.ui.commandCatalogFor("one", lane)).toBeNull();
+    h.ui.ensureCommandCatalog("one", lane);
+    expect(calls(h.invoke, "commands")).toHaveLength(2);
+
+    h.heldCatalogs[1]!.resolveWith({ ...catalogOf(A, S1), catalogVersion: "new" });
+    await settle();
+    expect(h.ui.commandCatalogFor("one", lane)?.catalogVersion).toBe("new");
+    h.ui.ensureCommandCatalog("one", lane);
+    expect(calls(h.invoke, "commands")).toHaveLength(2);
   });
 });

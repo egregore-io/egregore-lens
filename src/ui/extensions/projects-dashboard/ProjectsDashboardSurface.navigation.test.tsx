@@ -708,4 +708,176 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     expect(opens.nexus).not.toHaveBeenCalled();
     expect(mockTo).not.toHaveBeenCalled();
   });
+
+  const ADD_INPUT = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
+
+  function nexusRender(Render: (props: RenderProps) => React.ReactNode) {
+    const entry = projectIntegrations.find(
+      (candidate) => (candidate.integration as { id: string }).id === "nexus",
+    ) as { integration: { Render: unknown } };
+    entry.integration.Render = Render;
+  }
+
+  it("keeps a retained writer retired after a project ABA and after unmount", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    const original = latest("nexus").runtimeLinkActions!;
+    view.rerender(surfaceFor("project-2"));
+    view.rerender(surfaceFor("project-1"));
+    await expect(original.add(ADD_INPUT)).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    const current = latest("nexus").runtimeLinkActions!;
+    view.unmount();
+    await expect(current.add(ADD_INPUT)).resolves.toMatchObject({
+      code: "retired",
+      committed: false,
+    });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("retires the old project's writer before a descendant layout cleanup runs on a project change", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let cleanupResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(
+        () => () => {
+          cleanupResult = props.runtimeLinkActions!.add(ADD_INPUT);
+        },
+        [props.projectId],
+      );
+      return null;
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    await expect(cleanupResult).resolves.toMatchObject({ code: "retired", committed: false });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("retires the old project's writer before the new project's descendant layout setup runs", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let retained: RenderProps["runtimeLinkActions"];
+    let lateResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(() => {
+        if (props.projectId === "project-1") retained = props.runtimeLinkActions;
+        else lateResult = retained!.add(ADD_INPUT);
+      }, [props.projectId]);
+      return React.createElement("span", { "data-testid": "current-project" }, props.projectId);
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    expect(screen.getByTestId("current-project").textContent).toBe("project-2");
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+    await expect(lateResult).resolves.toMatchObject({ code: "retired", committed: false });
+  });
+
+  it("retires the writer before a descendant layout cleanup runs when the surface unmounts", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    let cleanupResult: Promise<Record<string, unknown>> | undefined;
+    nexusRender(function Probe(props: RenderProps) {
+      React.useLayoutEffect(
+        () => () => {
+          cleanupResult = props.runtimeLinkActions!.add(ADD_INPUT);
+        },
+        [props.runtimeLinkActions],
+      );
+      return null;
+    });
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.unmount();
+    await expect(cleanupResult).resolves.toMatchObject({ code: "retired", committed: false });
+    expect(mockAddScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("keeps the shown visit live when a render for another project never commits", async () => {
+    mockGetProject.mockImplementation(async (id: string) => projectDetail(id));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    const never = new Promise<never>(() => undefined);
+    let retained: RenderProps["runtimeLinkActions"];
+    nexusRender(function Probe(props: RenderProps) {
+      // Suspending forever leaves the project-2 render uncommitted.
+      if (props.projectId === "project-2") throw never;
+      retained = props.runtimeLinkActions;
+      return React.createElement("span", { "data-testid": "current-project" }, props.projectId);
+    });
+    let showProject: (projectId: string) => void = () => undefined;
+    function Host() {
+      const [projectId, setProjectId] = React.useState("project-1");
+      showProject = setProjectId;
+      return surfaceFor(projectId);
+    }
+    render(
+      <React.Suspense fallback="loading">
+        <Host />
+      </React.Suspense>,
+    );
+    await waitFor(() => expect(retained).toBeTruthy());
+    act(() => {
+      React.startTransition(() => showProject("project-2"));
+    });
+    expect(screen.getByTestId("current-project").textContent).toBe("project-1");
+
+    await expect(retained!.add(ADD_INPUT)).resolves.toMatchObject({ status: "committed" });
+    expect(mockAddScopedRuntimeLink).toHaveBeenCalledWith(
+      "project-1",
+      { provider_id: "lens.nexus", integration_id: "nexus" },
+      expect.objectContaining({ target_id: "ops" }),
+    );
+  });
+
+  it("never lets an older project read overwrite a newer committed readback", async () => {
+    const initial = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValue(projectDetail("project-1", [link("link-1", "project-1")]));
+    mockAddScopedRuntimeLink.mockResolvedValue(RECEIPT);
+    registerIntegrations();
+    render(surfaceFor("project-1"));
+    await waitFor(() => expect(latest("nexus")?.runtimeLinkActions).toBeTruthy());
+    await act(async () => {
+      await latest("nexus").runtimeLinkActions!.add(ADD_INPUT);
+    });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+
+    await act(async () => {
+      initial.resolve(projectDetail("project-1"));
+    });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+  });
+
+  it("drops a project read that resolves after the project switched", async () => {
+    const projectOneRead = deferred<ReturnType<typeof projectDetail>>();
+    mockGetProject.mockImplementation((id: string) =>
+      id === "project-1"
+        ? projectOneRead.promise
+        : Promise.resolve(projectDetail("project-2", [link("link-2", "project-2")])),
+    );
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await waitFor(() => expect(mockGetProject).toHaveBeenCalledWith("project-1"));
+    view.rerender(surfaceFor("project-2"));
+    await waitFor(() =>
+      expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]),
+    );
+    await act(async () => {
+      projectOneRead.resolve(projectDetail("project-1", [link("link-1", "project-1")]));
+    });
+    expect(latest("nexus").projectId).toBe("project-2");
+    expect(latest("nexus").runtimeLinks).toEqual([link("link-2", "project-2")]);
+  });
 });

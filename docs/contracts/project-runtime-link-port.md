@@ -116,7 +116,13 @@ type ProjectRuntimeLinkActions = Readonly<{
 }>;
 ```
 
-The host reads each known field once. It checks `source` and `targetId` on the
+The host reads each known field exactly once into locals and validates all of
+them before anything else. Only then does it check that the project view and
+activation are still current; that check is the last step, and the storage
+call follows it in the same synchronous turn. A provider getter that retires
+the view while its field is being read therefore gets `retired` with
+`committed: false`, and storage is never called. `remove` reads its `id` the
+same way. It checks `source` and `targetId` on the
 raw strings: non-blank, at most 512 code points, no Cc control characters. It
 does not parse or normalise them. A Gateway URL is stored exactly as the
 provider sent it. Checks that belong to the provider stay with the provider.
@@ -163,17 +169,32 @@ dispatch to `unknown`. `unknown` is never reported as committed or as not
 committed, and the host never retries it.
 
 After a commit, while the project view is still current, the host reads the
-project detail again through its own host API and applies it. The provider sees
-the change through the existing `runtimeLinks` read prop.
+project detail again through the dashboard's sequenced detail reader. The
+provider sees the change through the existing `runtimeLinks` read prop. The
+reader serves every detail read of the dashboard (hydration, runtime-link
+readbacks, folder and session refreshes). It numbers each read when the read
+starts and applies a result only if it is newer than the last applied read and
+its project view is still the one shown. An older hydration that resolves late
+can never replace a newer committed readback, and a read for an earlier view
+applies nothing.
 
 ## Retirement
 
 Two fences apply, and each one checks before the call and again before
 returning:
 
-- **Project view.** The dashboard creates a generation token per project view
-  and publishes it from the effect that resets the surface on a project change.
-  Writers built for an earlier view compare against the current token.
+- **Project view.** The dashboard derives a view token during render (a new
+  object per project change, so project 1 to 2 to 1 never revives the first
+  view's writer). It publishes the token at commit time, from an insertion
+  effect in a fence component that is the first child of the surface. Writers
+  built for an earlier view compare against the published token when they are
+  called. React's commit order makes this hold before any integration code
+  runs in that commit. In the mutation phase siblings are processed in order,
+  so the fence's insertion effect runs before any layout cleanup in the
+  integration subtree that follows it. On unmount, deletion runs destroy
+  functions parent-first in tree order, so the fence's cleanup runs before the
+  subtree's cleanups. Every layout setup runs after the mutation phase. A
+  render that never commits runs no effect and retires nothing.
 - **Activation.** The adapter captures the ready activation. Retry and
   deactivation replace or drop it. Deactivation counts from the moment it
   starts.
@@ -241,5 +262,8 @@ links yet.
   `src/plugin/__tests__/registerManifestPlugins.test.tsx`.
 - Host: `src/ui/extensions/projects-dashboard/projectRuntimeLinkActions.ts`
   (+ test), `ProjectIntegrationBento.tsx` (+ test) and
-  `ProjectsDashboardSurface.tsx` (`ProjectsDashboardSurface.navigation.test.tsx`).
+  `ProjectsDashboardSurface.tsx` (`ProjectVisitFence`,
+  `useSequencedProjectDetail`; `ProjectsDashboardSurface.navigation.test.tsx`
+  covers descendant layout cleanup and setup, unmount, ABA, an uncommitted
+  render, and late hydration).
 - Types: `src/ports/extensions/ProjectIntegrationPort.ts`.

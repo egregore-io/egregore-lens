@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -163,22 +164,26 @@ export function ProjectsDashboardSurface({
     useState<ExpandedProjectBento>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  // One generation token per project visit. Runtime link writes captured for
-  // an earlier visit no longer match the current one and retire.
-  const projectGeneration = useMemo(() => ({ projectId }), [projectId]);
-  const currentProjectGeneration = useRef<object | null>(null);
+  // One visit token per project visit, derived during render (so a render
+  // that never commits publishes nothing) and published at commit time by
+  // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
+  // earlier visit no longer match the current one and retire. A new object
+  // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's writer.
+  const projectGeneration = useMemo<ProjectVisit>(
+    () => Object.freeze({ projectId }),
+    [projectId],
+  );
+  const currentProjectGeneration = useRef<ProjectVisit | null>(null);
+  const loadProjectDetail = useSequencedProjectDetail(
+    currentProjectGeneration,
+    setProjectDetail,
+  );
 
   useEffect(() => {
-    currentProjectGeneration.current = projectGeneration;
     setDashboardTab(projectDashboardTabForScopeChange());
     setExpandedBento(null);
     setSelectedActionId(null);
     setSelectedThreadId(null);
-    return () => {
-      if (currentProjectGeneration.current === projectGeneration) {
-        currentProjectGeneration.current = null;
-      }
-    };
   }, [projectGeneration]);
 
   useEffect(() => {
@@ -230,18 +235,13 @@ export function ProjectsDashboardSurface({
       setStatusDigest(null);
       return;
     }
-    let cancelled = false;
-    getProject(scope.projectId)
-      .then((detail) => {
-        if (!cancelled) setProjectDetail(detail);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err, "Could not load project."));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+    const visit = currentProjectGeneration.current;
+    loadProjectDetail(scope.projectId).catch((err) => {
+      if (visit !== null && currentProjectGeneration.current === visit) {
+        setError(errorMessage(err, "Could not load project."));
+      }
+    });
+  }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   useEffect(() => {
     if (scope.kind !== "project") {
@@ -378,9 +378,7 @@ export function ProjectsDashboardSurface({
         return;
       }
       if (!targetId) return;
-      getProject(scope.projectId)
-        .then((refreshed) => setProjectDetail(refreshed))
-        .catch(() => {});
+      loadProjectDetail(scope.projectId).catch(() => {});
     }
     enterProjectCodingMode({
       projectId: scope.projectId,
@@ -398,7 +396,7 @@ export function ProjectsDashboardSurface({
       },
     });
     void sessionCapability?.focusSession?.(targetId);
-  }, [navigation, projectDetail, scope, sessionCapability, sessionId]);
+  }, [loadProjectDetail, navigation, projectDetail, scope, sessionCapability, sessionId]);
   // Coding mode needs something to code on: a workspace resource or, failing
   // that, an existing session whose repo it can adopt.
   const codingModeAvailable =
@@ -415,13 +413,12 @@ export function ProjectsDashboardSurface({
       if (scope.kind !== "project") return;
       try {
         await runtime.projects.removeResource(resourceId);
-        const refreshed = await getProject(scope.projectId);
-        setProjectDetail(refreshed);
+        await loadProjectDetail(scope.projectId);
       } catch (err) {
         setError(errorMessage(err, "Could not detach the folder."));
       }
     },
-    [runtime, scope],
+    [loadProjectDetail, runtime, scope],
   );
   const attachFolder = useCallback(async () => {
     if (scope.kind !== "project") return;
@@ -457,12 +454,11 @@ export function ProjectsDashboardSurface({
           projectDetail?.project.trust_policy.default_resource_trust || "trusted",
         metadata: {},
       });
-      const refreshed = await getProject(scope.projectId);
-      setProjectDetail(refreshed);
+      await loadProjectDetail(scope.projectId);
     } catch (err) {
       setError(errorMessage(err, "Could not attach the folder."));
     }
-  }, [projectDetail, runtime, scope]);
+  }, [loadProjectDetail, projectDetail, runtime, scope]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
       if (!sessionCapability?.newChat) {
@@ -487,15 +483,15 @@ export function ProjectsDashboardSurface({
       .then((newSessionId) => {
         if (!newSessionId) return;
         navigation.to({ kind: "session", sessionId: newSessionId });
-        getProject(scope.projectId)
-          .then((refreshed) => setProjectDetail(refreshed))
-          .catch(() => {});
+        loadProjectDetail(scope.projectId).catch(() => {});
       })
       .catch((err) => setError(errorMessage(err, "Could not start a session.")));
-  }, [navigation, scope, sessionCapability]);
+  }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
   return (
     <div className="lens-projects-dashboard">
+      {/* Must stay the FIRST child: see ProjectVisitFence. */}
+      <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
       <div className="lens-projects-dashboard-inner">
         {scope.kind === "home" ? null : (
           <ProjectHero
@@ -570,7 +566,7 @@ export function ProjectsDashboardSurface({
                   projectId={scope.projectId}
                   projectGeneration={projectGeneration}
                   currentProjectGeneration={currentProjectGeneration}
-                  onProjectDetail={setProjectDetail}
+                  refreshProjectDetail={loadProjectDetail}
                   runtimeLinks={projectDetail?.runtime_links ?? []}
                   expanded={expandedBento}
                   selectedActionId={selectedActionId}
@@ -916,7 +912,7 @@ function ProjectIntegrationArea({
   projectId,
   projectGeneration,
   currentProjectGeneration,
-  onProjectDetail,
+  refreshProjectDetail,
   runtimeLinks,
   expanded,
   selectedActionId,
@@ -928,9 +924,9 @@ function ProjectIntegrationArea({
 }: {
   integrations: readonly OwnedProjectIntegration[];
   projectId: string;
-  projectGeneration: object;
-  currentProjectGeneration: MutableRefObject<object | null>;
-  onProjectDetail(detail: ProjectDetail): void;
+  projectGeneration: ProjectVisit;
+  currentProjectGeneration: MutableRefObject<ProjectVisit | null>;
+  refreshProjectDetail(projectId: string): Promise<unknown>;
   runtimeLinks: readonly ProjectDetail["runtime_links"][number][];
   expanded: ExpandedProjectBento;
   selectedActionId: string | null;
@@ -948,14 +944,14 @@ function ProjectIntegrationArea({
     projectId,
     visit: projectGeneration,
     currentVisit: currentProjectGeneration,
-    applyDetail: onProjectDetail,
+    refreshDetail: refreshProjectDetail,
   });
   const nexusWriter = useProjectRuntimeLinkActions({
     owned: officialProjectIntegration(integrations, "nexus"),
     projectId,
     visit: projectGeneration,
     currentVisit: currentProjectGeneration,
-    applyDetail: onProjectDetail,
+    refreshDetail: refreshProjectDetail,
   });
   return (
     <section className="lens-projects-integration-grid" aria-label="Project integrations">
@@ -983,6 +979,74 @@ function ProjectIntegrationArea({
         onNavigate={onNavigate}
       />
     </section>
+  );
+}
+
+type ProjectVisit = Readonly<{ projectId: string }>;
+
+/**
+ * Publishes the shown project visit at COMMIT time, ahead of every other
+ * commit-phase callback in this surface's subtree. Runtime link writers and
+ * detail reads compare against this ref when they are called.
+ *
+ * Why an insertion effect in the first child (React 18 commit order):
+ * - Mutation phase, updates: a fiber's own insertion effects and layout
+ *   cleanups run after its children's, so an effect in the surface itself
+ *   would be too late. Siblings are processed in order, so the insertion
+ *   effect of this FIRST child runs before any layout cleanup in the later
+ *   siblings' subtrees, which hold every integration Render.
+ * - Mutation phase, unmount: deletion runs destroy functions parent-first in
+ *   tree order, so this child's insertion cleanup runs before the cleanups of
+ *   the integration subtree that follows it.
+ * - Layout phase: every layout setup runs after the whole mutation phase.
+ * - A render that never commits runs no effects, so it retires nothing.
+ * Nothing that is not a stable, unconditional child may be placed before it.
+ */
+function ProjectVisitFence({
+  visit,
+  current,
+}: {
+  visit: ProjectVisit;
+  current: MutableRefObject<ProjectVisit | null>;
+}) {
+  useInsertionEffect(() => {
+    current.current = visit;
+    return () => {
+      if (current.current === visit) current.current = null;
+    };
+  }, [current, visit]);
+  return null;
+}
+
+/**
+ * One reader for every project detail read of the surface (hydration,
+ * runtime link readbacks, folder and session refreshes). Reads are numbered
+ * when they START; a result is applied only if it is newer than the last
+ * applied read and its visit is still the one shown. An older hydration can
+ * therefore never replace a newer committed readback, and a read for an
+ * earlier visit (including project 1 -> 2 -> 1) applies nothing.
+ */
+function useSequencedProjectDetail(
+  currentVisit: MutableRefObject<ProjectVisit | null>,
+  setProjectDetail: (detail: ProjectDetail | null) => void,
+): (projectId: string) => Promise<ProjectDetail | null> {
+  const reads = useRef({ started: 0, applied: 0 });
+  return useCallback(
+    async (projectId: string) => {
+      const visit = currentVisit.current;
+      const sequence = ++reads.current.started;
+      const detail = await getProject(projectId);
+      const current =
+        visit !== null &&
+        currentVisit.current === visit &&
+        visit.projectId === projectId &&
+        (detail === null || detail?.project?.id === projectId);
+      if (!current || sequence <= reads.current.applied) return null;
+      reads.current.applied = sequence;
+      setProjectDetail(detail);
+      return detail;
+    },
+    [currentVisit, setProjectDetail],
   );
 }
 

@@ -78,17 +78,17 @@ function harness(options: { owned?: OwnedProjectIntegration } = {}) {
       async (_projectId: string, _owner: ProjectRuntimeLinkOwner, _linkId: string) => RECEIPT,
     ),
   };
-  const refreshDetail = vi.fn(async (projectId: string) => detail(projectId));
-  const applyDetail = vi.fn();
+  // The surface's sequenced reader: it applies the detail itself (see the
+  // dashboard tests), so the writer only asks for it.
+  const refreshDetail = vi.fn(async (projectId: string): Promise<unknown> => detail(projectId));
   const actions = createProjectRuntimeLinkActions({
     owned: options.owned ?? owned(),
     projectId: "project-1",
     storage,
     isCurrent: () => state.current,
     refreshDetail,
-    applyDetail,
   });
-  return { actions: actions!, state, storage, refreshDetail, applyDetail };
+  return { actions: actions!, state, storage, refreshDetail };
 }
 
 const ADD = { kind: "nexus-thread", source: "http://127.0.0.1:8765", targetId: "ops" };
@@ -110,7 +110,6 @@ describe("createProjectRuntimeLinkActions", () => {
         },
         isCurrent: () => true,
         refreshDetail: vi.fn(),
-        applyDetail: vi.fn(),
       }),
     ).toBeUndefined();
   });
@@ -231,7 +230,7 @@ describe("createProjectRuntimeLinkActions", () => {
   });
 
   it("returns exactly the bounded receipt and refreshes the host detail", async () => {
-    const { actions, storage, refreshDetail, applyDetail } = harness();
+    const { actions, storage, refreshDetail } = harness();
     storage.addScopedRuntimeLink.mockResolvedValueOnce({
       ...RECEIPT,
       project_id: "project-1",
@@ -252,7 +251,15 @@ describe("createProjectRuntimeLinkActions", () => {
       "updatedAt",
     ]);
     expect(refreshDetail).toHaveBeenCalledWith("project-1");
-    expect(applyDetail).toHaveBeenCalledWith(detail("project-1"));
+  });
+
+  it("keeps a known commit when the readback fails", async () => {
+    const { actions, refreshDetail } = harness();
+    refreshDetail.mockRejectedValueOnce(new Error("read failed"));
+    await expect(actions.add(ADD)).resolves.toStrictEqual({
+      status: "committed",
+      receipt: RECEIPT,
+    });
   });
 
   it("maps the storage owner conflict to owner_conflict", async () => {
@@ -296,6 +303,79 @@ describe("createProjectRuntimeLinkActions", () => {
     expect(storage.addScopedRuntimeLink).toHaveBeenCalledTimes(4);
   });
 
+  it("fences a retirement that happens while the add input is being read", async () => {
+    const { actions, state, storage } = harness();
+    let reads = 0;
+    const input = {
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      get targetId() {
+        reads += 1;
+        state.current = false;
+        return "ops";
+      },
+    };
+    await expect(actions.add(input)).resolves.toMatchObject({
+      status: "refused",
+      code: "retired",
+      committed: false,
+    });
+    expect(reads).toBe(1);
+    expect(storage.addScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("fences a retirement that happens while the remove id is being read", async () => {
+    const { actions, state, storage } = harness();
+    let reads = 0;
+    const input = {
+      get id() {
+        reads += 1;
+        state.current = false;
+        return "link-1";
+      },
+    };
+    await expect(actions.remove(input)).resolves.toMatchObject({
+      status: "refused",
+      code: "retired",
+      committed: false,
+    });
+    expect(reads).toBe(1);
+    expect(storage.removeScopedRuntimeLink).not.toHaveBeenCalled();
+  });
+
+  it("reads every add field exactly once, so a getter cannot change what was checked", async () => {
+    const { actions, storage } = harness();
+    const reads: Record<string, number> = {};
+    const values: Record<string, string[]> = {
+      kind: ["nexus-thread", "nexus-agent"],
+      source: ["http://127.0.0.1:8765", "\u0000"],
+      targetId: ["ops", ""],
+    };
+    const input = Object.defineProperties(
+      {},
+      Object.fromEntries(
+        Object.keys(values).map((key) => [
+          key,
+          {
+            enumerable: true,
+            get() {
+              reads[key] = (reads[key] ?? 0) + 1;
+              return values[key][Math.min(reads[key] - 1, 1)];
+            },
+          },
+        ]),
+      ),
+    ) as { kind: string; source: string; targetId: string };
+
+    await expect(actions.add(input)).resolves.toMatchObject({ status: "committed" });
+    expect(reads).toEqual({ kind: 1, source: 1, targetId: 1 });
+    expect(storage.addScopedRuntimeLink.mock.calls[0]?.[2]).toStrictEqual({
+      kind: "nexus-thread",
+      source: "http://127.0.0.1:8765",
+      target_id: "ops",
+    });
+  });
+
   it("refuses before dispatch once the project visit retired", async () => {
     const { actions, state, storage } = harness();
     state.current = false;
@@ -312,8 +392,8 @@ describe("createProjectRuntimeLinkActions", () => {
     expect(storage.removeScopedRuntimeLink).not.toHaveBeenCalled();
   });
 
-  it("reports a write that committed after a project switch as retired and applies nothing", async () => {
-    const { actions, state, storage, refreshDetail, applyDetail } = harness();
+  it("reports a write that committed after a project switch as retired and reads nothing", async () => {
+    const { actions, state, storage, refreshDetail } = harness();
     const pending = deferred<ProjectRuntimeLinkReceipt>();
     storage.addScopedRuntimeLink.mockReturnValueOnce(pending.promise);
 
@@ -328,12 +408,11 @@ describe("createProjectRuntimeLinkActions", () => {
       message: expect.any(String),
     });
     expect(refreshDetail).not.toHaveBeenCalled();
-    expect(applyDetail).not.toHaveBeenCalled();
   });
 
-  it("drops a refreshed detail that arrives after the project switched", async () => {
-    const { actions, state, refreshDetail, applyDetail } = harness();
-    const pending = deferred<ProjectDetail>();
+  it("reports retired(committed) when the visit retires during the readback", async () => {
+    const { actions, state, refreshDetail } = harness();
+    const pending = deferred<unknown>();
     refreshDetail.mockReturnValueOnce(pending.promise);
 
     const result = actions.add(ADD);
@@ -342,7 +421,6 @@ describe("createProjectRuntimeLinkActions", () => {
     pending.resolve(detail("project-1"));
 
     await expect(result).resolves.toMatchObject({ code: "retired", committed: true });
-    expect(applyDetail).not.toHaveBeenCalled();
   });
 
   it("removes only through the scoped verb and maps every miss to not_found", async () => {

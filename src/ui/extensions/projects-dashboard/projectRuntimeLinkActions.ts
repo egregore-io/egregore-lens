@@ -7,13 +7,11 @@ import type {
 } from "@/ports";
 import { useLensRuntime, type LensProjectsRuntime } from "@/runtime";
 import type {
-  ProjectDetail,
   ProjectRuntimeLinkInput,
   ProjectRuntimeLinkMetadataValue,
   ProjectRuntimeLinkOwner,
   ProjectRuntimeLinkReceipt,
 } from "@/runtime/types/projects";
-import { getProject } from "@/ui/extensions/host";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 
 // Mirrors the Projects storage rules (lens/domains/projects/crud.py). Storage
@@ -35,10 +33,19 @@ export type ProjectRuntimeLinkActionsInput = {
   owned: OwnedProjectIntegration;
   projectId: string;
   storage: ProjectRuntimeLinkStorage;
-  /** True while the project visit these actions were built for is current. */
+  /**
+   * True while the project visit these actions were built for is current.
+   * The surface flips it at commit time, before its integration subtree runs
+   * any commit-phase callback (see `ProjectVisitFence`).
+   */
   isCurrent(): boolean;
-  refreshDetail(projectId: string): Promise<ProjectDetail>;
-  applyDetail(detail: ProjectDetail): void;
+  /**
+   * Reads the project detail again after a commit. The surface's sequenced
+   * reader applies the result itself, and only when it is newer than the last
+   * detail it applied and still for the visit it shows, so an older hydration
+   * can never replace this readback.
+   */
+  refreshDetail(projectId: string): Promise<unknown>;
 };
 
 function refused(
@@ -200,7 +207,6 @@ export function createProjectRuntimeLinkActions({
   storage,
   isCurrent,
   refreshDetail,
-  applyDetail,
 }: ProjectRuntimeLinkActionsInput): ProjectRuntimeLinkActions | undefined {
   const declared = owned.integration.runtimeLinkWrite?.kinds;
   if (!declared) return undefined;
@@ -224,27 +230,29 @@ export function createProjectRuntimeLinkActions({
     }
     if (!isCurrent()) return retired(true);
     try {
-      const refreshed = await refreshDetail(projectId);
-      if (!isCurrent()) return retired(true);
-      if (refreshed?.project?.id === projectId) applyDetail(refreshed);
+      await refreshDetail(projectId);
     } catch {
       // The write committed; a failed read-back does not change that.
-      if (!isCurrent()) return retired(true);
     }
+    if (!isCurrent()) return retired(true);
     return Object.freeze({ status: "committed", receipt });
   }
 
+  // Every provider-supplied field is read exactly once and checked FIRST: a
+  // getter can run arbitrary code, including retiring this visit. The
+  // currency check is the last step, and the storage call follows it in the
+  // same synchronous turn (`settle` calls `write` before its first await).
   return Object.freeze({
     async add(input) {
-      if (!isCurrent()) return retired(false);
       const checked = readAddInput(input, kinds);
       if (!checked.ok) return checked.refusal;
+      if (!isCurrent()) return retired(false);
       return settle("add", () => storage.addScopedRuntimeLink(projectId, owner, checked.value));
     },
     async remove(input) {
-      if (!isCurrent()) return retired(false);
       const checked = readLinkId(input);
       if (!checked.ok) return checked.refusal;
+      if (!isCurrent()) return retired(false);
       return settle("remove", () =>
         storage.removeScopedRuntimeLink(projectId, owner, checked.value),
       );
@@ -255,20 +263,20 @@ export function createProjectRuntimeLinkActions({
 /**
  * React binding: one writer per (project visit, owned integration). The
  * visit token changes on every project switch; `currentVisit` is the
- * surface's ref to the visit it currently shows.
+ * surface's ref to the visit it currently shows, published at commit time.
  */
 export function useProjectRuntimeLinkActions({
   owned,
   projectId,
   visit,
   currentVisit,
-  applyDetail,
+  refreshDetail,
 }: {
   owned: OwnedProjectIntegration | undefined;
   projectId: string;
   visit: object;
   currentVisit: { readonly current: object | null };
-  applyDetail(detail: ProjectDetail): void;
+  refreshDetail(projectId: string): Promise<unknown>;
 }): ProjectRuntimeLinkActions | undefined {
   const storage = useLensRuntime().projects;
   return useMemo(
@@ -279,10 +287,9 @@ export function useProjectRuntimeLinkActions({
             projectId,
             storage,
             isCurrent: () => currentVisit.current === visit,
-            refreshDetail: getProject,
-            applyDetail,
+            refreshDetail,
           })
         : undefined,
-    [applyDetail, currentVisit, owned, projectId, storage, visit],
+    [currentVisit, owned, projectId, refreshDetail, storage, visit],
   );
 }

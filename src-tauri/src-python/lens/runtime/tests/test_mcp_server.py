@@ -1,6 +1,7 @@
 import pytest
 
 from lens.mcp import server as mcp_server
+from lens.runtime.tests._isolation import run_isolated
 
 
 @pytest.mark.asyncio
@@ -14,20 +15,12 @@ async def test_mcp_lists_runtime_debug_tools():
     assert "lens_logs_search" in names
 
 
-@pytest.mark.asyncio
-async def test_mcp_turn_status_uses_runtime_appspace_current_session():
-    from egregore import appspace
-
-    mcp_server._ensure_services()
-    previous = appspace.current.store.get("current_session_id")
-    appspace.current.store["current_session_id"] = "s-mcp"
-    try:
-        result = await mcp_server.run_tool("lens_turn_status", {})
-    finally:
-        if previous is None:
-            appspace.current.store.pop("current_session_id", None)
-        else:
-            appspace.current.store["current_session_id"] = previous
+def test_mcp_turn_status_uses_runtime_appspace_current_session(tmp_path):
+    # Constructs the real services, so it runs in an isolated child process
+    # (see _isolation): set current_session_id, run lens_turn_status, restore.
+    child = run_isolated("mcp_turn_status", tmp_path)
+    assert child.home_changes == []
+    result = child.result["scenario"]["run_tool"]
 
     assert result["ok"] is True
     assert result["result"]["session_id"] == "s-mcp"

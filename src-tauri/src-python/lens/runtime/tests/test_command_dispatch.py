@@ -2,35 +2,42 @@
 
 Every python-side transport (electron bridge, mcp, tests) routes through these,
 so the bare/old → namespaced name reconciliation lives here, once.
+
+``construct_services()`` needs the real runtime host, whose import configures
+the data and log roots, so it runs in an isolated child process (see
+``_isolation``) and these tests assert on what the child reports.
 """
-import asyncio
 
 import pytest
 
-from lens.runtime.app import construct_services
-from lens.runtime.command import dispatch, resolve_wire
+from lens.runtime.tests._isolation import run_isolated
 
 
-def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+@pytest.fixture(scope="module")
+def dispatch_child(tmp_path_factory):
+    return run_isolated("dispatch", tmp_path_factory.mktemp("dispatch-child"))
 
 
-def test_resolve_wire_namespaced_bare_and_renamed():
-    construct_services()
-    assert resolve_wire("sessions.new_session") == "sessions.new_session"  # namespaced, direct
-    assert resolve_wire("new_session") == "sessions.new_session"           # unique bare method
-    assert resolve_wire("list_scaffolds") == "scaffolds.list"              # migration rename alias
-    assert resolve_wire("get_profile") == "profile.get"
-    assert resolve_wire("logs.search") == "logs.search"
+def _wire(child, name):
+    return child.result["scenario"]["resolve_wire"][name]
 
 
-def test_resolve_wire_unknown_raises():
-    construct_services()
-    with pytest.raises(KeyError):
-        resolve_wire("definitely_not_a_command")
+def test_resolve_wire_namespaced_bare_and_renamed(dispatch_child):
+    assert _wire(dispatch_child, "sessions.new_session") == {"ok": "sessions.new_session"}  # namespaced, direct
+    assert _wire(dispatch_child, "new_session") == {"ok": "sessions.new_session"}           # unique bare method
+    assert _wire(dispatch_child, "list_scaffolds") == {"ok": "scaffolds.list"}              # migration rename alias
+    assert _wire(dispatch_child, "get_profile") == {"ok": "profile.get"}
+    assert _wire(dispatch_child, "logs.search") == {"ok": "logs.search"}
 
 
-def test_dispatch_runs_a_command(monkeypatch):
-    construct_services()
-    res = _run(dispatch("list_scaffolds", {}, object()))
-    assert hasattr(res, "scaffolds")  # scaffolds.list → ScaffoldListResult
+def test_resolve_wire_unknown_raises(dispatch_child):
+    assert _wire(dispatch_child, "definitely_not_a_command") == {"error": "KeyError"}
+
+
+def test_dispatch_runs_a_command(dispatch_child):
+    listed = dispatch_child.result["scenario"]["list_scaffolds"]
+    assert listed == {"type": "ScaffoldListResult", "has_scaffolds": True}  # scaffolds.list
+
+
+def test_dispatch_left_the_default_user_roots_untouched(dispatch_child):
+    assert dispatch_child.home_changes == []

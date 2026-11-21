@@ -134,12 +134,21 @@ for every field, a base: the value it last saved or adopted from the store.
   is read-only. The project dashboard and the coding panel's Tasks read
   through it.
 - `readStatus()` is optional and declared on the port as
-  `{state: "current"} | {state: "stale", error}`. `stale` means the last
+  `{state: "current"} | {state: "stale", error} | undefined`. Absent or
+  `undefined` means unknown and is never read as `current`. `stale` means the last
   backend read failed, or its result could not be cached, so the snapshot
   holds the last items loaded. `subscribe` listeners are called when it
   changes. `refresh` still resolves with those items rather than rejecting,
   so existing consumers are unaffected. The Action Board source implements
-  it; the lazy manifest-plugin adapter does not forward it.
+  it.
+- The lazy manifest door (`makeLazyProjectActionItems` in
+  `src/plugin/registerManifestPlugins.tsx`) always exposes `readStatus()` and
+  forwards the CURRENT activation's provider status. Before activation,
+  while an activation is loading, failed or retired, or when the provider has
+  no `readStatus`, it returns `undefined`: no leftover from a retired
+  provider and no fabricated `current`. A provider `readStatus` that throws
+  or returns an unknown shape also yields `undefined`. Activation changes
+  notify `subscribe` listeners, so consumers re-read it.
 - The coding panel shows the last loaded tickets together with
   "Could not refresh tickets (error). Showing the last loaded tickets." while
   the status is `stale`. It isolates every call into the source (subscribe,
@@ -179,6 +188,9 @@ for every field, a base: the value it last saved or adopted from the store.
   in a board edit, the store writer and a refresh.
 - `src/runtime/agui/codingPanelTickets.test.tsx`: stale read shown with the
   last tickets; throwing getSnapshot, subscribe, refresh and cleanup.
+- `src/plugin/__tests__/registerManifestPlugins.test.tsx` ("project
+  integration action items read status"): the lazy door's forwarding with a
+  real manifest activation.
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,

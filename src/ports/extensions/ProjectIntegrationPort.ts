@@ -27,8 +27,12 @@ export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
   refresh(): Promise<readonly PersistedActionItem[]>;
-  /** Optional, read-only. `subscribe` listeners are called when it changes. */
-  readStatus?(): ProjectActionItemsReadStatus;
+  /**
+   * Optional, read-only. `subscribe` listeners are called when it changes.
+   * Absent, or `undefined`, means unknown (for example no active provider);
+   * it is never read as `current`.
+   */
+  readStatus?(): ProjectActionItemsReadStatus | undefined;
 };
 
 /**

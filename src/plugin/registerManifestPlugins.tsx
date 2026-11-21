@@ -45,6 +45,7 @@ import type {
 } from "@/ports/extensions/ExtensionPort";
 import type {
   ProjectIntegrationBinding,
+  ProjectActionItemsReadStatus,
   ProjectActionItemsSource,
   ProjectFleetSource,
   ProjectIntegrationContribution,
@@ -1148,6 +1149,16 @@ function boundProjectActionItems(
   return activation.binds.projectIntegrations.get(integrationId)?.actionItems;
 }
 
+function projectActionItemsReadStatus(
+  status: unknown,
+): ProjectActionItemsReadStatus | undefined {
+  if (!status || typeof status !== "object") return undefined;
+  const { state, error } = status as { state?: unknown; error?: unknown };
+  if (state === "current") return { state: "current" };
+  if (state === "stale" && typeof error === "string") return { state: "stale", error };
+  return undefined;
+}
+
 function makeLazyProjectActionItems(
   manifest: PluginManifest,
   integrationId: string,
@@ -1165,6 +1176,21 @@ function makeLazyProjectActionItems(
           integrationId,
         )?.refresh()) ?? EMPTY_PROJECT_ACTION_ITEMS
       );
+    },
+    // Only the CURRENT activation's source can say whether its items are
+    // current. No provider (not active, loading, failed, retired) or one that
+    // does not implement readStatus reports nothing; a provider's throw or an
+    // unknown shape also reports nothing. Never a fabricated status.
+    readStatus: () => {
+      const source = boundProjectActionItems(manifest.id, integrationId);
+      if (typeof source?.readStatus !== "function") return undefined;
+      let status: unknown;
+      try {
+        status = source.readStatus();
+      } catch {
+        return undefined;
+      }
+      return projectActionItemsReadStatus(status);
     },
     subscribe: (listener) => {
       let source: ProjectActionItemsSource | undefined;

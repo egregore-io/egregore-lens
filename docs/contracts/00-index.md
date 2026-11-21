@@ -153,6 +153,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C38 lazy manifest door forwards `readStatus`.
+  `makeLazyProjectActionItems` stripped the newly declared optional
+  `readStatus`. It now forwards the current activation's provider status;
+  before activation, while loading, failed or retired, without a provider
+  `readStatus`, or when that throws or returns an unknown shape, it returns
+  `undefined` (the port type now allows it), never a fabricated `current`.
+
 - 2026-11-21 — C38 review fixes. A cache write that throws
   (`QuotaExceededError`) no longer leaves a board edit's persist pending
   forever (every later refresh was dropped until reload) or skips its backend

@@ -24,6 +24,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type {
+  ProjectActionItemsSource,
   ProjectFleetLinkRow,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
@@ -2124,6 +2125,134 @@ describe("project integration fleet source", () => {
     listener.mockClear();
     provider.notify();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("project integration action items read status", () => {
+  function manifestWithIntegration() {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    return raw;
+  }
+
+  /** A provider whose actionItems source reports `status()` (omitted when null). */
+  function statusPlugin(status: (() => unknown) | null) {
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+          actionItems: {
+            getSnapshot: () => [],
+            subscribe: (listener: () => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            refresh: async () => [],
+            ...(status
+              ? { readStatus: status as NonNullable<ProjectActionItemsSource["readStatus"]> }
+              : {}),
+          },
+        });
+      },
+    };
+    return { plugin, notify: () => listeners.forEach((listener) => listener()) };
+  }
+
+  function register(plugin: LensPlugin) {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithIntegration() }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    return { contribution, source: contribution.actionItems! };
+  }
+
+  it("forwards the current provider's status and reports none before activation", async () => {
+    let status: unknown = { state: "stale", error: "Backend offline" };
+    const provider = statusPlugin(() => status);
+    const { contribution, source } = register(provider.plugin);
+
+    expect(typeof source.readStatus).toBe("function");
+    expect(contribution.activation!.getSnapshot()).toEqual({ status: "idle" });
+    expect(source.readStatus!()).toBeUndefined();
+
+    const listener = vi.fn();
+    const unsubscribe = source.subscribe(listener);
+    await source.refresh();
+    expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" });
+    expect(source.readStatus!()).toEqual({ state: "stale", error: "Backend offline" });
+
+    listener.mockClear();
+    status = { state: "current" };
+    provider.notify();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(source.readStatus!()).toEqual({ state: "current" });
+    unsubscribe();
+  });
+
+  it("leaves no stale status and fabricates no current one while an activation is retired and retried", async () => {
+    let generation = 0;
+    const provider = statusPlugin(() =>
+      generation === 0
+        ? { state: "stale", error: "Backend offline" }
+        : { state: "current" },
+    );
+    const { contribution, source } = register(provider.plugin);
+    const listener = vi.fn();
+    const unsubscribe = source.subscribe(listener);
+    await source.refresh();
+    expect(source.readStatus!()).toEqual({ state: "stale", error: "Backend offline" });
+
+    generation = 1;
+    listener.mockClear();
+    contribution.activation!.retry();
+    expect(contribution.activation!.getSnapshot().status).not.toBe("ready");
+    expect(source.readStatus!()).toBeUndefined();
+    expect(listener).toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" }),
+    );
+    expect(source.readStatus!()).toEqual({ state: "current" });
+    unsubscribe();
+  });
+
+  it("stays absent for a provider that does not implement readStatus", async () => {
+    const { source } = register(statusPlugin(null).plugin);
+    await source.refresh();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("isolates a provider readStatus that throws or returns an unknown shape", async () => {
+    let behaviour: "throw" | "garbage" = "throw";
+    const { source } = register(
+      statusPlugin(() => {
+        if (behaviour === "throw") throw new Error("provider status broke");
+        return { state: "fresh-ish" };
+      }).plugin,
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+    behaviour = "garbage";
+    expect(source.readStatus!()).toBeUndefined();
   });
 });
 

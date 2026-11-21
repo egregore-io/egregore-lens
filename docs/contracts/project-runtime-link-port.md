@@ -55,7 +55,7 @@ manifest:
 ```json
 { "id": "nexus", "contract": "lens.project-nexus", "version": 1,
   "title": "Project threads", "goToLabel": "Go to thread",
-  "runtimeLinks": { "write": ["nexus-thread", "nexus-agent"] } }
+  "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] } }
 ```
 
 `write` is non-empty and unique, and every kind follows the storage token
@@ -232,19 +232,61 @@ project. This applies to both `Render` and `open`.
 ## Legacy links
 
 Legacy unstamped links stay in storage untouched and reach providers through
-`runtimeLinks`. Providers show them as unresolved (relink required). The
-Nexus provider gains that rendering in the provider slice; this deliverable
-does not change it. This deliverable has no removal control for them. The scoped `remove` refuses them
-as `not_found`, and the dashboard has no trusted Projects control for removing
-links yet.
+`runtimeLinks`. Providers show them as unresolved (relink required). There is
+no removal control for them. The scoped `remove` refuses them as `not_found`,
+and the dashboard has no trusted Projects control for removing links yet.
+
+## Nexus provider
+
+`lens.nexus` declares `runtimeLinks.write: ["nexus-agent", "nexus-thread"]`.
+Its plugin-local port copy (`plugins/lens.nexus/ui/plugin-api.ts`) mirrors the
+types in this note.
+
+- **Source.** The connected `status.gatewayUrl`, exactly as the store reports
+  it. Before `add`, the provider checks the raw string. It must be non-blank,
+  at most 512 code points, with no control characters or whitespace, no
+  userinfo (`@` in the authority), no `?` and no `#`, an http(s) scheme and a
+  local Gateway host. It is never parsed into a different string.
+- **Agent link.** `{kind: "nexus-agent", source, targetId: agentId,
+  metadata: {label: <current name>}}`. Only roster members with a durable
+  `agentId` are offered. An id is never derived from a name or a session id.
+- **Resolution.** A link resolves only when `source` equals the connected
+  Gateway URL and exactly one visible member has `agentId === target_id`.
+  Otherwise it is unavailable: another Gateway, not connected, missing, or
+  ambiguous. It is never matched by name. A null source is unresolved and has
+  no open or remove. A resolved row shows the member's current name and
+  presence. The stored label is used only for rows that cannot be resolved.
+- **Remove.** Unlink is offered only on rows stamped
+  `lens.nexus`/`nexus`. Unstamped rows written through the trusted path stay
+  listed as "Linked outside this panel". A `not_found` refusal reads "This link
+  was not created here and can't be removed from this panel." No result is
+  retried.
+- **Open.** `selectedId` is a link id, resolved from the `runtimeLinks` of the
+  open input. It must belong to `projectId` and be a Nexus kind. An agent link
+  captures the member's current `sessionId` and returns
+  `nexus-conversation` with `{mode: "session", target: <current name>,
+  agentId, sessionId, gatewayUrl, projectId}`. A thread link with a matching
+  source and an existing thread of that exact name returns thread mode,
+  `{mode: "thread", target, projectId}`. In any other case, `open` returns
+  `nexus` with `{projectId}` only. A pane that is already open keeps its
+  session. Opening never launches, revives, attaches a terminal or sends. The
+  first-thread fallback for unmatched selections is removed.
+- **Receiver.** The session paths fence by Gateway in the backend:
+  `expectedGatewayUrl` is checked against the configured Gateway for history
+  (`session_transcript`), prompt, steer and the observe reader. The
+  conversation surface still fills `expectedGatewayUrl` from the CURRENT store
+  status rather than from `params.gatewayUrl`. A pane opened on Gateway A and
+  later shown while the store is on Gateway B is therefore held by its exact
+  `agentId`/`sessionId`, not by the captured URL.
+- **Threads.** Thread links are displayed and opened only on a matching
+  source. Thread history and posting still read by name against the current
+  Gateway, so the panel offers no Link thread control in this slice.
 
 ## Not covered
 
-- Provider-side matching and open: the Nexus declaration, choosing `source`
-  from the connected Gateway, matching by `(source, target)`, source-scoped
-  thread and agent open, and the unresolved/mismatch/unavailable states.
-  Those belong to the provider slice, together with updating its local port
-  types.
+- Thread linking from the panel, and source fencing of thread history and
+  posts end to end (needs the Python backend).
+- Enforcing `params.gatewayUrl` inside the conversation surface.
 - Linking from the chat surface (a project picker on a conversation) and the
   embedded full chat inside a project.
 - Storage enforcement of declared kinds.
@@ -267,3 +309,6 @@ links yet.
   covers descendant layout cleanup and setup, unmount, ABA, an uncommitted
   render, and late hydration).
 - Types: `src/ports/extensions/ProjectIntegrationPort.ts`.
+- Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx`
+  (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the
+  opened target through the real conversation surface).

@@ -139,7 +139,13 @@
         "contract": "lens.project-nexus",
         "version": 1,
         "title": "Project threads",
-        "goToLabel": "Go to thread"
+        "goToLabel": "Go to thread",
+        "runtimeLinks": {
+          "write": [
+            "nexus-agent",
+            "nexus-thread"
+          ]
+        }
       }
     ]
   },

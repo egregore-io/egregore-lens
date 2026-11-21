@@ -412,7 +412,7 @@ writes in its manifest entry:
   "version": 1,
   "title": "Project threads",
   "goToLabel": "Go to thread",
-  "runtimeLinks": { "write": ["nexus-thread"] }
+  "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] }
 }
 ```
 
@@ -446,6 +446,39 @@ change through `runtimeLinks`. Legacy links without a source or owner are
 passed through for display as unresolved, and the provider cannot remove them.
 See
 [project-runtime-link-port.md](./contracts/project-runtime-link-port.md).
+
+#### The Nexus provider
+
+`lens.nexus` declares `nexus-agent` and `nexus-thread`. Its panel has a
+**Link agent** picker over the agents its store already shows for the
+connected Gateway. Only members that carry a durable Gateway `agentId` are
+offered. Linking writes `{kind: "nexus-agent", source: status.gatewayUrl,
+targetId: agentId, metadata: {label: name}}`. The source is the exact string
+the store reports. Before calling `add`, the panel checks that raw string: it
+must not be empty, contain control characters or whitespace, exceed 512
+characters, or carry userinfo, a query or a fragment, and it must be an
+http(s) URL with a local Gateway host. It never rewrites the string into a
+different one.
+
+A linked agent resolves only on the same source and only by an exact
+`agentId` in the current roster. It shows the member's current name and
+presence. If the source differs, Nexus is not connected, the agent is missing
+or the match is ambiguous, the row reads unavailable. It is never matched to a
+member with the same name. A null source reads "Unresolved source — relink
+required", with no open and no remove. Unlink appears only on links this
+integration stamped. Links written through the trusted Projects path are
+listed as "Linked outside this panel". Every refusal is shown, and none is
+retried.
+
+Selection is a link id. `open` reads the link from the `runtimeLinks` passed
+to it. For an agent link it captures the matching member's current session
+and returns `nexus-conversation` with `{mode: "session", target: <current
+name>, agentId, sessionId, gatewayUrl, projectId}`. Thread links open in thread
+mode by their exact name, on the same source only. In every other case `open`
+returns the Nexus home (`nexus`, `{projectId}`). It never opens a substitute,
+and opening never launches, revives, attaches a terminal or sends. The panel
+has no Link thread control yet: thread conversations are not source-fenced end
+to end.
 
 Projects resolves through the host. It never imports Action Board or Nexus
 stores, routes, or backend adapters. Resolution is explicit: missing, disabled,

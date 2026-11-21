@@ -137,7 +137,7 @@ than inferring durable offline state.
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
 | C34 | Plugin discovery and invocation | [plugin-interop.md](./plugin-interop.md) | Earl | Bob | 🟠 IN BUILD | Declared operations, host grants, bounded dispatch, Uses/interface controls; explicit caller-scoped reviewAccess navigation, public forward-compatible errors, and strict linked-plugin dev roots. TypeScript/Python IPC and mounted Settings gates; live desktop verification pending. |
-| C35 | Project runtime-link write port | [project-runtime-link-port.md](./project-runtime-link-port.md) | trisha | trisha | 🟠 IN BUILD | Manifest-declared `runtimeLinks.write` kinds; kernel adapter strips `runtimeLinkActions` from non-declaring integrations and fences by activation; host stamps registry plugin id + integration id (ownership, not installation identity or a grant), kind fence, raw-locator checks, bounded receipt/refusal union (`retired` carries `committed`, `unknown` never retried), commit-time project-view fence (insertion effect, first child) and a sequenced detail reader; `open` gets project-scoped `runtimeLinks`, Nexus selection is a link id validated by the host, no not-ready target fallback. TS adapter/host/Bento/dashboard tests; running-app verification and the Nexus provider slice pending. |
+| C35 | Project runtime-link write port | [project-runtime-link-port.md](./project-runtime-link-port.md) | trisha | trisha | 🟠 IN BUILD | Manifest-declared `runtimeLinks.write` kinds; kernel adapter strips `runtimeLinkActions` from non-declaring integrations and fences by activation; host stamps registry plugin id + integration id (ownership, not installation identity or a grant), kind fence, raw-locator checks, bounded receipt/refusal union (`retired` carries `committed`, `unknown` never retried), commit-time project-view fence (insertion effect, first child) and a sequenced detail reader; `open` gets project-scoped `runtimeLinks`, Nexus selection is a link id validated by the host, no not-ready target fallback. Nexus provider links agents by `(gatewayUrl, agentId)` and opens agent links in exact session mode. TS adapter/host/Bento/dashboard/provider tests; thread linking, thread source fencing and running-app verification pending. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -151,6 +151,16 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-21 — C35 Nexus provider, agents: `lens.nexus` declares
+  `runtimeLinks.write: ["nexus-agent", "nexus-thread"]`, and its panel links an
+  existing agent by `(status.gatewayUrl, agentId)` after checking the raw
+  source (decorated, blank, over-long or non-local URLs are refused before any
+  call). Linked agents resolve only on the same source and an exact agentId,
+  never by name. Other links read unavailable or unresolved. Unlink is offered
+  only on its own stamped rows. `open` takes a link id and returns session mode
+  with the then-current session, or the Nexus home. The first-thread fallback
+  is removed. Thread linking and thread source fencing are not done yet.
 
 - 2026-11-21 — C35 review fixes: the project-view token is published at commit
   time by an insertion effect in the dashboard's first child, so a retained

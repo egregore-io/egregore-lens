@@ -144,7 +144,17 @@ It must behave as follows; each line is tested.
   `subject_deleted`; idempotent unsubscribe.
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 
+## Hosts
+
+- First host, pending: the Action Board task detail, with subject
+  `{kind: "task", taskId, alias: T-<n>, title}`. Extension UI may reach core
+  UI only through the extension host door (`src/ui/extensions/host.ts`;
+  `check:ui-architecture` refuses `@/ui/features` imports from
+  `src/ui/extensions`), and that door does not export `CommentThreads` yet.
+  Until it does, no host mounts the panel.
+
 ## Known limits
 
 - Verified by TypeScript tests through a fake Electron backend; not in the
   running app or over Tauri.
+- No host mounts the panel yet (see Hosts).

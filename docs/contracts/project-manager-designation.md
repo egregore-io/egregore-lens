@@ -33,6 +33,7 @@ delete and the designation change it causes commit together.
 | `promoted_from_row_id`, `promoted_at` | the removed link whose deletion promoted the stored reference (both or neither, only beside a reference) |
 | `updated_at` | time of the last change |
 | `vacated_from_row_id`, `vacated_at` | the link removal that left the designation without a reference because no valid promotion was supplied (both or neither, only with no reference and never with `cleared`) |
+| `removal_history_unknown` | 1 when the row was written before this store recorded vacating removals (set by the migration on every pre-existing row), 0 for every row the application writes |
 
 Table checks: `cleared` never holds a reference; a promotion record never
 stands without a reference; a vacated record never stands beside a reference
@@ -43,6 +44,19 @@ initialised, see Verbs) apart from "never initialised or reset to auto"
 (which can). It is added by two `column` steps after the `CREATE TABLE`, so a
 fresh store and an upgraded store end with the same table definition; SQLite
 checks the column constraints against existing rows, which hold `NULL`.
+
+An `auto` row with no reference written before the vacated pair existed is
+ambiguous: a reset and a removal without promotion left it the same way. The
+upgrade therefore records what it knows and nothing more. A third `column`
+step adds `removal_history_unknown INTEGER NOT NULL DEFAULT 1 CHECK (IN (0,
+1))`: the `ADD COLUMN` default sets 1 on every pre-existing row inside the
+migration transaction, the step never runs again once the column exists, and
+every application write states 0, so rows written after the upgrade are never
+marked again. The unknown removed link and time stay `NULL` (no history is
+invented) and nothing is inferred from the revision. Such a row reads
+`reset_required` (see Terms) and is not initialisable until an explicit
+`reset_to_auto`, `set` or `clear`. A store that already had the vacated pair
+but not this column is marked the same way, conservatively.
 
 - A project without a row reads as `auto`, no reference, revision 0.
   Existing projects are not backfilled.
@@ -82,10 +96,16 @@ checks the column constraints against existing rows, which hold `NULL`.
     plugin manifest permission is added and core has no branch for any
     provider's kinds.
 - **Initialisable** (derived on read, never stored): true for a project
-  without a row (never initialised) and for `auto` with no reference and no
-  vacated record (reset to auto); false otherwise. Failed attempts write
-  nothing, so they never consume the opportunity; a removal that vacated the
-  designation ends it until an explicit `reset_to_auto`.
+  without a row (never initialised) and for `auto` with no reference, no
+  vacated record and a known removal history (reset to auto by this store);
+  false otherwise. Failed attempts write nothing, so they never consume the
+  opportunity; a removal that vacated the designation ends it until an
+  explicit `reset_to_auto`.
+- **Reset required** (derived on read, never stored): an `auto` row with no
+  reference and no vacated record whose `removal_history_unknown` is 1 (an
+  upgraded row that may have been left unset by a removal). It is not
+  initialisable; `reset_to_auto` (a real commit), `set` and `clear` leave
+  it.
 - **Status** (derived on read, never stored): `set` (the stored link row
   exists in this project with the stored identity), `unset` (no stored
   reference) or `dangling` (a stored reference whose row is gone or whose
@@ -117,6 +137,7 @@ ProjectManagerState: { project_id, policy, revision, status,
   evidence: {observed_at, source} | null,
   promoted_from_row_id | null, promoted_at (ms) | null, updated_at (ms) | null,
   vacated_from_row_id | null, vacated_at (ms) | null, initialisable: bool,
+  reset_required: bool,
   link_set: [link_row_id, ...] }                  // association order
 ProjectManagerWriteResult: { status, code | null, message, state }
 ```
@@ -248,7 +269,8 @@ existing owner and not-found rules and before it is deleted,
   `ProjectManagerPromotion`), `ProjectManagerCandidate`,
   `ProjectManagerEvidence`, `ProjectManagerPromotion`,
   `ProjectManagerChange` (the event fragment). `ProjectManagerState` carries
-  `vacated_from_row_id`, `vacated_at` and `initialisable`.
+  `vacated_from_row_id`, `vacated_at`, `initialisable` and
+  `reset_required`.
 - Bindings rebuild the arguments from the known fields only, so extra
   properties never reach the backend; `candidate` and `promotion` are sent
   only when given, and `eligible_kinds` only by initialise, set and
@@ -277,19 +299,29 @@ existing owner and not-found rules and before it is deleted,
   `lens/stores/tests/test_project_manager_schema.py` (fresh store, upgrade of
   a store from the previous schema with byte-identical rows, rerun no-op,
   reopen, mid-migration failure rollback, concurrent first open, table
-  checks, session cleanup).
+  checks, session cleanup; the vacated pair and `removal_history_unknown`
+  from the slice-one and vacated-pair definitions, no re-marking after the
+  upgrade, rollback of the whole step set, strict flag).
 - Verbs: `lens/domains/projects/project_manager.py` (`_apply` holds the one
-  transaction, `_expected_conflict`, `_matching_link`, `_first_of_kind`,
-  `_write`), wires in `lens/domains/projects/service.py`, shapes in
-  `lens/schemas/projects.py`; tests
-  `lens/domains/projects/tests/test_project_manager.py`.
+  transaction; `_validated_expected`/`_validated_scope`/`_require_in_scope`
+  for the per-call scope; `_expected_conflict`, `_matching_link`,
+  `_first_eligible` for initialise; `_initialisable` and `_reset_required`
+  for the lifecycle; `_write`), wires in `lens/domains/projects/service.py`,
+  shapes in `lens/schemas/projects.py`; tests
+  `lens/domains/projects/tests/test_project_manager.py` (including the
+  ported upgrade witness: a predecessor removal-unset row is not
+  initialisable after the upgrade, an explicit reset makes it so and stays
+  so across reopens, `set`/`clear` leave the state).
 - Link removal: `crud._delete_runtime_link` (one call to
   `apply_runtime_link_removal` before the `DELETE`, scoped-owner guard,
   `_runtime_link_removed_payload`), `project_manager.validated_promotion`,
-  `_promotion_target`, `_next_of_kind_after`; same test file (promotion,
-  every unset case with a valid control, no wrap, scoped unset, other links
-  and cleared untouched, delete + re-add, refusal rules, atomic rollback,
-  one event after commit).
+  `_promotion_target` and `_first_remaining_eligible` (R[0]: the first
+  REMAINING link of the captured eligible kinds on the stored source,
+  earlier rows included); same test file (promotion, every unset-and-vacate
+  case with a valid control, earlier remaining links, the scope covering the
+  stored kind, source preservation, scoped vacating, other links and cleared
+  untouched, delete + re-add, refusal rules, atomic rollback, one event
+  after commit).
 - Runtime: `src/runtime/implementations/tauriDomains.ts`
   (`getProjectManager`, `initialiseProjectManager`, `setProjectManager`,
   `clearProjectManager`, `resetProjectManagerToAuto`,

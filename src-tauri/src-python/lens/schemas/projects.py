@@ -586,10 +586,11 @@ class RemoveProjectRuntimeLinkArgs(_RemoveRuntimeLinkTarget):
     """Trusted Projects path: remove any link of the project by id.
 
     ``promotion`` is optional host evidence used only when the removed link is
-    the project manager (C41): the candidate must be exactly the next link of
-    the removed link's kind after it in association order, re-checked in the
-    delete transaction. Without valid evidence the project manager becomes
-    unset; it is never guessed.
+    the project manager (C41): the candidate must be exactly R[0], the first
+    remaining link of the captured ``expected.eligible_kinds`` on the stored
+    source in association order, re-checked in the delete transaction.
+    Without valid evidence the project manager becomes unset and the removal
+    is recorded as vacated; it is never guessed.
     """
 
     promotion: ProjectManagerPromotion | None = None
@@ -711,8 +712,11 @@ class ProjectManagerState(BaseModel):
     changed). ``revision`` is 0 and ``updated_at`` is ``None`` when the
     project has no row. ``vacated_*`` names the link removal that left the
     designation without a reference. ``initialisable`` (derived) is true
-    only for a project without a row or for ``auto`` with no reference and
-    no vacated record. ``link_set`` lists the ids of all the project's
+    only for a project without a row or for ``auto`` with no reference, no
+    vacated record and a known removal history. ``reset_required`` (derived)
+    marks an upgraded ``auto`` row with no reference whose removal history
+    is unknown: it needs ``reset_to_auto``, ``set`` or ``clear`` before it
+    can initialise. ``link_set`` lists the ids of all the project's
     runtime links in association order ``(created_at, id)``. Times are
     epoch milliseconds.
     """
@@ -729,6 +733,7 @@ class ProjectManagerState(BaseModel):
     vacated_from_row_id: str | None = None
     vacated_at: int | None = None
     initialisable: bool
+    reset_required: bool
     link_set: list[str] = []
 
 
@@ -737,10 +742,11 @@ class ProjectManagerWriteResult(BaseModel):
 
     - ``committed``: the change was written (revision bumped, one event).
     - ``unchanged``: nothing to change (``already_current``, or for
-      ``initialise`` ``not_initialisable``: the policy is not ``auto`` or a
-      selection is already stored).
+      ``initialise`` ``not_initialisable``: the designation is not
+      initialisable, for example explicit, cleared, holding a reference,
+      vacated by a removal or ``reset_required`` after an upgrade).
     - ``unavailable``: ``initialise`` without a candidate (``no_candidate``)
-      or with one that is not the first link of its kind
+      or with one that is not the first link of the captured eligible kinds
       (``not_first_link``); the designation stays unset.
     - ``conflict``: ``stale_revision``, ``stale_link_set`` or
       ``candidate_mismatch``; nothing written.
@@ -756,8 +762,8 @@ class ProjectManagerWriteResult(BaseModel):
 
 
 class ProjectManagerPromotion(BaseModel):
-    """Trusted-host evidence for promoting the next link when the project
-    manager's link is removed (``RemoveProjectRuntimeLinkArgs.promotion``)."""
+    """Trusted-host evidence for promoting R[0] when the project manager's
+    link is removed (``RemoveProjectRuntimeLinkArgs.promotion``)."""
 
     expected: ProjectManagerExpected
     candidate: ProjectManagerCandidate

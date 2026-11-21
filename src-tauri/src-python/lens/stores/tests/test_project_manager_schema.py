@@ -141,6 +141,7 @@ def test_fresh_store_creates_the_project_manager_table(db_path: Path) -> None:
         "updated_at",
         "vacated_from_row_id",
         "vacated_at",
+        "removal_history_unknown",
     ]
     assert pk == ["project_id"]
 
@@ -227,7 +228,7 @@ def test_upgrade_adds_the_vacated_columns_keeping_rows_and_bytes(
 
     after = _rows(db_path)
     assert [row[:12] for row in after[_TABLE]] == before
-    assert [row[12:] for row in after[_TABLE]] == [(None, None)] * 3
+    assert [row[12:14] for row in after[_TABLE]] == [(None, None)] * 3
     assert {table: rows for table, rows in after.items() if table != _TABLE} == others
     snapshot = _schema(db_path)
     _open_store()
@@ -414,3 +415,120 @@ def test_session_cache_cleanup_leaves_designation_rows_intact(db_path: Path) -> 
     assert session_admin._delete_session_ui("sess-1") is True
 
     assert _rows(db_path)[_TABLE] == before
+
+
+# ---------------------------------------------------------------------------
+# rows that predate vacated tracking: removal history unknown
+# ---------------------------------------------------------------------------
+
+def _history(path: Path) -> dict[str, int]:
+    conn = _raw(path)
+    try:
+        return {
+            str(project_id): flag
+            for project_id, flag in conn.execute(
+                f"SELECT project_id, removal_history_unknown FROM {_TABLE} ORDER BY project_id"
+            )
+        }
+    finally:
+        conn.close()
+
+
+def _make_vacated_columns_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store at the step set before the history marker (vacated columns only)."""
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", pms_mod._PROJECT_MANAGER_OBJECTS[:3])
+        _open_store()
+    conn = _raw(path)
+    try:
+        conn.execute(_PM_INSERT_VACATED, ("v1", "auto", None, None, None, None, None, None, None, None))
+        conn.execute(_PM_INSERT_VACATED, ("v2", "auto", None, None, None, None, None, None, "gone", 3.0))
+        conn.execute(_PM_INSERT_VACATED, ("v3", "explicit", "l", "k", "s", "t", 1, "s", None, None))
+        conn.commit()
+    finally:
+        conn.close()
+    assert "removal_history_unknown" not in _columns(path)
+
+
+@pytest.mark.parametrize("previous", ["slice one", "vacated columns"])
+def test_upgrade_marks_every_previous_row_as_predating_removal_history(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, previous: str
+) -> None:
+    if previous == "slice one":
+        _make_slice_one_store(db_path, monkeypatch)
+        ids = ["p1", "p2", "p3"]
+    else:
+        _make_vacated_columns_store(db_path, monkeypatch)
+        ids = ["v1", "v2", "v3"]
+    before = _rows(db_path)[_TABLE]
+
+    _open_store()
+
+    after = _rows(db_path)[_TABLE]
+    width = len(before[0])
+    assert [row[:width] for row in after] == before  # earlier columns keep their bytes
+    assert _history(db_path) == dict.fromkeys(ids, 1)
+
+
+def test_the_history_marker_is_never_reapplied_to_rows_written_after_the_upgrade(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_slice_one_store(db_path, monkeypatch)
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        # Rows the application writes after the upgrade state 0 explicitly.
+        conn.execute(
+            "INSERT INTO project_manager (project_id, policy, revision, updated_at,"
+            " removal_history_unknown) VALUES ('p4', 'auto', 1, 9.0, 0)"
+        )
+        conn.execute("UPDATE project_manager SET removal_history_unknown = 0 WHERE project_id = 'p2'")
+        conn.commit()
+        version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    finally:
+        conn.close()
+    snapshot = _schema(db_path)
+
+    _open_store()
+    _open_store()
+
+    assert _history(db_path) == {"p1": 1, "p2": 0, "p3": 1, "p4": 0}
+    assert _schema(db_path) == snapshot
+    conn = _raw(db_path)
+    try:
+        assert conn.execute("PRAGMA schema_version").fetchone()[0] == version
+    finally:
+        conn.close()
+
+
+def test_failure_while_adding_the_history_marker_rolls_back_everything(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _make_slice_one_store(db_path, monkeypatch)
+    before_schema = _schema(db_path)
+    failing = ("index", "idx_project_manager_failing_step", "CREATE INDEX idx_project_manager_failing_step ON no_such_table (x)")
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", (*pms_mod._PROJECT_MANAGER_OBJECTS, failing))
+        with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+            _open_store()
+    assert _schema(db_path) == before_schema
+    assert _rows(db_path)[_TABLE] == before
+    assert not {"vacated_from_row_id", "removal_history_unknown"} & set(_columns(db_path))
+
+    _open_store()
+    assert _history(db_path) == {"p1": 1, "p2": 1, "p3": 1}
+
+
+@pytest.mark.parametrize("value", [2, -1, None])
+def test_the_history_marker_is_a_strict_flag(db_path: Path, value: Any) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO project_manager (project_id, policy, revision, updated_at,"
+                " removal_history_unknown) VALUES ('p9', 'auto', 1, 1.0, ?)",
+                (value,),
+            )
+    finally:
+        conn.close()

@@ -79,6 +79,20 @@ _PROJECT_MANAGER_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "ALTER TABLE project_manager ADD COLUMN vacated_at REAL"
         " CHECK ((vacated_at IS NULL) = (vacated_from_row_id IS NULL))",
     ),
+    # ``removal_history_unknown`` = 1: the row was written before this store
+    # recorded vacating removals, so whether an ``auto`` row with no
+    # reference was reset or left unset by a removal cannot be told. The
+    # ADD COLUMN DEFAULT sets 1 on every pre-existing row inside the migration
+    # transaction and never runs again; every application write states 0.
+    # Nothing about the unknown removal is invented (``vacated_*`` stay NULL)
+    # and nothing is inferred from the revision. The domain derives
+    # ``reset_required`` from it for ``auto`` rows with no reference.
+    (
+        "column",
+        "project_manager.removal_history_unknown",
+        "ALTER TABLE project_manager ADD COLUMN removal_history_unknown INTEGER NOT NULL"
+        " DEFAULT 1 CHECK (removal_history_unknown IN (0, 1))",
+    ),
 )
 
 

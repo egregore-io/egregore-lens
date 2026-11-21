@@ -69,6 +69,7 @@ const state: ProjectManagerState = {
   vacated_from_row_id: null,
   vacated_at: null,
   initialisable: false,
+  reset_required: false,
   link_set: ["link-1", "link-2"],
 };
 
@@ -146,6 +147,7 @@ describe("project manager runtime domain", () => {
       revision: 0,
       status: "unset",
       initialisable: true,
+      reset_required: false,
     });
     await expect(getProjectManager("project-1")).resolves.toStrictEqual({
       project_id: "project-1",
@@ -160,8 +162,15 @@ describe("project manager runtime domain", () => {
       vacated_from_row_id: null,
       vacated_at: null,
       initialisable: true,
+      reset_required: false,
       link_set: [],
     });
+
+    // An upgraded auto row with unknown removal history: reset required.
+    const legacy = { ...state, policy: "auto", status: "unset", link: null, evidence: null,
+      initialisable: false, reset_required: true };
+    vi.mocked(invokeBackend).mockResolvedValueOnce(legacy);
+    await expect(getProjectManager("project-1")).resolves.toStrictEqual(legacy);
 
     const vacated = {
       ...state,
@@ -231,6 +240,8 @@ describe("project manager runtime domain", () => {
       { status: "committed", state: { ...state, revision: -1 } },
       { status: "committed", state: { ...state, initialisable: "yes" } },
       { status: "committed", state: { ...state, initialisable: undefined } },
+      { status: "committed", state: { ...state, reset_required: 1 } },
+      { status: "committed", state: { ...state, reset_required: undefined } },
       { status: "committed" },
     ]) {
       vi.mocked(invokeBackend).mockResolvedValueOnce(raw);

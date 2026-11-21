@@ -14,13 +14,20 @@ Rules:
   designation with a derived status (``set``, ``unset``, ``dangling``) and
   repairs nothing.
 - ``auto`` is a persisted initial selection, not a live query.
-  ``initialise`` stores the FIRST link of the candidate's kind in
-  association order ``(created_at, id)`` only when the supplied candidate is
+  ``initialise`` stores the FIRST link, in association order
+  ``(created_at, id)``, of the kinds in the host's per-call
+  ``expected.eligible_kinds`` assertion, only when the supplied candidate is
   exactly that link; any other candidate leaves the PM unset (no skip to a
-  later link). It applies only to ``auto`` with no stored selection.
+  later link). It applies only while the designation is initialisable: no
+  row, or ``auto`` with no reference, no vacated record and a known removal
+  history. A removal that vacated it, or an upgraded row whose removal
+  history is unknown (``reset_required``), needs an explicit action first.
 - ``set`` stores an explicit choice; ``clear`` stores ``cleared``, which
   later initialisation never overrides; ``reset_to_auto`` stores ``auto``
-  with no selection until initialised again.
+  with no selection, the explicit action that reopens initialisation.
+- Removing the stored PM link promotes only R[0], the first remaining link
+  of the captured eligible kinds on the stored source; otherwise the PM is
+  unset and the removal recorded as vacated.
 - Every write runs in ONE ``BEGIN IMMEDIATE`` transaction that re-checks the
   project, the candidate's exact identity and source, the expected revision
   (an absent row is revision 0) and the expected link set, which is the set
@@ -78,7 +85,7 @@ _ELIGIBLE_KINDS_MAX = 16
 _ROW_COLUMNS = (
     "policy, link_row_id, link_kind, link_source, link_target_id, "
     "evidence_observed_at, evidence_source, revision, promoted_from_row_id, "
-    "promoted_at, updated_at, vacated_from_row_id, vacated_at"
+    "promoted_at, updated_at, vacated_from_row_id, vacated_at, removal_history_unknown"
 )
 
 
@@ -231,20 +238,39 @@ class _Row:
     updated_at: float
     vacated_from_row_id: str | None = None
     vacated_at: float | None = None
+    removal_history_unknown: int = 0
 
     @property
     def identity(self) -> tuple[str | None, str | None, str | None, str | None]:
         return (self.link_row_id, self.link_kind, self.link_source, self.link_target_id)
 
 
+def _reset_required(row: _Row | None) -> bool:
+    """An ``auto`` row with no reference and no vacated record that predates
+    removal tracking: a reset and a vacating removal look the same, so it is
+    treated conservatively as needing an explicit reset (``set`` and
+    ``clear`` also leave it). Nothing is inferred from the revision."""
+    return (
+        row is not None
+        and bool(row.removal_history_unknown)
+        and row.policy == "auto"
+        and row.link_row_id is None
+        and row.vacated_from_row_id is None
+    )
+
+
 def _initialisable(row: _Row | None) -> bool:
     """The initial/default-selection opportunity: no row (never initialised)
-    or ``auto`` with no reference and no vacated record (reset to auto). A
-    removal that vacated the designation, an explicit choice, ``cleared`` and
-    a stored reference are not initialisable. Failed attempts write nothing,
+    or ``auto`` with no reference and no vacated record written by this store
+    (reset to auto). A removal that vacated the designation, an upgraded row
+    whose removal history is unknown, an explicit choice, ``cleared`` and a
+    stored reference are not initialisable. Failed attempts write nothing,
     so they never consume the opportunity."""
     return row is None or (
-        row.policy == "auto" and row.link_row_id is None and row.vacated_from_row_id is None
+        row.policy == "auto"
+        and row.link_row_id is None
+        and row.vacated_from_row_id is None
+        and not row.removal_history_unknown
     )
 
 
@@ -293,6 +319,7 @@ def _state(project_id: str, row: _Row | None, links: list[_Link]) -> ProjectMana
             revision=0,
             status="unset",
             initialisable=True,
+            reset_required=False,
             link_set=link_set,
         )
     ref: ProjectManagerLinkRef | None = None
@@ -324,6 +351,7 @@ def _state(project_id: str, row: _Row | None, links: list[_Link]) -> ProjectMana
         vacated_from_row_id=row.vacated_from_row_id,
         vacated_at=None if row.vacated_at is None else _project_ms(row.vacated_at),
         initialisable=_initialisable(row),
+        reset_required=_reset_required(row),
         link_set=link_set,
     )
 
@@ -395,7 +423,9 @@ def _write(
     """Store the designation; the revision moves forward by exactly one.
 
     Every write states the vacated record too: only a link removal without a
-    valid promotion sets it, every other change clears it."""
+    valid promotion sets it, every other change clears it. Every write also
+    states ``removal_history_unknown = 0``: this store now records removals,
+    so a row it writes leaves the upgrade's unknown-history state."""
     revision = (row.revision if row is not None else 0) + 1
     values = (
         policy,
@@ -411,11 +441,12 @@ def _write(
         now,
         vacated_from_row_id,
         vacated_at,
+        0,  # removal_history_unknown
     )
     if row is None:
         conn.execute(
             f"INSERT INTO project_manager (project_id, {_ROW_COLUMNS})"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (project_id, *values),
         )
     else:
@@ -425,7 +456,7 @@ def _write(
             SET policy = ?, link_row_id = ?, link_kind = ?, link_source = ?,
                 link_target_id = ?, evidence_observed_at = ?, evidence_source = ?,
                 revision = ?, promoted_from_row_id = ?, promoted_at = ?, updated_at = ?,
-                vacated_from_row_id = ?, vacated_at = ?
+                vacated_from_row_id = ?, vacated_at = ?, removal_history_unknown = ?
             WHERE project_id = ?
             """,
             (*values, project_id),
@@ -644,11 +675,15 @@ async def project_manager_initialise_impl(
 
     def decide(row: _Row | None, links: list[_Link]) -> _Decision:
         if row is not None and not _initialisable(row):
-            reason = (
-                "a link removal left the project manager unset; choose one or reset to auto"
-                if row.vacated_from_row_id is not None
-                else f"initialise applies only to auto with no stored selection (policy is {row.policy})"
-            )
+            if row.vacated_from_row_id is not None:
+                reason = "a link removal left the project manager unset; choose one or reset to auto"
+            elif _reset_required(row):
+                reason = (
+                    "this designation predates removal tracking and may have been left unset "
+                    "by a link removal; choose one or reset to auto"
+                )
+            else:
+                reason = f"initialise applies only to auto with no stored selection (policy is {row.policy})"
             return _unchanged("not_initialisable", reason)
         if candidate is None:
             return _Decision(

@@ -296,8 +296,17 @@ export interface ProjectManagerState {
   vacated_from_row_id: string | null;
   /** Epoch milliseconds. */
   vacated_at: number | null;
-  /** Derived: no row, or `auto` with no reference and no vacated record. */
+  /**
+   * Derived: no row, or `auto` with no reference, no vacated record and a
+   * known removal history.
+   */
   initialisable: boolean;
+  /**
+   * Derived: an upgraded `auto` row with no reference whose removal history
+   * is unknown; it needs `resetManagerToAuto`, `setManager` or
+   * `clearManager` before it can initialise.
+   */
+  reset_required: boolean;
   /** Ids of all the project's runtime links in association order (created_at, id). */
   link_set: string[];
 }
@@ -1393,9 +1402,10 @@ export async function addProjectRuntimeLink(
 
 /**
  * Trusted Projects path: removes any link of the project by id. `promotion`
- * (sent only when given) is the host's evidence for promoting the next link
- * when this link is the project manager; without valid evidence the project
- * manager becomes unset (C41).
+ * (sent only when given) is the host's evidence for promoting R[0], the first
+ * remaining eligible link on the stored source, when this link is the project
+ * manager; without valid evidence the project manager becomes unset and the
+ * removal is recorded as vacated (C41).
  */
 export async function removeProjectRuntimeLink(
   project_id: string,
@@ -1512,6 +1522,9 @@ function normaliseProjectManagerState(raw: unknown, project_id: string): Project
   if (typeof value.initialisable !== "boolean") {
     throw new Error("invalid project manager initialisable");
   }
+  if (typeof value.reset_required !== "boolean") {
+    throw new Error("invalid project manager reset_required");
+  }
   const link = value.link == null ? null : projectManagerRecord(value.link, "link");
   const evidence = value.evidence == null ? null : projectManagerRecord(value.evidence, "evidence");
   return {
@@ -1539,6 +1552,7 @@ function normaliseProjectManagerState(raw: unknown, project_id: string): Project
     vacated_from_row_id: projectManagerText(value.vacated_from_row_id),
     vacated_at: projectManagerNumber(value.vacated_at),
     initialisable: value.initialisable,
+    reset_required: value.reset_required,
     link_set: Array.isArray(value.link_set)
       ? value.link_set.filter((id): id is string => typeof id === "string")
       : [],

@@ -1,8 +1,9 @@
 """Project manager designation: trusted verbs over the ``project_manager`` table.
 
 Rules under test (contract C41): reads never select, promote or write;
-``auto`` is a persisted initial selection of the FIRST link of the
-candidate's kind in association order ``(created_at, id)``; every write
+``auto`` is a persisted initial selection of the FIRST link of the captured
+eligible kinds in association order ``(created_at, id)``, only while
+initialisable; every write
 re-checks, inside one ``BEGIN IMMEDIATE`` transaction, the project, the
 candidate's exact identity and source, the expected revision and the
 expected link set, and refuses a stale capture with a structured conflict
@@ -269,6 +270,7 @@ def test_get_without_a_row_reads_auto_unset_revision_zero_and_writes_nothing(db:
         "vacated_from_row_id": None,
         "vacated_at": None,
         "initialisable": True,
+        "reset_required": False,
         "link_set": state.link_set,
     }
     assert a.id in state.link_set and len(state.link_set) == 3
@@ -1569,3 +1571,119 @@ def test_a_vacating_removal_ends_initialisation_until_an_explicit_reset(db: Path
     reset = _reset(project_id, _expected(vacated))
     assert (reset.status, reset.state.revision, reset.state.initialisable) == ("committed", 3, True)
     assert _initialise(project_id, _expected(reset.state), _cand(b)).state.link.link_row_id == b.id
+
+
+# ---------------------------------------------------------------------------
+# upgrade: a designation that predates removal tracking is reset-required
+# ---------------------------------------------------------------------------
+
+def _legacy_removal_unset(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, Any]:
+    """Port of the review witness: a store at the slice-one schema where the
+    predecessor's removal integration left an auto PM unset (revision 2,
+    every reference, evidence and promotion field NULL, the link deleted)."""
+    import lens.stores.project_manager_schema as pms_mod
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pms_mod, "_PROJECT_MANAGER_OBJECTS", pms_mod._PROJECT_MANAGER_OBJECTS[:1])
+        project_id = _project("Legacy unset")
+        removed = _link(project_id, "paul")
+        remaining = _link(project_id, "trisha")
+        conn = _raw(db_path)
+        try:
+            assert "vacated_from_row_id" not in {
+                str(row[1]) for row in conn.execute("PRAGMA table_info(project_manager)")
+            }
+            # The predecessor's initialise, then its removal without promotion.
+            conn.execute(
+                "INSERT INTO project_manager (project_id, policy, link_row_id, link_kind, link_source,"
+                " link_target_id, evidence_observed_at, evidence_source, revision, promoted_from_row_id,"
+                " promoted_at, updated_at) VALUES (?, 'auto', ?, ?, ?, 'paul', 1000, ?, 1, NULL, NULL, 1.0)",
+                (project_id, removed.id, _AGENT, _GW, _GW),
+            )
+            conn.execute(
+                "UPDATE project_manager SET link_row_id = NULL, link_kind = NULL, link_source = NULL,"
+                " link_target_id = NULL, evidence_observed_at = NULL, evidence_source = NULL,"
+                " revision = 2, updated_at = 2.0 WHERE project_id = ?",
+                (project_id,),
+            )
+            conn.execute("DELETE FROM project_runtime_links WHERE id = ?", (removed.id,))
+            conn.commit()
+        finally:
+            conn.close()
+    return project_id, remaining
+
+
+def test_an_upgraded_legacy_unset_designation_does_not_initialise(
+    db: Path, events: _Events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id, remaining = _legacy_removal_unset(db, monkeypatch)
+    events.calls.clear()
+
+    state = _get(project_id)  # the first connection after the upgrade migrates
+
+    assert (state.policy, state.status, state.revision, state.link) == ("auto", "unset", 2, None)
+    # The removed link and its time are unknown: nothing is invented.
+    assert (state.vacated_from_row_id, state.vacated_at) == (None, None)
+    assert state.initialisable is False  # the finding: it read True after the upgrade
+    assert state.reset_required is True
+    rows = _pm_rows(db)
+
+    refused = _initialise(project_id, _expected(state), _cand(remaining))
+
+    assert (refused.status, refused.code) == ("unchanged", "not_initialisable")
+    assert "reset" in refused.message and "removal" in refused.message
+    assert refused.state == state
+    assert _pm_rows(db) == rows and events.calls == []
+
+
+def test_an_explicit_reset_makes_an_upgraded_designation_initialisable_and_stays_so(
+    db: Path, events: _Events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    project_id, remaining = _legacy_removal_unset(db, monkeypatch)
+    legacy = _get(project_id)
+
+    reset = _reset(project_id, _expected(legacy))
+
+    assert (reset.status, reset.state.revision) == ("committed", 3)
+    assert (reset.state.initialisable, reset.state.reset_required) == (True, False)
+    # Reopening the store never marks the row again.
+    _connect_ui_cache_db().close()
+    _connect_ui_cache_db().close()
+    assert _get(project_id) == reset.state
+    chosen = _initialise(project_id, _expected(reset.state), _cand(remaining))
+    assert (chosen.status, chosen.state.link.link_row_id) == ("committed", remaining.id)
+
+
+@pytest.mark.parametrize("verb", ["set", "clear"])
+def test_explicit_set_and_clear_leave_the_reset_required_state(
+    db: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    project_id, remaining = _legacy_removal_unset(db, monkeypatch)
+    legacy = _get(project_id)
+
+    result = (
+        _set(project_id, _expected(legacy), _cand(remaining))
+        if verb == "set"
+        else _clear(project_id, _expected(legacy))
+    )
+
+    assert (result.status, result.state.revision, result.state.reset_required) == ("committed", 3, False)
+    assert result.state.policy == ("explicit" if verb == "set" else "cleared")
+
+
+def test_rows_written_after_the_upgrade_keep_their_semantics(db: Path) -> None:
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    project_id = _project("Post upgrade")
+    a, _b, state = _team(project_id)
+    assert (state.initialisable, state.reset_required) == (True, False)  # no row yet
+    auto = _initialise(project_id, _expected(state), _cand(a)).state
+    reset = _reset(project_id, _expected(auto)).state
+
+    _connect_ui_cache_db().close()
+
+    after = _get(project_id)
+    assert after == reset
+    assert (after.initialisable, after.reset_required) == (True, False)

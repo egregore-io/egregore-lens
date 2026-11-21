@@ -842,8 +842,9 @@ async def remove_project_runtime_link_impl(
 ) -> ProjectDetail:
     """Trusted Projects path: remove any link of the project by (project_id, id).
 
-    ``body.promotion`` (optional) is the host's evidence for promoting the
-    next link when this link is the project manager (C41). One
+    ``body.promotion`` (optional) is the host's evidence for promoting R[0],
+    the first remaining eligible link on the stored source, when this link is
+    the project manager (C41). One
     ``projects_changed`` after commit, carrying ``project_manager`` when the
     designation changed.
     """

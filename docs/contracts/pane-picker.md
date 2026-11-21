@@ -71,3 +71,15 @@ omitted, the active pane context is copied into the resulting
 `SurfaceOpenInput`. If `open.paneContext` is present, C16's deterministic
 materialization law applies. Context is not pane identity or dedupe unless a
 future contract explicitly promotes it.
+
+I9. When a selection resolves to a pane that already exists in the target
+region (a cardinal occupant, or the region's existing-instance match), the
+picker pane is consumed and that pane is focused WITHOUT taking the entry's
+`title`: the entry title names a newly materialized pane only, and an
+existing pane keeps the title it carries (for example the agent or thread it
+shows). The other open inputs are applied as before. Enforced in
+`convertSurface` (`src/ui/workbench/protocol/layoutReducer.ts`); tests:
+`src/ui/workbench/chrome/AppHeader.paneTabTitle.test.tsx`. Which panes count
+as "the same pane" (today: same surface kind, or same extension surface id
+when no chat or terminal binding is present, params ignored) is unchanged by
+I9.

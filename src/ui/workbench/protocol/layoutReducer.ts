@@ -1110,11 +1110,15 @@ export function convertSurface(
     matchingSurface(state.surfaces, region.tree, input);
   if (existing && existing.id !== surfaceId) {
     const withoutPicker = closeSurface(state, surfaceId, ids);
+    // The converting input's title is the picker entry's generic label: it
+    // names a NEW pane. An existing pane keeps the title it already carries
+    // (e.g. the agent or thread it shows) - C14 I9.
+    const { title: _entryTitle, ...existingInput } = input;
     return focusExistingSurface(
       withoutPicker,
       regionId,
       existing,
-      input,
+      existingInput,
       ids,
     );
   }

@@ -156,6 +156,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36/C35 Amendment 1 review fixes: the Fleet reads a row's
+  `detailMark` once inside the validator's containment (a throwing or
+  malformed mark is dropped alone; its row, its detail and other rows stay);
+  mark ids are bounded to 64 code points before they are kept; Escape
+  dismisses a mark tooltip for the current focus or hover episode even while
+  the parent row keeps focus; the dashboard Fleet link row now has the rail's
+  name, so the state is read once. The contrast floors in the tests are
+  regression pins, not accessibility conformance.
+
 - 2026-11-21 — C36/C35 Amendment 1 (provider mark): one shared bounded
   presentation mark (`{id, label ≤ 80, tooltip ≤ 40, emphasis}`) for the header
   `subtitleMark` and the Fleet `detailMark`, validated once by the host, exact

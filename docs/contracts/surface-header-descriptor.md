@@ -260,27 +260,36 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   provider's status beside a mark.
 - Host validation (`validatePresentationMark`,
   `src/ui/workbench/chrome/header/PresentationMark.tsx`): plain object with only
-  those fields; `label` ≤ 80 and `tooltip` ≤ 40 code points after removing
-  control characters and trimming, both non-empty; `emphasis` `normal`
-  (default) or `muted`. A malformed mark is dropped ON ITS OWN; the descriptor
-  is kept. The mark counts inside the 1 KiB aggregate.
+  those fields; `id` 1..64 code points with no control characters, checked
+  before the id is kept (an over-long id makes the mark malformed); `label` ≤
+  80 and `tooltip` ≤ 40 code points after removing control characters and
+  trimming, both non-empty; `emphasis` `normal` (default) or `muted`. A
+  malformed mark is dropped ON ITS OWN; the descriptor is kept. The mark
+  counts inside the 1 KiB aggregate.
 - `id` is checked EXACTLY against the host's closed registry of shipped
   provider marks (`isProviderLogoId` in `src/ui/components/ProviderLogo.tsx`)
   before `ProviderLogo` is called, so its legacy family extraction never widens
   the set (`Claude-Code`, `codex:gpt-5` are unknown). An unknown id keeps the
-  subtitle text visible with the same accessible name and tooltip.
+  subtitle text visible with the same accessible name and tooltip (the id is
+  already bounded, so the fallback is too).
 - Rendering: a `role="img"` element named by `label`, never a button and with
   no click action; the drawn asset is `aria-hidden`. In the header it is a tab
   stop; inside an interactive Fleet row it is not, and the row's focus opens
-  its tooltip. The tooltip is the existing tooltip primitive (hover and
-  keyboard focus), not a native title.
+  its tooltip. Escape dismisses the tooltip for that focus or hover episode,
+  even while the parent row keeps focus; a later hover, or a new focus after
+  the row loses it, reopens it. The tooltip is the existing tooltip primitive
+  (hover and keyboard focus), not a native title.
 - Emphasis: `normal` draws the brand mark unmodified (currentColor marks take
   `--lens-text-primary`, so Codex follows the theme); `muted` is one shared
   treatment, `filter: grayscale(1)` at `--lens-mark-muted-opacity` (a new
   foundation token, 0.55, declared in `tokens.css` and the registry). Fallback
-  text and the title are never dimmed. Tests resolve the tokens in light and
-  dark and check that claude-code, codex and opencode stay perceivable (normal
-  ≥ 2.5:1, muted ≥ 1.5:1 against `--lens-bg-primary`, muted below normal).
+  text and the title are never dimmed. The token is registered under the same
+  kind the registry uses for the existing watermark opacity token. Tests
+  resolve the tokens in light and dark and keep REGRESSION PINS, not
+  accessibility conformance: claude-code, codex and opencode stay drawn
+  (normal ≥ 2.5:1, muted ≥ 1.5:1 against `--lens-bg-primary`, muted below
+  normal). They do not certify WCAG non-text contrast; Claude's fixed brand
+  fill is about 2.8:1 on the light background.
 - Nexus maps ONLY claude → `claude-code`, codex → `codex`, opencode →
   `opencode` (no generic OpenAI mark, no invented marks; other harnesses keep
   their text and status). From one presence read: online or busy → `normal`,

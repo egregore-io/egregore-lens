@@ -101,6 +101,9 @@ it("draws the same detail mark as the rail, through the shared renderer", async 
   const Fleet = fleetWidget();
   render(<Fleet detail={null} projects={[]} scope={{ kind: "project", projectId: "p1" }} session={{ available: false }} />);
   const row = screen.getByTitle("Open in Nexus");
+  // Exactly ONE accessible state (the row's), while the word stays visible.
+  expect(row.getAttribute("aria-label")).toBe("cy, codex, offline");
+  expect(screen.getByRole("button", { name: "cy, codex, offline" })).toBe(row);
   // The mark replaces the detail text; the non-online word stays.
   expect(screen.queryByText("codex")).toBeNull();
   expect(screen.getByText("offline")).toBeTruthy();

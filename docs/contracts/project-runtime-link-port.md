@@ -445,18 +445,23 @@ links that providers declare as Fleet members (for example linked agents).
   is absent when the member reports no harness or the link does not resolve.
   `refresh` is the store's own refresh.
 - **Detail mark (Amendment 1).** A row may carry `detailMark`, the shared
-  bounded presentation mark of C36 (`{id, label ≤ 80, tooltip ≤ 40, emphasis:
-  "normal" | "muted"}`). It counts inside the row bounds and is validated once
-  by the host when the row is admitted (`buildProjectFleetLinkMembers`); a
-  malformed mark is dropped on its own and the row stays. The rail row and the
+  bounded presentation mark of C36 (`{id ≤ 64, label ≤ 80, tooltip ≤ 40,
+  emphasis: "normal" | "muted"}`, code points), so every admitted mark is
+  finite. The host reads it once, inside the validator's containment, when
+  the row is admitted (`buildProjectFleetLinkMembers`): a malformed,
+  over-long or throwing mark is dropped on its own; its row, its plain detail
+  and every other row, native or from another provider, stay. The rail row and the
   dashboard Fleet widget render it through the same renderer
   (`src/ui/workbench/chrome/header/PresentationMark.tsx`) in place of the
   detail text, which stays its fallback for an id outside the host registry
   of shipped provider marks (`isProviderLogoId`, exact ids). The dot, the
-  non-online state word, the row's accessible name and title, and its click
-  and keyboard behaviour are unchanged. The mark is informational: no button,
-  no tab stop of its own, and its tooltip (the existing tooltip primitive)
-  shows on hover and while the row has focus. Nexus sets it only for claude
+  non-online state word, the row's title, and its click and keyboard
+  behaviour are unchanged. Both rows are named `"<label>, <detail or kind
+  label>, <state>"`, so the state is read exactly once while the word stays
+  visible (the dashboard widget gained the rail's explicit name for this). The
+  mark is informational: no button, no tab stop of its own, and its tooltip
+  (the existing tooltip primitive) shows on hover and while the row has focus;
+  Escape dismisses it for that episode even while the row stays focused. Nexus sets it only for claude
   (`claude-code`), codex and opencode, with the same evidence and roster
   provenance as the header (label "<Harness>, online|offline|status
   unknown", tooltip "Online" | "Offline" | "Status unknown", muted unless

@@ -168,6 +168,46 @@ describe("project dashboard fleet model", () => {
 });
 
 describe("project fleet: provider-linked members", () => {
+  it("contains a throwing or over-bound detailMark to its own row", () => {
+    const mark = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
+    const throwing = {
+      linkId: "l1", label: "ada", state: "online", detail: "codex",
+      get detailMark(): never { throw new Error("broken mark"); },
+    } as unknown as ProjectFleetLinkRow;
+    const members = buildProjectFleetLinkMembers({
+      projectId: "p1",
+      links: [
+        link("l1"),
+        link("l2", { target_id: "a_two" }),
+        link("l3", { target_id: "a_three" }),
+        link("o1", { kind: "other-agent", target_id: "a_other" }),
+      ],
+      providers: [
+        provider([
+          throwing,
+          { linkId: "l2", label: "bo", state: "online", detail: "codex", detailMark: { ...mark, id: "x".repeat(1024 * 1024) } },
+          { linkId: "l3", label: "cy", state: "online", detail: "codex", detailMark: mark },
+        ]),
+        {
+          extensionId: "lens.other",
+          integrationId: "action-board",
+          providerTitle: "Other",
+          declaration: { kinds: ["other-agent"], label: "Other agent" },
+          rows: [{ linkId: "o1", label: "ot", state: "offline", detail: "x", detailMark: mark }],
+        },
+      ],
+    });
+    const byLink = new Map(members.map((member) => [member.linkId, member]));
+    expect(members).toHaveLength(4);
+    for (const id of ["l1", "l2"]) {
+      expect(byLink.get(id)).not.toHaveProperty("detailMark");
+      expect(byLink.get(id)?.detail).toBe("codex");
+      expect(byLink.get(id)?.live).toBe(true);
+    }
+    expect(byLink.get("l3")?.detailMark).toEqual(mark);
+    expect(byLink.get("o1")?.detailMark).toEqual(mark);
+  });
+
   it("admits a detail mark validated once and drops a malformed one on its own", () => {
     const mark = { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } as const;
     const members = buildProjectFleetLinkMembers({

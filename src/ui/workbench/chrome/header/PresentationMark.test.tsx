@@ -26,7 +26,7 @@ const ONLINE = { id: "codex", label: "Codex, online", tooltip: "Online", emphasi
 
 describe("presentation mark validation", () => {
   it("pins the bounds and normalises emphasis", () => {
-    expect(PRESENTATION_MARK_BOUNDS).toEqual({ label: 80, tooltip: 40 });
+    expect(PRESENTATION_MARK_BOUNDS).toEqual({ id: 64, label: 80, tooltip: 40 });
     expect(v({ id: "codex", label: "Codex, online", tooltip: "Online" })).toEqual(ONLINE);
     const mark = v({ id: "opencode", label: `\u0007 ${"l".repeat(80)} `, tooltip: `\t${"t".repeat(40)}`, emphasis: "muted" });
     expect(mark).toEqual({ id: "opencode", label: "l".repeat(80), tooltip: "t".repeat(40), emphasis: "muted" });
@@ -46,6 +46,13 @@ describe("presentation mark validation", () => {
     ["null", null],
   ])("treats %s as malformed", (_label, raw) => {
     expect(v(raw)).toBeNull();
+  });
+
+  it("bounds the id before it is retained", () => {
+    expect(v({ ...ONLINE, id: "x".repeat(64) })?.id).toBe("x".repeat(64));
+    expect(v({ ...ONLINE, id: "x".repeat(65) })).toBeNull();
+    expect(v({ ...ONLINE, id: "x".repeat(1024 * 1024) })).toBeNull();
+    expect(v({ ...ONLINE, id: "co\u0000dex" })).toBeNull();
   });
 
   it("keeps a well-formed mark whose id is not in the registry (it renders its fallback text)", () => {
@@ -107,6 +114,36 @@ describe("presentation mark rendering", () => {
       vi.advanceTimersByTime(1000);
     });
     expect(screen.getByRole("tooltip").textContent).toBe("Offline");
+  });
+
+  it("respects Escape for a parent-owned focus episode; a later focus or hover reopens", async () => {
+    vi.useFakeTimers();
+    const Row = ({ focused }: { focused: boolean }) => (
+      <button type="button">
+        <PresentationMarkView mark={ONLINE} fallbackText="codex" focusable={false} open={focused} />
+      </button>
+    );
+    const view = render(<Row focused />);
+    expect(screen.getByRole("tooltip").textContent).toBe("Online");
+    fireEvent.keyDown(screen.getByRole("button"), { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // Still the same focus episode: it stays dismissed.
+    view.rerender(<Row focused />);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // A genuinely later hover reopens it.
+    fireEvent.pointerMove(screen.getByRole("img", { name: "Codex, online" }));
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Online");
+    fireEvent.keyDown(screen.getByRole("button"), { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // A later focus episode (blur, then focus again) reopens it too.
+    view.rerender(<Row focused={false} />);
+    view.rerender(<Row focused />);
+    expect(screen.getByRole("tooltip").textContent).toBe("Online");
+    // Still no tab stop of its own.
+    expect(screen.getByRole("img", { name: "Codex, online" }).hasAttribute("tabindex")).toBe(false);
   });
 
   it("opens from a parent-owned focus when it is not a tab stop of its own", () => {
@@ -202,8 +239,13 @@ describe("mark theme tokens", () => {
     });
   });
 
+  // REGRESSION PINS, not accessibility conformance: the floors (2.5:1 normal,
+  // 1.5:1 muted, against --lens-bg-primary) only record that today's shipped
+  // marks and token stay visibly drawn and that muted stays below normal.
+  // They do not certify WCAG non-text contrast (the Claude brand colour is
+  // about 2.8:1 on the light background).
   it.each(["claude-code", "codex", "opencode"])(
-    "keeps %s perceivable in light and dark, muted below normal",
+    "regression pin (not a11y conformance): %s stays drawn in light and dark, muted below normal",
     (id) => {
       const themes = themeTokens();
       const opacity = Number(themes.dark.get("--lens-mark-muted-opacity"));

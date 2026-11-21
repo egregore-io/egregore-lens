@@ -124,10 +124,11 @@ export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unre
 /**
  * A bounded presentation mark (C36 Amendment 1 / C35): a host-drawn brand mark
  * that REPLACES the plain text it accompanies (header `subtitleMark`, Fleet
- * `detailMark`). `id` must be an exact id of the host's closed registry of
- * shipped provider marks; anything else falls back to the plain text. `label`
- * (≤ 80 code points) is the accessible name, `tooltip` (≤ 40) the visible hover
- * text. `emphasis` is presentation only (default "normal"). No URL, path,
+ * `detailMark`). `id` (≤ 64 code points, no control characters; longer is
+ * malformed) must be an exact id of the host's closed registry of shipped
+ * provider marks; a bounded id outside it falls back to the plain text.
+ * `label` (≤ 80 code points) is the accessible name, `tooltip` (≤ 40) the
+ * visible hover text. `emphasis` is presentation only (default "normal"). No URL, path,
  * component, handler or markup can be expressed.
  */
 export type PresentationMark = Readonly<{

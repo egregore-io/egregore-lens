@@ -200,7 +200,8 @@ export type ProjectIntegrationOpenInput = {
  */
 export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
 
-/** Copy of the host's bounded presentation mark (C36/C35 Amendment 1). */
+/** Copy of the host's bounded presentation mark (C36/C35 Amendment 1):
+ *  id ≤ 64, label ≤ 80, tooltip ≤ 40 code points, host-validated. */
 export type PresentationMark = Readonly<{
   id: string;
   label: string;

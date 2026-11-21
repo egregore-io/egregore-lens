@@ -171,6 +171,9 @@ function FleetWidget({
             data-fleet-link={member.linkId}
             data-live={member.live ? "true" : "false"}
             disabled={!member.openable}
+            // One accessible state, as in the rail row: the mark's own label
+            // and the visible state word would otherwise both be read.
+            aria-label={[member.label, member.detail ?? member.kindLabel, member.statusLabel].join(", ")}
             title={`Open in ${member.providerTitle}`}
             onClick={() => fleet.openLink(member)}
             onFocus={() => setFocusedLinkId(member.linkId)}

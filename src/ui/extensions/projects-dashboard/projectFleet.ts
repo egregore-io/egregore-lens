@@ -193,8 +193,9 @@ export function buildProjectFleetLinkMembers({
         state,
         statusLabel: state,
         detail: boundedText(row.detail),
-        // Validated once here; a malformed mark is dropped on its own.
-        ...withDetailMark(row.detailMark),
+        // Read once and validated inside the containment; a malformed or
+        // throwing mark is dropped on its own, the row and detail stay.
+        ...withDetailMark(row),
         live: true,
         openable: state !== "unresolved",
       });
@@ -210,7 +211,13 @@ export function buildProjectFleetLinkMembers({
   });
 }
 
-function withDetailMark(raw: unknown): { detailMark?: PresentationMark } {
+function withDetailMark(row: ProjectFleetLinkRow): { detailMark?: PresentationMark } {
+  let raw: unknown;
+  try {
+    raw = (row as { detailMark?: unknown }).detailMark;
+  } catch {
+    return {};
+  }
   const mark = validatePresentationMark(raw);
   return mark ? { detailMark: mark } : {};
 }

@@ -24,15 +24,20 @@ import {
   addCommentRecipient,
   appendComment,
   closeCommentThread,
+  COMMENT_STORE_UNAVAILABLE,
   deleteActionItem,
+  isCommentStoreUnavailableError,
   listCommentEntries,
   listCommentRecipients,
   listCommentThreads,
   openCommentThread,
   removeCommentRecipient,
   reopenCommentThread,
+  type CommentEntry,
   type CommentFileRangeSubject,
+  type CommentMetadata,
   type CommentRecipientIdentity,
+  type CommentThreadsChangedPayload,
 } from "./tauriDomains";
 
 const fileSubject: CommentFileRangeSubject = {
@@ -103,6 +108,77 @@ describe("comments runtime domain", () => {
       ["comments.recipient_add", { thread_id: "thread-1", recipient }],
       ["comments.recipient_remove", { thread_id: "thread-1", recipient_id: "recipient-1" }],
     ]);
+  });
+
+  it("sends mention metadata only when given", async () => {
+    const metadata: CommentMetadata = { v: 1, mentions: [{ recipient, label: "Paul" }] };
+    await appendComment("thread-1", { kind: "ask", body: "@Paul check?", metadata });
+    await appendComment("thread-1", { kind: "note", body: "plain", metadata: undefined });
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["comments.entry_append", { thread_id: "thread-1", kind: "ask", body: "@Paul check?", metadata }],
+      ["comments.entry_append", { thread_id: "thread-1", kind: "note", body: "plain" }],
+    ]);
+  });
+
+  it("types v2 comments: door replies, metadata and labelled snapshots", () => {
+    const reply: CommentEntry = {
+      id: "e2",
+      ref: "TH-1#2",
+      thread_id: "thread-1",
+      number: 2,
+      kind: "reply",
+      author: { type: "agent", id: "paul", label: "Paul" },
+      source: "local_reply_door",
+      relay: null,
+      body: "Checked.",
+      created_at: 1,
+      metadata: { v: 1, mentions: [] },
+      reply_to_entry_id: "e1",
+      reply_capability_id: "cap-1",
+      recipients: [],
+    };
+    const asked: CommentEntry = {
+      ...reply,
+      id: "e1",
+      kind: "ask",
+      author: { type: "user", id: "user", label: "User" },
+      source: "local_user",
+      reply_to_entry_id: null,
+      reply_capability_id: null,
+      recipients: [
+        {
+          id: "s1",
+          origin: "mention",
+          thread_recipient_id: null,
+          mention_ordinal: 1,
+          link_id: "link-1",
+          label: "Paul",
+          recipient,
+          agent_id: null,
+          session_id: null,
+          admitted_at: 1,
+          delivery: null,
+        },
+      ],
+    };
+    const change: CommentThreadsChangedPayload["change"] = "reply";
+    expect([reply.source, asked.recipients[0].origin, change]).toEqual([
+      "local_reply_door",
+      "mention",
+      "reply",
+    ]);
+  });
+
+  it("recognises the comment-store-unavailable failure", () => {
+    expect(COMMENT_STORE_UNAVAILABLE).toBe("comment store unavailable");
+    expect(
+      isCommentStoreUnavailableError(
+        new Error("comments.entries_list: comment store unavailable: unknown comment schema"),
+      ),
+    ).toBe(true);
+    expect(isCommentStoreUnavailableError("comment store unavailable: x")).toBe(true);
+    expect(isCommentStoreUnavailableError(new Error("comment thread not found: x"))).toBe(false);
+    expect(isCommentStoreUnavailableError(undefined)).toBe(false);
   });
 
   it("normalises list results", async () => {

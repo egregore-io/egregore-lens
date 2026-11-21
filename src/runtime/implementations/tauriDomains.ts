@@ -688,10 +688,45 @@ export interface CommentReceipt {
   recorded_at: number;
 }
 
+/** A mention in comment metadata v1. The label is display-only, never identity. */
+export interface CommentMention {
+  recipient: CommentRecipientIdentity;
+  label: string;
+}
+
+/**
+ * Closed, versioned comment metadata (v1), immutable with its comment. At most
+ * 32 mentions; legacy comments read as `{ v: 1, mentions: [] }`.
+ */
+export interface CommentMetadata {
+  v: 1;
+  mentions: CommentMention[];
+}
+
+/**
+ * Authorship provenance. `local_reply_door` is a reply accepted for a valid
+ * local reply capability from a same-user peer under this data home; its
+ * author is the capability's captured recipient. It is not broker-authenticated
+ * proof of authorship.
+ */
+export type CommentEntrySource = "local_user" | "relay" | "local_reply_door";
+
+/** `thread`: a thread recipient; `mention`: named by that comment only. */
+export type CommentSnapshotOrigin = "thread" | "mention";
+
 /** A recipient frozen into one comment's delivery snapshot. */
 export interface CommentEntryRecipient {
   id: string;
-  thread_recipient_id: string;
+  /** Schema v2; rows admitted before v2 read as `thread`. */
+  origin?: CommentSnapshotOrigin;
+  /** Set for `origin: "thread"`, null for a mention. */
+  thread_recipient_id: string | null;
+  /** The mention's 1-based position in the comment's metadata. */
+  mention_ordinal?: number | null;
+  /** The project runtime link a mention matched at admission (membership only). */
+  link_id?: string | null;
+  /** Frozen display label; null on rows admitted before v2. */
+  label?: string | null;
   recipient: CommentRecipientIdentity;
   agent_id: string | null;
   session_id: string | null;
@@ -717,11 +752,17 @@ export interface CommentEntry {
   number: number;
   kind: CommentKind;
   author: CommentAuthor;
-  /** Authorship provenance: typed in this Lens, or carried in by a relay. */
-  source: "local_user" | "relay";
+  /** Authorship provenance (see `CommentEntrySource`). */
+  source: CommentEntrySource;
   relay: { provider_id: string; message_id: string } | null;
   body: string;
   created_at: number;
+  /** Immutable metadata v1; schema v2 always sends it. */
+  metadata?: CommentMetadata;
+  /** For a `local_reply_door` reply: the comment it answers. */
+  reply_to_entry_id?: string | null;
+  /** For a `local_reply_door` reply: the capability it consumed. */
+  reply_capability_id?: string | null;
   /** The frozen delivery snapshot; empty until the comment is admitted. */
   recipients: CommentEntryRecipient[];
 }
@@ -769,6 +810,8 @@ export interface CommentAppendInput {
   kind: CommentLocalKind;
   body: string;
   author?: { id: string; label: string };
+  /** Mentions are allowed on `note` and `ask` only, naming the thread's project. */
+  metadata?: CommentMetadata;
 }
 
 /** Payload of the `comment_threads_changed` change event. */
@@ -785,6 +828,7 @@ export interface CommentThreadsChangedPayload {
     | "recipient_removed"
     | "admitted"
     | "receipt"
+    | "reply"
     | "subject_deleted";
   entryId?: string;
   recipientId?: string;
@@ -1290,8 +1334,22 @@ export async function appendComment(
     thread_id,
     kind: input.kind,
     body: input.body,
-    ...definedArgs({ author: input.author }),
+    ...definedArgs({ author: input.author, metadata: input.metadata }),
   });
+}
+
+/**
+ * Prefix of the error every comments call fails with while this process's
+ * comment store is unavailable (a refused schema; other Lens features keep
+ * working). The backend code is `comment_store_unavailable`.
+ */
+export const COMMENT_STORE_UNAVAILABLE = "comment store unavailable";
+
+/** True when a comments call failed because the comment store is unavailable. */
+export function isCommentStoreUnavailableError(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.includes(COMMENT_STORE_UNAVAILABLE);
 }
 
 export async function closeCommentThread(thread_id: string): Promise<CommentThread> {

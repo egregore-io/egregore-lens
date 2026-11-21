@@ -356,11 +356,20 @@ the core comments port is its listener ([C40](./comment-threads-ui.md)).
 `listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
 threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
 `openThread(subject, {title?, recipients?})`, `append(thread_id, {kind, body,
-author?})` (`kind` typed `note | ask | system`), `closeThread`,
+author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
+`CommentMetadata` v1, sent only when given), `closeThread`,
 `reopenThread`, `listRecipients(thread_id, {include_removed?})`,
 `addRecipient(thread_id, recipient)` and `removeRecipient(thread_id,
 recipient_id)`. Omitted options are not sent; list results always carry
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
-snapshot and receipt types are exported from `src/runtime/types/comments.ts`.
+snapshot and receipt types are exported from `src/runtime/types/comments.ts`,
+including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
+(`local_user | relay | local_reply_door`), the reply fields
+(`reply_to_entry_id`, `reply_capability_id`), the snapshot's `origin`,
+`mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.
+Every comments call fails with a message starting `comment store unavailable`
+while the store is unavailable; `isCommentStoreUnavailableError(error)`
+recognises it. No runtime method issues capabilities, admits comments or
+accepts replies.
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.

@@ -4,14 +4,18 @@ export type {
   CommentEntriesListResult,
   CommentEntry,
   CommentEntryRecipient,
+  CommentEntrySource,
   CommentFileRange,
   CommentFileRangeSubject,
   CommentKind,
   CommentLocalKind,
+  CommentMention,
+  CommentMetadata,
   CommentReceipt,
   CommentReceiptState,
   CommentRecipientIdentity,
   CommentRecipientsListResult,
+  CommentSnapshotOrigin,
   CommentSubject,
   CommentSubjectFilter,
   CommentTaskSubject,
@@ -20,4 +24,8 @@ export type {
   CommentThreadRecipient,
   CommentThreadsChangedPayload,
   CommentThreadsListResult,
+} from "../implementations/tauriDomains";
+export {
+  COMMENT_STORE_UNAVAILABLE,
+  isCommentStoreUnavailableError,
 } from "../implementations/tauriDomains";

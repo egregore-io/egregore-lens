@@ -34,10 +34,13 @@ import {
 } from "./actionBoardModel";
 import {
   clearSelectedActionId,
+  commentThreadsBlockingDelete,
+  deleteActionBoardItem,
   hideActionBoardDetail,
   listenSelectedActionIdChange,
   readActionBoardAssistantSessionId,
   readSelectedActionId,
+  saveActionBoardItem,
   usePersistentActionItems,
   useActionBoardTracks,
   useRevealActionBoardDetail,
@@ -56,17 +59,27 @@ import {
   draftEditorFor,
   editDraft,
   isDraftDirty,
+  markDraftSaveFailed,
   markDraftSaved,
   reconcileDraftEditor,
   takeOtherDraftValue,
 } from "./actionBoardDraft";
-import { ActionDetail } from "./ActionBoardDetail";
+import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
 import {
   CalendarProjection,
   EmptyActionBoard,
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
+
+/** The backend's words without transport prefixes. */
+function backendText(error: unknown): string {
+  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+}
 
 /** The tab to show: a track that no longer exists falls back to All tasks. */
 function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
@@ -534,7 +547,7 @@ export function ActionBoardHeaderControls({
 
 
 export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderProps) {
-  const [items, setItems] = usePersistentActionItems();
+  const [items] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
   );
@@ -546,6 +559,9 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   const dirty = isDraftDirty(editor);
   const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const { tracks } = useActionBoardTracks();
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
   const selected = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
@@ -575,6 +591,11 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   }, [selected]);
 
   useEffect(() => {
+    setSaveError(null);
+    setDeleteState({ phase: "idle", error: null });
+  }, [selectedId]);
+
+  useEffect(() => {
     let cancelled = false;
     listProjects()
       .then((result) => {
@@ -588,6 +609,9 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     };
   }, []);
 
+  // Save goes through the store writer: it resolves with the backend's item
+  // (which replaces the row in the one cache) or rejects with the backend's
+  // refusal, which is shown while the user's values stay theirs and unsaved.
   const saveSelected = useCallback(() => {
     if (!selected) return;
     const now = Date.now();
@@ -595,35 +619,66 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       ...draft,
       title: draft.title.trim() || "Untitled action",
     };
-    setItems((current) =>
-      current.map((item) =>
-        item.id === selected.id ? { ...item, ...saved, updatedAt: now } : item,
-      ),
-    );
+    const previousBase = editor.base;
     setEditor((current) => markDraftSaved(current, saved));
-  }, [draft, selected, setItems]);
+    setSaveError(null);
+    saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).catch((error: unknown) => {
+      setSaveError(`Not saved: ${backendText(error)}`);
+      setEditor((current) =>
+        current.itemId === selected.id ? markDraftSaveFailed(current, saved, previousBase) : current,
+      );
+    });
+  }, [draft, editor.base, selected]);
 
-  const deleteSelected = useCallback(() => {
-    if (!selected) return;
-    setItems((current) => current.filter((item) => item.id !== selected.id));
+  const finishDelete = useCallback(() => {
     clearSelectedActionId();
     setSelectedId(null);
     closeDetail();
-  }, [closeDetail, selected, setItems]);
+  }, [closeDetail]);
+
+  // A task with comment threads is refused unless delete_threads is passed:
+  // the refusal opens a separate confirmation naming the thread count, and
+  // only its confirm sends the flag.
+  const deleteSelected = useCallback(() => {
+    if (!selected) return;
+    setDeleteState({ phase: "busy" });
+    deleteActionBoardItem(selected.id).then(finishDelete, (error: unknown) => {
+      const blocking = commentThreadsBlockingDelete(error);
+      setDeleteState(
+        blocking
+          ? { phase: "confirm-threads", count: blocking.count, busy: false, error: null }
+          : { phase: "idle", error: `Not deleted: ${backendText(error)}` },
+      );
+    });
+  }, [finishDelete, selected]);
+
+  const deleteSelectedWithThreads = useCallback(() => {
+    if (!selected || deleteState.phase !== "confirm-threads") return;
+    const count = deleteState.count;
+    setDeleteState({ phase: "confirm-threads", count, busy: true, error: null });
+    deleteActionBoardItem(selected.id, { delete_threads: true }).then(finishDelete, (error: unknown) =>
+      setDeleteState({ phase: "confirm-threads", count, busy: false, error: backendText(error) }),
+    );
+  }, [deleteState, finishDelete, selected]);
 
   return (
     <ActionDetail
       conflicts={conflicts}
+      deleteState={deleteState}
       dirty={dirty}
       draft={draft}
       projects={projects}
       projectNameById={projectNameById}
+      saveError={saveError}
       selected={selected}
+      tracks={tracks}
       onChange={(patch) => setEditor((current) => editDraft(current, patch))}
       onUseOtherVersion={(field) =>
         setEditor((current) => takeOtherDraftValue(current, field))
       }
       onDelete={deleteSelected}
+      onCancelDelete={() => setDeleteState({ phase: "idle", error: null })}
+      onConfirmDeleteThreads={deleteSelectedWithThreads}
       onClose={closeDetail}
       onSave={saveSelected}
     />

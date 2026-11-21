@@ -1710,4 +1710,41 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Task aliases (CopyAlias) and detail errors                          */
+  /* ------------------------------------------------------------------ */
+
+  .lens-board-alias {
+    flex: 0 0 auto;
+    border: 0;
+    border-radius: var(--lens-radius-xs);
+    background: transparent;
+    padding: 0 var(--lens-space-1);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-board-alias:hover,
+  .lens-board-alias:focus-visible {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-board-alias[data-copied="copied"] {
+    color: var(--lens-accent);
+  }
+
+  .lens-board-kanban-card-ref {
+    margin-inline-end: var(--lens-space-1);
+  }
+
+  .lens-board-detail-error {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-status-danger);
+    overflow-wrap: anywhere;
+  }
 }

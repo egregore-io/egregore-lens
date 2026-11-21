@@ -103,6 +103,28 @@ export function markDraftSaved(editor: DraftEditor, saved: DraftAction): DraftEd
   return { itemId: editor.itemId, draft: saved, base: saved, conflicts: NO_CONFLICTS };
 }
 
+/**
+ * After a refused save: every field the save had made its own again belongs
+ * to the user, so the editor stays "Unsaved" and a refresh cannot replace the
+ * user's values with the stored ones. A field another writer changed since
+ * the save keeps that writer's value as its base.
+ */
+export function markDraftSaveFailed(
+  editor: DraftEditor,
+  saved: DraftAction,
+  previousBase: DraftAction,
+): DraftEditor {
+  const base = { ...editor.base } as Record<DraftField, unknown>;
+  let changed = false;
+  for (const field of draftFields(saved)) {
+    if (!sameValue(editor.base[field], saved[field])) continue;
+    if (sameValue(base[field], previousBase[field])) continue;
+    base[field] = previousBase[field];
+    changed = true;
+  }
+  return changed ? { ...editor, base: base as DraftAction } : editor;
+}
+
 /** Take the other writer's value for a conflicted field. */
 export function takeOtherDraftValue(editor: DraftEditor, field: DraftField): DraftEditor {
   const conflicts = new Set(editor.conflicts);

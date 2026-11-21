@@ -30,6 +30,7 @@ import {
 import type { ProjectMeta } from "@/ui/extensions/host";
 import {
   AssigneeAvatar,
+  CopyAlias,
   Pill,
   PriorityGlyph,
   StatusRing,
@@ -184,6 +185,7 @@ function TriageRow({
       >
         <StatusRing status={item.status} />
       </button>
+      {item.ref ? <CopyAlias alias={item.ref} what="task" className="lens-board-triage-ref" /> : null}
       <span className="lens-board-triage-title">{title}</span>
       {item.linearKey ? (
         <span className="lens-board-triage-key">{item.linearKey}</span>
@@ -326,6 +328,9 @@ export function KanbanBoard({
                         />
                         <div className="u-min-w-0 u-flex-1">
                           <div className="lens-board-kanban-card-title">
+                            {item.ref ? (
+                              <CopyAlias alias={item.ref} what="task" className="lens-board-kanban-card-ref" />
+                            ) : null}
                             {actionDisplayTitle(item)}
                           </div>
                           <div className="lens-board-kanban-card-desc">

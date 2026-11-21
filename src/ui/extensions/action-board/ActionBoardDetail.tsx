@@ -14,6 +14,8 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import type { ProjectMeta } from "@/ui/extensions/host";
+import { ConfirmDialog } from "@/ui/design/patterns";
+import type { ActionTrack } from "@/runtime/types/projects";
 import {
   EXECUTION_LABEL,
   OWNER_LABEL,
@@ -22,12 +24,13 @@ import {
   STATUS_LABEL,
   assigneeLabel,
   normalizeStringArray,
+  projectTracks,
   waitingOnLabel,
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
 import type { DraftField } from "./actionBoardDraft";
-import { Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import { CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -35,6 +38,7 @@ const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   status: "Status",
   priority: "Priority",
   egregoreProjectId: "Egregore project",
+  trackId: "Track",
   assignee: "Assignee",
   metadata: "Waiting on",
   acceptance_criteria: "Acceptance criteria",
@@ -74,36 +78,66 @@ function draftValueText(value: unknown): string {
   return String(value);
 }
 
+/** The detail's delete flow: a task with comment threads asks first. */
+export type ActionDeleteState =
+  | { phase: "idle"; error: string | null }
+  | { phase: "busy" }
+  | { phase: "confirm-threads"; count: number | null; busy: boolean; error: string | null };
+
+function threadCountText(count: number | null): string {
+  if (count === null) return "comment threads";
+  return count === 1 ? "1 comment thread" : `${count} comment threads`;
+}
+
 export function ActionDetail({
   conflicts = [],
+  deleteState = { phase: "idle", error: null },
   dirty,
   draft,
+  onCancelDelete,
   onChange,
   onClose,
+  onConfirmDeleteThreads,
   onDelete,
   onSave,
   onUseOtherVersion,
   projectNameById,
   projects,
+  saveError = null,
   selected,
+  tracks = [],
 }: {
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
+  deleteState?: ActionDeleteState;
   dirty: boolean;
   draft: DraftAction;
+  onCancelDelete?: () => void;
   onChange: (patch: Partial<DraftAction>) => void;
   onClose: () => void;
+  onConfirmDeleteThreads?: () => void;
   onDelete: () => void;
   onSave: () => void;
   onUseOtherVersion?: (field: DraftField) => void;
   projectNameById: Map<string, string>;
   projects: ProjectMeta[];
+  /** The backend's refusal of the last save, already worded. */
+  saveError?: string | null;
   selected: ActionItem | null;
+  /** Every project's tracks; the field offers the draft's project's only. */
+  tracks?: readonly ActionTrack[];
 }) {
   if (!selected) {
     return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
   }
   const waitingOn = waitingOnLabel(draft);
+  const alias = selected.ref ?? null;
+  const trackOptions = draft.egregoreProjectId
+    ? projectTracks(tracks, draft.egregoreProjectId).filter(
+        (track) => track.state === "active" || track.id === draft.trackId,
+      )
+    : [];
+  const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
 
   return (
     <aside className="lens-board-detail-aside u-min-h-0" style={{ height: "100%" }}>
@@ -124,6 +158,7 @@ export function ActionDetail({
             <h2 className="lens-board-detail-title u-min-w-0 u-flex-1 u-truncate">
               Action Detail
             </h2>
+            {alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
             <Pill tone={statusTone(draft.status)}>
               {STATUS_LABEL[draft.status]}
             </Pill>
@@ -134,6 +169,11 @@ export function ActionDetail({
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
+          {saveError ? (
+            <p className="lens-board-detail-error" role="alert">
+              {saveError}
+            </p>
+          ) : null}
           {conflicts.length ? (
             <section
               className="lens-board-detail-section u-stack u-gap-2"
@@ -209,6 +249,12 @@ export function ActionDetail({
                       ? (projectNameById.get(egregoreProjectId) ??
                         draft.project)
                       : draft.project,
+                    // A track belongs to one project: moving the task clears
+                    // it, as the backend does.
+                    trackId:
+                      egregoreProjectId === draft.egregoreProjectId
+                        ? (draft.trackId ?? null)
+                        : null,
                   });
                 }}
               >
@@ -218,6 +264,30 @@ export function ActionDetail({
                     {project.name}
                   </option>
                 ))}
+              </Select>
+            </Field>
+            <Field label="Track">
+              <Select
+                className="lens-board-control"
+                value={draft.trackId ?? ""}
+                disabled={!draft.egregoreProjectId}
+                onChange={(event) => onChange({ trackId: event.target.value || null })}
+              >
+                {draft.egregoreProjectId ? (
+                  <>
+                    <option value="">No track</option>
+                    {trackOptions.map((track) => (
+                      <option key={track.id} value={track.id}>
+                        {track.state === "archived" ? `${track.name} (archived)` : track.name}
+                      </option>
+                    ))}
+                    {trackKnown ? null : (
+                      <option value={draft.trackId ?? ""}>Unknown track</option>
+                    )}
+                  </>
+                ) : (
+                  <option value="">No track (pick a project first)</option>
+                )}
               </Select>
             </Field>
             <Field label="Assignee">
@@ -485,12 +555,39 @@ export function ActionDetail({
             style={{ marginRight: "auto" }}
             variant="ghost"
             size="sm"
+            disabled={deleteState.phase !== "idle"}
             onClick={onDelete}
           >
             <Trash2 className="lens-board-rail-heading-glyph" />
             Delete
           </Button>
+          {deleteState.phase === "idle" && deleteState.error ? (
+            <p className="lens-board-detail-error" role="alert">
+              {deleteState.error}
+            </p>
+          ) : null}
         </div>
+        <ConfirmDialog
+          open={deleteState.phase === "confirm-threads"}
+          title="Delete this task and its comment threads?"
+          description={
+            deleteState.phase === "confirm-threads"
+              ? `${alias ?? "This task"} has ${threadCountText(deleteState.count)}. Deleting the task deletes ${
+                  deleteState.count === 1 ? "it" : "them"
+                } and every comment in ${deleteState.count === 1 ? "it" : "them"}. This cannot be undone.`
+              : undefined
+          }
+          confirmLabel={
+            deleteState.phase === "confirm-threads" && deleteState.count !== null
+              ? `Delete task and ${deleteState.count === 1 ? "1 thread" : `${deleteState.count} threads`}`
+              : "Delete task and threads"
+          }
+          destructive
+          busy={deleteState.phase === "confirm-threads" && deleteState.busy}
+          error={deleteState.phase === "confirm-threads" ? deleteState.error : null}
+          onCancel={() => onCancelDelete?.()}
+          onConfirm={() => onConfirmDeleteThreads?.()}
+        />
       </div>
     </aside>
   );

@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+// The Action Board detail editor's Track field, task alias and delete, over
+// the REAL store, bindings, decoder and bridge. The fake backend behind
+// `window.lensElectron` enforces the C37 track invariant and the C39 delete
+// refusal for a task that has comment threads.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
+import { writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { installLensRuntime } from "../LensRuntimeProvider";
+import { createTestRuntime } from "../implementations/testRuntime";
+import * as domain from "../implementations/tauriDomains";
+import type { PersistedActionItem } from "../implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+  domainCommentsRuntime,
+} from "./__tests__/fakeActionItemsBackend";
+
+const backend = createFakeActionItemsBackend();
+const close = vi.fn();
+
+function Bridge({ children }: { children?: ReactNode }) {
+  useGlobalAguiBridge();
+  return <>{children}</>;
+}
+
+function action(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
+  return {
+    ...EMPTY_DRAFT,
+    id,
+    ref: "T-4",
+    title: "Plan",
+    project: "Project One",
+    egregoreProjectId: "p1",
+    createdAt: 1,
+    updatedAt: 1,
+    ...patch,
+    metadata: {},
+  } as PersistedActionItem;
+}
+
+function renderDetail({ bridge = true }: { bridge?: boolean } = {}) {
+  const detail = (
+    <ActionBoardDetailSurface
+      {...({ contract: { actions: { close } } } as unknown as Parameters<
+        typeof ActionBoardDetailSurface
+      >[0])}
+    />
+  );
+  return render(bridge ? <Bridge>{detail}</Bridge> : detail);
+}
+
+const trackSelect = () => screen.getByRole("combobox", { name: "Track" }) as HTMLSelectElement;
+const projectSelect = () => screen.getByRole("combobox", { name: "Egregore project" }) as HTMLSelectElement;
+const optionLabels = (select: HTMLSelectElement) => Array.from(select.options).map((option) => option.text);
+
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function save() {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  });
+  await flush();
+}
+
+let design: ReturnType<typeof backend.seedTrack>;
+let build: ReturnType<typeof backend.seedTrack>;
+let other: ReturnType<typeof backend.seedTrack>;
+
+beforeEach(async () => {
+  backend.reset();
+  window.localStorage.clear();
+  backend.install();
+  close.mockClear();
+  installLensRuntime(
+    createTestRuntime({
+      actionItems: domainActionItemsRuntime(),
+      comments: domainCommentsRuntime(),
+      projects: {
+        list: async () => ({
+          projects: [
+            { id: "p1", name: "Project One" },
+            { id: "p2", name: "Project Two" },
+          ],
+        }),
+      } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+    }),
+  );
+  design = backend.seedTrack({ project_id: "p1", name: "Design" });
+  build = backend.seedTrack({ project_id: "p1", name: "Build" });
+  backend.seedTrack({ project_id: "p1", name: "Old ideas", state: "archived" });
+  other = backend.seedTrack({ project_id: "p2", name: "Other" });
+  backend.table.set("a1", action("a1", { trackId: design.id }));
+  writeSelectedActionId("a1");
+});
+
+afterEach(async () => {
+  cleanup();
+  await flush();
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+describe("Action Board detail: track", () => {
+  it("offers only the task's project tracks, and saves a change and a clearing", async () => {
+    renderDetail();
+    await waitFor(() => expect(trackSelect().value).toBe(design.id));
+    expect(optionLabels(trackSelect())).toEqual(["No track", "Design", "Build"]);
+
+    fireEvent.change(trackSelect(), { target: { value: build.id } });
+    await save();
+    await waitFor(() => expect(backend.table.get("a1")?.trackId).toBe(build.id));
+    expect(backend.state.updateCalls.at(-1)?.patch.trackId).toBe(build.id);
+
+    fireEvent.change(trackSelect(), { target: { value: "" } });
+    await save();
+    await waitFor(() => expect(backend.table.get("a1")?.trackId).toBeNull());
+  });
+
+  it("clears the track when the task moves to another project", async () => {
+    renderDetail();
+    await waitFor(() => expect(trackSelect().value).toBe(design.id));
+    await waitFor(() => expect(optionLabels(projectSelect())).toContain("Project Two"));
+    fireEvent.change(projectSelect(), { target: { value: "p2" } });
+    expect(trackSelect().value).toBe("");
+    await waitFor(() => expect(optionLabels(trackSelect())).toEqual(["No track", "Other"]));
+    await save();
+    await waitFor(() =>
+      expect(backend.table.get("a1")).toMatchObject({ egregoreProjectId: "p2", trackId: null }),
+    );
+    void other;
+  });
+
+  it("shows the backend's refusal and keeps the user's choice unsaved", async () => {
+    renderDetail({ bridge: false });
+    await waitFor(() => expect(trackSelect().value).toBe(design.id));
+    fireEvent.change(trackSelect(), { target: { value: build.id } });
+    // Another window deletes the chosen track; no change event reaches us.
+    await domain.deleteActionTrack(build.id);
+    await save();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(`Not saved: action track not found: ${build.id}`);
+    expect(backend.table.get("a1")?.trackId).toBe(design.id);
+    expect(trackSelect().value).toBe(build.id);
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("disables the track field for a task with no project", async () => {
+    backend.table.set("a1", action("a1", { egregoreProjectId: "", project: "", trackId: null }));
+    renderDetail();
+    await waitFor(() => expect(trackSelect().disabled).toBe(true));
+    expect(optionLabels(trackSelect())).toEqual(["No track (pick a project first)"]);
+  });
+});
+
+describe("Action Board detail: alias and delete", () => {
+  it("shows the task alias in the header and copies it", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Copy task alias T-4" }));
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("T-4");
+  });
+
+  it("deletes a task with no comment threads at once", async () => {
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(backend.table.has("a1")).toBe(false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const deletes = backend.state.calls.filter((call) => call.command === "projects.action_item_delete");
+    expect(deletes.map((call) => call.args)).toEqual([{ id: "a1" }]);
+  });
+
+  it("asks before deleting a task's comment threads, naming the count, and only then passes the flag", async () => {
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+    expect(dialog.textContent).toContain("T-4 has 2 comment threads.");
+    expect(backend.table.has("a1")).toBe(true);
+    const deletes = () =>
+      backend.state.calls.filter((call) => call.command === "projects.action_item_delete").map((call) => call.args);
+    expect(deletes()).toEqual([{ id: "a1" }]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete task and 2 threads" }));
+    await waitFor(() => expect(backend.table.has("a1")).toBe(false));
+    expect(deletes()).toEqual([{ id: "a1" }, { id: "a1", delete_threads: true }]);
+    expect(backend.comments.taskThreadCount("a1")).toBe(0);
+  });
+
+  it("keeps the task and its threads when the confirmation is cancelled", async () => {
+    await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    renderDetail();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
+    expect(dialog.textContent).toContain("T-4 has 1 comment thread.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(backend.table.has("a1")).toBe(true);
+    expect(backend.comments.taskThreadCount("a1")).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+});

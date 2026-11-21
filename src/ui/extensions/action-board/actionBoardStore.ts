@@ -375,6 +375,48 @@ export async function updateActionBoardItem(
   }
 }
 
+/** Persist a whole board item through the store writer (see updateActionBoardItem). */
+export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionItem> {
+  return updateActionBoardItem(item.id, toPersistedActionItem(item));
+}
+
+/**
+ * Delete one action item through the store. Resolves once the backend has
+ * deleted it (and drops it from the one cache); rejects with the backend's
+ * error unchanged and leaves the cache as it was. A task that has comment
+ * threads is refused unless `delete_threads` is passed (C37/C39): read the
+ * refusal with `commentThreadsBlockingDelete`.
+ */
+export async function deleteActionBoardItem(
+  id: string,
+  options: { delete_threads?: boolean } = {},
+): Promise<void> {
+  beginPersist();
+  try {
+    await deleteActionItem(id, options);
+    try {
+      localRevision += 1;
+      writeCachedItems(readCachedItems().filter((item) => item.id !== id));
+    } catch (error) {
+      console.warn("Action Board could not drop a deleted item from its cache.", error);
+    }
+  } finally {
+    endPersist();
+  }
+}
+
+/**
+ * The backend's refusal to delete a task that has comment threads
+ * (`subject_has_comment_threads`: "... has N comment threads; pass
+ * delete_threads ..."), with the count it names, or `null` for any other error.
+ */
+export function commentThreadsBlockingDelete(error: unknown): { count: number | null } | null {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (!/comment threads?/.test(text) || !/delete_threads/.test(text)) return null;
+  const match = /has (\d+) comment threads?/.exec(text);
+  return { count: match ? Number(match[1]) : null };
+}
+
 function applyPersistedItem(persisted: PersistedActionItem) {
   const item = normalizeActionItem(persisted);
   if (!item) return;

@@ -162,6 +162,14 @@ delete behind a confirmation that names the task count; the notice after a
 delete uses the backend's `cleared_task_count`. Every refusal is shown with
 the backend's message. A board with no project selected reads no tracks.
 
+Task detail: a Track field offers only the tracks of the draft's project
+(active ones, and the current one if archived), allows No track, and is
+disabled with no project; choosing another project clears the track, as the
+backend does; a refused save shows the backend's message. The `T-<n>` alias
+is shown and copyable in the detail header and in list rows and board cards
+(copying never opens the row). Deleting a task that has comment threads asks
+first (see [C38](./action-board-cache-events.md)).
+
 Loose tasks: the filter `noproject` ("No project" in the rail) lists every
 task without a project id, including one that carries only a project name.
 Such a task used to appear in neither the inbox (which excludes any project

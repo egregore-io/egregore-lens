@@ -4,10 +4,11 @@ import {
   draftEditorFor,
   editDraft,
   isDraftDirty,
+  markDraftSaveFailed,
   markDraftSaved,
   reconcileDraftEditor,
 } from "./actionBoardDraft";
-import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
+import { EMPTY_DRAFT, normalizeActionItem, type ActionItem } from "./actionBoardModel";
 
 function item(patch: Partial<ActionItem> = {}): ActionItem {
   return {
@@ -64,5 +65,18 @@ describe("Action Board draft ownership", () => {
     expect(next.itemId).toBe("a2");
     expect(next.draft.title).toBe("Other");
     expect(isDraftDirty(next)).toBe(false);
+  });
+});
+
+describe("a refused save", () => {
+  it("gives the saved fields back to the user so they stay unsaved", () => {
+    const stored = normalizeActionItem({ id: "a1", title: "Plan", trackId: "t1", egregoreProjectId: "p1" })!;
+    const before = editDraft(draftEditorFor(stored), { trackId: "t2" });
+    const saved = before.draft;
+    const failed = markDraftSaveFailed(markDraftSaved(before, saved), saved, before.base);
+    expect(isDraftDirty(failed)).toBe(true);
+    expect(failed.draft.trackId).toBe("t2");
+    // The store still holds the old value; a refresh must not replace the user's.
+    expect(reconcileDraftEditor(failed, stored).draft.trackId).toBe("t2");
   });
 });

@@ -163,7 +163,16 @@ def _cand(link: Any, *, evidence_source: str | None = None, observed_at: int = _
 
 
 def _expected(state: Any, **overrides: Any) -> dict[str, Any]:
-    expected = {"designation_revision": state.revision, "link_set": list(state.link_set)}
+    """The host capture: revision, the full link set and (fixture) eligible kinds.
+
+    ``eligible_kinds`` is a trusted-host PM-eligibility assertion; these
+    tests use fixtures. ``clear``/``reset_to_auto`` ignore it.
+    """
+    expected = {
+        "designation_revision": state.revision,
+        "link_set": list(state.link_set),
+        "eligible_kinds": [_AGENT],
+    }
     expected.update(overrides)
     return expected
 
@@ -257,6 +266,9 @@ def test_get_without_a_row_reads_auto_unset_revision_zero_and_writes_nothing(db:
         "promoted_from_row_id": None,
         "promoted_at": None,
         "updated_at": None,
+        "vacated_from_row_id": None,
+        "vacated_at": None,
+        "initialisable": True,
         "link_set": state.link_set,
     }
     assert a.id in state.link_set and len(state.link_set) == 3
@@ -513,7 +525,9 @@ def test_set_refuses_a_candidate_that_is_not_exactly_a_link_of_this_project(
     rows = _pm_rows(db)
     events.calls.clear()
 
-    result = _set(project_id, _expected(current), candidates[case])
+    # A kind in the declared scope that is not the row's kind still mismatches.
+    scope = [_AGENT, _THREAD] if case == "wrong kind" else [_AGENT]
+    result = _set(project_id, _expected(current, eligible_kinds=scope), candidates[case])
 
     assert (result.status, result.code) == ("conflict", "candidate_mismatch")
     assert result.state == current
@@ -1207,3 +1221,204 @@ def test_removing_the_pm_link_never_promotes_across_sources(
     assert [payload.get("project_manager") for _n, payload, _r in events.calls] == [
         {"change": "promoted" if promoted else "unset", "revision": 2},
     ]
+
+
+# ---------------------------------------------------------------------------
+# eligible scope (trusted per-call assertion) and the initialisation lifecycle
+# ---------------------------------------------------------------------------
+
+_OTHER_AGENT = "example.other-agent"  # a second fixture kind the host declares eligible
+
+
+def _vacate(db_path: Path, project_id: str, *, policy: str = "auto", revision: int = 2) -> None:
+    """A row as a link removal without valid promotion leaves it (raw fixture)."""
+    conn = _raw(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO project_manager (project_id, policy, revision, updated_at,"
+            " vacated_from_row_id, vacated_at) VALUES (?, ?, ?, 5.0, 'gone-link', 4.0)",
+            (project_id, policy, revision),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("scope", [[_AGENT, _OTHER_AGENT], [_OTHER_AGENT, _AGENT]])
+def test_initialise_takes_the_first_link_across_the_declared_eligible_kinds(
+    db: Path, scope: list[str]
+) -> None:
+    project_id = _project(f"Across {'-'.join(scope)}")
+    _link(project_id, "ops", kind=_THREAD)  # not declared eligible: never counts
+    other = _link(project_id, "zoe", kind=_OTHER_AGENT)
+    agent = _link(project_id, "paul")
+    state = _get(project_id)
+
+    later = _initialise(project_id, _expected(state, eligible_kinds=scope), _cand(agent))
+    first = _initialise(project_id, _expected(state, eligible_kinds=scope), _cand(other))
+
+    assert (later.status, later.code) == ("unavailable", "not_first_link")
+    assert (first.status, first.state.link.link_row_id) == ("committed", other.id)
+
+    # With only the agent kind declared, the agent link is the first.
+    narrow = _project(f"Narrow {'-'.join(scope)}")
+    _link(narrow, "zoe", kind=_OTHER_AGENT)
+    only = _link(narrow, "paul")
+    result = _initialise(narrow, _expected(_get(narrow), eligible_kinds=[_AGENT]), _cand(only))
+    assert (result.status, result.state.link.link_row_id) == ("committed", only.id)
+
+
+def test_initialise_cannot_skip_a_first_eligible_link_on_another_source(db: Path) -> None:
+    project_id = _project("First elsewhere")
+    _link(project_id, "paul", source=_GW_B)
+    here = _link(project_id, "trisha")
+    state = _get(project_id)
+
+    result = _initialise(project_id, _expected(state), _cand(here))
+
+    assert (result.status, result.code) == ("unavailable", "not_first_link")
+    assert _pm_rows(db) == []
+
+
+def test_failed_initialise_attempts_do_not_consume_the_opportunity(db: Path, events: _Events) -> None:
+    project_id = _project("Opportunity")
+    a, b, state = _team(project_id)
+    events.calls.clear()
+
+    attempts = [
+        _initialise(project_id, _expected(state)),
+        _initialise(project_id, _expected(state), _cand(b)),
+        _initialise(project_id, _expected(state), _cand(a, target_id="nobody")),
+        _initialise(project_id, _expected(state, designation_revision=3), _cand(a)),
+    ]
+
+    assert [(r.status, r.code) for r in attempts] == [
+        ("unavailable", "no_candidate"),
+        ("unavailable", "not_first_link"),
+        ("conflict", "candidate_mismatch"),
+        ("conflict", "stale_revision"),
+    ]
+    assert all(r.state.initialisable for r in attempts)
+    assert _pm_rows(db) == [] and events.calls == []
+    chosen = _initialise(project_id, _expected(state), _cand(a))
+    assert (chosen.status, chosen.state.initialisable) == ("committed", False)
+
+
+def test_initialisable_is_derived_for_every_state(db: Path) -> None:
+    project_id = _project("Derived")
+    a, b, state = _team(project_id)
+    assert state.initialisable is True
+    auto = _initialise(project_id, _expected(state), _cand(a)).state
+    explicit = _set(project_id, _expected(auto), _cand(b)).state
+    cleared = _clear(project_id, _expected(explicit)).state
+    reset = _reset(project_id, _expected(cleared)).state
+
+    assert [s.initialisable for s in (auto, explicit, cleared, reset)] == [False, False, False, True]
+    assert _get(project_id).initialisable is True
+
+
+def test_a_vacated_designation_cannot_initialise_until_reset(db: Path, events: _Events) -> None:
+    project_id = _project("Vacated")
+    a, _b, _ = _team(project_id)
+    _vacate(db, project_id)
+    vacated = _get(project_id)
+    assert (vacated.policy, vacated.status, vacated.initialisable) == ("auto", "unset", False)
+    assert (vacated.vacated_from_row_id, vacated.vacated_at) == ("gone-link", 4000)
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    refused = _initialise(project_id, _expected(vacated), _cand(a))
+    assert (refused.status, refused.code) == ("unchanged", "not_initialisable")
+    assert "removal" in refused.message
+    assert _pm_rows(db) == rows and events.calls == []
+
+    # reset_to_auto from auto + unset + vacated is a real commit.
+    reset = _reset(project_id, _expected(vacated))
+    assert (reset.status, reset.state.revision, reset.state.initialisable) == ("committed", 3, True)
+    assert (reset.state.vacated_from_row_id, reset.state.vacated_at) == (None, None)
+    assert [(c[1]["project_manager"]) for c in events.calls] == [{"change": "reset_to_auto", "revision": 3}]
+    chosen = _initialise(project_id, _expected(reset.state), _cand(a))
+    assert (chosen.status, chosen.state.link.link_row_id) == ("committed", a.id)
+
+
+@pytest.mark.parametrize("policy", ["auto", "explicit"])
+def test_explicit_set_and_clear_are_never_forbidden_by_a_vacated_record(db: Path, policy: str) -> None:
+    project_id = _project(f"Vacated set {policy}")
+    _a, b, _ = _team(project_id)
+    _vacate(db, project_id, policy=policy)
+    vacated = _get(project_id)
+
+    chosen = _set(project_id, _expected(vacated), _cand(b))
+    assert (chosen.status, chosen.state.policy, chosen.state.link.link_row_id) == ("committed", "explicit", b.id)
+    assert chosen.state.vacated_from_row_id is None
+
+    other = _project(f"Vacated clear {policy}")
+    _team(other)
+    _vacate(db, other, policy=policy)
+    cleared = _clear(other, _expected(_get(other)))
+    assert (cleared.status, cleared.state.policy, cleared.state.vacated_from_row_id) == ("committed", "cleared", None)
+
+
+@pytest.mark.parametrize(
+    ("label", "scope", "candidate_kind", "message"),
+    [
+        ("missing", None, None, "eligible_kinds is required"),
+        ("empty", [], None, "eligible_kinds must list 1-16 kinds"),
+        ("too many", [f"kind-{i}" for i in range(17)], None, "eligible_kinds must list 1-16 kinds"),
+        ("duplicate", [_AGENT, _AGENT], None, "eligible_kinds contains duplicate kinds"),
+        ("bad token", ["Bad Kind"], None, "invalid eligible_kinds entry"),
+        ("outside", [_OTHER_AGENT], None, "candidate kind is not in expected eligible_kinds"),
+    ],
+)
+def test_the_scope_is_required_and_bounded_for_initialise_and_set(
+    db: Path, events: _Events, label: str, scope: list[str] | None, candidate_kind: str | None, message: str
+) -> None:
+    project_id = _project(f"Scope {label}")
+    a, _b, state = _team(project_id)
+    expected = _expected(state)
+    if scope is None:
+        del expected["eligible_kinds"]
+    else:
+        expected["eligible_kinds"] = scope
+    events.calls.clear()
+
+    with pytest.raises(RuntimeError, match=message):
+        _initialise(project_id, expected, _cand(a))
+    with pytest.raises(RuntimeError, match=message):
+        _set(project_id, expected, _cand(a))
+    assert _pm_rows(db) == [] and events.calls == []
+
+
+def test_clear_and_reset_do_not_take_a_scope(db: Path) -> None:
+    project_id = _project("No scope")
+    a, _b, state = _team(project_id)
+    chosen = _initialise(project_id, _expected(state), _cand(a)).state
+    bare = {"designation_revision": chosen.revision, "link_set": list(chosen.link_set)}
+
+    assert _clear(project_id, bare).status == "committed"
+    bare["designation_revision"] += 1
+    assert _reset(project_id, bare).status == "committed"
+
+
+def test_the_scope_is_never_persisted_or_used_to_recompute_a_designation(db: Path, events: _Events) -> None:
+    project_id = _project("Assertion")
+    other = _link(project_id, "zoe", kind=_OTHER_AGENT)
+    agent = _link(project_id, "paul")
+    state = _get(project_id)
+    chosen = _initialise(
+        project_id, _expected(state, eligible_kinds=[_AGENT, _OTHER_AGENT]), _cand(other)
+    ).state
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    # A later, narrower declaration changes nothing on read or on initialise.
+    again = _initialise(project_id, _expected(chosen, eligible_kinds=[_AGENT]), _cand(agent))
+    assert (again.status, again.code) == ("unchanged", "not_initialisable")
+    assert _get(project_id) == chosen
+    assert _pm_rows(db) == rows and events.calls == []
+    conn = _raw(db)
+    try:
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(project_manager)")}
+    finally:
+        conn.close()
+    assert not any("kind" in column and column != "link_kind" for column in columns)

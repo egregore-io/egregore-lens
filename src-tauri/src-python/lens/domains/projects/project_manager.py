@@ -73,11 +73,12 @@ if TYPE_CHECKING:
 _LINK_SET_MAX = 4096
 _REVISION_MAX = 2**63 - 1
 _OBSERVED_AT_MAX = 2**53 - 1  # epoch milliseconds, the JavaScript safe-integer range
+_ELIGIBLE_KINDS_MAX = 16
 
 _ROW_COLUMNS = (
     "policy, link_row_id, link_kind, link_source, link_target_id, "
     "evidence_observed_at, evidence_source, revision, promoted_from_row_id, "
-    "promoted_at, updated_at"
+    "promoted_at, updated_at, vacated_from_row_id, vacated_at"
 )
 
 
@@ -89,6 +90,9 @@ _ROW_COLUMNS = (
 class _Expected:
     revision: int
     link_set: frozenset[str]
+    # The trusted host's PM-eligibility assertion for this call; ``None``
+    # where the verb takes none. Never persisted.
+    eligible_kinds: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -132,7 +136,25 @@ def _locator(value: Any, label: str) -> str:
     return text
 
 
-def _validated_expected(expected: ProjectManagerExpected) -> _Expected:
+def _validated_scope(value: list[str] | None) -> frozenset[str]:
+    """``eligible_kinds``: 1-16 unique C35 kind tokens. Order has no meaning."""
+    if value is None:
+        raise RuntimeError("expected eligible_kinds is required")
+    kinds = list(value)
+    if not 1 <= len(kinds) <= _ELIGIBLE_KINDS_MAX:
+        raise RuntimeError(f"expected eligible_kinds must list 1-{_ELIGIBLE_KINDS_MAX} kinds")
+    for kind in kinds:
+        _runtime_link_token(kind, "eligible_kinds entry")
+    if len(set(kinds)) != len(kinds):
+        raise RuntimeError("expected eligible_kinds contains duplicate kinds")
+    return frozenset(kinds)
+
+
+def _validated_expected(
+    expected: ProjectManagerExpected, *, require_scope: bool = False
+) -> _Expected:
+    """Validate the capture. ``require_scope`` (initialise, set, promotion)
+    requires ``eligible_kinds``; other verbs ignore it."""
     revision = expected.designation_revision
     if type(revision) is not int or not 0 <= revision <= _REVISION_MAX:
         raise RuntimeError("invalid expected designation_revision")
@@ -143,7 +165,13 @@ def _validated_expected(expected: ProjectManagerExpected) -> _Expected:
         _exact_link_id(link_id, "link_set entry")
     if len(set(ids)) != len(ids):
         raise RuntimeError("expected link_set contains duplicate link ids")
-    return _Expected(revision=revision, link_set=frozenset(ids))
+    scope = _validated_scope(expected.eligible_kinds) if require_scope else None
+    return _Expected(revision=revision, link_set=frozenset(ids), eligible_kinds=scope)
+
+
+def _require_in_scope(candidate: _Candidate, expected: _Expected) -> None:
+    if expected.eligible_kinds is None or candidate.kind not in expected.eligible_kinds:
+        raise RuntimeError("candidate kind is not in expected eligible_kinds")
 
 
 def _validated_candidate(candidate: ProjectManagerCandidate) -> _Candidate:
@@ -201,10 +229,23 @@ class _Row:
     promoted_from_row_id: str | None
     promoted_at: float | None
     updated_at: float
+    vacated_from_row_id: str | None = None
+    vacated_at: float | None = None
 
     @property
     def identity(self) -> tuple[str | None, str | None, str | None, str | None]:
         return (self.link_row_id, self.link_kind, self.link_source, self.link_target_id)
+
+
+def _initialisable(row: _Row | None) -> bool:
+    """The initial/default-selection opportunity: no row (never initialised)
+    or ``auto`` with no reference and no vacated record (reset to auto). A
+    removal that vacated the designation, an explicit choice, ``cleared`` and
+    a stored reference are not initialisable. Failed attempts write nothing,
+    so they never consume the opportunity."""
+    return row is None or (
+        row.policy == "auto" and row.link_row_id is None and row.vacated_from_row_id is None
+    )
 
 
 def _require_project(conn: "sqlite3.Connection", project_id: str) -> None:
@@ -247,7 +288,12 @@ def _state(project_id: str, row: _Row | None, links: list[_Link]) -> ProjectMana
     link_set = [link.id for link in links]
     if row is None:
         return ProjectManagerState(
-            project_id=project_id, policy="auto", revision=0, status="unset", link_set=link_set
+            project_id=project_id,
+            policy="auto",
+            revision=0,
+            status="unset",
+            initialisable=True,
+            link_set=link_set,
         )
     ref: ProjectManagerLinkRef | None = None
     evidence: ProjectManagerEvidence | None = None
@@ -275,6 +321,9 @@ def _state(project_id: str, row: _Row | None, links: list[_Link]) -> ProjectMana
         promoted_from_row_id=row.promoted_from_row_id,
         promoted_at=None if row.promoted_at is None else _project_ms(row.promoted_at),
         updated_at=_project_ms(row.updated_at),
+        vacated_from_row_id=row.vacated_from_row_id,
+        vacated_at=None if row.vacated_at is None else _project_ms(row.vacated_at),
+        initialisable=_initialisable(row),
         link_set=link_set,
     )
 
@@ -308,8 +357,10 @@ def _matching_link(links: list[_Link], candidate: _Candidate) -> _Link | None:
     return link
 
 
-def _first_of_kind(links: list[_Link], kind: str) -> _Link | None:
-    return next((link for link in links if link.kind == kind), None)
+def _first_eligible(links: list[_Link], eligible_kinds: frozenset[str]) -> _Link | None:
+    """The first link of any declared eligible kind, on any source, in
+    association order. The order of the declared kinds has no meaning."""
+    return next((link for link in links if link.kind in eligible_kinds), None)
 
 
 def _next_of_kind_after(
@@ -338,8 +389,13 @@ def _write(
     promoted_from_row_id: str | None,
     promoted_at: float | None,
     now: float,
+    vacated_from_row_id: str | None = None,
+    vacated_at: float | None = None,
 ) -> int:
-    """Store the designation; the revision moves forward by exactly one."""
+    """Store the designation; the revision moves forward by exactly one.
+
+    Every write states the vacated record too: only a link removal without a
+    valid promotion sets it, every other change clears it."""
     revision = (row.revision if row is not None else 0) + 1
     values = (
         policy,
@@ -353,11 +409,13 @@ def _write(
         promoted_from_row_id,
         promoted_at,
         now,
+        vacated_from_row_id,
+        vacated_at,
     )
     if row is None:
         conn.execute(
             f"INSERT INTO project_manager (project_id, {_ROW_COLUMNS})"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (project_id, *values),
         )
     else:
@@ -366,7 +424,8 @@ def _write(
             UPDATE project_manager
             SET policy = ?, link_row_id = ?, link_kind = ?, link_source = ?,
                 link_target_id = ?, evidence_observed_at = ?, evidence_source = ?,
-                revision = ?, promoted_from_row_id = ?, promoted_at = ?, updated_at = ?
+                revision = ?, promoted_from_row_id = ?, promoted_at = ?, updated_at = ?,
+                vacated_from_row_id = ?, vacated_at = ?
             WHERE project_id = ?
             """,
             (*values, project_id),
@@ -567,18 +626,23 @@ async def project_manager_initialise_impl(
     body: ProjectManagerSelectArgs,
     app_handle: "AppHandle",
 ) -> ProjectManagerWriteResult:
-    """Persist the auto selection: the first link of the candidate's kind."""
+    """Persist the auto selection: the first link across the declared
+    eligible kinds, only while the project is initialisable."""
     project_id = _validate_project_id(body.project_id)
-    expected = _validated_expected(body.expected)
+    expected = _validated_expected(body.expected, require_scope=True)
     candidate = None if body.candidate is None else _validated_candidate(body.candidate)
+    if candidate is not None:
+        _require_in_scope(candidate, expected)
+    eligible_kinds = expected.eligible_kinds or frozenset()
 
     def decide(row: _Row | None, links: list[_Link]) -> _Decision:
-        policy = row.policy if row is not None else "auto"
-        if policy != "auto" or (row is not None and row.link_row_id is not None):
-            return _unchanged(
-                "not_initialisable",
-                f"initialise applies only to auto with no stored selection (policy is {policy})",
+        if row is not None and not _initialisable(row):
+            reason = (
+                "a link removal left the project manager unset; choose one or reset to auto"
+                if row.vacated_from_row_id is not None
+                else f"initialise applies only to auto with no stored selection (policy is {row.policy})"
             )
+            return _unchanged("not_initialisable", reason)
         if candidate is None:
             return _Decision(
                 status="unavailable",
@@ -588,14 +652,14 @@ async def project_manager_initialise_impl(
         link = _matching_link(links, candidate)
         if link is None:
             return _conflict("candidate_mismatch", _CANDIDATE_MISMATCH)
-        first = _first_of_kind(links, candidate.kind)
+        first = _first_eligible(links, eligible_kinds)
         if first is None or first.id != link.id:
             return _Decision(
                 status="unavailable",
                 code="not_first_link",
                 message=(
-                    "the candidate is not the project's first link of its kind in "
-                    "association order; the project manager stays unset"
+                    "the candidate is not the project's first link of the eligible "
+                    "kinds in association order; the project manager stays unset"
                 ),
             )
         return _commit("initialised", "auto", candidate)
@@ -607,12 +671,14 @@ async def project_manager_set_impl(
     body: ProjectManagerSelectArgs,
     app_handle: "AppHandle",
 ) -> ProjectManagerWriteResult:
-    """Store an explicit choice of one of this project's links."""
+    """Store an explicit choice of one of this project's links of an eligible
+    kind. Allowed in every state, including after a vacating removal."""
     project_id = _validate_project_id(body.project_id)
-    expected = _validated_expected(body.expected)
+    expected = _validated_expected(body.expected, require_scope=True)
     if body.candidate is None:
         raise RuntimeError("project manager set requires a candidate")
     candidate = _validated_candidate(body.candidate)
+    _require_in_scope(candidate, expected)
 
     def decide(row: _Row | None, links: list[_Link]) -> _Decision:
         if _matching_link(links, candidate) is None:
@@ -644,12 +710,14 @@ async def project_manager_reset_to_auto_impl(
     body: ProjectManagerChangeArgs,
     app_handle: "AppHandle",
 ) -> ProjectManagerWriteResult:
-    """Store ``auto`` with no selection; it stays unset until initialised again."""
+    """Store ``auto`` with no selection and no vacated record: the explicit
+    action that reopens initialisation. From ``auto`` + unset + vacated this
+    is a real commit that clears the record and bumps the revision."""
     project_id = _validate_project_id(body.project_id)
     expected = _validated_expected(body.expected)
 
     def decide(row: _Row | None, links: list[_Link]) -> _Decision:
-        if row is None or (row.policy == "auto" and row.link_row_id is None):
+        if _initialisable(row):
             return _unchanged("already_current", "the project manager is already auto with no selection")
         return _commit("reset_to_auto", "auto")
 

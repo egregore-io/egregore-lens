@@ -62,10 +62,30 @@ checks the column constraints against existing rows, which hold `NULL`.
   every kind, stamped, unstamped or legacy. It is compared as a set: order
   does not matter, a duplicate id is invalid input. Any add or remove of any
   link of the project between capture and commit makes a capture stale.
-- **Agent links of a kind**: core does not know which kinds can be a PM. The
-  host validates the candidate through the provider and the candidate's
-  `kind` is the kind that counts: "first link" and "next link" are computed
-  over the project's links of exactly that kind.
+- **Eligible scope** (`expected.eligible_kinds`): core does not know which
+  kinds can be a PM and names none. The trusted host asserts, per call, the
+  link kinds that are PM-eligible: 1 to 16 unique C35 kind tokens; their
+  order has no selection meaning. "Eligible links" are the project's links
+  of those kinds, on every source, in association order.
+  - It is a trusted per-call ASSERTION, not an independently verified
+    registry-version check. Python compares the revision and the full link
+    set and checks identities and membership in the scope; it cannot see a
+    declaration. It is never persisted, and an existing designation is never
+    recomputed from it, on read or when a declaration changes.
+  - Declaration: `eligible_kinds` is an explicit trusted-host PM-eligibility
+    capture. It is NOT derived from `fleet.kinds` (which declares Fleet
+    display membership, not PM eligibility) or from any integration
+    category. This slice exercises it with test fixtures only. Production
+    construction waits for a separately reviewed host/provider eligibility
+    declaration, whose host adapter must capture the actual PM declaration
+    and revalidate its registration and activation before dispatch. No
+    plugin manifest permission is added and core has no branch for any
+    provider's kinds.
+- **Initialisable** (derived on read, never stored): true for a project
+  without a row (never initialised) and for `auto` with no reference and no
+  vacated record (reset to auto); false otherwise. Failed attempts write
+  nothing, so they never consume the opportunity; a removal that vacated the
+  designation ends it until an explicit `reset_to_auto`.
 - **Status** (derived on read, never stored): `set` (the stored link row
   exists in this project with the stored identity), `unset` (no stored
   reference) or `dangling` (a stored reference whose row is gone or whose
@@ -87,13 +107,16 @@ them.
 
 ```
 expected:  { designation_revision: int >= 0,      // what the caller saw; 0 = no row
-             link_set: [link_row_id, ...] }       // the link set the caller saw
+             link_set: [link_row_id, ...],        // the link set the caller saw
+             eligible_kinds?: [kind, ...] }       // trusted scope assertion; required by
+                                                  // initialise, set and promotion
 candidate: { link_row_id, kind, source, target_id,
              evidence: { observed_at: int epoch ms, source } }   // host-validated
 ProjectManagerState: { project_id, policy, revision, status,
   link: {link_row_id, kind, source, target_id} | null,
   evidence: {observed_at, source} | null,
   promoted_from_row_id | null, promoted_at (ms) | null, updated_at (ms) | null,
+  vacated_from_row_id | null, vacated_at (ms) | null, initialisable: bool,
   link_set: [link_row_id, ...] }                  // association order
 ProjectManagerWriteResult: { status, code | null, message, state }
 ```
@@ -104,8 +127,10 @@ Input is validated before any transaction and a malformed request raises:
 control characters and no surrounding whitespace, taken exactly; at most
 4096 link set entries; `kind` follows the C35 token rule; `source`,
 `target_id` and `evidence.source` follow the C35 locator rule and are never
-normalised. `set` without a candidate raises. An unknown project raises
-`project not found`.
+normalised. `initialise` and `set` without `eligible_kinds`, with an empty,
+oversized (more than 16), duplicated or malformed one, or with a candidate
+whose kind is not in it, raise; `clear` and `reset_to_auto` ignore it. `set`
+without a candidate raises. An unknown project raises `project not found`.
 
 `get` reads one snapshot and never selects, promotes, repairs or writes. A
 project without a row reads `{policy: "auto", revision: 0, status: "unset"}`.
@@ -121,13 +146,13 @@ JavaScript or the network or waits for a roster.
 
 | Verb | Rule | Outcomes |
 |---|---|---|
-| initialise | Applies only to `auto` with no stored reference. Stores the candidate, policy `auto`, only if it is the FIRST link of its kind in association order. | `committed`; `unchanged`/`not_initialisable` (cleared, explicit or a stored reference); `unavailable`/`no_candidate`; `unavailable`/`not_first_link` (no skip to a later link); conflicts |
-| set | Stores the candidate, policy `explicit`. | `committed`; `unchanged`/`already_current`; conflicts |
+| initialise | Applies only while initialisable. Stores the candidate, policy `auto`, only if it is the FIRST eligible link (across all declared kinds and sources) in association order. | `committed`; `unchanged`/`not_initialisable` (cleared, explicit, a stored reference, or vacated by a removal); `unavailable`/`no_candidate`; `unavailable`/`not_first_link` (no skip to a later link, including when the first eligible link is on another source); conflicts |
+| set | Stores the candidate (its kind must be in scope), policy `explicit`. Never forbidden by state, including after a vacating removal. | `committed`; `unchanged`/`already_current`; conflicts |
 | clear | Stores `cleared` with no reference. Initialisation never overrides it; it stays cleared across reads and restarts. | `committed`; `unchanged`/`already_current`; stale conflicts |
-| reset_to_auto | Stores `auto` with no reference; unset until initialised again. | `committed`; `unchanged`/`already_current` (also for a project without a row, which stays without one); stale conflicts |
+| reset_to_auto | Stores `auto` with no reference and no vacated record: the explicit action that reopens initialisation. From `auto` + unset + vacated it is a real commit (record cleared, revision bumped). | `committed`; `unchanged`/`already_current` only when already initialisable (also for a project without a row, which stays without one); stale conflicts |
 
 - `committed` writes once, bumps `revision` by exactly one, clears any
-  promotion record and stores the candidate's evidence. `unchanged`,
+  promotion and vacated record and stores the candidate's evidence. `unchanged`,
   `unavailable` and `conflict` write nothing and emit nothing.
 - Every result carries `state`, the current designation read in the same
   transaction, so a conflict hands back the current revision and link set.

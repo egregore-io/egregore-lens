@@ -668,10 +668,19 @@ class ProjectManagerCandidate(BaseModel):
 
 class ProjectManagerExpected(BaseModel):
     """What the caller saw: the designation revision (0 for no row) and the
-    ids of ALL runtime links of the project, compared as a set."""
+    ids of ALL runtime links of the project, compared as a set.
+
+    ``eligible_kinds`` (1-16 unique link-kind tokens, order without meaning)
+    is the trusted host's PM-eligibility assertion for this call. Required by
+    ``initialise``, ``set`` and link-removal promotion; ignored by ``clear``
+    and ``reset_to_auto``. It is not an independently verified registry
+    version: storage compares the revision and the link set and checks
+    identities and membership in the scope, and never persists the scope.
+    """
 
     designation_revision: StrictInt
     link_set: list[StrictStr]
+    eligible_kinds: list[StrictStr] | None = None
 
 
 class ProjectManagerGetArgs(BaseModel):
@@ -700,7 +709,10 @@ class ProjectManagerState(BaseModel):
     project with the stored identity), ``unset`` (no stored reference) or
     ``dangling`` (stored reference, but the row is gone or its identity
     changed). ``revision`` is 0 and ``updated_at`` is ``None`` when the
-    project has no row. ``link_set`` lists the ids of all the project's
+    project has no row. ``vacated_*`` names the link removal that left the
+    designation without a reference. ``initialisable`` (derived) is true
+    only for a project without a row or for ``auto`` with no reference and
+    no vacated record. ``link_set`` lists the ids of all the project's
     runtime links in association order ``(created_at, id)``. Times are
     epoch milliseconds.
     """
@@ -714,6 +726,9 @@ class ProjectManagerState(BaseModel):
     promoted_from_row_id: str | None = None
     promoted_at: int | None = None
     updated_at: int | None = None
+    vacated_from_row_id: str | None = None
+    vacated_at: int | None = None
+    initialisable: bool
     link_set: list[str] = []
 
 

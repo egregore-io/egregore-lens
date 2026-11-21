@@ -2254,6 +2254,208 @@ describe("project integration action items read status", () => {
     behaviour = "garbage";
     expect(source.readStatus!()).toBeUndefined();
   });
+
+  // The provider controls every object the door touches (the binding, its
+  // actionItems source, the readStatus property and the returned status), so
+  // the whole read is one contained transaction: any getter or call may
+  // throw or retire the activation, and only a status read in full from the
+  // still-current activation and binding is returned.
+
+  /** A binding built by the test; getters are defined, never spread. */
+  function bindingPlugin(build: (base: Record<string, unknown>) => object) {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        const base: Record<string, unknown> = {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }: { projectId: string }) => ({
+            extensionId: "lens.testnexus",
+            surfaceId: "home",
+            params: { projectId },
+          }),
+        };
+        ctx.projectIntegrations.bind(
+          "nexus",
+          build(base) as Parameters<PluginContext["projectIntegrations"]["bind"]>[1],
+        );
+      },
+    };
+    return plugin;
+  }
+
+  function sourceWith(extra: PropertyDescriptorMap) {
+    return Object.defineProperties(
+      { getSnapshot: () => [], subscribe: () => () => undefined, refresh: async () => [] },
+      extra,
+    );
+  }
+
+  async function settle(contribution: ReturnType<typeof register>["contribution"]) {
+    await waitFor(() =>
+      expect(contribution.activation!.getSnapshot()).toEqual({ status: "ready" }),
+    );
+  }
+
+  it("review witness: isolates the provider readStatus accessor", async () => {
+    const { source } = register(
+      bindingPlugin((base) =>
+        Object.assign(base, {
+          actionItems: sourceWith({
+            readStatus: {
+              get() {
+                throw new Error("readStatus getter broke");
+              },
+            },
+          }),
+        }),
+      ),
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("review witness: isolates returned status accessors", async () => {
+    const { source } = register(
+      statusPlugin(() => ({
+        get state() {
+          throw new Error("status state getter broke");
+        },
+      })).plugin,
+    );
+    await source.refresh();
+    expect(() => source.readStatus!()).not.toThrow();
+    expect(source.readStatus!()).toBeUndefined();
+  });
+
+  it("review witness: drops a status returned after its call retires the activation", async () => {
+    let retire = () => {};
+    const { source, contribution } = register(
+      statusPlugin(() => {
+        retire();
+        return { state: "stale", error: "retired provider status" };
+      }).plugin,
+    );
+    await source.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = source.readStatus!();
+    retire = () => {};
+    expect(contribution.activation!.getSnapshot().status).not.toBe("ready");
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when the binding's actionItems getter retires the activation", async () => {
+    let retire = () => {};
+    const source = sourceWith({
+      readStatus: { value: () => ({ state: "stale", error: "from a retired binding" }) },
+    });
+    const { source: door, contribution } = register(
+      bindingPlugin((base) =>
+        Object.defineProperty(base, "actionItems", {
+          get() {
+            retire();
+            return source;
+          },
+        }),
+      ),
+    );
+    await door.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = door.readStatus!();
+    retire = () => {};
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when the readStatus getter retires the activation", async () => {
+    let retire = () => {};
+    const { source, contribution } = register(
+      bindingPlugin((base) =>
+        Object.assign(base, {
+          actionItems: sourceWith({
+            readStatus: {
+              get() {
+                retire();
+                return () => ({ state: "stale", error: "from a retired getter" });
+              },
+            },
+          }),
+        }),
+      ),
+    );
+    await source.refresh();
+    retire = () => contribution.activation!.retry();
+    const result = source.readStatus!();
+    retire = () => {};
+    expect(result).toBeUndefined();
+    await settle(contribution);
+  });
+
+  it("drops a status when reading its state or error retires the activation", async () => {
+    for (const field of ["state", "error"] as const) {
+      __resetPluginActivations();
+      unregisterExtension("lens.testnexus");
+      let retire = () => {};
+      const { source, contribution } = register(
+        statusPlugin(() => ({
+          get state() {
+            if (field === "state") retire();
+            return "stale";
+          },
+          get error() {
+            if (field === "error") retire();
+            return "from a retired status";
+          },
+        })).plugin,
+      );
+      await source.refresh();
+      retire = () => contribution.activation!.retry();
+      const result = source.readStatus!();
+      retire = () => {};
+      expect(result, field).toBeUndefined();
+      await settle(contribution);
+    }
+  });
+
+  it("reads the source, the readStatus property and each status field exactly once into a plain status", async () => {
+    const reads = { actionItems: 0, readStatus: 0, state: 0, error: 0 };
+    const source = sourceWith({
+      readStatus: {
+        get() {
+          reads.readStatus += 1;
+          return () => ({
+            get state() {
+              reads.state += 1;
+              return "stale";
+            },
+            get error() {
+              reads.error += 1;
+              return "Backend offline";
+            },
+          });
+        },
+      },
+    });
+    const { source: door } = register(
+      bindingPlugin((base) =>
+        Object.defineProperty(base, "actionItems", {
+          get() {
+            reads.actionItems += 1;
+            return source;
+          },
+        }),
+      ),
+    );
+    await door.refresh();
+    Object.assign(reads, { actionItems: 0, readStatus: 0, state: 0, error: 0 });
+
+    const status = door.readStatus!();
+
+    expect(status).toEqual({ state: "stale", error: "Backend offline" });
+    expect(Object.getOwnPropertyDescriptor(status, "state")).toHaveProperty("value", "stale");
+    expect(reads).toEqual({ actionItems: 1, readStatus: 1, state: 1, error: 1 });
+  });
 });
 
 describe("dev proof seam (window.__lensPluginProof)", () => {

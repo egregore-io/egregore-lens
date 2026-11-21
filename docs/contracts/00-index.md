@@ -153,6 +153,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C38 lazy `readStatus` is one contained transaction. A
+  provider getter on `readStatus` or on the returned `state` threw out of
+  the door, and a status returned after the provider retired its own
+  activation escaped. The door now captures each provider value once
+  inside one try, re-checks the captured activation and binding from host
+  state only, and otherwise returns `undefined`.
+
 - 2026-11-21 — C38 lazy manifest door forwards `readStatus`.
   `makeLazyProjectActionItems` stripped the newly declared optional
   `readStatus`. It now forwards the current activation's provider status;

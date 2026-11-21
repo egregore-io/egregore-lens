@@ -1149,14 +1149,47 @@ function boundProjectActionItems(
   return activation.binds.projectIntegrations.get(integrationId)?.actionItems;
 }
 
-function projectActionItemsReadStatus(
-  status: unknown,
+/**
+ * The current provider's action items read status, as ONE contained
+ * transaction over provider-controlled objects. The binding, its actionItems
+ * source, the readStatus property and the returned status may all be getters
+ * or proxies that throw or retire the activation. So: look up the source,
+ * capture readStatus once, call it, read `state` and `error` once each into
+ * plain values, and only then check, from host state alone, that the exact
+ * activation and binding captured at the start are still current. Any throw,
+ * any retirement or rebinding, or any other shape yields `undefined`.
+ */
+function readProjectActionItemsStatus(
+  pluginId: string,
+  integrationId: string,
 ): ProjectActionItemsReadStatus | undefined {
-  if (!status || typeof status !== "object") return undefined;
-  const { state, error } = status as { state?: unknown; error?: unknown };
-  if (state === "current") return { state: "current" };
-  if (state === "stale" && typeof error === "string") return { state: "stale", error };
-  return undefined;
+  try {
+    const activation = getActivation(pluginId);
+    if (activation.status !== "ready") return undefined;
+    const bindings = activation.binds.projectIntegrations;
+    const binding = bindings.get(integrationId);
+    if (!binding) return undefined;
+    const source: unknown = binding.actionItems;
+    if (!source || typeof source !== "object") return undefined;
+    const read: unknown = (source as { readStatus?: unknown }).readStatus;
+    if (typeof read !== "function") return undefined;
+    const raw: unknown = Reflect.apply(read, source, []);
+    if (!raw || typeof raw !== "object") return undefined;
+    const state: unknown = (raw as { state?: unknown }).state;
+    let status: ProjectActionItemsReadStatus | undefined;
+    if (state === "current") {
+      status = { state: "current" };
+    } else if (state === "stale") {
+      const error: unknown = (raw as { error?: unknown }).error;
+      if (typeof error === "string") status = { state: "stale", error };
+    }
+    // Host state only: no provider getter is read from here on.
+    if (!isCurrentActivation(pluginId, activation)) return undefined;
+    if (bindings.get(integrationId) !== binding) return undefined;
+    return status;
+  } catch {
+    return undefined;
+  }
 }
 
 function makeLazyProjectActionItems(
@@ -1179,19 +1212,10 @@ function makeLazyProjectActionItems(
     },
     // Only the CURRENT activation's source can say whether its items are
     // current. No provider (not active, loading, failed, retired) or one that
-    // does not implement readStatus reports nothing; a provider's throw or an
-    // unknown shape also reports nothing. Never a fabricated status.
-    readStatus: () => {
-      const source = boundProjectActionItems(manifest.id, integrationId);
-      if (typeof source?.readStatus !== "function") return undefined;
-      let status: unknown;
-      try {
-        status = source.readStatus();
-      } catch {
-        return undefined;
-      }
-      return projectActionItemsReadStatus(status);
-    },
+    // does not implement readStatus reports nothing; a provider's throw, an
+    // unknown shape, or a retirement during the read also reports nothing.
+    // Never a fabricated status.
+    readStatus: () => readProjectActionItemsStatus(manifest.id, integrationId),
     subscribe: (listener) => {
       let source: ProjectActionItemsSource | undefined;
       let unsubscribeSource: () => void = () => undefined;

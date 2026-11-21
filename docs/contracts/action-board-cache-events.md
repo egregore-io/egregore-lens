@@ -146,9 +146,15 @@ for every field, a base: the value it last saved or adopted from the store.
   forwards the CURRENT activation's provider status. Before activation,
   while an activation is loading, failed or retired, or when the provider has
   no `readStatus`, it returns `undefined`: no leftover from a retired
-  provider and no fabricated `current`. A provider `readStatus` that throws
-  or returns an unknown shape also yields `undefined`. Activation changes
-  notify `subscribe` listeners, so consumers re-read it.
+  provider and no fabricated `current`. Each read is one contained
+  transaction over provider-controlled objects: look up the bound source,
+  read `readStatus` once, call it, read `state` and `error` once each into
+  a plain status, then check from host state alone that the exact
+  activation and binding captured at the start are still current. A throw
+  anywhere (including getters on the binding, the source, `readStatus` or
+  the returned fields), an unknown shape, or a retirement or rebinding
+  during the read yields `undefined`. Activation changes notify `subscribe`
+  listeners, so consumers re-read it.
 - The coding panel shows the last loaded tickets together with
   "Could not refresh tickets (error). Showing the last loaded tickets." while
   the status is `stale`. It isolates every call into the source (subscribe,

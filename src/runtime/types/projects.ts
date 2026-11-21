@@ -22,6 +22,7 @@ export type {
   ProjectManagerLinkRef,
   ProjectManagerPolicy,
   ProjectManagerPromotion,
+  ProjectManagerScopedExpected,
   ProjectManagerState,
   ProjectManagerStatus,
   ProjectManagerUnavailableCode,

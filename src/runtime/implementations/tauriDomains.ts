@@ -259,11 +259,24 @@ export interface ProjectManagerExpected {
   designation_revision: number;
   /** Ids of ALL runtime links of the project, of every kind; compared as a set. */
   link_set: readonly string[];
+  /**
+   * The trusted host's per-call PM-eligibility assertion: 1-16 unique link
+   * kinds, order without meaning. Required by initialise, set and promotion;
+   * never sent by clear or reset. It is not a verified registry version and
+   * is never persisted. It must come from a reviewed host/provider PM
+   * eligibility declaration (not `fleet.kinds`); this slice has none yet.
+   */
+  eligible_kinds?: readonly string[];
 }
 
-/** Evidence for promoting the next link when the PM's link is removed. */
+/** A capture that carries the eligible scope (initialise, set, promotion). */
+export type ProjectManagerScopedExpected = ProjectManagerExpected & {
+  eligible_kinds: readonly string[];
+};
+
+/** Evidence for promoting R[0] when the PM's link is removed. */
 export interface ProjectManagerPromotion {
-  expected: ProjectManagerExpected;
+  expected: ProjectManagerScopedExpected;
   candidate: ProjectManagerCandidate;
 }
 
@@ -279,6 +292,12 @@ export interface ProjectManagerState {
   promoted_at: number | null;
   /** Epoch milliseconds; `null` when the project has no designation row. */
   updated_at: number | null;
+  /** The link removal that left the designation unset without a valid promotion. */
+  vacated_from_row_id: string | null;
+  /** Epoch milliseconds. */
+  vacated_at: number | null;
+  /** Derived: no row, or `auto` with no reference and no vacated record. */
+  initialisable: boolean;
   /** Ids of all the project's runtime links in association order (created_at, id). */
   link_set: string[];
 }
@@ -1427,6 +1446,15 @@ function projectManagerExpectedArgs(expected: ProjectManagerExpected): Record<st
   };
 }
 
+function projectManagerScopedExpectedArgs(
+  expected: ProjectManagerScopedExpected,
+): Record<string, unknown> {
+  return {
+    ...projectManagerExpectedArgs(expected),
+    eligible_kinds: [...expected.eligible_kinds],
+  };
+}
+
 function projectManagerCandidateArgs(candidate: ProjectManagerCandidate): Record<string, unknown> {
   return {
     link_row_id: candidate.link_row_id,
@@ -1439,7 +1467,7 @@ function projectManagerCandidateArgs(candidate: ProjectManagerCandidate): Record
 
 function projectManagerPromotionArgs(promotion: ProjectManagerPromotion): Record<string, unknown> {
   return {
-    expected: projectManagerExpectedArgs(promotion.expected),
+    expected: projectManagerScopedExpectedArgs(promotion.expected),
     candidate: projectManagerCandidateArgs(promotion.candidate),
   };
 }
@@ -1481,6 +1509,9 @@ function normaliseProjectManagerState(raw: unknown, project_id: string): Project
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
     throw new Error("invalid project manager revision");
   }
+  if (typeof value.initialisable !== "boolean") {
+    throw new Error("invalid project manager initialisable");
+  }
   const link = value.link == null ? null : projectManagerRecord(value.link, "link");
   const evidence = value.evidence == null ? null : projectManagerRecord(value.evidence, "evidence");
   return {
@@ -1505,6 +1536,9 @@ function normaliseProjectManagerState(raw: unknown, project_id: string): Project
     promoted_from_row_id: projectManagerText(value.promoted_from_row_id),
     promoted_at: projectManagerNumber(value.promoted_at),
     updated_at: projectManagerNumber(value.updated_at),
+    vacated_from_row_id: projectManagerText(value.vacated_from_row_id),
+    vacated_at: projectManagerNumber(value.vacated_at),
+    initialisable: value.initialisable,
     link_set: Array.isArray(value.link_set)
       ? value.link_set.filter((id): id is string => typeof id === "string")
       : [],
@@ -1540,32 +1574,33 @@ export async function getProjectManager(project_id: string): Promise<ProjectMana
 }
 
 /**
- * Persist the auto selection: only applies to `auto` with no stored
- * reference, and only when `candidate` is the first link of its kind in
- * association order. Otherwise `unavailable` (no later link is taken).
+ * Persist the auto selection: only while `initialisable` (never initialised
+ * or reset to auto), and only when `candidate` is the first link of the
+ * declared eligible kinds in association order. Otherwise `unavailable` (no
+ * later link is taken) or `not_initialisable`.
  */
 export async function initialiseProjectManager(
   project_id: string,
-  expected: ProjectManagerExpected,
+  expected: ProjectManagerScopedExpected,
   candidate?: ProjectManagerCandidate,
 ): Promise<ProjectManagerWriteResult> {
   const raw = await invokeBackend<unknown>("projects.project_manager_initialise", {
     project_id,
-    expected: projectManagerExpectedArgs(expected),
+    expected: projectManagerScopedExpectedArgs(expected),
     ...(candidate !== undefined ? { candidate: projectManagerCandidateArgs(candidate) } : {}),
   });
   return normaliseProjectManagerWriteResult(raw, project_id);
 }
 
-/** Store an explicit choice of one of the project's links. */
+/** Store an explicit choice of one of the project's links of an eligible kind. */
 export async function setProjectManager(
   project_id: string,
-  expected: ProjectManagerExpected,
+  expected: ProjectManagerScopedExpected,
   candidate: ProjectManagerCandidate,
 ): Promise<ProjectManagerWriteResult> {
   const raw = await invokeBackend<unknown>("projects.project_manager_set", {
     project_id,
-    expected: projectManagerExpectedArgs(expected),
+    expected: projectManagerScopedExpectedArgs(expected),
     candidate: projectManagerCandidateArgs(candidate),
   });
   return normaliseProjectManagerWriteResult(raw, project_id);
@@ -1583,7 +1618,10 @@ export async function clearProjectManager(
   return normaliseProjectManagerWriteResult(raw, project_id);
 }
 
-/** Store `auto` with no selection, unset until initialised again. */
+/**
+ * Store `auto` with no selection and no vacated record: the explicit action
+ * that reopens initialisation (a real commit after a vacating removal).
+ */
 export async function resetProjectManagerToAuto(
   project_id: string,
   expected: ProjectManagerExpected,

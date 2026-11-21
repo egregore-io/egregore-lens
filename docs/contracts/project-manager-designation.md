@@ -232,8 +232,8 @@ existing owner and not-found rules and before it is deleted,
 | Method | Wire |
 |---|---|
 | `getManager(projectId)` → `ProjectManagerState` | `projects.project_manager_get` |
-| `initialiseManager(projectId, expected, candidate?)` → `ProjectManagerWriteResult` | `projects.project_manager_initialise` |
-| `setManager(projectId, expected, candidate)` | `projects.project_manager_set` |
+| `initialiseManager(projectId, scopedExpected, candidate?)` → `ProjectManagerWriteResult` | `projects.project_manager_initialise` |
+| `setManager(projectId, scopedExpected, candidate)` | `projects.project_manager_set` |
 | `clearManager(projectId, expected)` | `projects.project_manager_clear` |
 | `resetManagerToAuto(projectId, expected)` | `projects.project_manager_reset_to_auto` |
 | `removeRuntimeLink(projectId, linkId, {promotion?})` → `ProjectDetail` | `projects.remove_project_runtime_link` |
@@ -243,16 +243,23 @@ existing owner and not-found rules and before it is deleted,
   `ProjectManagerWriteResult` (a discriminated union on `status`; the
   `unchanged`, `unavailable` and `conflict` members carry their typed `code`,
   `message` and `state`), `ProjectManagerExpected`,
-  `ProjectManagerCandidate`, `ProjectManagerEvidence`,
-  `ProjectManagerPromotion`, `ProjectManagerChange` (the event fragment).
+  `ProjectManagerScopedExpected` (an `expected` that carries
+  `eligible_kinds`, required by `initialiseManager`, `setManager` and
+  `ProjectManagerPromotion`), `ProjectManagerCandidate`,
+  `ProjectManagerEvidence`, `ProjectManagerPromotion`,
+  `ProjectManagerChange` (the event fragment). `ProjectManagerState` carries
+  `vacated_from_row_id`, `vacated_at` and `initialisable`.
 - Bindings rebuild the arguments from the known fields only, so extra
   properties never reach the backend; `candidate` and `promotion` are sent
-  only when given. `removeScopedRuntimeLink` is unchanged and has no
-  promotion parameter.
+  only when given, and `eligible_kinds` only by initialise, set and
+  promotion (clear and reset never send one). `removeScopedRuntimeLink` is
+  unchanged and has no promotion parameter. Nothing in the runtime builds a
+  scope: callers pass the trusted host's assertion, and none exists in this
+  slice outside test fixtures.
 - Results are normalised: absent optional fields become `null` and
   `link_set` an array; a committed result is `{status, state}`. A status,
-  code, policy, derived status or revision outside the contract throws
-  instead of being guessed.
+  code, policy, derived status, revision or a non-boolean `initialisable`
+  outside the contract throws instead of being guessed.
 - The test runtime marks `projects` unsupported as a whole, so it needs no
   entry.
 

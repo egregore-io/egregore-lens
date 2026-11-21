@@ -30,12 +30,20 @@ import {
   setProjectManager,
   type ProjectManagerCandidate,
   type ProjectManagerExpected,
+  type ProjectManagerScopedExpected,
   type ProjectManagerState,
 } from "./tauriDomains";
 
 const GW = "http://127.0.0.1:8765";
 
-const expected: ProjectManagerExpected = {
+// Fixture scope: a trusted-host PM-eligibility assertion, never derived here.
+const expected: ProjectManagerScopedExpected = {
+  designation_revision: 3,
+  link_set: ["link-1", "link-2"],
+  eligible_kinds: ["example.agent"],
+};
+
+const unscoped: ProjectManagerExpected = {
   designation_revision: 3,
   link_set: ["link-1", "link-2"],
 };
@@ -58,6 +66,9 @@ const state: ProjectManagerState = {
   promoted_from_row_id: null,
   promoted_at: null,
   updated_at: 1_700_000_000_500,
+  vacated_from_row_id: null,
+  vacated_at: null,
+  initialisable: false,
   link_set: ["link-1", "link-2"],
 };
 
@@ -78,9 +89,14 @@ describe("project manager runtime domain", () => {
     await getProjectManager("project-1");
     await initialiseProjectManager("project-1", expected, candidate);
     await initialiseProjectManager("project-1", expected);
-    await setProjectManager("project-1", { ...expected, extra: 1 } as ProjectManagerExpected, smuggled);
+    await setProjectManager(
+      "project-1",
+      { ...expected, extra: 1 } as ProjectManagerScopedExpected,
+      smuggled,
+    );
+    // clear and reset take no scope: a supplied one is not sent.
     await clearProjectManager("project-1", expected);
-    await resetProjectManagerToAuto("project-1", expected);
+    await resetProjectManagerToAuto("project-1", unscoped);
 
     expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
       ["projects.project_manager_get", { project_id: "project-1" }],
@@ -90,8 +106,8 @@ describe("project manager runtime domain", () => {
       ],
       ["projects.project_manager_initialise", { project_id: "project-1", expected }],
       ["projects.project_manager_set", { project_id: "project-1", expected, candidate }],
-      ["projects.project_manager_clear", { project_id: "project-1", expected }],
-      ["projects.project_manager_reset_to_auto", { project_id: "project-1", expected }],
+      ["projects.project_manager_clear", { project_id: "project-1", expected: unscoped }],
+      ["projects.project_manager_reset_to_auto", { project_id: "project-1", expected: unscoped }],
     ]);
   });
 
@@ -129,6 +145,7 @@ describe("project manager runtime domain", () => {
       policy: "auto",
       revision: 0,
       status: "unset",
+      initialisable: true,
     });
     await expect(getProjectManager("project-1")).resolves.toStrictEqual({
       project_id: "project-1",
@@ -140,8 +157,24 @@ describe("project manager runtime domain", () => {
       promoted_from_row_id: null,
       promoted_at: null,
       updated_at: null,
+      vacated_from_row_id: null,
+      vacated_at: null,
+      initialisable: true,
       link_set: [],
     });
+
+    const vacated = {
+      ...state,
+      policy: "auto",
+      status: "unset",
+      link: null,
+      evidence: null,
+      vacated_from_row_id: "link-0",
+      vacated_at: 1_700_000_000_900,
+      initialisable: false,
+    };
+    vi.mocked(invokeBackend).mockResolvedValueOnce(vacated);
+    await expect(getProjectManager("project-1")).resolves.toStrictEqual(vacated);
   });
 
   it("normalises every write result, including the conflict with the current state", async () => {
@@ -196,6 +229,8 @@ describe("project manager runtime domain", () => {
       { status: "committed", state: { ...state, policy: "manual" } },
       { status: "committed", state: { ...state, status: "live" } },
       { status: "committed", state: { ...state, revision: -1 } },
+      { status: "committed", state: { ...state, initialisable: "yes" } },
+      { status: "committed", state: { ...state, initialisable: undefined } },
       { status: "committed" },
     ]) {
       vi.mocked(invokeBackend).mockResolvedValueOnce(raw);

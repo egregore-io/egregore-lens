@@ -710,7 +710,8 @@ export function makeConversation(
           onSubmit: async (text, preparedClientMessageId) => {
             requireSendReady();
             const usesPrompt =
-              mode === "session" && ui.sessionTextUsesPrompt(target, text);
+              mode === "session" &&
+              ui.sessionTextUsesPrompt(target, text, sessionAuthority);
             const clientMessageId = usesPrompt
               ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
               : null;
@@ -749,7 +750,11 @@ export function makeConversation(
                       ...(frozen ? { modelPrompt: frozen } : {}),
                       ...(sessionAuthority ? { sessionAuthority } : {}),
                     }
-                  : undefined,
+                  : // A slash command still routes through this lane's own
+                    // catalog and authority, never the name.
+                    sessionAuthority
+                    ? { sessionAuthority }
+                    : undefined,
               );
               setReplyTarget(null);
             } catch (error) {

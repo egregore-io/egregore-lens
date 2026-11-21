@@ -577,9 +577,22 @@ class AddProjectRuntimeLinkArgs(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
-class RemoveProjectRuntimeLinkArgs(BaseModel):
+class _RemoveRuntimeLinkTarget(BaseModel):
     project_id: str
     link_id: str
+
+
+class RemoveProjectRuntimeLinkArgs(_RemoveRuntimeLinkTarget):
+    """Trusted Projects path: remove any link of the project by id.
+
+    ``promotion`` is optional host evidence used only when the removed link is
+    the project manager (C41): the candidate must be exactly the next link of
+    the removed link's kind after it in association order, re-checked in the
+    delete transaction. Without valid evidence the project manager becomes
+    unset; it is never guessed.
+    """
+
+    promotion: ProjectManagerPromotion | None = None
 
 
 class ProjectRuntimeLinkOwner(BaseModel):
@@ -593,8 +606,13 @@ class AddScopedProjectRuntimeLinkArgs(AddProjectRuntimeLinkArgs):
     owner: ProjectRuntimeLinkOwner
 
 
-class RemoveScopedProjectRuntimeLinkArgs(RemoveProjectRuntimeLinkArgs):
-    """Remove a runtime link only if this provider integration owns it."""
+class RemoveScopedProjectRuntimeLinkArgs(_RemoveRuntimeLinkTarget):
+    """Remove a runtime link only if this provider integration owns it.
+
+    There is no ``promotion`` field: the scoped provider path cannot supply
+    project manager evidence (an extra key is ignored), so removing the
+    project manager's link here always leaves it unset.
+    """
 
     owner: ProjectRuntimeLinkOwner
 
@@ -720,6 +738,18 @@ class ProjectManagerWriteResult(BaseModel):
     code: str | None = None
     message: str = ""
     state: ProjectManagerState
+
+
+class ProjectManagerPromotion(BaseModel):
+    """Trusted-host evidence for promoting the next link when the project
+    manager's link is removed (``RemoveProjectRuntimeLinkArgs.promotion``)."""
+
+    expected: ProjectManagerExpected
+    candidate: ProjectManagerCandidate
+
+
+# Defined after the runtime-link remove arguments that reference it.
+RemoveProjectRuntimeLinkArgs.model_rebuild()
 
 
 class RefLookupArgs(BaseModel):

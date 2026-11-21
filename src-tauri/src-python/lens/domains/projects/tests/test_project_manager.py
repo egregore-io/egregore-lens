@@ -806,3 +806,313 @@ def test_metadata_edit_and_duplicate_upsert_keep_designation_and_order(db: Path,
     reset = _reset(project_id, _expected(after)).state
     assert _initialise(project_id, _expected(reset), _cand(second)).code == "not_first_link"
     assert _initialise(project_id, _expected(reset), _cand(first)).status == "committed"
+
+
+# ---------------------------------------------------------------------------
+# link removal (crud._delete_runtime_link, both paths)
+# ---------------------------------------------------------------------------
+
+def _remove(project_id: str, link_id: str, promotion: dict[str, Any] | None = None) -> Any:
+    from lens.domains.projects.crud import remove_project_runtime_link_impl
+    from lens.schemas import RemoveProjectRuntimeLinkArgs
+
+    body = RemoveProjectRuntimeLinkArgs(project_id=project_id, link_id=link_id, promotion=promotion)
+    return _run(remove_project_runtime_link_impl(body, _FakeHandle()))
+
+
+def _remove_scoped(project_id: str, link_id: str, **extra: Any) -> Any:
+    from lens.domains.projects.crud import remove_scoped_project_runtime_link_impl
+    from lens.schemas import RemoveScopedProjectRuntimeLinkArgs
+
+    body = RemoveScopedProjectRuntimeLinkArgs(project_id=project_id, link_id=link_id, owner=_OWNER, **extra)
+    return _run(remove_scoped_project_runtime_link_impl(body, _FakeHandle()))
+
+
+def _promotion(state: Any, link: Any, **candidate_overrides: Any) -> dict[str, Any]:
+    return {"expected": _expected(state), "candidate": _cand(link, **candidate_overrides)}
+
+
+def _crew(project_id: str) -> tuple[Any, Any, Any, Any]:
+    """A thread link first, then agent links A, B and C."""
+    _link(project_id, "ops", kind=_THREAD)
+    a = _link(project_id, "paul")
+    b = _link(project_id, "trisha")
+    c = _link(project_id, "bob")
+    return a, b, c, _get(project_id)
+
+
+def _link_ids(project_id: str) -> list[str]:
+    return list(_get(project_id).link_set)
+
+
+def test_removing_the_pm_link_with_evidence_for_the_next_link_promotes_it(db: Path, events: _Events) -> None:
+    project_id = _project("Promote")
+    a, b, _c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a, observed_at=1)).state
+    events.calls.clear()
+
+    detail = _remove(project_id, a.id, _promotion(pm, b, observed_at=_OBSERVED + 9))
+
+    assert a.id not in {link.id for link in detail.runtime_links}
+    after = _get(project_id)
+    assert (after.policy, after.status, after.revision) == ("auto", "set", 2)
+    assert after.link.link_row_id == b.id
+    assert after.evidence.model_dump() == {"observed_at": _OBSERVED + 9, "source": _GW}
+    assert after.promoted_from_row_id == a.id
+    assert after.promoted_at is not None
+    assert len(events.calls) == 1
+    name, payload, committed = events.calls[0]
+    assert (name, payload) == (
+        "projects_changed",
+        {"id": project_id, "runtime_link_removed": a.id,
+         "project_manager": {"change": "promoted", "revision": 2}},
+    )
+    assert [(row[2], row[9]) for row in committed] == [(b.id, a.id)]
+
+
+def test_promotion_takes_the_link_after_an_explicit_pm_in_association_order(db: Path, events: _Events) -> None:
+    project_id = _project("Promote explicit")
+    a, b, c, state = _crew(project_id)
+    pm = _set(project_id, _expected(state), _cand(b)).state
+
+    _remove(project_id, b.id, _promotion(pm, c))
+
+    after = _get(project_id)
+    assert (after.policy, after.link.link_row_id, after.promoted_from_row_id, after.revision) == (
+        "explicit", c.id, b.id, 2,
+    )
+    # A later explicit choice clears the promotion record.
+    chosen = _set(project_id, _expected(after), _cand(a)).state
+    assert (chosen.promoted_from_row_id, chosen.promoted_at) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",  # control: the same setup promotes with exact evidence
+        "absent",
+        "later link",
+        "earlier link",
+        "the removed link",
+        "stale revision",
+        "stale link set",
+        "wrong target",
+        "evidence source",
+        "other project",
+        "next link of another kind",
+    ],
+)
+def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
+    db: Path, events: _Events, case: str
+) -> None:
+    project_id = _project(f"Unset {case}")
+    other_project = _project(f"Unset other {case}")
+    foreign = _link(other_project, "bob")
+    a, b, c, state = _crew(project_id)
+    _set(project_id, _expected(state), _cand(b))
+    # Links of the candidate's kind and of another kind, both after C.
+    zoe = _link(project_id, "zoe")
+    late_thread = _link(project_id, "later-thread", kind=_THREAD)
+    pm = _get(project_id)  # the capture every case below shares
+    promotions: dict[str, dict[str, Any] | None] = {
+        "valid": _promotion(pm, c),
+        "absent": None,
+        "later link": _promotion(pm, zoe),
+        "earlier link": _promotion(pm, a),
+        "the removed link": _promotion(pm, b),
+        "stale revision": {"expected": _expected(pm, designation_revision=0), "candidate": _cand(c)},
+        "stale link set": {"expected": _expected(pm, link_set=pm.link_set[:-1]), "candidate": _cand(c)},
+        "wrong target": _promotion(pm, c, target_id="paul"),
+        "evidence source": _promotion(pm, c, evidence_source=_OTHER_GW),
+        "other project": _promotion(pm, foreign),
+        "next link of another kind": _promotion(pm, late_thread),
+    }
+    assert _get(project_id) == pm  # building the cases changed nothing
+    events.calls.clear()
+
+    _remove(project_id, b.id, promotions[case])
+
+    after = _get(project_id)
+    assert after.revision == 2
+    assert b.id not in after.link_set
+    if case == "valid":
+        assert (after.policy, after.status, after.link.link_row_id, after.promoted_from_row_id) == (
+            "explicit", "set", c.id, b.id,
+        )
+        change = "promoted"
+    else:
+        assert (after.policy, after.status, after.link, after.evidence) == ("explicit", "unset", None, None)
+        assert (after.promoted_from_row_id, after.promoted_at) == (None, None)
+        change = "unset"
+    assert [(c_[0], c_[1]) for c_ in events.calls] == [
+        ("projects_changed", {"id": project_id, "runtime_link_removed": b.id,
+                              "project_manager": {"change": change, "revision": 2}}),
+    ]
+
+
+def test_removing_the_last_pm_link_does_not_wrap_to_the_first(db: Path) -> None:
+    project_id = _project("No wrap")
+    a, _b, c, state = _crew(project_id)
+    pm = _set(project_id, _expected(state), _cand(c)).state
+
+    _remove(project_id, c.id, _promotion(pm, a))
+
+    after = _get(project_id)
+    assert (after.policy, after.status, after.revision) == ("explicit", "unset", 2)
+
+
+def test_scoped_delete_of_the_pm_link_always_unsets(db: Path, events: _Events) -> None:
+    from lens.schemas import RemoveScopedProjectRuntimeLinkArgs
+
+    assert "promotion" not in RemoveScopedProjectRuntimeLinkArgs.model_fields
+    project_id = _project("Scoped unset")
+    first = _scoped_link(project_id, "paul")
+    second = _scoped_link(project_id, "trisha")
+    state = _get(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(first)).state
+    events.calls.clear()
+
+    # Even a valid-looking promotion in the arguments never reaches storage.
+    receipt = _remove_scoped(project_id, first.id, promotion=_promotion(pm, second))
+
+    assert receipt.id == first.id
+    after = _get(project_id)
+    assert (after.policy, after.status, after.link, after.revision) == ("auto", "unset", None, 2)
+    assert [(c[0], c[1]) for c in events.calls] == [
+        ("projects_changed", {"id": project_id, "runtime_link_removed": first.id,
+                              "project_manager": {"change": "unset", "revision": 2}}),
+    ]
+
+
+def test_the_scoped_path_cannot_be_handed_promotion_evidence(db: Path) -> None:
+    from lens.domains.projects.crud import _delete_runtime_link
+    from lens.schemas import ProjectManagerPromotion, RemoveScopedProjectRuntimeLinkArgs
+
+    project_id = _project("Scoped guard")
+    first = _scoped_link(project_id, "paul")
+    second = _scoped_link(project_id, "trisha")
+    pm = _initialise(project_id, _expected(_get(project_id)), _cand(first)).state
+    body = RemoveScopedProjectRuntimeLinkArgs(project_id=project_id, link_id=first.id, owner=_OWNER)
+
+    with pytest.raises(RuntimeError, match="scoped runtime link path cannot carry"):
+        _delete_runtime_link(
+            body,
+            owner=("lens.example", "agents"),
+            promotion=ProjectManagerPromotion(**_promotion(pm, second)),
+        )
+    assert first.id in _link_ids(project_id)
+    assert _get(project_id) == pm
+
+
+def test_removing_another_link_never_changes_the_designation(db: Path, events: _Events) -> None:
+    project_id = _project("Other link")
+    a, b, c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a)).state
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    _remove(project_id, c.id, _promotion(pm, b))
+    _remove(project_id, state.link_set[0])  # the thread link
+    _remove_scoped_target = _scoped_link(project_id, "scoped")
+    events.calls.pop()
+    _remove_scoped(project_id, _remove_scoped_target.id)
+
+    assert _pm_rows(db) == rows
+    after = _get(project_id)
+    assert (after.revision, after.link.link_row_id, after.status) == (1, a.id, "set")
+    assert [payload for _n, payload, _r in events.calls] == [
+        {"id": project_id, "runtime_link_removed": c.id},
+        {"id": project_id, "runtime_link_removed": state.link_set[0]},
+        {"id": project_id, "runtime_link_removed": _remove_scoped_target.id},
+    ]
+
+
+@pytest.mark.parametrize("policy", ["cleared", "unset auto", "no row"])
+def test_link_removals_change_nothing_without_a_stored_reference(db: Path, events: _Events, policy: str) -> None:
+    project_id = _project(f"Nothing {policy}")
+    a, b, _c, state = _crew(project_id)
+    if policy == "cleared":
+        state = _clear(project_id, _expected(state)).state
+    elif policy == "unset auto":
+        state = _set(project_id, _expected(state), _cand(a)).state
+        state = _reset(project_id, _expected(state)).state
+    rows = _pm_rows(db)
+    events.calls.clear()
+
+    _remove(project_id, a.id, _promotion(state, b))
+
+    assert _pm_rows(db) == rows
+    assert [payload for _n, payload, _r in events.calls] == [
+        {"id": project_id, "runtime_link_removed": a.id},
+    ]
+
+
+def test_delete_then_readd_does_not_resurrect_the_designation(db: Path, events: _Events) -> None:
+    project_id = _project("Readd")
+    a = _link(project_id, "paul")
+    b = _link(project_id, "trisha")
+    pm = _initialise(project_id, _expected(_get(project_id)), _cand(a)).state
+
+    _remove(project_id, a.id)
+    unset = _get(project_id)
+    events.calls.clear()
+    again = _link(project_id, "paul")
+
+    assert again.id != a.id
+    after = _get(project_id)
+    assert after == unset.model_copy(update={"link_set": [b.id, again.id]})
+    assert (after.status, after.link, after.revision) == ("unset", None, pm.revision + 1)
+    assert all("project_manager" not in payload for _n, payload, _r in events.calls)
+    # The re-added link is now the newest, so the auto selection is not it.
+    assert _initialise(project_id, _expected(after), _cand(again)).code == "not_first_link"
+    assert _initialise(project_id, _expected(after), _cand(b)).state.link.link_row_id == b.id
+
+
+def test_delete_refusals_keep_the_existing_rules_and_change_nothing(db: Path, events: _Events) -> None:
+    project_id = _project("Refusals")
+    other_project = _project("Refusals other")
+    a, b, _c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a)).state
+    rows = _pm_rows(db)
+    links = _link_ids(project_id)
+    promotion = _promotion(pm, b)
+    events.calls.clear()
+
+    with pytest.raises(RuntimeError, match=f"project runtime link not found: {'0' * 32}"):
+        _remove(project_id, "0" * 32, promotion)
+    with pytest.raises(RuntimeError, match=f"project runtime link not found: {a.id}"):
+        _remove(other_project, a.id, promotion)
+    with pytest.raises(RuntimeError, match="project not found"):
+        _remove("nosuchproject1", a.id, promotion)
+    with pytest.raises(RuntimeError, match=f"project runtime link not found: {a.id}"):
+        _remove_scoped(project_id, a.id)  # unstamped: not this owner's row
+    with pytest.raises(RuntimeError, match="invalid candidate kind"):
+        _remove(project_id, a.id, _promotion(pm, b, kind="Bad Kind"))
+
+    assert _pm_rows(db) == rows
+    assert _link_ids(project_id) == links
+    assert events.calls == []
+
+
+def test_link_delete_and_designation_change_commit_together(db: Path, events: _Events) -> None:
+    project_id = _project("Atomic")
+    a, b, _c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a)).state
+    rows = _pm_rows(db)
+    conn = _raw(db)
+    try:
+        conn.execute(
+            "CREATE TRIGGER fail_link_delete BEFORE DELETE ON project_runtime_links"
+            " BEGIN SELECT RAISE(ABORT, 'delete failed'); END"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    events.calls.clear()
+
+    with pytest.raises(sqlite3.IntegrityError, match="delete failed"):
+        _remove(project_id, a.id, _promotion(pm, b))
+
+    assert _pm_rows(db) == rows
+    assert a.id in _link_ids(project_id)
+    assert events.calls == []

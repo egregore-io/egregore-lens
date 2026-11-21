@@ -38,6 +38,15 @@ updated_at, provider_id, integration_id}`.
 | Trusted Projects API | `projects.addRuntimeLink`, `projects.removeRuntimeLink` | none (rows stay unstamped) | any row of the project, by `(project_id, id)` | `ProjectDetail` |
 | Scoped provider door | `projects.addScopedRuntimeLink`, `projects.removeScopedRuntimeLink` | `{provider_id, integration_id}` | only a row with the same project, id and owner | bounded receipt |
 
+Both remove paths converge on one delete core that also maintains the
+project manager designation ([C41](./project-manager-designation.md)) in
+the same transaction, with one `projects_changed` after commit that carries
+`project_manager: {change, revision}` only when the designation changed.
+Only the trusted remove accepts the optional `promotion` evidence; the
+scoped remove has no such field, so removing the project manager's link
+through the provider door always leaves it unset. Owner and not-found rules
+and refusal texts are unchanged.
+
 A scoped add that collides on identity with another owner's row or an
 unstamped row writes nothing and is refused. A duplicate of the provider's own
 row keeps `id` and `created_at`, refreshes `updated_at`, and replaces `role` or

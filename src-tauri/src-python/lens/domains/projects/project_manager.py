@@ -57,6 +57,7 @@ from lens.schemas import (
     ProjectManagerExpected,
     ProjectManagerGetArgs,
     ProjectManagerLinkRef,
+    ProjectManagerPromotion,
     ProjectManagerSelectArgs,
     ProjectManagerState,
     ProjectManagerWriteResult,
@@ -311,6 +312,13 @@ def _first_of_kind(links: list[_Link], kind: str) -> _Link | None:
     return next((link for link in links if link.kind == kind), None)
 
 
+def _next_of_kind_after(links: list[_Link], kind: str, removed: _Link) -> _Link | None:
+    """The first link of ``kind`` after ``removed`` in association order (no wrap)."""
+    return next(
+        (link for link in links if link.kind == kind and link.order > removed.order), None
+    )
+
+
 def _write(
     conn: "sqlite3.Connection",
     project_id: str,
@@ -355,6 +363,91 @@ def _write(
             (*values, project_id),
         )
     return revision
+
+
+# ---------------------------------------------------------------------------
+# Link removal (called by crud._delete_runtime_link for both write paths)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class _Promotion:
+    expected: _Expected
+    candidate: _Candidate
+
+
+def validated_promotion(promotion: ProjectManagerPromotion | None) -> _Promotion | None:
+    """Validate trusted-host promotion evidence before the delete transaction.
+
+    Malformed evidence raises, so the delete is refused before anything is
+    written. Well-formed evidence that does not hold in the transaction never
+    refuses the delete; it leaves the project manager unset.
+    """
+    if promotion is None:
+        return None
+    return _Promotion(
+        expected=_validated_expected(promotion.expected),
+        candidate=_validated_candidate(promotion.candidate),
+    )
+
+
+def _promotion_target(
+    row: _Row, links: list[_Link], removed: _Link, promotion: _Promotion | None
+) -> _Candidate | None:
+    """The candidate to promote, only when every check holds in this transaction.
+
+    The successor is anchored to the removed link's own kind (the kind the
+    project manager was selected as), so a candidate of another kind can
+    never skip the next link of that kind.
+    """
+    if promotion is None or _expected_conflict(row, links, promotion.expected) is not None:
+        return None
+    link = _matching_link(links, promotion.candidate)
+    if link is None or link.id == removed.id or link.kind != removed.kind:
+        return None
+    following = _next_of_kind_after(links, removed.kind, removed)
+    if following is None or following.id != link.id:
+        return None
+    return promotion.candidate
+
+
+def apply_runtime_link_removal(
+    conn: "sqlite3.Connection",
+    project_id: str,
+    removed_link_id: str,
+    promotion: _Promotion | None,
+    now: float,
+) -> dict[str, Any] | None:
+    """Update the designation for a link that is about to be deleted.
+
+    Runs inside the caller's ``BEGIN IMMEDIATE`` delete transaction, after the
+    caller found the row (owner and not-found rules are the caller's) and
+    BEFORE the row is deleted, so ``expected.link_set`` is compared with the
+    links the caller saw. Only a removal of the stored reference changes
+    anything: with valid promotion evidence for the next link of the removed
+    link's kind after it in association order (no wrap-around) it is promoted
+    (policy unchanged, promotion recorded); otherwise the reference is cleared
+    and the policy is
+    kept, so the project manager is unset, never a guessed successor. A
+    ``cleared`` designation, an unset one and a removal of any other link
+    change nothing and bump nothing. Returns the event fragment, or ``None``.
+    """
+    row = _read_row(conn, project_id)
+    if row is None or row.policy == "cleared" or row.link_row_id != removed_link_id:
+        return None
+    links = _read_links(conn, project_id)
+    removed = next(link for link in links if link.id == removed_link_id)
+    successor = _promotion_target(row, links, removed, promotion)
+    revision = _write(
+        conn,
+        project_id,
+        row,
+        policy=row.policy,
+        candidate=successor,
+        promoted_from_row_id=removed_link_id if successor is not None else None,
+        promoted_at=now if successor is not None else None,
+        now=now,
+    )
+    return {"change": "promoted" if successor is not None else "unset", "revision": revision}
 
 
 # ---------------------------------------------------------------------------

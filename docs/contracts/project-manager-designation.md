@@ -132,9 +132,53 @@ JavaScript or the network or waits for a roster.
   `{id, project_manager: {change: "initialised" | "set" | "cleared" |
   "reset_to_auto", revision}}`. `projects.updated_at` is not touched.
 
+## Link removal
+
+Both C35 remove paths (trusted `projects.remove_project_runtime_link` and
+scoped `projects.remove_scoped_project_runtime_link`) converge on
+`crud._delete_runtime_link`, and the designation is integrated there once:
+inside the delete's `BEGIN IMMEDIATE`, after the row is found under the
+existing owner and not-found rules and before it is deleted,
+`project_manager.apply_runtime_link_removal` runs.
+
+- The trusted remove takes an optional `promotion: {expected, candidate}`
+  (the shapes above), supplied by the trusted host. The scoped remove
+  arguments have no such field (an extra key is ignored), and
+  `_delete_runtime_link` refuses an owner together with promotion evidence.
+- Malformed promotion input raises before the transaction and nothing is
+  deleted. Well-formed evidence that does not hold never refuses the delete.
+- Removing the stored reference's link:
+  - with valid evidence, the candidate is promoted: policy unchanged,
+    reference and evidence replaced, `promoted_from_row_id` = the removed
+    link, `promoted_at` = now, revision + 1. Valid means: `expected` holds
+    (revision, and the link set as the caller saw it, including the link
+    being removed), the candidate matches a link of this project exactly
+    (identity, and evidence observed under its own source), its kind is the
+    removed link's kind, and it is exactly the NEXT link of that kind after
+    the removed one in association order. There is no wrap-around: removing
+    the last link of that kind promotes nothing.
+  - otherwise (no evidence, a later or earlier link, another kind, a stale
+    capture, a mismatch, a scoped delete) the reference, evidence and
+    promotion record are cleared and the policy is kept: the project manager
+    is UNSET, never a guessed successor. `explicit` or `auto` with no
+    reference stays distinct from `cleared`.
+- Removing any other link, or any link while the designation is `cleared`,
+  unset or absent, changes nothing and bumps nothing.
+- The delete and the designation change commit or roll back together.
+  Exactly one `projects_changed` is emitted after commit, as before,
+  extended with `project_manager: {change: "promoted" | "unset", revision}`
+  only when the designation changed. The result shapes (`ProjectDetail`,
+  the scoped receipt) are unchanged; the host reads the new state with `get`.
+- Delete then re-add does not resurrect a reference: the re-added link is a
+  new row id, so the stored `link_row_id` no longer matches. After an
+  integrated delete the designation is unset; after a removal that bypassed
+  the integration it reads `dangling`. Nothing re-attaches it on read. A
+  later `initialise` (auto with no reference) follows the normal first-link
+  rule, where a re-added link is the newest of its kind.
+
 ## Not covered (this slice)
 
-- The delete integration and runtime types (following commits).
+- Runtime types (following commit).
 - Any UI, the provider preflight, a plugin-facing PM door or manifest kind.
 - Copying the PM into new comment-thread recipients (deferred to its own
   boundary), sending and launching.
@@ -153,3 +197,10 @@ JavaScript or the network or waits for a roster.
   `_write`), wires in `lens/domains/projects/service.py`, shapes in
   `lens/schemas/projects.py`; tests
   `lens/domains/projects/tests/test_project_manager.py`.
+- Link removal: `crud._delete_runtime_link` (one call to
+  `apply_runtime_link_removal` before the `DELETE`, scoped-owner guard,
+  `_runtime_link_removed_payload`), `project_manager.validated_promotion`,
+  `_promotion_target`, `_next_of_kind_after`; same test file (promotion,
+  every unset case with a valid control, no wrap, scoped unset, other links
+  and cleared untouched, delete + re-add, refusal rules, atomic rollback,
+  one event after commit).

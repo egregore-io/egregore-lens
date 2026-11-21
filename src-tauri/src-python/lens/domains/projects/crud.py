@@ -34,6 +34,7 @@ from lens.schemas import (
     Project,
     ProjectDetail,
     ProjectListResult,
+    ProjectManagerPromotion,
     ProjectMeta,
     ProjectResource,
     ProjectResourceRelation,
@@ -754,17 +755,36 @@ def _write_runtime_link(
 
 
 def _delete_runtime_link(
-    body: RemoveProjectRuntimeLinkArgs,
+    body: RemoveProjectRuntimeLinkArgs | RemoveScopedProjectRuntimeLinkArgs,
     owner: tuple[str, str] | None,
-) -> ProjectRuntimeLink:
+    promotion: ProjectManagerPromotion | None = None,
+) -> tuple[ProjectRuntimeLink, dict[str, Any] | None]:
     """Delete one link scoped by project and, for the scoped path, by owner.
 
     Any miss (other project, other owner, unstamped or legacy row on the
     scoped path, unknown id) reads as the same not-found error. The trusted
     path additionally reports an unknown project as "project not found".
+
+    The project manager designation (C41) is integrated here, once, for both
+    paths: in the same transaction, after the row is found and before it is
+    deleted, ``apply_runtime_link_removal`` promotes or unsets the project
+    manager when this link is it. ``promotion`` is trusted-host evidence and
+    only the trusted path may pass it; the scoped path always unsets. Returns
+    the removed link and the designation change for the caller's one
+    after-commit event (``None`` when the designation did not change).
     """
+    from lens.domains.projects.project_manager import (
+        apply_runtime_link_removal,
+        validated_promotion,
+    )
+
+    if owner is not None and promotion is not None:
+        raise RuntimeError(
+            "the scoped runtime link path cannot carry project manager promotion evidence"
+        )
     project_id = _validate_project_id(body.project_id)
     link_id = _runtime_link_id(body.link_id)
+    checked_promotion = validated_promotion(promotion)
     now = time.time()
     with _connect_ui_cache_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -788,9 +808,21 @@ def _delete_runtime_link(
             ).fetchone()
         if row is None:
             raise RuntimeError(f"project runtime link not found: {link_id}")
+        project_manager = apply_runtime_link_removal(
+            conn, project_id, link_id, checked_promotion, now
+        )
         conn.execute("DELETE FROM project_runtime_links WHERE id = ?", (link_id,))
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
-    return _project_runtime_link_from_row(row)
+    return _project_runtime_link_from_row(row), project_manager
+
+
+def _runtime_link_removed_payload(
+    link: ProjectRuntimeLink, project_manager: dict[str, Any] | None
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": link.project_id, "runtime_link_removed": link.id}
+    if project_manager is not None:
+        payload["project_manager"] = project_manager
+    return payload
 
 
 async def add_project_runtime_link_impl(
@@ -808,9 +840,15 @@ async def remove_project_runtime_link_impl(
     body: RemoveProjectRuntimeLinkArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    """Trusted Projects path: remove any link of the project by (project_id, id)."""
-    link = _delete_runtime_link(body, owner=None)
-    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_removed": link.id})
+    """Trusted Projects path: remove any link of the project by (project_id, id).
+
+    ``body.promotion`` (optional) is the host's evidence for promoting the
+    next link when this link is the project manager (C41). One
+    ``projects_changed`` after commit, carrying ``project_manager`` when the
+    designation changed.
+    """
+    link, project_manager = _delete_runtime_link(body, owner=None, promotion=body.promotion)
+    emit_change(app_handle, "projects_changed", _runtime_link_removed_payload(link, project_manager))
     return _read_project_detail(link.project_id)
 
 
@@ -834,10 +872,14 @@ async def remove_scoped_project_runtime_link_impl(
     body: RemoveScopedProjectRuntimeLinkArgs,
     app_handle: "AppHandle",
 ) -> ProjectRuntimeLinkReceipt:
-    """Scoped provider path: remove only when project_id, id and owner all match."""
+    """Scoped provider path: remove only when project_id, id and owner all match.
+
+    No promotion evidence on this path: removing the project manager's link
+    here leaves it unset (C41).
+    """
     owner = _runtime_link_owner(body.owner)
-    link = _delete_runtime_link(body, owner=owner)
-    emit_change(app_handle, "projects_changed", {"id": link.project_id, "runtime_link_removed": link.id})
+    link, project_manager = _delete_runtime_link(body, owner=owner)
+    emit_change(app_handle, "projects_changed", _runtime_link_removed_payload(link, project_manager))
     return _runtime_link_receipt(link)
 
 

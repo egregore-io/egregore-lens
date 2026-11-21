@@ -1,4 +1,4 @@
-"""Display aliases for tasks (``T-12``) and tracks (``TR-3``).
+"""Display aliases for tasks (``T-12``), tracks (``TR-3``) and decisions (``D-4``).
 
 Aliases come from dedicated per-kind counters, are allocated inside the
 insert's write transaction, survive every later write, are never recycled
@@ -107,6 +107,19 @@ def _delete_track(track_id: str) -> Any:
     from lens.schemas import ActionTrackDeleteArgs
 
     return _run(action_track_delete_impl(ActionTrackDeleteArgs(id=track_id), _FakeHandle()))
+
+
+@pytest.fixture
+def decisions(store: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    return store
+
+
+def _decision(title: str = "Decide", **fields: Any) -> Any:
+    from lens.domains.projects.action_decisions import action_decision_create_impl
+    from lens.schemas import ActionDecisionCreateArgs
+
+    return _run(action_decision_create_impl(ActionDecisionCreateArgs(title=title, **fields), _FakeHandle()))
 
 
 def _lookup(ref: str) -> Any:
@@ -234,7 +247,8 @@ def test_lookup_does_not_find_deleted_records(store):
 @pytest.mark.parametrize(
     "ref",
     ["", "t-1", "T-0", "T-01", "T1", "TR-1/1", "T-1#1", " T-1", "T-1 ", "TRX-1",
-     "T-" + "9" * 17, "X" * 65, "T-1\n"],
+     "T-" + "9" * 17, "X" * 65, "T-1\n",
+     "d-1", "D-0", "D-01", "D1", "D-1#1", "DR-1", " D-1", "D-1 ", "D-" + "9" * 17],
 )
 def test_lookup_refuses_malformed_references(store, ref):
     with pytest.raises(RuntimeError, match="invalid reference"):
@@ -246,3 +260,44 @@ def test_lookup_is_registered() -> None:
 
     ProjectsService()
     assert "projects.ref_lookup" in _REGISTRY
+
+
+# ---------------------------------------------------------------------------
+# Decisions: D-<n> from their own counter
+# ---------------------------------------------------------------------------
+
+def test_lookup_resolves_decisions(decisions):
+    project = _project()
+    _task("A task first")
+    decision = _decision(project_id=project.id, options=[{"label": "Yes"}], recommended_key="a")
+
+    found = _lookup("D-1")
+    assert (found.kind, found.ref) == ("decision", "D-1")
+    assert found.decision == decision
+    assert (found.decision.id, found.decision.ref, found.decision.project_id) == (decision.id, "D-1", project.id)
+    assert (found.task, found.track, found.thread, found.comment) == (None, None, None, None)
+    # The task alias space is separate: T-1 is still the task.
+    assert _lookup("T-1").kind == "task"
+
+
+@pytest.mark.parametrize("ref", ["D-1", "D-2", "D-123456"])
+def test_lookup_reports_unknown_decisions_as_not_found(decisions, ref):
+    if ref != "D-1":
+        _decision()
+    with pytest.raises(RuntimeError, match=f"^reference not found: {ref}$"):
+        _lookup(ref)
+
+
+def test_the_invalid_reference_refusal_names_every_alias_form(store):
+    with pytest.raises(RuntimeError) as refused:
+        _lookup("Q-1")
+    assert str(refused.value) == (
+        "invalid reference: expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>"
+    )
+
+
+def test_both_lookup_result_shapes_carry_a_decision() -> None:
+    from lens.schemas import RefLookupResult
+
+    assert "decision" in RefLookupResult.model_fields
+    assert RefLookupResult(ref="D-1", kind="decision").decision is None

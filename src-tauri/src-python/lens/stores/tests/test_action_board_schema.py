@@ -5,7 +5,9 @@ tests pin the Action Board part of that migration against the owner's rules:
 additive and transactional only, existing rows keep their ids and exact
 bytes, a rerun is a no-op, a failure midway rolls back completely and leaves
 the previous schema readable, and the store's session-cache cleanup paths
-never touch product rows.
+never touch product rows. The decision tables (C43) join the same step set
+after the shared counter table; their history rejects UPDATE and DELETE, and
+a store whose comment schema is refused still gets working decisions.
 
 "Previous schema" is produced by the real connector with the Action Board
 step list emptied, which is exactly what the code before this migration
@@ -25,13 +27,28 @@ import lens.stores.action_board_schema as abs_mod
 import lens.stores.additive_schema as additive_mod
 import lens.stores.scaffold_cache as sc
 
-_NEW_TABLES = ("action_tracks", "ref_counters")
+_DECISION_TABLES = ("action_decisions", "action_decision_events")
+_DECISION_INDEXES = (
+    "idx_action_decisions_ref_number",
+    "idx_action_decisions_origin_ref",
+    "idx_action_decisions_project",
+    "idx_action_decisions_state",
+    "idx_action_decisions_track",
+    "idx_action_decision_events_number",
+)
+_DECISION_TRIGGERS = (
+    "trg_action_decision_events_no_update",
+    "trg_action_decision_events_no_delete",
+)
+_NEW_TABLES = ("action_tracks", "ref_counters", *_DECISION_TABLES)
 _NEW_INDEXES = (
     "idx_action_tracks_project_position",
     "idx_action_items_track",
     "idx_action_items_ref_number",
     "idx_action_tracks_ref_number",
+    *_DECISION_INDEXES,
 )
+_NEW_TRIGGERS = _DECISION_TRIGGERS
 _PREVIOUS_ACTION_ITEM_COLUMNS = [
     "id", "title", "description", "status", "priority", "assignee_json",
     "acceptance_criteria", "origin_json", "parent_id", "project_id", "repo",
@@ -159,7 +176,7 @@ def _make_previous_store(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         conn.close()
     present = _names(path)
-    assert not any(name in present for name in _NEW_TABLES + _NEW_INDEXES)
+    assert not any(name in present for name in _NEW_TABLES + _NEW_INDEXES + _NEW_TRIGGERS)
 
 
 def _names(path: Path) -> set[str]:
@@ -224,7 +241,7 @@ def _columns(path: Path, table: str) -> list[tuple[Any, ...]]:
 def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
     _open_store()
     names = _names(db_path)
-    for name in _NEW_TABLES + _NEW_INDEXES:
+    for name in _NEW_TABLES + _NEW_INDEXES + _NEW_TRIGGERS:
         assert name in names, f"missing {name}"
     columns = [row[1] for row in _columns(db_path, "action_tracks")]
     assert columns == [
@@ -633,6 +650,16 @@ def test_session_cache_cleanup_leaves_product_rows_intact(
             " updated_at, ref_number) VALUES ('track-1', 'proj-1', 'Daemon', '', 0, 'active', 5, 5, 1)"
         )
         conn.execute(
+            "INSERT INTO action_decisions (id, ref_number, project_id, title, state, origin, asked_by_json,"
+            " current_answer_id, revision, created_at, updated_at, decided_at)"
+            " VALUES ('dec-1', 1, 'proj-1', 'Q', 'decided', 'local_user', '{}', 'ev-1', 2, 5, 6, 6)"
+        )
+        conn.execute(
+            "INSERT INTO action_decision_events (id, decision_id, number, action, option_key, option_label,"
+            " by_json, source, decision_revision, created_at)"
+            " VALUES ('ev-1', 'dec-1', 1, 'approve', 'a', 'Yes', '{}', 'local_user', 2, 6)"
+        )
+        conn.execute(
             "INSERT INTO session_ui (session_id, title, project_id, archived_at, created_at, updated_at)"
             " VALUES ('sess-1', 'A session', 'proj-1', 9, 1, 1)"
         )
@@ -666,3 +693,337 @@ def test_session_cache_cleanup_leaves_product_rows_intact(
         ).fetchone()[0] == 0
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Decisions (C43): two additive tables after the shared counter table
+# ---------------------------------------------------------------------------
+
+def _steps_before_decisions() -> tuple[tuple[str, str, str], ...]:
+    """The Action Board step set as main 9a178bf9 had it (no decision steps)."""
+    return tuple(step for step in abs_mod._ACTION_BOARD_OBJECTS if step not in abs_mod._DECISION_OBJECTS)
+
+
+def _make_store_before_decisions(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store exactly as main 9a178bf9 left it (every other step, comments
+    included), holding user rows: only the decision objects are missing."""
+    assert sc.UI_CACHE_DB_PATH == path
+    with monkeypatch.context() as patch:
+        patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", _steps_before_decisions())
+        _open_store()
+    conn = _raw(path)
+    try:
+        conn.executemany(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            _LEGACY_PROJECT_ROWS,
+        )
+        conn.execute(
+            "INSERT INTO action_tracks (id, project_id, name, summary, position, state, created_at,"
+            " updated_at, ref_number) VALUES ('track-1', 'proj-1', 'Daemon', '', 0, 'active', 5, 5, 1)"
+        )
+        conn.execute("INSERT INTO ref_counters (name, value) VALUES ('track', 1)")
+        conn.commit()
+    finally:
+        conn.close()
+    present = _names(path)
+    assert not any(name in present for name in _DECISION_TABLES + _DECISION_INDEXES + _DECISION_TRIGGERS)
+    assert "comment_entries" in present and "project_manager" in present
+
+
+def test_decision_steps_follow_the_shared_counter_table() -> None:
+    names = [name for _kind, name, _sql in abs_mod._ACTION_BOARD_OBJECTS]
+    decision_names = [name for _kind, name, _sql in abs_mod._DECISION_OBJECTS]
+    assert names[-len(decision_names):] == decision_names
+    assert names.index("ref_counters") < names.index("action_decisions")
+    # The decision steps never touch comment objects.
+    assert not any("comment" in sql.lower() for _kind, _name, sql in abs_mod._DECISION_OBJECTS)
+
+
+def test_fresh_store_creates_the_decision_tables(db_path: Path) -> None:
+    _open_store()
+    assert [row[1] for row in _columns(db_path, "action_decisions")] == [
+        "id", "ref_number", "project_id", "track_id", "title", "context", "area", "options_json",
+        "recommended_key", "recommendation", "state", "origin", "origin_ref", "asked_by_json",
+        "current_answer_id", "revision", "created_at", "updated_at", "decided_at",
+    ]
+    assert [row[1] for row in _columns(db_path, "action_decision_events")] == [
+        "id", "decision_id", "number", "action", "option_key", "option_label", "text", "note",
+        "by_json", "source", "decision_revision", "created_at",
+    ]
+    names = _names(db_path)
+    assert all(name in names for name in _DECISION_TABLES + _DECISION_INDEXES + _DECISION_TRIGGERS)
+
+
+def _insert_decision(conn: sqlite3.Connection, **overrides: Any) -> None:
+    row = {
+        "id": "d1", "ref_number": 1, "project_id": None, "track_id": None, "title": "t",
+        "state": "open", "origin": "local_user", "asked_by_json": "{}", "current_answer_id": None,
+        "revision": 1, "created_at": 1.0, "updated_at": 1.0, "decided_at": None, **overrides,
+    }
+    columns = ", ".join(row)
+    conn.execute(f"INSERT INTO action_decisions ({columns}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
+
+
+def _insert_event(conn: sqlite3.Connection, **overrides: Any) -> None:
+    row = {
+        "id": "e1", "decision_id": "d1", "number": 1, "action": "approve", "option_key": "a",
+        "option_label": "A", "text": None, "by_json": "{}", "source": "local_user",
+        "decision_revision": 2, "created_at": 1.0, **overrides,
+    }
+    columns = ", ".join(row)
+    conn.execute(
+        f"INSERT INTO action_decision_events ({columns}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values())
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"state": "closed"},
+        {"origin": "renderer"},
+        {"revision": 0},
+        {"ref_number": 0},
+        {"track_id": "track-1"},  # a track needs a project
+        {"state": "decided"},  # decided needs an answer and a decided time
+        {"state": "decided", "current_answer_id": "e1"},
+        {"state": "decided", "decided_at": 2.0},
+        {"state": "open", "current_answer_id": "e1"},
+        {"state": "withdrawn", "decided_at": 2.0},
+        {"title": None},
+        {"asked_by_json": None},
+    ],
+)
+def test_decision_rows_are_checked_by_the_table(db_path: Path, overrides: dict[str, Any]) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            _insert_decision(conn, **overrides)
+        _insert_decision(conn)
+        _insert_decision(conn, id="d2", ref_number=2, state="decided", current_answer_id="e1", decided_at=2.0)
+        for duplicate in ({"id": "d1", "ref_number": 3}, {"id": "d3", "ref_number": 1}):
+            with pytest.raises(sqlite3.IntegrityError):
+                _insert_decision(conn, **duplicate)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"action": "choose"},
+        {"source": "renderer"},
+        {"number": 0},
+        {"decision_revision": 0},
+        {"option_key": None, "option_label": None},  # approve names its option
+        {"text": "and words"},  # approve has no text
+        {"option_label": None},  # a key always carries its label copy
+        {"action": "change", "text": "both"},
+        {"action": "change", "option_key": None, "option_label": None},
+        {"action": "reopen"},
+        {"action": "withdraw", "option_key": None, "option_label": None, "text": "why"},
+        {"action": "imported", "option_key": None, "option_label": None},
+        {"by_json": None},
+    ],
+)
+def test_history_rows_are_checked_by_the_table(db_path: Path, overrides: dict[str, Any]) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            _insert_event(conn, **overrides)
+        _insert_event(conn)
+        _insert_event(conn, id="e2", number=2, action="change", option_key=None, option_label=None, text="t")
+        _insert_event(conn, id="e3", number=3, action="reopen", option_key=None, option_label=None)
+        _insert_event(conn, id="e4", number=4, action="imported", option_key=None, option_label=None, text="s")
+        with pytest.raises(sqlite3.IntegrityError):
+            _insert_event(conn, id="e5", number=1)  # one number per decision
+    finally:
+        conn.close()
+
+
+def test_history_rejects_update_and_delete_at_the_store(db_path: Path) -> None:
+    _open_store()
+    conn = _raw(db_path)
+    try:
+        _insert_event(conn)
+        conn.commit()
+        for statement in (
+            "UPDATE action_decision_events SET note = 'x'",
+            "UPDATE action_decision_events SET number = 9",
+            "DELETE FROM action_decision_events",
+            "DELETE FROM action_decision_events WHERE id = 'e1'",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="action decision history is append-only"):
+                conn.execute(statement)
+        conn.rollback()
+        assert conn.execute("SELECT id, note, number FROM action_decision_events").fetchall() == [("e1", "", 1)]
+    finally:
+        conn.close()
+
+
+def test_upgrade_adds_the_decision_tables_and_keeps_every_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh = tmp_path / "fresh.sqlite3"
+    upgraded = tmp_path / "upgraded.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", fresh)
+    _open_store()
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", upgraded)
+    _make_store_before_decisions(upgraded, monkeypatch)
+    before_rows = _product_rows_without_decisions(upgraded)
+    before_schema = {row[1]: row for row in _schema(upgraded)}
+
+    _open_store()
+
+    assert _product_rows_without_decisions(upgraded) == before_rows
+    after_schema = {row[1]: row for row in _schema(upgraded)}
+    for name, row in before_schema.items():
+        assert after_schema[name] == row, f"{name} changed"
+    assert _schema(upgraded) == _schema(fresh)
+    conn = _raw(upgraded)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM action_decisions").fetchone() == (0,)
+        assert conn.execute("SELECT name, value FROM ref_counters ORDER BY name").fetchall() == [("track", 1)]
+    finally:
+        conn.close()
+
+
+def _product_rows_without_decisions(path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    conn = _raw(path)
+    try:
+        return {
+            table: conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            for table in ("projects", "action_items", "action_tracks", "ref_counters", "project_runtime_links")
+        }
+    finally:
+        conn.close()
+
+
+def test_reopening_a_store_with_decisions_is_a_noop(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _make_store_before_decisions(db_path, monkeypatch)
+    _open_store()
+    schema, version = _schema(db_path), _schema_version(db_path)
+    conn = _raw(db_path)
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        abs_mod.ensure_action_board_schema(conn)
+    finally:
+        conn.close()
+    _open_store()
+    _open_store()
+    assert _schema_version(db_path) == version
+    assert _schema(db_path) == schema
+    assert all(" ".join(sql.split()).upper().startswith(("SELECT", "PRAGMA")) for sql in statements), statements
+
+
+@pytest.mark.parametrize("fail_on", _DECISION_TABLES + _DECISION_TRIGGERS[-1:])
+def test_a_failure_in_the_decision_steps_rolls_back_every_step(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, fail_on: str
+) -> None:
+    _make_store_before_decisions(db_path, monkeypatch)
+    before_schema = _schema(db_path)
+    before_rows = _product_rows_without_decisions(db_path)
+    conn = _raw(db_path)
+    try:
+        proxy = _ConnProxy(conn, fail_on)
+        with pytest.raises(sqlite3.OperationalError, match="malformed"):
+            abs_mod.ensure_action_board_schema(proxy)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    assert _schema(db_path) == before_schema
+    assert _product_rows_without_decisions(db_path) == before_rows
+
+    # The previous schema stays readable and the next open migrates.
+    _open_store()
+    assert all(name in _names(db_path) for name in _DECISION_TABLES + _DECISION_INDEXES + _DECISION_TRIGGERS)
+    assert _product_rows_without_decisions(db_path) == before_rows
+
+
+def test_a_refused_comment_store_still_gets_working_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Decisions migrate before the comment step, so the refusal is decided at
+    the open's final schema version: examined and logged once, never again
+    because of the decision steps, and decisions work in that store."""
+    import asyncio
+    import logging
+
+    import lens.appspace as appspace_mod
+    import lens.stores.comment_threads_schema as cts
+    from lens.domains.comments import availability
+    from lens.domains.comments.availability import CommentStoreUnavailable, require_available
+    from lens.domains.projects.action_decisions import (
+        action_decision_answer_impl,
+        action_decision_create_impl,
+        action_decisions_list_impl,
+    )
+    from lens.schemas import ActionDecisionAnswerArgs, ActionDecisionCreateArgs, ActionDecisionsListArgs
+
+    data_home = tmp_path / "data-home"
+    data_home.mkdir(mode=0o700)
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", data_home)
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    path = tmp_path / "refused.sqlite3"
+    monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", path)
+    availability.reset_for_tests()
+    try:
+        _make_store_before_decisions(path, monkeypatch)
+        conn = _raw(path)
+        try:
+            conn.execute("CREATE INDEX idx_stranger ON comment_entries (body)")
+            conn.commit()
+        finally:
+            conn.close()
+        availability.reset_for_tests()
+        comment_objects = [row for row in _schema(path) if str(row[2]).startswith("comment_")]
+        attempts: list[int] = []
+        real = cts._recognise_in_snapshot
+
+        def counting(conn: Any) -> Any:
+            attempts.append(1)
+            return real(conn)
+
+        monkeypatch.setattr(cts, "_recognise_in_snapshot", counting)
+
+        def comments_unavailable() -> bool:
+            conn = sc._connect_ui_cache_db()
+            try:
+                require_available(conn)
+                return False
+            except CommentStoreUnavailable:
+                return True
+            finally:
+                conn.close()
+
+        def run(coro: Any) -> Any:
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(coro)
+            finally:
+                loop.close()
+
+        with caplog.at_level(logging.ERROR):
+            for _ in range(4):
+                assert comments_unavailable()
+            created = run(action_decision_create_impl(
+                ActionDecisionCreateArgs(title="Still works", options=[{"label": "Yes"}], recommended_key="a"),
+                object(),
+            ))
+            answered = run(action_decision_answer_impl(
+                ActionDecisionAnswerArgs(id=created.id, expected_revision=1, via="approve"), object()
+            ))
+            assert answered.status == "ok" and answered.decision.state == "decided"
+            assert [d.ref for d in run(action_decisions_list_impl(ActionDecisionsListArgs(), object())).decisions] == [
+                "D-1"
+            ]
+            assert comments_unavailable()
+
+        assert all(name in _names(path) for name in _DECISION_TABLES + _DECISION_INDEXES + _DECISION_TRIGGERS)
+        assert [row for row in _schema(path) if str(row[2]).startswith("comment_")] == comment_objects
+        assert len(attempts) == 1
+        assert len([r for r in caplog.records if "comment store unavailable" in r.getMessage()]) == 1
+    finally:
+        availability.reset_for_tests()

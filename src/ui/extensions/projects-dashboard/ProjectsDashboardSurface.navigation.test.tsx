@@ -198,7 +198,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
-      ["nexus", "Project threads", "lens.project-nexus", "lens.nexus"],
+      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
     ] as const) {
       projectIntegrations.push({
         extension: { id: pluginId },
@@ -207,7 +207,7 @@ describe("ProjectsDashboardSurface navigation", () => {
           title,
           contract,
           version: 1,
-          goToLabel: id === "nexus" ? "Go to thread" : "Go to Action Board",
+          goToLabel: id === "nexus" ? "Open" : "Go to Action Board",
           Render: ({ mode }: { mode: string }) =>
             React.createElement("div", null, `${id}:${mode}`),
           open: () => ({ extensionId: pluginId, surfaceId: id, params: {} }),
@@ -242,7 +242,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(document.activeElement).toBe(metricsTab);
     fireEvent.click(overviewTab);
     const action = screen.getByRole("button", { name: "Expand Action Board" });
-    const nexus = screen.getByRole("button", { name: "Expand Project threads" });
+    const nexus = screen.getByRole("button", { name: "Expand Agents and threads" });
     fireEvent.click(action);
     expect(action.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(nexus);
@@ -381,7 +381,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     );
     expect(
       (
-        await screen.findByRole("button", { name: "Expand Project threads" })
+        await screen.findByRole("button", { name: "Expand Agents and threads" })
       ) as HTMLButtonElement,
     ).toHaveProperty("disabled", true);
 
@@ -391,8 +391,8 @@ describe("ProjectsDashboardSurface navigation", () => {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Project threads",
-        goToLabel: "Go to thread",
+        title: "Agents and threads",
+        goToLabel: "Open",
         Render: () => React.createElement("div", null, "Live Nexus integration"),
         open: () => ({ extensionId: "lens.nexus", surfaceId: "nexus", params: {} }),
       },
@@ -404,7 +404,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     expect(
       (
-        await screen.findByRole("button", { name: "Expand Project threads" })
+        await screen.findByRole("button", { name: "Expand Agents and threads" })
       ) as HTMLButtonElement,
     ).toHaveProperty("disabled", false);
     expect(screen.getByText("Live Nexus integration")).toBeTruthy();
@@ -527,7 +527,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
   function registerIntegrations(select: { nexus?: string; "action-board"?: string } = {}) {
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
-      ["nexus", "Project threads", "lens.project-nexus", "lens.nexus"],
+      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
     ] as const) {
       projectIntegrations.push({
         extension: { id: pluginId },
@@ -536,7 +536,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
           title,
           contract,
           version: 1,
-          goToLabel: id === "nexus" ? "Go to thread" : "Go to Action Board",
+          goToLabel: id === "nexus" ? "Open" : "Go to Action Board",
           ...(id === "nexus" ? { runtimeLinkWrite: { kinds: ["nexus-thread"] } } : {}),
           Render: (props: RenderProps) => {
             seen[id].push(props);
@@ -678,7 +678,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
-    fireEvent.click(screen.getByRole("button", { name: "Go to thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(opens.nexus).toHaveBeenCalledWith({
       projectId: "project-1",
       selectedId: "link-1",
@@ -702,7 +702,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
-    const goTo = screen.getByRole("button", { name: "Go to thread" }) as HTMLButtonElement;
+    const goTo = screen.getByRole("button", { name: "Open" }) as HTMLButtonElement;
     expect(goTo.disabled).toBe(true);
     fireEvent.click(goTo);
     expect(opens.nexus).not.toHaveBeenCalled();

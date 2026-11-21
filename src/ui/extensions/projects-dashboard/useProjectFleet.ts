@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntime } from "@/runtime";
 import type {
   ProjectDashboardScope,
@@ -11,7 +12,11 @@ import {
   type ProjectFleetLinkMember,
   type ProjectFleetSummary,
 } from "./projectFleet";
-import { useProjectLinkedFleet, useProjectRuntimeLinks } from "./useProjectLinkedFleet";
+import {
+  projectRefreshConcerns,
+  useProjectLinkedFleet,
+  useProjectRuntimeLinks,
+} from "./useProjectLinkedFleet";
 
 export type ProjectFleetState = ProjectFleetSummary & {
   loading: boolean;
@@ -79,27 +84,34 @@ export function useProjectFleet({
   useEffect(() => {
     let disposed = false;
     const unsubscribes: Array<() => void> = [];
-    for (const event of ["sessions_changed", "projects_changed"] as const) {
-      runtime.events
-        .subscribe(event, () => {
-          if (!disposed) void refresh();
-        })
-        .then((dispose) => {
-          if (disposed) dispose();
-          else unsubscribes.push(dispose);
-        })
-        .catch(() => {});
-    }
+    runtime.events
+      .subscribe("sessions_changed", () => {
+        if (!disposed) void refresh();
+      })
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unsubscribes.push(dispose);
+      })
+      .catch(() => {});
     const refreshFromWindow = () => {
       if (!disposed) void refresh();
     };
+    // Project changes arrive only through the global AG-UI consumer's
+    // window event (see useProjectRuntimeLinks).
+    const refreshFromProjects = (event: Event) => {
+      if (!disposed && (!projectId || projectRefreshConcerns(event, projectId))) {
+        void refresh();
+      }
+    };
     window.addEventListener("lens:sessions-refresh", refreshFromWindow);
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshFromProjects);
     return () => {
       disposed = true;
       for (const unsubscribe of unsubscribes) unsubscribe();
       window.removeEventListener("lens:sessions-refresh", refreshFromWindow);
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refreshFromProjects);
     };
-  }, [refresh, runtime]);
+  }, [projectId, refresh, runtime]);
 
   const summary = useMemo(
     () =>

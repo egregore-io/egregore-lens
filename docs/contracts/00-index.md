@@ -152,6 +152,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C35 Fleet live refresh: `projects_changed` reaches the renderer
+  only as an AG-UI CUSTOM event on the global `agui` channel. The Fleet
+  listened to a `projects_changed` transport channel that nothing emits to.
+  `decodeRuntimeEvent` now decodes it as `projects.changed`, and
+  `useGlobalAguiBridge` re-dispatches it as `LENS_PROJECTS_REFRESH_EVENT`
+  with the change payload. The rail Fleet and `useProjectFleet` listen there,
+  filtered by project id, so links added or removed through the panel or
+  another surface show without a project switch. Nexus panel labels are now
+  "Agents and threads" / "Open".
+
 - 2026-11-21 — C35 Fleet source: a project-integration manifest entry may
   declare `fleet: {kinds, label}` (schema, both gates, fixtures). The adapter
   carries it as `fleetDeclaration` and exposes a lazy `fleet` source

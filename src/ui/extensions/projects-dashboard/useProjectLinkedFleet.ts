@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ProjectFleetLinkRow } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
@@ -31,10 +32,25 @@ const NO_LINKS: readonly ProjectRuntimeLink[] = Object.freeze([]);
 const NO_KEYS: ReadonlySet<string> = new Set();
 
 /**
- * The runtime links of ONE project, re-read on `projects_changed` so a newly
- * saved link appears without a reload. Late-result fence: only the newest
- * read started for the project still shown is applied, and links are only
- * ever returned for the project they were read for.
+ * True when a project refresh event concerns `projectId`: its payload names
+ * that project, or names none (a change without a project id refreshes all).
+ */
+export function projectRefreshConcerns(event: Event, projectId: string): boolean {
+  const detail = (event as CustomEvent<unknown>).detail;
+  const id =
+    detail && typeof detail === "object" ? (detail as { id?: unknown }).id : undefined;
+  return typeof id !== "string" || id === projectId;
+}
+
+/**
+ * The runtime links of ONE project, re-read when the backend reports
+ * `projects_changed` so a newly saved or removed link shows without a reload.
+ * The backend sends that change only as an AG-UI CUSTOM event on the global
+ * `agui` channel; the app's global AG-UI consumer re-dispatches it as
+ * LENS_PROJECTS_REFRESH_EVENT, which is what this listens to (there is no
+ * "projects_changed" transport channel to subscribe to). Late-result fence:
+ * only the newest read started for the project still shown is applied, and
+ * links are only ever returned for the project they were read for.
  */
 export function useProjectRuntimeLinks(
   projectId: string | null,
@@ -67,22 +83,13 @@ export function useProjectRuntimeLinks(
   }, [refresh]);
 
   useEffect(() => {
-    let disposed = false;
-    let unsubscribe: (() => void) | null = null;
-    runtime.events
-      .subscribe("projects_changed", () => {
-        if (!disposed) refresh();
-      })
-      .then((dispose) => {
-        if (disposed) dispose();
-        else unsubscribe = dispose;
-      })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-      unsubscribe?.();
+    if (!projectId) return;
+    const onProjectsChanged = (event: Event) => {
+      if (projectRefreshConcerns(event, projectId)) refresh();
     };
-  }, [refresh, runtime]);
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
+  }, [projectId, refresh]);
 
   return state.projectId === projectId && projectId ? state.links : NO_LINKS;
 }

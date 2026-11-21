@@ -8,11 +8,10 @@ import type {
 } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
-const { registry, mockTo, runtimeStub, handlers } = vi.hoisted(() => ({
+const { registry, mockTo, runtimeStub } = vi.hoisted(() => ({
   registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
   mockTo: vi.fn(),
   runtimeStub: { get: vi.fn() },
-  handlers: new Map<string, Set<() => void>>(),
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
@@ -28,18 +27,19 @@ vi.mock("@/ui/extensions/host", () => ({
 vi.mock("@/runtime", () => {
   const runtime = {
     projects: { get: (id: string) => runtimeStub.get(id) },
-    events: {
-      subscribe: async (event: string, handler: () => void) => {
-        const set = handlers.get(event) ?? new Set();
-        set.add(handler);
-        handlers.set(event, set);
-        return () => set.delete(handler);
-      },
-    },
+    // Like production: no dedicated "projects_changed" channel ever fires.
+    // Project changes reach the app only as LENS_PROJECTS_REFRESH_EVENT from
+    // the global AG-UI consumer (see src/runtime/agui/projectsChangedDelivery.test.tsx).
+    events: { subscribe: async () => () => undefined },
   };
   return { useLensRuntime: () => runtime };
 });
 
+function projectsChanged(detail: Record<string, unknown>) {
+  window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail }));
+}
+
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   useProjectLinkedFleet,
   useProjectLinkedFleetForProject,
@@ -97,7 +97,7 @@ function register(source: ProjectFleetSource | undefined, open = vi.fn()) {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Project threads",
+        title: "Agents and threads",
         goToLabel: "Go",
         fleetDeclaration: { kinds: ["provider-agent"], label: "Linked agent" },
         ...(source ? { fleet: source } : {}),
@@ -117,7 +117,6 @@ beforeEach(() => {
   registry.revision = 0;
   mockTo.mockReset();
   runtimeStub.get.mockReset();
-  handlers.clear();
 });
 afterEach(cleanup);
 
@@ -246,7 +245,7 @@ describe("useProjectLinkedFleetForProject", () => {
     return { project: { id: projectId }, runtime_links: links, sessions: [], resources: [] };
   }
 
-  it("shows a newly saved link after projects_changed without a reload", async () => {
+  it("shows a newly saved link after a project refresh event without a reload", async () => {
     register(fakeSource());
     runtimeStub.get.mockResolvedValueOnce(detail("p1", [])).mockResolvedValue(detail("p1", [link("l1")]));
     const { result } = renderHook(() => useProjectLinkedFleetForProject("p1"));
@@ -254,13 +253,21 @@ describe("useProjectLinkedFleetForProject", () => {
     await act(async () => {});
     expect(result.current.members).toEqual([]);
 
-    await waitFor(() => expect(handlers.get("projects_changed")?.size).toBe(1));
-    await act(async () => {
-      handlers.get("projects_changed")!.forEach((handler) => handler());
-    });
+    await act(async () => projectsChanged({ id: "p1", runtime_link_added: "l1" }));
     await waitFor(() =>
       expect(result.current.members.map((member) => member.label)).toEqual(["live-l1"]),
     );
+  });
+
+  it("ignores another project's refresh event but honours one without a project id", async () => {
+    register(fakeSource());
+    runtimeStub.get.mockResolvedValue(detail("p1", []));
+    renderHook(() => useProjectLinkedFleetForProject("p1"));
+    await waitFor(() => expect(runtimeStub.get).toHaveBeenCalledTimes(1));
+    await act(async () => projectsChanged({ id: "p2", runtime_link_added: "x" }));
+    expect(runtimeStub.get).toHaveBeenCalledTimes(1);
+    await act(async () => projectsChanged({}));
+    await waitFor(() => expect(runtimeStub.get).toHaveBeenCalledTimes(2));
   });
 
   it("applies nothing from a late read for the previous project", async () => {

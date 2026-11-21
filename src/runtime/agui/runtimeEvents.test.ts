@@ -6,6 +6,15 @@ const custom = (name: string, value?: unknown): BaseEvent =>
   ({ type: "CUSTOM", name, value }) as unknown as BaseEvent;
 
 describe("decodeRuntimeEvent", () => {
+  it("wraps the projects_changed change notification with its payload", () => {
+    expect(
+      decodeRuntimeEvent(custom("projects_changed", { id: "p1", runtime_link_added: "l1" })),
+    ).toEqual({
+      kind: "projects.changed",
+      payload: { id: "p1", runtime_link_added: "l1" },
+    });
+  });
+
   it("wraps a control.request CUSTOM fact with its payload", () => {
     const out = decodeRuntimeEvent(
       custom("control.request", { request_id: "req-1", audience: "both" }),

@@ -54,7 +54,7 @@ manifest:
 
 ```json
 { "id": "nexus", "contract": "lens.project-nexus", "version": 1,
-  "title": "Project threads", "goToLabel": "Go to thread",
+  "title": "Agents and threads", "goToLabel": "Open",
   "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] } }
 ```
 
@@ -329,11 +329,19 @@ links that providers declare as Fleet members (for example linked agents).
   `{projectId, selectedId: linkId, runtimeLinks}`. `online` is presence, not
   work, so link rows never count toward running or idle. Thread links are not
   declared as Fleet kinds and never appear.
-- **Refresh.** The project rail's Fleet reads the project's links itself
-  (`useProjectRuntimeLinks`). `useProjectFleet` re-reads on `sessions_changed`
-  and `projects_changed`. Both fence late results: only the newest read
-  started for the project still shown applies, so a newly saved link appears
-  without a reload.
+- **Refresh.** The backend's `emit_change` sends `projects_changed` only as
+  an AG-UI `CUSTOM` event on the global `agui` channel. No dedicated
+  `projects_changed` transport channel exists, so `runtime.events.subscribe`
+  on that name never fires. The app's one global AG-UI consumer
+  (`useGlobalAguiBridge`, via `decodeRuntimeEvent` → `projects.changed`)
+  re-dispatches it as the window event `LENS_PROJECTS_REFRESH_EVENT`
+  (`src/lib/protocol.ts`), with the change payload as `detail`. This is the
+  same seam that carries `sessions_changed` as `lens:sessions-refresh`. The
+  project rail's Fleet (`useProjectRuntimeLinks`) and `useProjectFleet` listen
+  to that event. They re-read when its `detail.id` is their project or is
+  absent. Both fence late results: only the newest read started for the
+  project still shown applies. A link added or removed through the panel, or
+  by any other surface, therefore shows without a project switch.
 - **Nexus.** `lens.nexus` declares `fleet: {kinds: ["nexus-agent"], label:
   "Nexus agent"}`. Its source maps each link through the same resolution as
   its panel. Live presence (online or busy) is `online`. A roster that

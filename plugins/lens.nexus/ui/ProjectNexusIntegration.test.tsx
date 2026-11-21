@@ -17,6 +17,7 @@ import {
   projectNexusLinks,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
+import nexusManifest from "../lens-plugin.json";
 
 afterEach(cleanup);
 
@@ -567,6 +568,22 @@ describe("Nexus project integration: fleet source", () => {
       { linkId: "link-a_ada", label: "ada", state: "online" },
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Nexus project integration: manifest entry", () => {
+  it("declares the panel labels, the writable link kinds and the Fleet kinds", () => {
+    expect(nexusManifest.contributes.projectIntegrations).toEqual([
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Agents and threads",
+        goToLabel: "Open",
+        runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
+        fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
+      },
+    ]);
   });
 });
 

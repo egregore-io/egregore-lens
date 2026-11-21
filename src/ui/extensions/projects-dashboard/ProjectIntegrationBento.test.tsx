@@ -194,8 +194,8 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     id: "nexus",
     contract: "lens.project-nexus",
     version: 1,
-    title: "Project threads",
-    goToLabel: "Go to thread",
+    title: "Agents and threads",
+    goToLabel: "Open",
     runtimeLinkWrite: { kinds: ["nexus-thread"] },
     Render: () => null,
     open: ({ projectId }) => ({
@@ -264,7 +264,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
       expect.objectContaining({ runtimeLinks: [own] }),
       expect.anything(),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Go to thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(open).toHaveBeenCalledWith({
       projectId: "project-7",
       selectedId: own.id,
@@ -291,7 +291,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
           onNavigate,
         },
       );
-      const goTo = screen.getByRole("button", { name: "Go to thread" }) as HTMLButtonElement;
+      const goTo = screen.getByRole("button", { name: "Open" }) as HTMLButtonElement;
       expect(goTo.disabled).toBe(true);
       fireEvent.click(goTo);
       cleanup();

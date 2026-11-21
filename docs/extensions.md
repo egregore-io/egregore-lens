@@ -361,8 +361,8 @@ The declaration is neutral manifest data:
         "id": "nexus",
         "contract": "lens.project-nexus",
         "version": 1,
-        "title": "Project threads",
-        "goToLabel": "Go to thread"
+        "title": "Agents and threads",
+        "goToLabel": "Open"
       }
     ]
   }
@@ -410,8 +410,8 @@ writes in its manifest entry:
   "id": "nexus",
   "contract": "lens.project-nexus",
   "version": 1,
-  "title": "Project threads",
-  "goToLabel": "Go to thread",
+  "title": "Agents and threads",
+  "goToLabel": "Open",
   "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] }
 }
 ```

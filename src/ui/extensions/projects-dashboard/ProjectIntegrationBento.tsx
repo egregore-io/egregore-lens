@@ -70,7 +70,7 @@ export function ProjectIntegrationBento({
     state.status === "ready"
       ? state.contract.title
       : state.pluginId === "lens.nexus"
-        ? "Project threads"
+        ? "Agents and threads"
         : "Action Board";
 
   return (

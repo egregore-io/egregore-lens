@@ -76,3 +76,11 @@ export const SESSION_AGENT_LANE_FACTS = [
 // Per-subscriber app bus channel: the backend emits on `${BUS_CHANNEL_PREFIX}${channelId}`.
 // MUST match BUS_CHANNEL_PREFIX in lens/runtime/egregore_adapter/bus_endpoint.py.
 export const BUS_CHANNEL_PREFIX = "bus:";
+
+/**
+ * Window event the app's global AG-UI consumer dispatches when the backend
+ * reports `projects_changed` (an AG-UI CUSTOM event on the global `agui`
+ * channel; there is no dedicated "projects_changed" transport channel).
+ * `detail` is the change payload, e.g. `{id: <projectId>, runtime_link_added}`.
+ */
+export const LENS_PROJECTS_REFRESH_EVENT = "lens:projects-refresh";

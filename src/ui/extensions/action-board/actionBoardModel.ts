@@ -44,6 +44,8 @@ export interface ActionItem {
   source: ActionSource;
   project: string;
   egregoreProjectId: string;
+  /** Optional track of `egregoreProjectId`; normalised to `null` when absent. */
+  trackId?: string | null;
   assignee: ActionAssignee;
   acceptance_criteria: string;
   origin: ActionOrigin;
@@ -191,6 +193,8 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     ),
     project: String(record.project || ""),
     egregoreProjectId: String(record.egregoreProjectId || ""),
+    trackId:
+      typeof record.trackId === "string" && record.trackId ? record.trackId : null,
     assignee: normalizeAssignee(record.assignee),
     acceptance_criteria: String(record.acceptance_criteria || ""),
     origin: normalizeOrigin(record.origin),

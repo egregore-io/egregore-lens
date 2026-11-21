@@ -29,5 +29,11 @@ export type {
   ActionItemsListResult,
   ActionTicketPriority,
   ActionTicketStatus,
+  ActionTrack,
+  ActionTrackCreateInput,
+  ActionTrackDeleteResult,
+  ActionTracksListResult,
+  ActionTrackState,
+  ActionTrackUpdateInput,
   PersistedActionItem,
 } from "../implementations/tauriDomains";

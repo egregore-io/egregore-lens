@@ -159,6 +159,11 @@ export interface LensActionItemsRuntime {
   create: typeof Domain.createActionItem;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
+  listTracks: typeof Domain.listActionTracks;
+  createTrack: typeof Domain.createActionTrack;
+  updateTrack: typeof Domain.updateActionTrack;
+  reorderTracks: typeof Domain.reorderActionTracks;
+  deleteTrack: typeof Domain.deleteActionTrack;
 }
 
 export interface LensProfilesRuntime {

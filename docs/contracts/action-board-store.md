@@ -1,6 +1,6 @@
 # Action Board store
 
-Status: Implemented in source (backend storage and verbs); no UI yet.
+Status: Implemented in source (backend storage, verbs and runtime types); no UI yet.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows a
 track belongs to.
 Registry: [00-index.md](./00-index.md) (row C37)
@@ -85,6 +85,17 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
+
+## Runtime contract
+
+`LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
+track verbs as `listTracks(project_id?)`, `createTrack(project_id, {name,
+summary?})`, `updateTrack(id, {name?, summary?, state?})`,
+`reorderTracks(project_id, track_ids)` and `deleteTrack(id)`, bound in
+`tauriDomains.ts`. Omitted optional fields are not sent. List results always
+carry a `tracks` array. `PersistedActionItem` and the board's `ActionItem`
+carry an optional `trackId`; `normalizeActionItem` maps a missing, empty or
+non-string value to `null` and leaves every other field as before.
 
 ## Change events
 

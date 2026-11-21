@@ -3,8 +3,29 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_DRAFT,
   actionDisplayTitle,
+  normalizeActionItem,
   type ActionItem,
 } from "./actionBoardModel";
+
+describe("action item track normalisation", () => {
+  it("keeps a stored trackId", () => {
+    expect(normalizeActionItem({ id: "a1", trackId: "track-1" })?.trackId).toBe("track-1");
+  });
+
+  it("normalises items without a track to null", () => {
+    expect(normalizeActionItem({ id: "a1" })?.trackId).toBeNull();
+    expect(normalizeActionItem({ id: "a1", trackId: null })?.trackId).toBeNull();
+    expect(normalizeActionItem({ id: "a1", trackId: "" })?.trackId).toBeNull();
+    expect(normalizeActionItem({ id: "a1", trackId: 7 })?.trackId).toBeNull();
+  });
+
+  it("leaves every other field as before", () => {
+    const legacy = { id: "a1", title: "Old row", egregoreProjectId: "p1", createdAt: 1, updatedAt: 2 };
+    const { trackId, ...rest } = normalizeActionItem(legacy) as ActionItem;
+    expect(trackId).toBeNull();
+    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row" });
+  });
+});
 
 describe("action board display labels", () => {
   it("derives a visible action title without persisting placeholder copy", () => {

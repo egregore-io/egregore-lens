@@ -392,6 +392,12 @@ export interface PersistedActionItem {
   source: string;
   project: string;
   egregoreProjectId: string;
+  /**
+   * Optional track of `egregoreProjectId`; `null` or absent = no track.
+   * The backend refuses a track of another project and clears it when the
+   * item moves project, unless the same write names a track of the new one.
+   */
+  trackId?: string | null;
   assignee: ActionItemAssignee;
   acceptance_criteria: string;
   origin: ActionItemOrigin;
@@ -424,6 +430,43 @@ export interface PersistedActionItem {
 
 export interface ActionItemsListResult {
   items: PersistedActionItem[];
+}
+
+export type ActionTrackState = "active" | "archived";
+
+/** A track (epic/category) inside one project. Times are epoch ms. */
+export interface ActionTrack {
+  id: string;
+  project_id: string;
+  name: string;
+  summary: string;
+  position: number;
+  state: ActionTrackState;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActionTracksListResult {
+  tracks: ActionTrack[];
+}
+
+export interface ActionTrackCreateInput {
+  name: string;
+  summary?: string;
+}
+
+/** Omitted fields keep their stored values. */
+export interface ActionTrackUpdateInput {
+  name?: string;
+  summary?: string;
+  state?: ActionTrackState;
+}
+
+/** Deleting a track never deletes tasks; `cleared_task_count` became track-less. */
+export interface ActionTrackDeleteResult {
+  id: string;
+  project_id: string;
+  cleared_task_count: number;
 }
 
 export interface SaveSessionResult {
@@ -787,6 +830,61 @@ export async function updateActionItem(
 
 export async function deleteActionItem(id: string): Promise<boolean> {
   return invokeBackend<boolean>("projects.action_item_delete", { id });
+}
+
+function actionTracksResult(result: unknown): ActionTracksListResult {
+  const tracks = (result as Partial<ActionTracksListResult> | null)?.tracks;
+  return { tracks: Array.isArray(tracks) ? tracks : [] };
+}
+
+/** One project's tracks in order, or every track when `project_id` is omitted. */
+export async function listActionTracks(project_id?: string): Promise<ActionTracksListResult> {
+  return actionTracksResult(
+    await invokeBackend<ActionTracksListResult>(
+      "projects.action_tracks_list",
+      project_id === undefined ? {} : { project_id },
+    ),
+  );
+}
+
+export async function createActionTrack(
+  project_id: string,
+  input: ActionTrackCreateInput,
+): Promise<ActionTrack> {
+  return invokeBackend<ActionTrack>("projects.action_track_create", {
+    project_id,
+    name: input.name,
+    ...(input.summary !== undefined ? { summary: input.summary } : {}),
+  });
+}
+
+export async function updateActionTrack(
+  id: string,
+  patch: ActionTrackUpdateInput,
+): Promise<ActionTrack> {
+  return invokeBackend<ActionTrack>("projects.action_track_update", {
+    id,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+    ...(patch.state !== undefined ? { state: patch.state } : {}),
+  });
+}
+
+/** `track_ids` must list every track of the project exactly once. */
+export async function reorderActionTracks(
+  project_id: string,
+  track_ids: string[],
+): Promise<ActionTracksListResult> {
+  return actionTracksResult(
+    await invokeBackend<ActionTracksListResult>("projects.action_tracks_reorder", {
+      project_id,
+      track_ids,
+    }),
+  );
+}
+
+export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
+  return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
 }
 
 export async function updateProject(

@@ -14,7 +14,6 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
-import { Tooltip, TooltipProvider } from "@/ui/design/primitives/overlays/Tooltip";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
@@ -944,15 +943,6 @@ export function makeConversation(
           contract={contract}
           surfaceId={conversationIdentity.surfaceId}
           className="nx-chat-plane"
-          header={mode === "session" && transcriptRows.some(row => !row.evidence && row.projection === "live-aggregate") ? (
-            <div className="nx-conversation-provenance">
-              <TooltipProvider>
-                <Tooltip label="Live rows are not saved evidence records. Saved evidence is labeled separately; this view does not confirm complete recording.">
-                  <span className="nx-live-view" tabIndex={0}>Live view</span>
-                </Tooltip>
-              </TooltipProvider>
-            </div>
-          ) : undefined}
           // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
           // view — a composer there would impersonate (Earl, 2026-07-05).
           // The authenticated human DM lane keeps the shared composer: it

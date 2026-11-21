@@ -67,7 +67,7 @@ profiles/                          Lens profile presets/current profile state
 scaffold-profiles/                 Lens scaffold profile presets
 ```
 
-Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session behavior that should not touch your main app state.
+Use `LENS_DATA_HOME=./data/sandbox` when trying migrations or profile/session behavior in the running app without touching your main app state. It does not isolate Python tests: Egregore imported before Lens, the model catalog cache and the theme config still use your home directory. Run Python tests through `scripts/test-python` (see [Python Tests](#python-tests)).
 
 ### Agent-Facing Log Commands
 
@@ -224,7 +224,33 @@ There is no single exhaustive validation command documented yet. Useful checks a
 
 ```bash
 npm run build
-python -m unittest discover src-tauri/src-python/lens/tests
+scripts/test-python src-tauri/src-python/lens/tests
 ```
 
 Run the smallest relevant check first when changing a narrow area, then run broader checks before merging runtime or schema changes.
+
+### Python Tests
+
+Run Python tests only through `scripts/test-python`. It takes ordinary pytest arguments and works from any directory; relative test paths resolve against your current directory as usual:
+
+```bash
+scripts/test-python src-tauri/src-python/lens/runtime/tests -q
+cd src-tauri/src-python && ../../scripts/test-python lens/domains/sessions/tests -k continue
+/path/to/checkout/scripts/test-python /path/to/checkout/plugins/lens.nexus
+```
+
+Why: importing Lens or Egregore writes to your real data and log directories at import time (Egregore truncates `egregore-debug.log`; the Lens runtime host attaches `logs/lens.log`), and tests that boot services seed profiles and open databases. A pytest fixture runs too late to redirect that, so the launcher isolates the whole process before Python starts:
+
+- **Sandbox.** A private directory, `mktemp -d "${TMPDIR:-/tmp}/lens-pytest.XXXXXXXX"`, holds `HOME`, `TMPDIR`, pytest's `--basetemp` and every Lens, XDG, Egregore and Nexus root, including `EGREGORE_DEBUG_LOG`. The environment is built from scratch (`env -i`); nothing from your shell is passed through except `TERM`.
+- **No network.** Tests run in a new user and network namespace (`unshare --user --net --map-current-user`). There is no network and loopback is down, so tests that open sockets on 127.0.0.1 or need a running Nexus gateway fail here. Egregore's models catalog is the bundled models.dev snapshot, validated as JSON inside the namespace first (`LENS_TEST_MODELS_PATH` selects another file), and the catalog URL points at a dead loopback port.
+- **No `.env`.** `PYTHON_DOTENV_DISABLED=1`, so the repository `.env` is not loaded.
+- **This worktree's source.** The `src-tauri/src-python` of the checkout the launcher lives in comes first on `sys.path`, ahead of the editable install (which points at the main checkout). Python runs with `-P`, so your current directory is not on `sys.path`, and the root `conftest.py` checks that the imported `lens` came from this tree.
+- **Interpreter.** `LENS_TEST_PYTHON` (an absolute path to an executable), otherwise the main checkout's `.venv/bin/python`.
+
+The launcher refuses with exit status 3, and starts nothing, when it cannot do all of this: a platform other than Linux, `unshare` missing, unprivileged user namespaces disabled, a namespace that turns out not to be new, a missing interpreter, or a missing or invalid catalog. There is no unisolated fallback. The test launcher supports only Linux with unprivileged user namespaces for now.
+
+**Temporary files.** The sandbox is deleted when the launcher exits, whether the tests pass, fail or are interrupted with Ctrl-C, `TERM` or `HUP`. Nothing is kept by default, and the pytest cache is disabled (`-p no:cacheprovider`). Set `LENS_TEST_KEEP_SANDBOX=1` to keep the sandbox for inspection; the launcher prints its path and you delete it yourself. A launcher killed with `SIGKILL` cannot clean up; with no launcher running, remove leftovers with `rm -rf "${TMPDIR:-/tmp}"/lens-pytest.*`.
+
+**Ordinary pytest refuses.** `pytest`, `python -m pytest` or `uv run pytest` anywhere in the repository (the root, `src-tauri`, `src-tauri/src-python`, a test directory or an absolute path) loads the root `conftest.py`. It exits with status 4 and prints the launcher command unless the process really is isolated: the sandbox is a private directory, every root resolves inside it, the network namespace is not the caller's and has no interface but `lo` and no usable route, the catalog is valid, and `lens` resolves to this tree. The `[tool.pytest.ini_options]` table in the root `pyproject.toml` anchors pytest's rootdir at the repository root so that this conftest always loads; do not add pytest settings to `src-tauri/pyproject.toml`.
+
+**What this is not.** It guards against running the tests by accident. It is not a security sandbox: tests run as you and can still write anywhere you can, for example by absolute path. The conftest check runs after pytest and any installed pytest plugins have started, so only the launcher protects against what they do at startup. These ways of running tests are outside the protection, not alternatives to it: `--noconftest`; `-c`, `--rootdir` or `--confcutdir` pointing elsewhere; `python -m unittest`; running a test file directly with `python`; and importing Lens or Egregore from a REPL or script.

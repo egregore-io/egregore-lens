@@ -1,0 +1,465 @@
+"""scripts/test-python and the root conftest guard.
+
+These tests run under the launcher themselves (the root conftest refuses
+anything else). Every victim is synthetic: a fake HOME under the pytest temp
+dir, seeded with files at the paths Lens and Egregore use by default. Nothing
+here reads, writes or cleans the real user's profiles or logs.
+
+They prove that:
+
+* an ordinary pytest run is refused before any Lens or Egregore import, from
+  the repository root, src-tauri, src-tauri/src-python, a test directory and an
+  absolute-path invocation, with a message naming the launcher;
+* the launcher refuses, with no fallback, when the platform, unshare, the
+  namespace, the interpreter or the models catalog is not right, and when the
+  namespace it is given is not a new one;
+* a launched run gets a fresh private sandbox, no network, the invoking
+  worktree's Lens source (not the editable install's), and leaves the caller's
+  HOME untouched even when the test imports Egregore;
+* the sandbox is deleted on success, failure and interrupt, and kept only on
+  request.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+TREE = Path(__file__).resolve().parents[2]
+LAUNCHER = TREE / "scripts" / "test-python"
+SRC = TREE / "src-tauri" / "src-python"
+SAFE_TARGET = SRC / "lens" / "runtime" / "tests" / "test_package_entrypoint.py"
+LAUNCHER_REFUSED = 3
+GUARD_REFUSED = 4
+
+# Paths Lens and Egregore write to by default, relative to HOME.
+HOME_SENTINELS = (
+    ".local/share/egregore-lens/egregore/state/logs/egregore-debug.log",
+    ".local/share/egregore-lens/logs/lens.log",
+    ".local/share/egregore-lens/state.json",
+    ".local/state/egregore/logs/egregore-debug.log",
+    ".config/egregore-lens/nexus.json",
+    ".cache/egregore/models-dev.json",
+)
+
+
+def _load_guard():
+    spec = importlib.util.spec_from_file_location(
+        "_test_pytest_sandbox_guard", TREE / "scripts" / "pytest_sandbox_guard.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fake_home(root: Path) -> Path:
+    home = root / "fake-real-home"
+    for rel in HOME_SENTINELS:
+        path = home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic user data: must not change\n")
+    return home
+
+
+def _state(root: Path) -> dict[str, tuple]:
+    state = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            path = Path(dirpath, name)
+            st = path.lstat()
+            content = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+            state[str(path.relative_to(root))] = (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ino, content)
+    return state
+
+
+def _caller_env(home: Path, tmp: Path, **extra: str) -> dict[str, str]:
+    """An ordinary caller environment: a HOME, a TMPDIR, a PATH, nothing isolated."""
+
+    env = {
+        "HOME": str(home),
+        "TMPDIR": str(tmp),
+        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
+        "LANG": "C.UTF-8",
+        "LENS_TEST_PYTHON": sys.executable,
+    }
+    env.update(extra)
+    return env
+
+
+def _sandboxes(tmp: Path) -> list[Path]:
+    return sorted(tmp.glob("lens-pytest.*"))
+
+
+def _imported(stderr: str) -> list[str]:
+    return [line.rsplit("|", 1)[1].strip() for line in stderr.splitlines() if line.startswith("import time:")]
+
+
+def _lens_or_egregore(modules: list[str]) -> list[str]:
+    return [name for name in modules if name.split(".")[0] in ("lens", "egregore")]
+
+
+@pytest.fixture
+def caller(tmp_path):
+    home = _fake_home(tmp_path)
+    tmp = tmp_path / "caller-tmp"
+    tmp.mkdir()
+    return home, tmp
+
+
+def _launch(args, *, cwd, env, timeout=180):
+    return subprocess.run(
+        ["/bin/bash", str(LAUNCHER), *args],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _write_probe(directory: Path, body: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    probe = directory / "test_launched_probe.py"
+    probe.write_text(body)
+    return probe
+
+
+# --- an ordinary pytest run is refused before any import ---------------------
+
+
+@pytest.mark.parametrize(
+    ("cwd", "target"),
+    [
+        (TREE, SAFE_TARGET.relative_to(TREE)),
+        (TREE / "src-tauri", SAFE_TARGET.relative_to(TREE / "src-tauri")),
+        (SRC, SAFE_TARGET.relative_to(SRC)),
+        (SAFE_TARGET.parent, Path(SAFE_TARGET.name)),
+        (Path("/"), SAFE_TARGET),
+        (TREE / "src-tauri", None),  # no arguments: discovery from the cwd
+        (TREE, Path("plugins/lens.nexus/lens_nexus_plugin/tests")),
+    ],
+    ids=["repo-root", "src-tauri", "src-python", "test-dir", "absolute-path", "src-tauri-no-args", "plugin-tests"],
+)
+def test_plain_pytest_is_refused_before_any_import(caller, cwd, target):
+    home, tmp = caller
+    before = _state(home)
+    # --collect-only: refusal must happen before collection, so nothing would run anyway.
+    args = [sys.executable, "-X", "importtime", "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "--collect-only"]
+    if target is not None:
+        args.append(str(target))
+    proc = subprocess.run(
+        args, cwd=cwd, env=_caller_env(home, tmp), stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=120,
+    )
+
+    assert proc.returncode == GUARD_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert "refusing to run Python tests outside the isolated test launcher" in proc.stderr
+    assert str(LAUNCHER) in proc.stderr
+    assert "writes to the real user data and log directories" in proc.stderr
+    assert _lens_or_egregore(_imported(proc.stderr)) == []
+    assert _state(home) == before
+
+
+def test_config_discovery_anchors_every_invocation_at_the_repository_root():
+    from _pytest.config.findpaths import load_config_dict_from_file, locate_config
+
+    for invocation, args in [
+        (TREE, []),
+        (TREE / "src-tauri", []),
+        (SRC, []),
+        (SRC, [SAFE_TARGET.relative_to(SRC)]),
+        (Path("/"), [SAFE_TARGET]),
+        (TREE, [TREE / "plugins" / "lens.nexus"]),
+    ]:
+        rootdir, inifile, _cfg, _ignored = locate_config(invocation, [invocation / a for a in args])
+        assert (rootdir, inifile) == (TREE, TREE / "pyproject.toml"), (invocation, args)
+    # A pytest table here would stop discovery below the root conftest.
+    assert load_config_dict_from_file(TREE / "src-tauri" / "pyproject.toml") is None
+
+
+# --- the launcher fails closed ----------------------------------------------
+
+
+def _stub_bin(tmp_path: Path, tools: dict[str, str]) -> Path:
+    """A PATH directory of real coreutils plus stub scripts for ``tools``."""
+
+    stub = tmp_path / "stub-bin"
+    stub.mkdir()
+    for tool in ("readlink", "uname", "mktemp", "rm", "env", "stat", "cat", "dirname"):
+        real = Path("/usr/bin") / tool
+        if not real.exists():
+            real = Path("/bin") / tool
+        (stub / tool).symlink_to(real)
+    for name, script in tools.items():
+        path = stub / name
+        if path.is_symlink():
+            path.unlink()
+        path.write_text("#!/bin/bash\n" + script)
+        path.chmod(0o755)
+    return stub
+
+
+@pytest.mark.parametrize(
+    ("case", "expect"),
+    [
+        ("unsupported-platform", "unsupported platform"),
+        ("missing-unshare", "unshare"),
+        ("namespace-fails", "network namespace"),
+        ("namespace-not-new", "did not create a new network namespace"),
+        ("missing-interpreter", "interpreter"),
+        ("missing-catalog", "models catalog"),
+        ("non-json-catalog", "models catalog"),
+        ("truncated-catalog", "models catalog"),
+    ],
+)
+def test_launcher_refuses_without_fallback(tmp_path, caller, case, expect):
+    home, tmp = caller
+    ran = tmp_path / "probe-ran"
+    probe = _write_probe(
+        tmp_path / "probe",
+        f"from pathlib import Path\n\ndef test_ran():\n    Path({str(ran)!r}).write_text('ran')\n",
+    )
+    env = _caller_env(home, tmp)
+    if case == "unsupported-platform":
+        env["PATH"] = f"{_stub_bin(tmp_path, {'uname': 'echo Darwin'})}:{env['PATH']}"
+    elif case == "missing-unshare":
+        env["PATH"] = str(_stub_bin(tmp_path, {}))
+    elif case == "namespace-fails":
+        env["PATH"] = f"{_stub_bin(tmp_path, {'unshare': 'echo unshare: Operation not permitted >&2; exit 1'})}:{env['PATH']}"
+    elif case == "namespace-not-new":
+        # Accepts the options but runs the command in the caller's namespace.
+        script = 'while [[ "$1" == -* ]]; do shift; done; exec "$@"\n'
+        env["PATH"] = f"{_stub_bin(tmp_path, {'unshare': script})}:{env['PATH']}"
+    elif case == "missing-interpreter":
+        env["LENS_TEST_PYTHON"] = str(tmp_path / "no-such-python")
+    else:
+        catalog = tmp_path / "models.json"
+        if case == "non-json-catalog":
+            catalog.write_text("README: this is not a catalog\n")
+        elif case == "truncated-catalog":
+            catalog.write_text('{"openai": {"models": {')
+        env["LENS_TEST_MODELS_PATH"] = str(catalog)
+    before = _state(home)
+
+    proc = _launch([str(probe)], cwd=tmp_path, env=env)
+
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert "test-python: refusing" in proc.stderr and expect in proc.stderr
+    assert not ran.exists()  # pytest never started
+    assert _state(home) == before
+    assert _sandboxes(tmp) == []  # nothing left behind
+
+
+def test_guard_refuses_markers_without_real_isolation(tmp_path, caller):
+    # The launcher's markers copied into an ordinary process: same network
+    # namespace, real routes, HOME outside the sandbox. Markers are not proof.
+    home, tmp = caller
+    sandbox = tmp / "lens-pytest.forged"
+    sandbox.mkdir(mode=0o700)
+    env = _caller_env(
+        home, tmp,
+        LENS_PYTEST_SANDBOX=str(sandbox),
+        LENS_PYTEST_OUTER_NETNS="1",
+        PYTHON_DOTENV_DISABLED="1",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", str(SAFE_TARGET)],
+        cwd=TREE, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+    )
+
+    assert proc.returncode == GUARD_REFUSED
+    assert "HOME" in proc.stderr and "not under the sandbox" in proc.stderr
+
+
+# What a fresh namespace really lists: two kernel reject routes on lo.
+_FRESH_IPV6 = (
+    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
+    "00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
+) * 2
+_HOST_IPV6 = (
+    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
+    "fe800000000000000000000000000001 00000400 00000001 00000000 00450003   wlp1s0\n"
+)
+
+
+def test_guard_network_check_reads_the_namespace_not_a_marker():
+    guard = _load_guard()
+    host = guard.network_problems_from(
+        netns_inode=10, outer_inode=10,
+        dev="Inter-|\n face |\n    lo: 0 0\n  eth0: 0 0\n",
+        route="Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0101A8C0\t0003\n",
+        ipv6_route=_FRESH_IPV6 + _HOST_IPV6,
+    )
+    assert any("same network namespace" in p for p in host)
+    assert any("eth0" in p for p in host)
+    assert any("IPv4 route" in p for p in host)
+    assert any("1 usable IPv6 route" in p for p in host)
+    fresh = guard.network_problems_from(
+        netns_inode=11, outer_inode=10, dev="Inter-|\n face |\n    lo: 0 0\n", route="", ipv6_route=_FRESH_IPV6,
+    )
+    assert fresh == []
+    unparseable = guard.network_problems_from(
+        netns_inode=11, outer_inode=10, dev="Inter-|\n face |\n    lo: 0 0\n", route="", ipv6_route="garbage\n",
+    )
+    assert unparseable  # cannot tell, so it counts as a route
+
+
+def test_guard_catalog_validation_is_strict(tmp_path):
+    guard = _load_guard()
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"p": {"id": "p", "models": {"m": {"id": "m"}}}}))
+    assert guard.catalog_problems(good) == []
+    for name, text in [("readme", "README\n"), ("cut", '{"p": {"models": {'), ("empty", "{}"), ("shape", '{"p": 1}')]:
+        path = tmp_path / f"{name}.json"
+        path.write_text(text)
+        assert guard.catalog_problems(path), name
+    assert guard.catalog_problems(tmp_path / "missing.json")
+
+
+def test_guard_rejects_lens_from_another_tree(tmp_path):
+    guard = _load_guard()
+    assert guard.lens_file_problems(TREE, str(SRC / "lens" / "__init__.py")) == []
+    other = tmp_path / "other-checkout" / "src-tauri" / "src-python" / "lens" / "__init__.py"
+    assert guard.lens_file_problems(TREE, str(other))
+
+
+# --- a launched run ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cwd", "target"),
+    [
+        (TREE, SAFE_TARGET.relative_to(TREE)),
+        (TREE / "src-tauri", SAFE_TARGET.relative_to(TREE / "src-tauri")),
+        (SRC, SAFE_TARGET.relative_to(SRC)),
+        (SAFE_TARGET.parent, Path(SAFE_TARGET.name)),
+        (Path("/"), SAFE_TARGET),
+    ],
+    ids=["repo-root", "src-tauri", "src-python", "test-dir", "absolute-path"],
+)
+def test_launcher_runs_tree_tests_from_any_cwd(caller, cwd, target):
+    home, tmp = caller
+    before = _state(home)
+    proc = _launch([str(target), "-q"], cwd=cwd, env=_caller_env(home, tmp))
+
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    assert "1 passed" in proc.stdout
+    assert _state(home) == before
+    assert _sandboxes(tmp) == []
+
+
+def test_launched_run_is_isolated_and_uses_this_worktrees_source(tmp_path, caller):
+    home, tmp = caller
+    report = tmp_path / "report.json"
+    decoy = tmp_path / "decoy"
+    (decoy / "lens").mkdir(parents=True)
+    (decoy / "lens" / "__init__.py").write_text("raise RuntimeError('decoy lens imported')\n")
+    probe = _write_probe(
+        tmp_path / "probe",
+        f"""
+import errno, json, os, socket, sys
+from pathlib import Path
+
+def test_inside_the_sandbox(tmp_path):
+    import lens
+    import egregore  # import-time writes (debug log) must land in the sandbox
+    try:
+        socket.create_connection(("1.1.1.1", 443), timeout=2).close()
+        network = "reachable"
+    except OSError as err:
+        network = errno.errorcode.get(err.errno, str(err.errno))
+    Path({str(report)!r}).write_text(json.dumps({{
+        "home": os.environ["HOME"],
+        "sandbox": os.environ["LENS_PYTEST_SANDBOX"],
+        "lens": lens.__file__,
+        "cwd": os.getcwd(),
+        "network": network,
+        "debug_log": os.environ["EGREGORE_DEBUG_LOG"],
+        "debug_log_exists": Path(os.environ["EGREGORE_DEBUG_LOG"]).is_file(),
+        "pythonpath_decoy": "decoy" in os.environ.get("PYTHONPATH", ""),
+        "tmp_path": str(tmp_path),
+    }}))
+""",
+    )
+    before = _state(home)
+
+    # The caller's cwd holds a decoy `lens` package and its PYTHONPATH points
+    # at it; neither may win over this worktree's source.
+    proc = _launch([str(probe), "-q"], cwd=decoy, env=_caller_env(home, tmp, PYTHONPATH=str(decoy)))
+
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    seen = json.loads(report.read_text())
+    sandbox = Path(seen["sandbox"])
+    assert sandbox.parent == tmp and sandbox.name.startswith("lens-pytest.")
+    assert Path(seen["home"]).is_relative_to(sandbox)
+    assert Path(seen["lens"]) == SRC / "lens" / "__init__.py"  # not the editable install's tree
+    assert Path(seen["cwd"]) == decoy  # caller's cwd preserved for path semantics
+    assert seen["network"] in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")
+    assert Path(seen["debug_log"]).is_relative_to(sandbox) and seen["debug_log_exists"]
+    assert seen["pythonpath_decoy"] is False
+    assert Path(seen["tmp_path"]).is_relative_to(sandbox / "p")  # short, for AF_UNIX sockets
+    assert _state(home) == before
+    assert _sandboxes(tmp) == []  # deleted on exit
+
+
+def test_sandbox_is_deleted_when_tests_fail(tmp_path, caller):
+    home, tmp = caller
+    probe = _write_probe(tmp_path / "probe", "def test_fails():\n    assert False\n")
+    proc = _launch([str(probe), "-q"], cwd=tmp_path, env=_caller_env(home, tmp))
+    assert proc.returncode == 1
+    assert _sandboxes(tmp) == []
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP], ids=["INT", "TERM", "HUP"])
+def test_sandbox_is_deleted_on_interrupt(tmp_path, caller, sig):
+    home, tmp = caller
+    started = tmp_path / "started"
+    probe = _write_probe(
+        tmp_path / "probe",
+        "import os, time\nfrom pathlib import Path\n\n"
+        f"def test_waits():\n    Path({str(started)!r}).write_text(os.environ['LENS_PYTEST_SANDBOX'])\n"
+        "    time.sleep(60)\n",
+    )
+    proc = subprocess.Popen(
+        ["/bin/bash", str(LAUNCHER), str(probe), "-q"],
+        cwd=tmp_path, env=_caller_env(home, tmp), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert proc.poll() is None and time.monotonic() < deadline, "probe never started"
+            time.sleep(0.1)
+        sandbox = Path(started.read_text())
+        assert sandbox.is_dir()
+        os.killpg(proc.pid, sig)  # Ctrl-C, a hangup or a TERM delivered to the group
+        proc.wait(timeout=60)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    assert proc.returncode != 0
+    assert not sandbox.exists()
+    assert _sandboxes(tmp) == []
+
+
+def test_sandbox_is_kept_only_on_request(tmp_path, caller):
+    home, tmp = caller
+    probe = _write_probe(tmp_path / "probe", "def test_ok():\n    pass\n")
+    proc = _launch([str(probe), "-q"], cwd=tmp_path, env=_caller_env(home, tmp, LENS_TEST_KEEP_SANDBOX="1"))
+    try:
+        assert proc.returncode == 0
+        kept = _sandboxes(tmp)
+        assert len(kept) == 1 and f"kept sandbox {kept[0]}" in proc.stderr
+    finally:
+        for path in _sandboxes(tmp):
+            subprocess.run(["rm", "-rf", "--", str(path)], check=True)

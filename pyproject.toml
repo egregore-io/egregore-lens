@@ -13,6 +13,13 @@ members = ["src-tauri"]
 [tool.uv.sources]
 egregore-lens = { workspace = true }
 
+[tool.pytest.ini_options]
+# Deliberately empty. Its presence makes this file pytest's config, and this
+# directory its rootdir and confcutdir, for every invocation in the repository
+# (the root, src-tauri, src-tauri/src-python, a test directory, an absolute
+# path), so the root conftest.py always loads and refuses runs that were not
+# started by scripts/test-python. Keep pytest settings out of
+# src-tauri/pyproject.toml: a pytest table there would stop discovery early.
 
 [tool.pyright]
 exclude = [

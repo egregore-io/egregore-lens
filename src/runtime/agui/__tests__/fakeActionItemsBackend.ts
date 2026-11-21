@@ -20,6 +20,8 @@ export function createFakeActionItemsBackend() {
     hold: false,
     held: [] as Array<() => void>,
     clock: 1_000_000,
+    /** When set, projects.action_items_list rejects with it (backend offline). */
+    failList: null as Error | null,
   };
 
   function clone<T>(value: T): T {
@@ -35,6 +37,7 @@ export function createFakeActionItemsBackend() {
     switch (command) {
       case "projects.action_items_list": {
         state.listCalls += 1;
+        if (state.failList) throw state.failList;
         const items = [...table.values()]
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .map(clone);
@@ -100,6 +103,7 @@ export function createFakeActionItemsBackend() {
       state.hold = false;
       state.held = [];
       state.clock = 1_000_000;
+      state.failList = null;
     },
   };
 }

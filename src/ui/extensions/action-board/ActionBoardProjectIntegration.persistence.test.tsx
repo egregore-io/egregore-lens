@@ -23,6 +23,7 @@ const hostMocks = vi.hoisted(() => ({
 
 vi.mock("./actionBoardStore", () => ({
   readActionBoardItems: () => storeMocks.items,
+  readActionBoardReadStatus: () => ({ state: "current" }),
   refreshActionBoardItems: storeMocks.refresh,
   updateActionBoardItem: storeMocks.update,
   subscribeActionBoardItems: (listener: () => void) => {

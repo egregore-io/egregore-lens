@@ -117,6 +117,9 @@ export function ProjectCodingPanelsSurface({
   const [actionItems, setActionItems] = useState<PersistedActionItem[]>([]);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState("");
+  // Freshness and health of the Action Board tickets source, shown beside
+  // the tickets it still holds (stale read, or a source call that threw).
+  const [ticketsNote, setTicketsNote] = useState("");
   const [taskBusy, setTaskBusy] = useState("");
   const [taskRefreshToken, setTaskRefreshToken] = useState(0);
   const [planTasks, setPlanTasks] = useState<CodingPlanTask[]>([]);
@@ -368,22 +371,61 @@ export function ProjectCodingPanelsSurface({
     if (!actionItemsSource) {
       setActionItems([]);
       setTaskError("");
+      setTicketsNote("");
       setTaskLoading(false);
       return;
     }
+    const source = actionItemsSource;
     let cancelled = false;
-    const syncSnapshot = () => {
-      if (!cancelled) setActionItems([...actionItemsSource.getSnapshot()]);
+    // Every call into the source is isolated: a throwing tickets source is
+    // reported in the Tasks pane and never reaches the rest of the panel.
+    const unavailable = (error: unknown) =>
+      `Action Board tickets are unavailable: ${errorMessage(error, "the source failed")}`;
+    let subscribeNote = "";
+    let snapshotNote = "";
+    const syncStatus = () => {
+      const status = source.readStatus?.();
+      setTicketsNote(
+        status?.state === "stale"
+          ? `Could not refresh tickets (${status.error}). Showing the last loaded tickets.`
+          : snapshotNote || subscribeNote,
+      );
     };
-    const unsubscribe = actionItemsSource.subscribe(syncSnapshot);
-    syncSnapshot();
+    const syncSource = () => {
+      if (cancelled) return;
+      try {
+        setActionItems([...source.getSnapshot()]);
+        snapshotNote = "";
+        syncStatus();
+      } catch (error) {
+        snapshotNote = unavailable(error);
+        setTicketsNote(snapshotNote);
+      }
+    };
+    let unsubscribe: () => void = () => undefined;
+    try {
+      unsubscribe = source.subscribe(syncSource);
+    } catch (error) {
+      subscribeNote = unavailable(error);
+    }
+    syncSource();
     setTaskLoading(true);
-    actionItemsSource
-      .refresh()
+    let refreshed: Promise<readonly PersistedActionItem[]>;
+    try {
+      refreshed = Promise.resolve(source.refresh());
+    } catch (error) {
+      refreshed = Promise.reject(error);
+    }
+    refreshed
       .then((items) => {
         if (cancelled) return;
         setActionItems([...items]);
         setTaskError("");
+        try {
+          syncStatus();
+        } catch (error) {
+          setTicketsNote(unavailable(error));
+        }
       })
       .catch((error) => {
         if (!cancelled) {
@@ -396,7 +438,11 @@ export function ProjectCodingPanelsSurface({
       });
     return () => {
       cancelled = true;
-      unsubscribe();
+      try {
+        unsubscribe();
+      } catch (error) {
+        console.warn("Could not unsubscribe from the Action Board tickets.", error);
+      }
     };
   }, [actionItemsSource, projectId, sessionId, taskRefreshToken]);
 
@@ -762,6 +808,11 @@ export function ProjectCodingPanelsSurface({
         {taskError ? (
           <div className="lens-project-coding-empty" data-tone="danger">
             {taskError}
+          </div>
+        ) : null}
+        {ticketsNote ? (
+          <div className="lens-project-coding-empty" data-tone="danger">
+            {ticketsNote}
           </div>
         ) : null}
         <div className="lens-project-coding-task-list">

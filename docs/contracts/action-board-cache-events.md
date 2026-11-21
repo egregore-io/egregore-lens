@@ -60,7 +60,13 @@ keeps the user's typing, and which callers still go around the store.
 - The returned promise resolves with the store's current items once the reads
   it waited on are done, never with a result that was not applied.
 - A failed read falls back to the legacy pre-SQLite items, else the current
-  cache (unchanged behaviour), under the same fences.
+  cache (unchanged behaviour), under the same fences, and the store's read
+  status becomes `stale` with the failure (see the integration source). A
+  later successful read makes it `current` again.
+- Writing the cache never throws out of the store. A storage failure such as
+  `QuotaExceededError` is logged; for a refresh it leaves the cache as it was
+  and marks the read status `stale`. The refresh still resolves, and the next
+  refresh after storage recovers is applied.
 
 ## Stale-read fences
 
@@ -85,12 +91,18 @@ refresh started for a source, project or session they no longer show.
 - Board edits through `usePersistentActionItems().setItems` update the view at
   once, write the cache in a microtask and persist the delta with the
   host's create/update/delete. The write counts as a local write for the
-  fences from the moment `setItems` is called.
+  fences from the moment `setItems` is called. Its pending persist ends
+  exactly once on every exit (cache write or backend write throwing, the
+  backend write settling either way, or scheduling failing), so a failure
+  can never leave later refreshes dropped. A failed cache write does not
+  skip the backend write.
 - `updateActionBoardItem(id, patch)` has the host `updateActionItem`
   contract: it resolves with exactly the item the backend returned and
   rejects with the backend's error unchanged. On success that item replaces
   its row in the one cache and the store's subscribers are notified. On
-  failure the cache is untouched. The project dashboard's board move and the
+  failure the cache is untouched. If the backend write succeeds but the
+  cache write fails, it still resolves with the backend's item; the cache
+  failure is logged, not reported as a failed write. The project dashboard's board move and the
   dashboard widget's "Mark done" use it.
 
 ## Detail editor: edit ownership
@@ -118,9 +130,22 @@ for every field, a base: the value it last saved or adopted from the store.
 ## Integration source and remaining direct callers
 
 - `ProjectActionItemsSource` (`src/ports/extensions/ProjectIntegrationPort.ts`)
-  is `{getSnapshot, subscribe, refresh}` over the same store. It is
-  read-only. The project dashboard and the coding panel's Tasks read through
-  it.
+  is `{getSnapshot, subscribe, refresh, readStatus?}` over the same store. It
+  is read-only. The project dashboard and the coding panel's Tasks read
+  through it.
+- `readStatus()` is optional and declared on the port as
+  `{state: "current"} | {state: "stale", error}`. `stale` means the last
+  backend read failed, or its result could not be cached, so the snapshot
+  holds the last items loaded. `subscribe` listeners are called when it
+  changes. `refresh` still resolves with those items rather than rejecting,
+  so existing consumers are unaffected. The Action Board source implements
+  it; the lazy manifest-plugin adapter does not forward it.
+- The coding panel shows the last loaded tickets together with
+  "Could not refresh tickets (error). Showing the last loaded tickets." while
+  the status is `stale`. It isolates every call into the source (subscribe,
+  getSnapshot, refresh, readStatus, cleanup): a throwing source is reported
+  in the Tasks pane as "Action Board tickets are unavailable" and never
+  reaches the rest of the panel.
 - Two writers in `lens.projects` still call the host runtime functions: the
   wiki's plan-comment sync (`listActionItems`, `createActionItem`,
   `updateActionItem` in `ProjectWikiSurface.tsx`) and the coding panel's
@@ -150,6 +175,10 @@ for every field, a base: the value it last saved or adopted from the store.
   and error semantics.
 - `src/runtime/agui/actionBoardDetailDraft.test.tsx` and
   `src/ui/extensions/action-board/actionBoardDraft.test.ts`: edit ownership.
+- `src/runtime/agui/actionBoardStoreFailures.test.tsx`: cache-write failures
+  in a board edit, the store writer and a refresh.
+- `src/runtime/agui/codingPanelTickets.test.tsx`: stale read shown with the
+  last tickets; throwing getSnapshot, subscribe, refresh and cleanup.
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
+import type { ProjectActionItemsReadStatus } from "@/ports";
 import {
   createActionItem,
   createExtensionStorage,
@@ -77,14 +78,26 @@ export function readActionBoardItems(): ActionItem[] {
  */
 export function subscribeActionBoardItems(refresh: () => void) {
   const unsubscribeCache = actionBoardStorage.subscribe(ITEMS_CACHE_KEY, refresh);
+  const statusListener = () => refresh();
+  readStatusListeners.add(statusListener);
   retainBackendChangeListener();
   let subscribed = true;
   return () => {
     if (!subscribed) return;
     subscribed = false;
+    readStatusListeners.delete(statusListener);
     unsubscribeCache();
     releaseBackendChangeListener();
   };
+}
+
+/**
+ * Whether the items are current. `stale` means the last backend read failed,
+ * or its result could not be written to the cache, so the items are the last
+ * ones loaded. Subscribers are notified when it changes.
+ */
+export function readActionBoardReadStatus(): ProjectActionItemsReadStatus {
+  return readFailure === null ? { state: "current" } : { state: "stale", error: readFailure };
 }
 
 export function readActionBoardAssistantSessionId() {
@@ -115,17 +128,35 @@ function deferActionBoardPersistence(
 ) {
   // Counted now, not in the microtask: a backend read that resolves before
   // the deferred write must already see that a newer local state exists.
+  // Every exit of the persist ends it exactly once: a throw before the
+  // backend write starts, the write settling either way, or failing to
+  // schedule it at all. A cache write that fails (QuotaExceededError) is
+  // logged and the backend write still runs.
   localRevision += 1;
   beginPersist();
-  const persist = () => {
-    writeCachedItems(nextItems);
-    void persistItemDelta(previousItems, nextItems).finally(endPersist);
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    endPersist();
   };
-  if (typeof queueMicrotask === "function") {
-    queueMicrotask(persist);
-    return;
+  const persist = () => {
+    let delta: Promise<void> | null = null;
+    try {
+      writeCachedItems(nextItems);
+      delta = persistItemDelta(previousItems, nextItems);
+    } finally {
+      if (delta) void delta.then(end, end);
+      else end();
+    }
+  };
+  try {
+    if (typeof queueMicrotask === "function") queueMicrotask(persist);
+    else void Promise.resolve().then(persist);
+  } catch (error) {
+    end();
+    throw error;
   }
-  void Promise.resolve().then(persist);
 }
 
 function readStoredItems(): ActionItem[] {
@@ -158,8 +189,20 @@ function readCachedItems(): ActionItem[] {
   return items;
 }
 
-function writeCachedItems(items: ActionItem[]) {
-  actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
+/** Write the cache. Never throws: a storage failure is logged and reported. */
+function writeCachedItems(items: ActionItem[]): unknown {
+  try {
+    actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
+    return null;
+  } catch (error) {
+    console.warn("Action Board could not write its local cache.", error);
+    return error ?? new Error("cache write failed");
+  }
+}
+
+function failureText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error || "unknown error");
 }
 
 // --- Backend refresh -----------------------------------------------------
@@ -179,6 +222,14 @@ let refreshAfterPersists = false;
 let refreshRequested = false;
 let refreshLoop: Promise<void> | null = null;
 let backendChangeSubscribers = 0;
+let readFailure: string | null = null;
+const readStatusListeners = new Set<() => void>();
+
+function setReadFailure(next: string | null) {
+  if (next === readFailure) return;
+  readFailure = next;
+  for (const listener of [...readStatusListeners]) listener();
+}
 
 export function refreshActionBoardItems(): Promise<ActionItem[]> {
   refreshRequested = true;
@@ -202,7 +253,8 @@ async function runRefreshLoop(): Promise<void> {
 async function readBackendOnce(): Promise<void> {
   const startedAtRevision = localRevision;
   const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
-  const next = await loadBackendItems();
+  const { items: next, failure } = await loadBackendItems();
+  setReadFailure(failure);
   if (pendingPersists > 0) {
     refreshAfterPersists = true;
     return;
@@ -214,7 +266,8 @@ async function readBackendOnce(): Promise<void> {
     refreshRequested = true;
     return;
   }
-  writeCachedItems(next);
+  const cacheFailure = writeCachedItems(next);
+  if (cacheFailure) setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
 }
 
 function beginPersist() {
@@ -253,7 +306,10 @@ function releaseBackendChangeListener() {
   }
 }
 
-async function loadBackendItems(): Promise<ActionItem[]> {
+async function loadBackendItems(): Promise<{
+  items: ActionItem[];
+  failure: string | null;
+}> {
   const legacy = readStoredItems();
   try {
     const result = await listActionItems();
@@ -268,10 +324,13 @@ async function loadBackendItems(): Promise<ActionItem[]> {
       actionBoardStorage.writeText(ITEMS_MIGRATED_KEY, "true");
       actionBoardStorage.remove(ITEMS_KEY);
     }
-    return loaded;
+    return { items: loaded, failure: null };
   } catch (error) {
     console.warn("Action Board SQLite persistence unavailable; using local cache.", error);
-    return legacy.length ? legacy : readCachedItems();
+    return {
+      items: legacy.length ? legacy : readCachedItems(),
+      failure: failureText(error),
+    };
   }
 }
 
@@ -280,7 +339,8 @@ async function loadBackendItems(): Promise<ActionItem[]> {
  * `updateActionItem`: it resolves with exactly the item the backend returned
  * and rejects with the backend's error unchanged. On success that item
  * replaces its row in the one cache (subscribers are notified), so the
- * writer's views are consistent before the backend's change event lands.
+ * writer's views are consistent before the backend's change event lands. A
+ * cache write that fails is logged; the call still resolves with the item.
  */
 export async function updateActionBoardItem(
   id: string,
@@ -289,7 +349,12 @@ export async function updateActionBoardItem(
   beginPersist();
   try {
     const updated = await updateActionItem(id, patch);
-    applyPersistedItem(updated);
+    // The backend write succeeded; failing to cache it is not a failed write.
+    try {
+      applyPersistedItem(updated);
+    } catch (error) {
+      console.warn("Action Board could not cache an updated item.", error);
+    }
     return updated;
   } finally {
     endPersist();

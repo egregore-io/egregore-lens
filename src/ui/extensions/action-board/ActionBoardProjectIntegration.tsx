@@ -19,6 +19,7 @@ import {
 } from "./actionBoardModel";
 import {
   readActionBoardItems,
+  readActionBoardReadStatus,
   refreshActionBoardItems,
   subscribeActionBoardItems,
   updateActionBoardItem,
@@ -65,6 +66,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       getSnapshot: readActionBoardItems,
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
+      readStatus: readActionBoardReadStatus,
     },
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({

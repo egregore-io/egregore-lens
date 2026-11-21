@@ -14,10 +14,21 @@ export type ProjectIntegrationContractId =
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
 
+/**
+ * Freshness of an action items source. `stale`: the last backend read failed
+ * (or its result could not be cached), so the snapshot holds the last items
+ * loaded; `error` says why. See docs/contracts/action-board-cache-events.md.
+ */
+export type ProjectActionItemsReadStatus =
+  | { state: "current" }
+  | { state: "stale"; error: string };
+
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
   refresh(): Promise<readonly PersistedActionItem[]>;
+  /** Optional, read-only. `subscribe` listeners are called when it changes. */
+  readStatus?(): ProjectActionItemsReadStatus;
 };
 
 /**

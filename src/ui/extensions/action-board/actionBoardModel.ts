@@ -508,9 +508,14 @@ export function filterActionItems(
   const today = toDateKey(new Date());
   const weekEnd = toDateKey(addDays(new Date(), 7));
   return items.filter((item) => {
-    if (routeProjectId && item.egregoreProjectId !== routeProjectId)
+    // The project id is authoritative: a task of that project matches whatever
+    // display name it still carries (it keeps its old label after a rename).
+    // Only a route without an id falls back to matching the stored name.
+    if (routeProjectId) {
+      if (item.egregoreProjectId !== routeProjectId) return false;
+    } else if (routeProject && item.project !== routeProject) {
       return false;
-    if (routeProject && item.project !== routeProject) return false;
+    }
     if (routeProjectId && track === "none" && item.trackId) return false;
     if (
       routeProjectId &&

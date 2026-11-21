@@ -344,6 +344,36 @@ describe("Action Board Projects view: outline", () => {
     expect(screen.queryByRole("region", { name: "Projects outline" })).toBeNull();
   });
 
+  // Owner review witness (copied): a renamed project's tasks keep their old
+  // display label; opening the project must still show them (by id).
+  it("review: opening a renamed project's outline preserves its shown tasks", async () => {
+    renderBoard();
+    await waitFor(() => expect(rowTitles(region("Project Two"))).toEqual(["Other project"]));
+    act(() => backend.renameProject("p2", "Project Deux"));
+    await waitFor(() => expect(rowTitles(region("Project Deux"))).toEqual(["Other project"]));
+    fireEvent.click(within(region("Project Deux")).getByRole("button", { name: "Open project Project Deux" }));
+    const ref = navigateTo.mock.calls.at(-1)![0];
+    act(() => setBoardParams(ref.params));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Projects outline" })).toBeNull());
+    expect(Array.from(document.querySelectorAll(".lens-board-triage-title")).map((node) => node.textContent)).toContain("Other project");
+  });
+
+  it("shows and counts a renamed project's tasks in its own board, by id", async () => {
+    renderBoard();
+    await waitFor(() => expect(rowTitles(region("Project Two"))).toEqual(["Other project"]));
+    act(() => backend.renameProject("p2", "Project Deux"));
+    await waitFor(() => expect(projectHeadings()).toContain("Project Deux"));
+    fireEvent.click(within(region("Project Deux")).getByRole("button", { name: "Open project Project Deux" }));
+    act(() => setBoardParams(navigateTo.mock.calls.at(-1)![0].params));
+    await waitFor(() => expect(tabNames()).toEqual(["Overview", "Elsewhere", "No track", "All tasks"]));
+    const header = document.querySelector(".lens-board-header-controls") as HTMLElement;
+    expect(within(header).getByRole("heading", { level: 1 }).textContent).toBe("Project Deux");
+    expect(header.querySelector(".lens-board-header-count")?.textContent).toBe("1");
+    expect(Array.from(document.querySelectorAll(".lens-board-triage-title")).map((node) => node.textContent)).toEqual([
+      "Other project",
+    ]);
+  });
+
   it("opens the same detail panel from a row and marks a task done from it", async () => {
     renderBoard({ view: "projects" }, <Detail />);
     await waitFor(() => expect(rowTitles(region("Project One"))).toContain("Wire it"));

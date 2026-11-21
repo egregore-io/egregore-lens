@@ -158,6 +158,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C37 Projects view review fixes. "Open project" passes the
+  project's current name and stable id, and the board's filter required both
+  to match, so after a rename the opened board showed none of the tasks the
+  outline listed (they keep their old label). With an id in the route the id
+  now decides; a route without an id still matches by name, and a task
+  without an id still stays out of a project board. The view's projects
+  source ignored a runtime replacement: a held read of the old runtime was
+  published as current and the new one did not read until another event.
+  Reads now belong to the captured source's generation: a replaced source's
+  late answer and queued read are dropped and the new source reads at once.
+
 - 2026-11-21 — C37 Projects view: a fourth Action Board view
   (`view=projects`, restorable) outlines every project, its tracks and their
   tasks with the list view's rows, from the store's one all-project tracks

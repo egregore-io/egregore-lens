@@ -131,6 +131,43 @@ describe("loose tasks and project tracks", () => {
     expect(getActionBoardRouteState({ projectId: "p1" }).routeTrack).toBe("all");
   });
 
+  it("matches a project by id when the route has one, whatever the task's stored label", () => {
+    const relabelled = [
+      ...items,
+      { ...base, id: "p1-old-label", title: "F", project: "One (old name)", egregoreProjectId: "p1" },
+      { ...base, id: "name-only", title: "G", project: "One" },
+    ] as ActionItem[];
+    // The route names the project's current name; the id decides.
+    const byId = filterActionItems(relabelled, {
+      ...route,
+      filter: "all",
+      routeProject: "One renamed",
+      routeProjectId: "p1",
+    }).map((item) => item.id);
+    expect(byId).toEqual(["p1-a", "p1-b", "p1-c", "p1-d", "p1-old-label"]);
+    // A task without a project id never joins a project's board (No project
+    // keeps it), even when its label is the project's name.
+    expect(byId).not.toContain("name-only");
+    expect(
+      filterActionItems(relabelled, { ...route, filter: "all", routeProject: "One", routeProjectId: "p1" }).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["p1-a", "p1-b", "p1-c", "p1-d", "p1-old-label"]);
+  });
+
+  it("keeps the name-only match for a route without a project id", () => {
+    const relabelled = [
+      ...items,
+      { ...base, id: "p1-old-label", title: "F", project: "One (old name)", egregoreProjectId: "p1" },
+    ] as ActionItem[];
+    expect(
+      filterActionItems(relabelled, { ...route, filter: "all", routeProject: "One" }).map((item) => item.id),
+    ).toEqual(["p1-a", "p1-b", "p1-c", "p1-d"]);
+    expect(
+      filterActionItems(relabelled, { ...route, filter: "all", routeProject: "Old project" }).map((item) => item.id),
+    ).toEqual(["named"]);
+  });
+
   it("counts a track's progress as done over its tasks, cancelled ones left out", () => {
     expect(trackProgress(items, "t1")).toEqual({ done: 1, total: 2 });
     expect(trackProgress(items, "t-empty")).toEqual({ done: 0, total: 0 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { createExtensionStorage, listProjects, type ProjectMeta } from "@/ui/extensions/host";
 
 // --- Projects, for the Projects view ----------------------------------------
@@ -11,6 +12,15 @@ import { createExtensionStorage, listProjects, type ProjectMeta } from "@/ui/ext
 // One read at a time: events during a read fold into one trailing read, so
 // reads resolve in the order they started and an older answer can never
 // replace a newer one. Nothing is read or listened to after unmount.
+//
+// Reads belong to a source generation: the runtime's projects binding bound
+// when they started (captured with the React hook, as the store binds its
+// track source). When the runtime is replaced, the old generation retires (a
+// late answer from it, success or failure, is dropped, and so is its queued
+// trailing read), what it had published is no longer shown, and the new
+// source reads at once.
+
+type ProjectsSource = LensRuntimeContract["projects"] | null;
 
 export type ActionBoardProjectsStatus =
   | { state: "loading" }
@@ -30,12 +40,26 @@ function failureText(error: unknown): string {
 }
 
 export function useActionBoardProjects(): ActionBoardProjects {
-  const [state, setState] = useState<ActionBoardProjects>(INITIAL);
+  const source: ProjectsSource = useLensRuntimeOptional()?.projects ?? null;
+  // What was published, and for which source; another source's values are
+  // never returned.
+  const [state, setState] = useState<{ source: ProjectsSource; value: ActionBoardProjects }>(() => ({
+    source,
+    value: INITIAL,
+  }));
 
   useEffect(() => {
-    let disposed = false;
+    // This generation's fence: set when the source is replaced or on unmount.
+    let retired = false;
     let reading = false;
     let again = false;
+
+    const publish = (change: (current: ActionBoardProjects) => ActionBoardProjects) =>
+      setState((current) => {
+        const base = current.source === source ? current.value : INITIAL;
+        const value = change(base);
+        return current.source === source && value === current.value ? current : { source, value };
+      });
 
     const read = async () => {
       if (reading) {
@@ -48,23 +72,23 @@ export function useActionBoardProjects(): ActionBoardProjects {
           again = false;
           try {
             const result = await listProjects();
-            if (disposed) return;
+            if (retired) return;
             const next = Array.isArray(result?.projects) ? result.projects : [];
-            setState((current) =>
+            publish((current) =>
               // Same rows keep the same array, so the outline is not regrouped.
               JSON.stringify(current.projects) === JSON.stringify(next) && current.status.state === "current"
                 ? current
                 : { projects: next, status: { state: "current" } },
             );
           } catch (error) {
-            if (disposed) return;
+            if (retired) return;
             console.warn("Action Board could not read the projects.", error);
-            setState((current) => ({
+            publish((current) => ({
               projects: current.projects,
               status: { state: "stale", error: failureText(error) },
             }));
           }
-        } while (again && !disposed);
+        } while (again && !retired);
       } finally {
         reading = false;
       }
@@ -74,12 +98,12 @@ export function useActionBoardProjects(): ActionBoardProjects {
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
     void read();
     return () => {
-      disposed = true;
+      retired = true;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
     };
-  }, []);
+  }, [source]);
 
-  return state;
+  return state.source === source ? state.value : INITIAL;
 }
 
 // --- View state ---------------------------------------------------------------

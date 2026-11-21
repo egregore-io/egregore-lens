@@ -201,6 +201,12 @@ task without a project id, including one that carries only a project name.
 Such a task used to appear in neither the inbox (which excludes any project
 name) nor a project board; stored data is not rewritten.
 
+Project match: with a project id in the route, the id decides. A task of that
+project is listed and counted whatever display name it still carries (a
+task keeps its old `project` label after the project is renamed); a task
+without a project id is not (No project keeps it). Only a route without an
+id matches by the stored name, as before.
+
 ## Projects view
 
 The fourth view (`view=projects`, a restorable route value like `list`,
@@ -213,6 +219,11 @@ The fourth view (`view=projects`, a restorable route value like `list`,
   (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)), one
   read at a time with one trailing read for a burst, so an older answer never
   replaces a newer one; a failed read keeps the last projects and says so.
+  Reads belong to the runtime's projects source bound when they started
+  (captured by the hook, as the store binds its track source): when the
+  runtime is replaced, the old generation's late answer and queued trailing
+  read are dropped, its projects are no longer shown, and the new source
+  reads at once.
   The Action Board imports no Projects code and Projects imports no Action
   Board code (guard: `actionBoardProjectsSeam.test.ts`). A task whose project
   id is not in the list keeps a group, named from the task, after them.
@@ -237,7 +248,9 @@ The fourth view (`view=projects`, a restorable route value like `list`,
   except while a filter or search is active; "Hide empty projects" sets the
   user's choice either way.
 - "Open project" navigates to the project's track tabs with exactly the
-  route its rail entry uses; the per-project view is unchanged.
+  route its rail entry uses (current name, stable id); the board then shows
+  every task the outline showed under that project, by id (Project match,
+  above).
 - Tracks of every project come from the store's one `listTracks()` read (no
   project id) with its fences and read status. Choosing Projects clears the
   route's project; a project left in a restored route does not scope it.

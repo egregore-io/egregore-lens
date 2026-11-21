@@ -1,0 +1,469 @@
+{
+ "_comment": "Captured from plugins/lens.nexus/ui/identicon.tsx at 8882dfb9, BEFORE the kernel extraction. Identicon(name) markup with no className and with className \"extra\". Do not regenerate from the extracted code.",
+ "cases": [
+  {
+   "seed": "",
+   "hash": 973910160,
+   "mark": {
+    "cells": [
+     [
+      2,
+      0
+     ],
+     [
+      0,
+      1
+     ],
+     [
+      4,
+      1
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      0,
+      3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      0,
+      4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "color": "hsl(0 60% 62%)",
+    "bg": "hsl(0 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(0 24% 15%)\"></rect><g fill=\"hsl(0 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(0 24% 15%)\"></rect><g fill=\"hsl(0 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "cara",
+   "hash": 2968505983,
+   "mark": {
+    "cells": [
+     [
+      2,
+      0
+     ],
+     [
+      1,
+      1
+     ],
+     [
+      3,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      2,
+      2
+     ]
+    ],
+    "color": "hsl(343 60% 62%)",
+    "bg": "hsl(343 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(343 24% 15%)\"></rect><g fill=\"hsl(343 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"2\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(343 24% 15%)\"></rect><g fill=\"hsl(343 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"2\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "Earl Tan",
+   "hash": 3880955808,
+   "mark": {
+    "cells": [
+     [
+      2,
+      0
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      0,
+      3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      2,
+      3
+     ]
+    ],
+    "color": "hsl(288 60% 62%)",
+    "bg": "hsl(288 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(288 24% 15%)\"></rect><g fill=\"hsl(288 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"3\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(288 24% 15%)\"></rect><g fill=\"hsl(288 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"3\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "a_7f3c9e21",
+   "hash": 3634954827,
+   "mark": {
+    "cells": [
+     [
+      0,
+      0
+     ],
+     [
+      4,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      0,
+      1
+     ],
+     [
+      4,
+      1
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      0,
+      3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      0,
+      4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "color": "hsl(267 60% 62%)",
+    "bg": "hsl(267 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(267 24% 15%)\"></rect><g fill=\"hsl(267 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(267 24% 15%)\"></rect><g fill=\"hsl(267 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "Zoë",
+   "hash": 2450234504,
+   "mark": {
+    "cells": [
+     [
+      0,
+      0
+     ],
+     [
+      4,
+      0
+     ],
+     [
+      0,
+      1
+     ],
+     [
+      4,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "color": "hsl(344 60% 62%)",
+    "bg": "hsl(344 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(344 24% 15%)\"></rect><g fill=\"hsl(344 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(344 24% 15%)\"></rect><g fill=\"hsl(344 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "雪之下",
+   "hash": 299697869,
+   "mark": {
+    "cells": [
+     [
+      2,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      0,
+      4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "color": "hsl(29 60% 62%)",
+    "bg": "hsl(29 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(29 24% 15%)\"></rect><g fill=\"hsl(29 60% 62%)\"><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(29 24% 15%)\"></rect><g fill=\"hsl(29 60% 62%)\"><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "🤖 bot",
+   "hash": 359589067,
+   "mark": {
+    "cells": [
+     [
+      0,
+      0
+     ],
+     [
+      4,
+      0
+     ],
+     [
+      2,
+      0
+     ],
+     [
+      0,
+      1
+     ],
+     [
+      4,
+      1
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      2
+     ],
+     [
+      0,
+      3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      0,
+      4
+     ],
+     [
+      4,
+      4
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      3,
+      4
+     ]
+    ],
+    "color": "hsl(187 60% 62%)",
+    "bg": "hsl(187 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(187 24% 15%)\"></rect><g fill=\"hsl(187 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(187 24% 15%)\"></rect><g fill=\"hsl(187 60% 62%)\"><rect x=\"0\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"4\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"4\" width=\"1\" height=\"1\"></rect></g></svg>"
+  },
+  {
+   "seed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "hash": 933780000,
+   "mark": {
+    "cells": [
+     [
+      2,
+      0
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      0,
+      3
+     ],
+     [
+      4,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      3,
+      3
+     ],
+     [
+      2,
+      3
+     ]
+    ],
+    "color": "hsl(120 60% 62%)",
+    "bg": "hsl(120 24% 15%)"
+   },
+   "markup": "<svg class=\"nx-identicon\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(120 24% 15%)\"></rect><g fill=\"hsl(120 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"3\" width=\"1\" height=\"1\"></rect></g></svg>",
+   "markupWithClass": "<svg class=\"nx-identicon extra\" viewBox=\"-0.6 -0.6 6.2 6.2\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><rect x=\"-0.6\" y=\"-0.6\" width=\"6.2\" height=\"6.2\" rx=\"1.1\" fill=\"hsl(120 24% 15%)\"></rect><g fill=\"hsl(120 60% 62%)\"><rect x=\"2\" y=\"0\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"1\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"2\" width=\"1\" height=\"1\"></rect><rect x=\"0\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"4\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"1\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"3\" y=\"3\" width=\"1\" height=\"1\"></rect><rect x=\"2\" y=\"3\" width=\"1\" height=\"1\"></rect></g></svg>"
+  }
+ ]
+}

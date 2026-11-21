@@ -63,6 +63,7 @@ Initial field policy:
 | `id`, `label`, `preferredChrome`, `preferredSlot` | pane-contribution and/or fallback surface identity |
 | `description`, `listed`, `restorableParams` | launcher/nav metadata; not directly rendered by pane adapter |
 | `HeaderControls`, `HeaderRightControls` | pane-contribution |
+| `header`, `headerFactory` (C36 descriptor declaration and factory) | pane-contribution (fill the synthesized `HeaderControls` title seat; see [surface-header-descriptor.md](./surface-header-descriptor.md)) |
 | `headerInset`, `presentation`, `regionClaim`, `companionOf` | open-input / surface-instance contract fields; adapter must not invent values |
 | `Render` | render-prop |
 

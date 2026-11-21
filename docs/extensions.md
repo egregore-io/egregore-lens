@@ -160,6 +160,36 @@ contract.capabilities.layout.available &&
   });
 ```
 
+### Header title presentation (C36)
+
+A main surface may supply live header presentation instead of only a static
+title: a title, a leading glyph or identicon avatar, a subtitle and a status.
+Declare it, then bind an instance-bound factory:
+
+```jsonc
+// lens-plugin.json, contributes.surfaces[]
+{ "id": "conversation", "slot": "main", "headerInset": "under", "header": "descriptor" }
+```
+
+```ts
+ctx.surfaces.bind("conversation", Conversation, {
+  header: (instance) => ({            // once per pane instance + params generation
+    getSnapshot: () => descriptorFor(instance.params),   // stable until it changes
+    subscribe: (listener) => store.subscribe(listener),
+    dispose: () => {},                // optional
+  }),
+});
+```
+
+Bundled contributions use `header: "descriptor"` plus `headerFactory`. The
+host renders the descriptor through the generated header chip (an explicit
+`HeaderControls` still wins and cannot be combined with it), bounds every field
+(title 120, subtitle 80, status label 40, seed 256, 1 KiB total), drops
+anything malformed, and falls back to the instance title and logo. Draw-only
+presentation: no markup, images or handlers, and nothing is persisted. Avatars
+use the kernel identicon from `@lens/plugin`; the seed is yours to derive. See
+`docs/contracts/surface-header-descriptor.md`.
+
 Command, modal, toast, and dock contribution types also expose scoped contract
 fields. Their active host paths are still compatibility-oriented until those
 affordances are rendered by extension hosts rather than merely registered.

@@ -1,7 +1,8 @@
 # Surface header descriptor
 
-Status: IN BUILD. The manifest declaration and its gate are implemented in
-source; the host seat and the first consumer are not yet.
+Status: IN BUILD. The manifest declaration and gate, the host seat and the
+kernel identicon primitive are implemented in source; the first consumer is
+not yet. Running-app verification pending.
 Owner: workbench header (H0) and the plugin surface plane.
 Registry: [00-index.md](./00-index.md) (row C36). Parent seat:
 [header-seating.md](./header-seating.md) (H0).
@@ -91,6 +92,34 @@ Validation (host, every read):
   seed. Seed derivation and any identity or override policy stay in the
   provider.
 
+## Shared identicon primitive (kernel-owned)
+
+The deterministic identicon previously drawn only inside the Nexus plugin is
+extracted, unchanged, into `src/plugin/presentation/identicon.tsx`
+(`identiconSeed`, `identiconMark`, `IdenticonMark`, `Identicon({seed,
+className})`). It is pure presentation: no context, state, network, authority
+or grant, and it adds no class of its own. It is part of the public
+`@lens/plugin` door (`src/plugin/index.ts`), which now carries types, frozen
+constants and pure presentation primitives.
+
+- The host header draws descriptor avatars with it directly, never by
+  importing plugin code (`HeaderAvatar` in
+  `src/stores/extensions/extensionPaneContributions.tsx`, the one injected
+  drawing door of the renderer).
+- `plugins/lens.nexus/ui/identicon.tsx` is a compatibility wrapper that
+  imports ONLY `@lens/plugin`, keeps its historical exports
+  (`identiconSeed`, `identiconMark`, `IdenticonMark`, `Identicon({name,
+  className})`) and its `nx-identicon` class handling, and draws nothing
+  itself. No other plugin rendering is migrated.
+- Avatar seed derivation, overrides and identity selection stay in the
+  provider; the descriptor carries only the validated opaque seed.
+- Golden output captured from the plugin at 8882dfb9, before the extraction
+  (`src/plugin/__tests__/fixtures/identicon-golden.v1.json`: empty, ASCII,
+  agent-id, non-ASCII, astral and 256-character seeds), is reproduced by the
+  kernel (`src/plugin/__tests__/identicon.test.tsx`) and by the wrapper
+  (`plugins/lens.nexus/ui/identicon.extraction.test.tsx`, which also pins the
+  wrapper's only import to `@lens/plugin`).
+
 ## Instance-bound factory
 
 ```ts
@@ -138,8 +167,62 @@ type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHa
 - The right-region tab title and icon are unchanged in v1 and keep their
   current source (instance title and contribution icon).
 
+## Implementation
+
+- Types: `src/ports/extensions/ExtensionPort.ts` (`SurfaceHeaderDescriptor`,
+  `SurfaceHeaderGlyphId`, `SurfaceHeaderStatusTone`, `SurfaceHeaderInstance`,
+  `SurfaceHeaderHandle`, `SurfaceHeaderFactory`; contribution fields `header`
+  and `headerFactory`), re-exported from `@lens/plugin`;
+  `SurfaceBindOptions.header` in `src/plugin/context.ts`.
+- Validation and the registration gate:
+  `src/stores/extensions/surfaceHeaderDescriptor.ts`
+  (`validateSurfaceHeaderDescriptor`, `assertSurfaceHeaderDeclaration`, called
+  by the surface registry in `src/stores/extensions/extensionHost.ts` for
+  bundled and manifest surfaces alike).
+- Handle host: `src/stores/extensions/surfaceHeaderOwners.ts`. Owners are
+  keyed by (factory, surface instance id, string params) and reference
+  counted; `acquireSurfaceHeaderOwner` runs only from the seat's committed
+  effect; release on the last consumer retires (unsubscribe, then `dispose`,
+  once each); a retired or failed owner ignores notifications.
+- Renderer: `src/stores/extensions/ExtensionTitleSeat.tsx`
+  (`chooseExtensionTitleSeat`, `ExtensionFallbackTitle`,
+  `ExtensionDescriptorTitle`), used by the synthesized `HeaderControls` in
+  `src/stores/extensions/extensionPaneContributions.tsx`. The surface instance
+  id is `pane.surfaceId ?? pane.id`; `params` is the frozen string-valued
+  subset of the pane params. The avatar is decorative (`aria-hidden`), the
+  title text stays the chip's text and tooltip, and the status dot is an image
+  labelled `Status: <label>` beside its visible label. Glyphs map to the house
+  lucide marks; tones map to `--lens-status-*` / `--lens-text-muted` tokens.
+- Manifest plugins: `src/plugin/registerManifestPlugins.tsx` registers
+  `header: "descriptor"` with a lazy `headerFactory` only for a declaring
+  surface. Its handle follows the current ready activation: on deactivation or
+  retry the previous provider handle is unsubscribed and disposed once and
+  fenced, and a new one is made from the new binding. Bind-time and
+  post-activation gates enforce declared exactly-when-bound both ways and a
+  function-valued `header`.
+- C9: `header` and `headerFactory` are classified `pane-contribution` in
+  `src/stores/extensions/extensionPaneAdapterContract.ts`.
+
 ## Tests
 
+- Validation and gate: `src/stores/extensions/surfaceHeaderDescriptor.test.ts`.
+- Seat (bundled path through the synthesized header):
+  `src/stores/extensions/surfaceHeaderSeat.test.tsx`: precedence; byte-for-byte
+  fallback for a non-participating surface against markup captured at
+  8882dfb9; absent descriptor renders the fallback; the factory never runs
+  during render; A/B panes; frozen string params; rapid retarget with exact
+  single retirement and fenced late notifications; inactive to active;
+  unmount; StrictMode; the same pane rendered twice; deactivation and
+  re-registration; factory, getSnapshot, subscribe, unsubscribe, dispose and a
+  malformed handle each isolated; over-bound, aggregate, unknown-glyph, extra
+  field and malformed descriptors as absent; field-level fallback; registration
+  rejections; nothing written to the layout.
+- Manifest path: `src/plugin/__tests__/surfaceHeaderManifest.test.tsx`
+  (declared/bound both ways, non-function factory, lazy activation beside
+  `HeaderRightControls`, deactivation, retry, isolated throwing factory).
+- Through the real header: `src/ui/workbench/chrome/AppHeader.surfaceHeader.test.tsx`
+  (title pill filled, right-region tab title and icon unchanged, serialized
+  layout free of descriptor text).
 - Declaration: `src/plugin/schema/fixtures/valid-surface-header-descriptor.json`
   and `invalid-surface-header-{unknown,case,boolean,null,object}.json` in
   `src/plugin/__tests__/schemaFixtures.test.ts` and

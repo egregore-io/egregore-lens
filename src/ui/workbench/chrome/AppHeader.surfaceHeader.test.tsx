@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+// C36 through the real H0 header: a main extension surface's descriptor fills
+// the title pill; the right-region tab of the same surface kind keeps its
+// instance title; nothing reaches the layout.
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ComponentType, ReactNode } from "react";
+import type { RegisteredExtension, SurfaceHeaderFactory } from "@/ports";
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import "@/stores/extensions/extensionPaneContributions";
+import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
+import {
+  LayoutMaxProvider,
+  LayoutStoreProvider,
+  useLayoutPort,
+} from "@/stores/workbench/layout";
+import { serializeLayout } from "@/stores/workbench/layout/persistence";
+import {
+  NavigationProvider,
+  useNavigation,
+} from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { AppHeader } from "./AppHeader";
+
+type Probe = {
+  layout: ReturnType<typeof useLayoutPort>;
+  navigation: ReturnType<typeof useNavigation>;
+};
+
+const runtime = createTestRuntime();
+const registered: RegisteredExtension[] = [];
+afterEach(async () => {
+  cleanup();
+  while (registered.length > 0) await registered.pop()?.dispose();
+});
+
+function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Probe) => void }) {
+  function ProbeReader() {
+    onProbe({ layout: useLayoutPort(), navigation: useNavigation() });
+    return null;
+  }
+  return (
+    <LensRuntimeProvider runtime={runtime}>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <ProbeReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
+            </LayoutStoreProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>
+  );
+}
+
+const Icon: ComponentType<{ className?: string }> = ({ className }) => (
+  <svg data-icon="ext-logo" className={className} />
+);
+
+describe("C36 descriptor through AppHeader", () => {
+  it("fills the main title pill, leaves the right tab and the layout alone", async () => {
+    const factory: SurfaceHeaderFactory = (instance) => {
+      const descriptor = Object.freeze({
+        title: `live:${instance.params.target}`,
+        leading: Object.freeze({ kind: "avatar" as const, seed: `seed:${instance.params.target}` }),
+        status: Object.freeze({ tone: "positive" as const, label: "online" }),
+      });
+      return { getSnapshot: () => descriptor, subscribe: () => () => undefined };
+    };
+    const extension = registerBundledExtension(
+      { id: "lens.c36.header", name: "C36 Header", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "conversation",
+          label: "Conversation label",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          header: "descriptor",
+          headerFactory: factory,
+          Render: () => <div>conversation body</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    let probe: Probe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    act(() => {
+      current().navigation.to({
+        kind: "extension-surface",
+        extensionId: extension.id,
+        extensionSurfaceId: "conversation",
+        params: { target: "bob" },
+        title: "Stored main title",
+      });
+    });
+    act(() => {
+      const [input] = buildExtensionSurfaceOpenInputs({
+        extensionId: extension.id,
+        surfaceId: "conversation",
+        params: { target: "carol" },
+        title: "Stored right title",
+        regionAffinity: "right",
+      });
+      current().layout.openSurface(input!);
+    });
+
+    const pill = () => view.container.querySelector(".lens-header-title-pill") as HTMLElement;
+    await waitFor(() =>
+      expect(pill().querySelector('[data-surface-header="title"]')?.textContent).toBe("live:bob"),
+    );
+    expect(pill().querySelector('[data-surface-header="avatar"] svg')).not.toBeNull();
+    expect(pill().querySelector('[data-icon="ext-logo"]')).toBeNull();
+
+    // The right-region TAB keeps its instance title and contribution icon.
+    const tabs = [...view.container.querySelectorAll('.lens-header-side-tabs [role="tab"]')];
+    const rightTab = tabs.find((tab) => tab.textContent?.includes("Stored right title"));
+    expect(rightTab).toBeDefined();
+    expect(rightTab?.querySelector('[data-icon="ext-logo"]')).not.toBeNull();
+    expect(view.container.querySelector(".lens-header-side-tabs")?.textContent).not.toContain("live:");
+
+    // Nothing written back: the layout carries the stored titles and params only.
+    const state = current().layout.state;
+    const serialized = serializeLayout(state);
+    expect(serialized).not.toContain("live:");
+    expect(serialized).not.toContain("seed:");
+    expect(serialized).not.toContain("online");
+    const mainId = state.regions.main.activeSurfaceId!;
+    expect(state.surfaces[mainId]?.title).toBe("Stored main title");
+    expect(state.surfaces[mainId]?.params).toEqual({ target: "bob" });
+  });
+});

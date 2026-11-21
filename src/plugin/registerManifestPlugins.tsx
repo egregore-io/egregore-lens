@@ -42,6 +42,8 @@ import type {
   ExtensionHeaderControlsProps,
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
 } from "@/ports/extensions/ExtensionPort";
 import type {
   ProjectIntegrationBinding,
@@ -483,6 +485,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
       .filter((surface) => surface.headerRightControls === true)
       .map((surface) => surface.id),
   );
+  const declaredSurfaceHeader = new Set(
+    (manifest.contributes?.surfaces ?? [])
+      .filter((surface) => surface.header === "descriptor")
+      .map((surface) => surface.id),
+  );
   const declaredRail = new Set(
     (manifest.contributes?.rail ?? []).map((rail) => rail.id),
   );
@@ -516,6 +523,22 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
               ` binds HeaderRightControls but the manifest surface does not` +
               ` declare "headerRightControls": true.`,
           );
+        }
+        // C36: a header descriptor factory exactly when declared, both ways
+        // (the declared-but-unbound direction is checked after activate()).
+        if (options.header !== undefined) {
+          if (!declaredSurfaceHeader.has(id)) {
+            bindErrors.push(
+              `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+                ` binds a header factory but the manifest surface does not` +
+                ` declare "header": "descriptor".`,
+            );
+          } else if (typeof options.header !== "function") {
+            bindErrors.push(
+              `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+                ` header must be a factory function (instance) => handle.`,
+            );
+          }
         }
         binds.surfaces.set(id, { Render: render, options });
       },
@@ -698,6 +721,19 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
             ` headerRightControls but activate() did not bind one.` +
             ` Pass { HeaderRightControls } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
+        );
+      }
+    }
+    for (const surface of manifest.contributes?.surfaces ?? []) {
+      if (
+        surface.header === "descriptor" &&
+        binds.surfaces.has(surface.id) &&
+        binds.surfaces.get(surface.id)?.options.header === undefined
+      ) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
+            ` "header": "descriptor" but activate() did not bind a header factory.` +
+            ` Pass { header } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
         );
       }
     }
@@ -921,6 +957,94 @@ function makeLazySurfaceHeaderRightControls(
       .HeaderRightControls;
     if (!HeaderRightControls) return null;
     return <HeaderRightControls {...props} />;
+  };
+}
+
+/**
+ * C36: the manifest surface's header descriptor factory, reachable before
+ * activation. The host calls it from a committed effect once per pane instance
+ * and params generation; the returned handle follows the CURRENT ready
+ * activation. Each time the activation changes (ready, deactivated, retried)
+ * the previous provider handle is unsubscribed and disposed exactly once and
+ * its notifications are fenced; a new one is created from the new binding.
+ * Provider throws stay inside this handle (the host isolates the rest).
+ */
+function makeLazySurfaceHeader(
+  manifest: PluginManifest,
+  surfaceId: string,
+  entries: PluginEntries,
+): SurfaceHeaderFactory {
+  return (instance) => {
+    type Inner = { activation: Activation; handle: SurfaceHeaderHandle | null; unsubscribe: (() => void) | null; failed: boolean };
+    let inner: Inner | null = null;
+    let disposed = false;
+    const listeners = new Set<() => void>();
+    const emit = () => {
+      for (const listener of [...listeners]) listener();
+    };
+    const retireInner = () => {
+      const current = inner;
+      inner = null;
+      if (!current) return;
+      try {
+        current.unsubscribe?.();
+      } catch {
+        // The provider's failing cleanup stays inside the provider.
+      }
+      try {
+        current.handle?.dispose?.();
+      } catch {
+        // Same.
+      }
+    };
+    const bind = () => {
+      if (disposed) return;
+      const activation = getActivation(manifest.id);
+      const ready =
+        activation.status === "ready" && isCurrentActivation(manifest.id, activation)
+          ? activation
+          : null;
+      if (inner && inner.activation === ready) return;
+      if (!inner && !ready) return;
+      retireInner();
+      const bound = ready?.binds.surfaces.get(surfaceId)?.options.header;
+      if (ready && typeof bound === "function") {
+        const record: Inner = { activation: ready, handle: null, unsubscribe: null, failed: false };
+        inner = record;
+        try {
+          const handle = bound(instance);
+          record.handle = handle ?? null;
+          const unsubscribe = handle.subscribe(() => {
+            if (inner === record && !disposed) emit();
+          });
+          record.unsubscribe = typeof unsubscribe === "function" ? unsubscribe : null;
+        } catch {
+          record.failed = true;
+        }
+      }
+      emit();
+    };
+    const unsubscribeActivation = subscribeActivation(bind);
+    if (getActivation(manifest.id).status === "idle") void ensureActivated(manifest, entries);
+    bind();
+    return {
+      getSnapshot: () => {
+        const current = inner;
+        if (!current || current.failed || !current.handle) return null;
+        return current.handle.getSnapshot();
+      },
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        unsubscribeActivation();
+        retireInner();
+        listeners.clear();
+      },
+    };
   };
 }
 
@@ -1440,6 +1564,12 @@ export function registerManifestPlugins(options?: {
                       surface.id,
                       entries,
                     ),
+                  }
+                : {}),
+              ...(surface.header === "descriptor"
+                ? {
+                    header: "descriptor" as const,
+                    headerFactory: makeLazySurfaceHeader(manifest, surface.id, entries),
                   }
                 : {}),
               Render: makeLazySurface(manifest, surface.id, entries),

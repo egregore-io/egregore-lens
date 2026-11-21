@@ -1,0 +1,595 @@
+// @vitest-environment jsdom
+// C36 surface header seat: the instance-bound handle host, its commit-owned
+// lifetime and isolation, and rendering THROUGH the auto-generated extension
+// header fallback (docs/contracts/surface-header-descriptor.md).
+import { StrictMode, type ComponentType } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ExtensionSurfaceContribution,
+  RegisteredExtension,
+  SurfaceHeaderDescriptor,
+  SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
+  SurfaceHeaderInstance,
+} from "@/ports";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  resolvePaneContribution,
+  type PaneContributionHeaderProps,
+  type SurfaceInstance,
+  type WorkbenchPane,
+} from "@/ui/workbench/protocol";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { serializeLayout } from "@/stores/workbench/layout/persistence";
+import { Identicon } from "@/plugin/presentation/identicon";
+import { registerBundledExtension } from "./extensionHost";
+import { chooseExtensionTitleSeat } from "./ExtensionTitleSeat";
+import "./extensionPaneContributions";
+
+const Icon: ComponentType<{ className?: string }> = ({ className }) => (
+  <svg data-icon="ext" className={className} />
+);
+const registered: RegisteredExtension[] = [];
+afterEach(async () => {
+  cleanup();
+  while (registered.length > 0) await registered.pop()?.dispose();
+});
+
+// The auto-generated fallback header exactly as rendered at 8882dfb9
+// (captured before this seat existed), for title "# Team <Leaders> & co".
+const FALLBACK_TITLED =
+  '<div class="u-row u-flex-1 u-min-w-0" style="height:100%;overflow:hidden"><div class="u-min-w-0 u-flex-1"></div><div class="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1" style="padding:0 var(--lens-space-2);border-radius:calc(var(--lens-radius-md) - 2px)" title="# Team &lt;Leaders&gt; &amp; co"><svg data-icon="ext" class="lens-shell-glyph-sm u-shrink-0"></svg><span class="u-truncate"># Team &lt;Leaders&gt; &amp; co</span></div></div>';
+const FALLBACK_LABEL =
+  '<div class="u-row u-flex-1 u-min-w-0" style="height:100%;overflow:hidden"><div class="u-min-w-0 u-flex-1"></div><div class="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1" style="padding:0 var(--lens-space-2);border-radius:calc(var(--lens-radius-md) - 2px)" title="Plain label"><svg data-icon="ext" class="lens-shell-glyph-sm u-shrink-0"></svg><span class="u-truncate">Plain label</span></div></div>';
+
+type FakeHandle = {
+  instance: SurfaceHeaderInstance;
+  snapshot: SurfaceHeaderDescriptor | null;
+  listeners: Set<() => void>;
+  /** Every listener ever passed to subscribe, kept to fire late notifications. */
+  captured: Array<() => void>;
+  getSnapshotCalls: number;
+  unsubscribed: number;
+  disposed: number;
+};
+
+function fakeProvider(
+  describe: (instance: SurfaceHeaderInstance) => SurfaceHeaderDescriptor | null,
+  overrides: Partial<{
+    factory: (instance: SurfaceHeaderInstance) => SurfaceHeaderHandle;
+    getSnapshot: (handle: FakeHandle) => SurfaceHeaderDescriptor | null;
+    subscribe: (handle: FakeHandle, listener: () => void) => () => void;
+    unsubscribe: (handle: FakeHandle) => void;
+    dispose: (handle: FakeHandle) => void;
+  }> = {},
+) {
+  const handles: FakeHandle[] = [];
+  const factory = vi.fn<SurfaceHeaderFactory>((instance) => {
+    if (overrides.factory) return overrides.factory(instance);
+    const handle: FakeHandle = {
+      instance,
+      snapshot: describe(instance),
+      listeners: new Set(),
+      captured: [],
+      getSnapshotCalls: 0,
+      unsubscribed: 0,
+      disposed: 0,
+    };
+    handles.push(handle);
+    return {
+      getSnapshot: () => {
+        handle.getSnapshotCalls += 1;
+        return overrides.getSnapshot ? overrides.getSnapshot(handle) : handle.snapshot;
+      },
+      subscribe: (listener) => {
+        if (overrides.subscribe) return overrides.subscribe(handle, listener);
+        handle.listeners.add(listener);
+        handle.captured.push(listener);
+        return () => {
+          handle.unsubscribed += 1;
+          handle.listeners.delete(listener);
+          overrides.unsubscribe?.(handle);
+        };
+      },
+      dispose: () => {
+        handle.disposed += 1;
+        overrides.dispose?.(handle);
+      },
+    };
+  });
+  const set = (handle: FakeHandle, next: SurfaceHeaderDescriptor | null) => {
+    act(() => {
+      handle.snapshot = next;
+      for (const listener of [...handle.listeners]) listener();
+    });
+  };
+  const live = () => handles.filter((handle) => handle.disposed === 0);
+  return { factory, handles, set, live };
+}
+
+let extensionCounter = 0;
+function registerSurface(
+  surface: Partial<ExtensionSurfaceContribution>,
+): RegisteredExtension {
+  extensionCounter += 1;
+  const extension = registerBundledExtension(
+    {
+      id: `lens.c36.seat-${extensionCounter}`,
+      name: "C36 Seat",
+      description: "Header seat fixture",
+      status: "installed",
+      Icon,
+    },
+    (host) => {
+      host.surfaces.register({
+        id: "conversation",
+        label: "Plain label",
+        description: "Conversation surface",
+        preferredChrome: "main",
+        preferredSlot: "main",
+        headerInset: "offset",
+        Render: () => <div />,
+        ...surface,
+      });
+    },
+    { source: "manifest" },
+  );
+  registered.push(extension);
+  return extension;
+}
+
+function pane(
+  extension: RegisteredExtension,
+  surfaceId: string,
+  extra: Partial<WorkbenchPane> = {},
+): WorkbenchPane {
+  return {
+    ["active"]: true,
+    chrome: "main",
+    id: surfaceId,
+    kind: "extension",
+    slot: "main",
+    title: "# Team <Leaders> & co",
+    extensionId: extension.id,
+    extensionSurfaceId: "conversation",
+    surfaceId,
+    ...extra,
+  };
+}
+
+function headerFor(target: WorkbenchPane): ComponentType<PaneContributionHeaderProps> {
+  const HeaderControls = resolvePaneContribution(target)?.HeaderControls;
+  if (!HeaderControls) throw new Error("no synthesized HeaderControls");
+  return HeaderControls;
+}
+
+function Header({ target, onParams }: { target: WorkbenchPane; onParams?: () => void }) {
+  const HeaderControls = headerFor(target);
+  return (
+    <HeaderControls
+      pane={target}
+      paneId={target.id}
+      slot="main"
+      updatePaneParams={onParams ?? (() => {})}
+    />
+  );
+}
+
+/** The fallback as jsdom serializes it, from a non-participating surface. */
+function mountedFallback(title = "# Team <Leaders> & co"): string {
+  const plain = registerSurface({});
+  const view = render(<Header target={pane(plain, "s-reference", { title })} />);
+  const html = view.container.innerHTML;
+  view.unmount();
+  return html;
+}
+
+function chipText(container: HTMLElement): string {
+  return container.querySelector(".lens-header-chip")?.textContent ?? "";
+}
+
+describe("C36 title seat precedence", () => {
+  it("prefers explicit HeaderControls, then a declared descriptor, then the fallback", () => {
+    const Explicit = () => null;
+    const factory = () => ({ getSnapshot: () => null, subscribe: () => () => undefined });
+    expect(chooseExtensionTitleSeat({ HeaderControls: Explicit, headerFactory: factory })).toBe("explicit");
+    expect(chooseExtensionTitleSeat({ HeaderControls: Explicit })).toBe("explicit");
+    expect(chooseExtensionTitleSeat({ headerFactory: factory })).toBe("descriptor");
+    expect(chooseExtensionTitleSeat({})).toBe("fallback");
+  });
+
+  it("renders a non-participating surface byte for byte as before", () => {
+    const extension = registerSurface({});
+    const target = pane(extension, "s-plain");
+    expect(renderToStaticMarkup(<Header target={target} />)).toBe(FALLBACK_TITLED);
+    expect(renderToStaticMarkup(<Header target={{ ...target, title: "  " }} />)).toBe(FALLBACK_LABEL);
+    // Mounted (effects run) it is the same element tree.
+    const view = render(<Header target={target} />);
+    expect(view.container.querySelector(".lens-header-chip")?.outerHTML).toContain('title="# Team <Leaders> &amp; co"');
+  });
+
+  it("keeps an explicit custom HeaderControls seat", () => {
+    const extension = registerSurface({
+      HeaderControls: ({ pane: current }) => <div data-explicit={current.id}>custom</div>,
+    });
+    const view = render(<Header target={pane(extension, "s-explicit")} />);
+    expect(view.container.innerHTML).toBe('<div data-explicit="s-explicit">custom</div>');
+  });
+
+  it("renders exactly the fallback while a declared descriptor is absent", () => {
+    const provider = fakeProvider(() => null);
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-absent")} />);
+    expect(provider.factory).toHaveBeenCalledTimes(1);
+    expect(view.container.innerHTML).toBe(mountedFallback());
+  });
+
+  it("never invokes the factory during render (an abandoned render creates nothing)", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const markup = renderToStaticMarkup(<Header target={pane(extension, "s-ssr")} />);
+    expect(provider.factory).not.toHaveBeenCalled();
+    expect(markup).toBe(FALLBACK_TITLED);
+  });
+});
+
+describe("C36 descriptor rendering through the fallback seat", () => {
+  it("fills title, avatar, subtitle and status; avatar decorative, status labelled", () => {
+    const provider = fakeProvider(() => ({
+      title: "bob",
+      leading: { kind: "avatar", seed: "a_bob" },
+      subtitle: "claude",
+      status: { tone: "positive", label: "online" },
+    }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-full")} />);
+    const chip = view.container.querySelector(".lens-header-chip") as HTMLElement;
+    expect(chip.getAttribute("title")).toBe("bob");
+    expect(chip.querySelector('[data-icon="ext"]')).toBeNull();
+    const avatar = chip.querySelector('[data-surface-header="avatar"]') as HTMLElement;
+    expect(avatar.getAttribute("aria-hidden")).toBe("true");
+    expect(avatar.innerHTML).toBe(
+      renderToStaticMarkup(<Identicon seed="a_bob" className="lens-shell-glyph-sm u-shrink-0" />),
+    );
+    expect(chip.querySelector('[data-surface-header="title"]')?.textContent).toBe("bob");
+    expect(chip.querySelector('[data-surface-header="subtitle"]')?.textContent).toBe("claude");
+    const status = screen.getByRole("img", { name: "Status: online" });
+    expect(status.closest('[data-surface-header="status"]')?.getAttribute("data-tone")).toBe("positive");
+    expect(chip.querySelector('[data-surface-header="status"]')?.textContent).toBe("online");
+  });
+
+  it("draws an allowlisted glyph and falls back field by field", () => {
+    const provider = fakeProvider((instance) =>
+      instance.params.case === "glyph"
+        ? { leading: { kind: "glyph", id: "terminal" } }
+        : { subtitle: "only a subtitle" },
+    );
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const glyph = render(<Header target={pane(extension, "s-glyph", { params: { case: "glyph" } })} />);
+    const glyphChip = glyph.container.querySelector(".lens-header-chip") as HTMLElement;
+    // No title: the existing instance title. Glyph leading replaces the logo.
+    expect(glyphChip.querySelector('[data-surface-header="title"]')?.textContent).toBe("# Team <Leaders> & co");
+    expect(glyphChip.querySelector('[data-icon="ext"]')).toBeNull();
+    expect(glyphChip.querySelector('[data-surface-header-glyph="terminal"]')?.getAttribute("aria-hidden")).toBe("true");
+    const sub = render(<Header target={pane(extension, "s-sub", { title: " ", params: { case: "sub" } })} />);
+    const subChip = sub.container.querySelector(".lens-header-chip") as HTMLElement;
+    // No title and a blank instance title: the surface label; no leading: the logo.
+    expect(subChip.querySelector('[data-surface-header="title"]')?.textContent).toBe("Plain label");
+    expect(subChip.querySelector('[data-icon="ext"]')).not.toBeNull();
+    expect(subChip.querySelector('[data-surface-header="subtitle"]')?.textContent).toBe("only a subtitle");
+  });
+
+  it.each([
+    ["an over-bound title", { title: "t".repeat(121) }],
+    ["an over-bound subtitle", { subtitle: "s".repeat(81) }],
+    ["an over-bound status label", { status: { tone: "neutral", label: "l".repeat(41) } }],
+    ["an over-bound seed", { leading: { kind: "avatar", seed: "a".repeat(257) } }],
+    ["an aggregate over 1 KiB", {
+      title: "雪".repeat(120),
+      subtitle: "雪".repeat(80),
+      leading: { kind: "avatar", seed: "雪".repeat(256) },
+    }],
+    ["an unknown glyph id", { leading: { kind: "glyph", id: "rocket" } }],
+    ["an extra field", { title: "bob", html: "<b>bob</b>" }],
+    ["a malformed status", { status: "online" }],
+  ])("treats %s as absent: exactly the fallback", (_label, raw) => {
+    const provider = fakeProvider(() => raw as unknown as SurfaceHeaderDescriptor);
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-bad")} />);
+    expect(view.container.innerHTML).toBe(mountedFallback());
+  });
+
+  it("updates when the provider notifies and keeps a stable snapshot otherwise", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-live")} />);
+    expect(chipText(view.container)).toBe("bob");
+    provider.set(provider.handles[0]!, { title: "robert" });
+    expect(chipText(view.container)).toBe("robert");
+    provider.set(provider.handles[0]!, null);
+    expect(view.container.innerHTML).toBe(mountedFallback());
+  });
+});
+
+describe("C36 instance-bound handle lifetime", () => {
+  it("gives panes A and B of one surface their own descriptors, never each other's", () => {
+    const provider = fakeProvider((instance) => ({ title: `who:${instance.params.target}` }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const a = render(<Header target={pane(extension, "s-a", { params: { target: "alice" } })} />);
+    const b = render(<Header target={pane(extension, "s-b", { params: { target: "bob" } })} />);
+    expect(chipText(a.container)).toBe("who:alice");
+    expect(chipText(b.container)).toBe("who:bob");
+    expect(provider.factory.mock.calls.map(([instance]) => instance)).toEqual([
+      { surfaceInstanceId: "s-a", params: { target: "alice" } },
+      { surfaceInstanceId: "s-b", params: { target: "bob" } },
+    ]);
+    provider.set(provider.handles[0]!, { title: "alice renamed" });
+    expect(chipText(a.container)).toBe("alice renamed");
+    expect(chipText(b.container)).toBe("who:bob");
+  });
+
+  it("passes a frozen string-only params snapshot", () => {
+    const provider = fakeProvider(() => null);
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    render(<Header target={pane(extension, "s-params", { params: { target: "x", count: 2, flag: true } })} />);
+    const instance = provider.factory.mock.calls[0]![0];
+    expect(instance.params).toEqual({ target: "x" });
+    expect(Object.isFrozen(instance)).toBe(true);
+    expect(Object.isFrozen(instance.params)).toBe(true);
+  });
+
+  it("retires each generation exactly once on rapid retarget and fences late notifications", () => {
+    const provider = fakeProvider((instance) => ({ title: `gen:${instance.params.target}` }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-r", { params: { target: "1" } })} />);
+    view.rerender(<Header target={pane(extension, "s-r", { params: { target: "2" } })} />);
+    view.rerender(<Header target={pane(extension, "s-r", { params: { target: "3" } })} />);
+    expect(provider.factory).toHaveBeenCalledTimes(3);
+    const [first, second, third] = provider.handles;
+    expect([first!.unsubscribed, first!.disposed]).toEqual([1, 1]);
+    expect([second!.unsubscribed, second!.disposed]).toEqual([1, 1]);
+    expect([third!.unsubscribed, third!.disposed]).toEqual([0, 0]);
+    expect(chipText(view.container)).toBe("gen:3");
+    // A retired generation's late notification is ignored entirely.
+    const reads = first!.getSnapshotCalls;
+    act(() => {
+      first!.snapshot = { title: "stale" };
+      first!.captured[0]!();
+    });
+    expect(first!.getSnapshotCalls).toBe(reads);
+    expect(chipText(view.container)).toBe("gen:3");
+    // Same params again is still a NEW generation, not the retired one.
+    view.rerender(<Header target={pane(extension, "s-r", { params: { target: "1" } })} />);
+    expect(provider.factory).toHaveBeenCalledTimes(4);
+    expect(chipText(view.container)).toBe("gen:1");
+    view.unmount();
+    expect(provider.handles.map((handle) => [handle.unsubscribed, handle.disposed])).toEqual([
+      [1, 1], [1, 1], [1, 1], [1, 1],
+    ]);
+  });
+
+  it("retires the inactive pane and creates a new generation when it is active again", () => {
+    const provider = fakeProvider((instance) => ({ title: `pane:${instance.surfaceInstanceId}` }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    // The H0 seat renders the ACTIVE main pane: switching tabs swaps the pane.
+    const view = render(<Header target={pane(extension, "s-one")} />);
+    view.rerender(<Header target={pane(extension, "s-two")} />);
+    expect(chipText(view.container)).toBe("pane:s-two");
+    view.rerender(<Header target={pane(extension, "s-one")} />);
+    expect(chipText(view.container)).toBe("pane:s-one");
+    expect(provider.handles.map((handle) => [handle.instance.surfaceInstanceId, handle.disposed])).toEqual([
+      ["s-one", 1], ["s-two", 1], ["s-one", 0],
+    ]);
+  });
+
+  it("unsubscribes and disposes exactly once on unmount", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(<Header target={pane(extension, "s-u")} />);
+    view.unmount();
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+    expect(provider.factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one live owner under StrictMode double invocation", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const view = render(
+      <StrictMode>
+        <Header target={pane(extension, "s-strict")} />
+      </StrictMode>,
+    );
+    expect(provider.live()).toHaveLength(1);
+    expect(provider.handles.every((handle) => handle.disposed <= 1 && handle.unsubscribed <= 1)).toBe(true);
+    expect(provider.live()[0]!.listeners.size).toBe(1);
+    expect(chipText(view.container)).toBe("bob");
+    view.unmount();
+    expect(provider.live()).toHaveLength(0);
+    expect(provider.handles.every((handle) => handle.disposed === 1 && handle.unsubscribed === 1)).toBe(true);
+  });
+
+  it("shares one owner when the same pane is rendered twice in the chrome", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const target = pane(extension, "s-twice");
+    const first = render(<Header target={target} />);
+    const second = render(<Header target={target} />);
+    expect(provider.factory).toHaveBeenCalledTimes(1);
+    expect(chipText(first.container)).toBe("bob");
+    expect(chipText(second.container)).toBe("bob");
+    first.unmount();
+    expect(provider.handles[0]!.disposed).toBe(0);
+    provider.set(provider.handles[0]!, { title: "still one owner" });
+    expect(chipText(second.container)).toBe("still one owner");
+    second.unmount();
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+  });
+
+  it("retires on extension deactivation and creates a fresh handle on re-registration", async () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const target = pane(extension, "s-deact");
+    const view = render(<Header target={target} />);
+    await act(async () => {
+      await registered.pop()!.dispose();
+    });
+    // The seat is gone with its contribution; the chrome unmounts it.
+    expect(resolvePaneContribution(target)).toBeUndefined();
+    view.unmount();
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+    const again = registerBundledExtension(
+      { id: extension.id, name: "C36 Seat", description: "again", status: "installed", Icon },
+      (host) => host.surfaces.register({
+        id: "conversation",
+        label: "Plain label",
+        description: "Conversation surface",
+        preferredChrome: "main",
+        preferredSlot: "main",
+        headerInset: "offset",
+        header: "descriptor",
+        headerFactory: provider.factory,
+        Render: () => <div />,
+      }),
+      { source: "manifest" },
+    );
+    registered.push(again);
+    const next = render(<Header target={target} />);
+    expect(provider.factory).toHaveBeenCalledTimes(2);
+    expect(chipText(next.container)).toBe("bob");
+  });
+});
+
+describe("C36 isolation", () => {
+  const healthy = () => fakeProvider((instance) => ({ title: `ok:${instance.surfaceInstanceId}` }));
+
+  function renderPair(factory: SurfaceHeaderFactory) {
+    const broken = registerSurface({ header: "descriptor", headerFactory: factory });
+    const good = healthy();
+    const sibling = registerSurface({ header: "descriptor", headerFactory: good.factory });
+    const brokenView = render(<Header target={pane(broken, "s-broken")} />);
+    const goodView = render(<Header target={pane(sibling, "s-good")} />);
+    return { brokenView, goodView, good };
+  }
+
+  it("a throwing factory shows the fallback; other panes are unaffected", () => {
+    const { brokenView, goodView } = renderPair(() => {
+      throw new Error("factory boom");
+    });
+    expect(brokenView.container.innerHTML).toBe(mountedFallback());
+    expect(chipText(goodView.container)).toBe("ok:s-good");
+  });
+
+  it("a throwing getSnapshot shows the fallback; other panes are unaffected", () => {
+    const provider = fakeProvider(() => ({ title: "x" }), {
+      getSnapshot: () => {
+        throw new Error("snapshot boom");
+      },
+    });
+    const { brokenView, goodView } = renderPair(provider.factory);
+    expect(brokenView.container.innerHTML).toBe(mountedFallback());
+    expect(chipText(goodView.container)).toBe("ok:s-good");
+    // A later notification that still throws stays contained.
+    act(() => provider.handles[0]!.captured[0]!());
+    expect(brokenView.container.innerHTML).toBe(mountedFallback());
+  });
+
+  it("a throwing subscribe shows the fallback and still disposes once", () => {
+    const provider = fakeProvider(() => ({ title: "x" }), {
+      subscribe: () => {
+        throw new Error("subscribe boom");
+      },
+    });
+    const { brokenView, goodView } = renderPair(provider.factory);
+    expect(brokenView.container.innerHTML).toBe(mountedFallback());
+    expect(chipText(goodView.container)).toBe("ok:s-good");
+    brokenView.unmount();
+    expect(provider.handles[0]!.disposed).toBe(1);
+  });
+
+  it("a throwing unsubscribe or dispose cannot break the retire or a sibling", () => {
+    const provider = fakeProvider((instance) => ({ title: `gen:${instance.params.target}` }), {
+      unsubscribe: () => {
+        throw new Error("unsubscribe boom");
+      },
+      dispose: () => {
+        throw new Error("dispose boom");
+      },
+    });
+    const broken = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const good = healthy();
+    const sibling = registerSurface({ header: "descriptor", headerFactory: good.factory });
+    const view = render(<Header target={pane(broken, "s-throwy", { params: { target: "1" } })} />);
+    const goodView = render(<Header target={pane(sibling, "s-good")} />);
+    view.rerender(<Header target={pane(broken, "s-throwy", { params: { target: "2" } })} />);
+    expect(chipText(view.container)).toBe("gen:2");
+    expect([provider.handles[0]!.unsubscribed, provider.handles[0]!.disposed]).toEqual([1, 1]);
+    view.unmount();
+    expect([provider.handles[1]!.unsubscribed, provider.handles[1]!.disposed]).toEqual([1, 1]);
+    expect(chipText(goodView.container)).toBe("ok:s-good");
+  });
+
+  it("a malformed handle is absent", () => {
+    const { brokenView, goodView } = renderPair(
+      () => ({ getSnapshot: "nope" }) as unknown as SurfaceHeaderHandle,
+    );
+    expect(brokenView.container.innerHTML).toBe(mountedFallback());
+    expect(chipText(goodView.container)).toBe("ok:s-good");
+  });
+});
+
+describe("C36 registration gate", () => {
+  const factory = () => ({ getSnapshot: () => null, subscribe: () => () => undefined });
+
+  it("rejects explicit HeaderControls together with a descriptor", () => {
+    expect(() =>
+      registerSurface({ header: "descriptor", headerFactory: factory, HeaderControls: () => null }),
+    ).toThrow(/both an explicit HeaderControls title seat and a header descriptor/);
+  });
+
+  it("rejects a declaration without a factory", () => {
+    expect(() => registerSurface({ header: "descriptor" })).toThrow(/supplies no headerFactory/);
+  });
+
+  it("rejects an undeclared factory", () => {
+    expect(() => registerSurface({ headerFactory: factory })).toThrow(
+      /headerFactory without declaring header "descriptor"/,
+    );
+  });
+});
+
+describe("C36 presentation state stays out of layout", () => {
+  it("writes nothing to the layout or surface params", () => {
+    const provider = fakeProvider(() => ({
+      title: "descriptor-only-title",
+      subtitle: "descriptor-only-subtitle",
+      leading: { kind: "avatar", seed: "descriptor-only-seed" },
+      status: { tone: "positive", label: "descriptor-only-status" },
+    }));
+    const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });
+    const surface: SurfaceInstance = {
+      id: "s-layout",
+      kind: "extension",
+      title: "Stored title",
+      closePolicy: "close-leaf",
+      regionAffinity: "main",
+      extensionId: extension.id,
+      extensionSurfaceId: "conversation",
+      params: { target: "bob" },
+    };
+    const base = createDefaultLayout(createIdFactory());
+    const layout = { ...base, surfaces: { ...base.surfaces, [surface.id]: surface } };
+    const before = serializeLayout(layout);
+    const updatePaneParams = vi.fn();
+    const view = render(<Header target={surfaceToPane(surface, true)} onParams={updatePaneParams} />);
+    expect(chipText(view.container)).toContain("descriptor-only-title");
+    expect(updatePaneParams).not.toHaveBeenCalled();
+    const after = serializeLayout(layout);
+    expect(after).toBe(before);
+    expect(after).not.toContain("descriptor-only");
+    expect(surface.title).toBe("Stored title");
+    expect(surface.params).toEqual({ target: "bob" });
+  });
+});

@@ -12,7 +12,21 @@ import type {
   SurfaceInstance,
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
+import { Identicon } from "@/plugin/presentation/identicon";
 import { getExtensionSurface } from "./extensionStore";
+import {
+  chooseExtensionTitleSeat,
+  ExtensionDescriptorTitle,
+  ExtensionFallbackTitle,
+  type SurfaceHeaderAvatar,
+} from "./ExtensionTitleSeat";
+
+// The ONE drawing door for descriptor avatars: the kernel's shared identicon
+// primitive (also exposed to plugins through `@lens/plugin`), sized like the
+// extension logo. Isolated here so the renderer never names a provider.
+const HeaderAvatar: SurfaceHeaderAvatar = ({ seed }) => (
+  <Identicon seed={seed} className="lens-shell-glyph-sm u-shrink-0" />
+);
 
 let registered = false;
 
@@ -54,6 +68,7 @@ function resolveExtensionPaneContribution(
   const SurfaceRender = match.surface.Render;
   const SurfaceHeaderControls = match.surface.HeaderControls;
   const SurfaceHeaderRightControls = match.surface.HeaderRightControls;
+  const SurfaceHeaderFactory = match.surface.headerFactory;
   const Icon = match.extension.Icon ?? Blocks;
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
@@ -109,7 +124,10 @@ function resolveExtensionPaneContribution(
       slot,
       updatePaneParams,
     }) {
-      if (SurfaceHeaderControls) {
+      // C36 title seat precedence (ExtensionTitleSeat.tsx): explicit custom
+      // HeaderControls, else a declared descriptor, else the generated chip.
+      const seat = chooseExtensionTitleSeat(match.surface);
+      if (seat === "explicit" && SurfaceHeaderControls) {
         return (
           <SurfaceHeaderControls
             active={activePane.active}
@@ -124,19 +142,18 @@ function resolveExtensionPaneContribution(
         );
       }
       const displayTitle = activePane.title?.trim() || label;
-      return (
-        <div className="u-row u-flex-1 u-min-w-0" style={{ height: "100%", overflow: "hidden" }}>
-          <div className="u-min-w-0 u-flex-1" />
-          <div
-            className="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1"
-            style={{ padding: "0 var(--lens-space-2)", borderRadius: "calc(var(--lens-radius-md) - 2px)" }}
-            title={displayTitle}
-          >
-            <Icon className="lens-shell-glyph-sm u-shrink-0" />
-            <span className="u-truncate">{displayTitle}</span>
-          </div>
-        </div>
-      );
+      if (seat === "descriptor" && SurfaceHeaderFactory) {
+        return (
+          <ExtensionDescriptorTitle
+            factory={SurfaceHeaderFactory}
+            fallbackTitle={displayTitle}
+            Icon={Icon}
+            Avatar={HeaderAvatar}
+            pane={activePane}
+          />
+        );
+      }
+      return <ExtensionFallbackTitle title={displayTitle} Icon={Icon} />;
     },
     Render({ contract, pane: activePane, updatePaneParams }) {
       const surfaceContract = extensionSurfaceContractForPane(

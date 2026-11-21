@@ -391,6 +391,33 @@ VARIANTS = {
     "wrong_check_v2": None,  # built below
 }
 
+#: Every SQLite-valid way to name a rebuilt table from an outside object. A
+#: single-quoted string is a string literal to the tokenizer but SQLite also
+#: accepts it as a table name, and the rebuild's DROP/RENAME then fails on the
+#: dependent view ("error in view ...: no such table").
+QUOTED_REFERENCES = {
+    "single_quoted": "'comment_entries'",
+    "single_quoted_upper": "'COMMENT_ENTRY_RECIPIENTS'",
+    "single_quoted_schema": "'main'.'comment_entries'",
+    "schema_then_single_quoted": "main.'comment_entry_recipients'",
+    "double_quoted": '"comment_entries"',
+    "backtick": "`comment_entry_recipients`",
+    "bracket": "[comment_entries]",
+}
+for _form, _ref in QUOTED_REFERENCES.items():
+    VARIANTS[f"view_{_form}"] = (
+        lambda p, ref=_ref: _execute(p, f"CREATE VIEW external_view AS SELECT * FROM {ref}")
+    )
+VARIANTS["trigger_elsewhere_single_quoted"] = lambda p: _execute(
+    p, "CREATE TRIGGER trg_quoted AFTER INSERT ON projects"
+    " BEGIN DELETE FROM 'comment_entry_recipients' WHERE 0; END",
+)
+# Conservative: any string literal naming a rebuilt table is refused, even one
+# that SQLite would only ever read as text.
+VARIANTS["string_literal_naming_a_rebuilt_table"] = lambda p: _execute(
+    p, "CREATE VIEW v_note AS SELECT 'rows live in comment_entries' AS note",
+)
+
 
 def _build_variant(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     if name == "wrong_check_v2":
@@ -427,6 +454,63 @@ def test_unknown_or_partial_states_are_refused_without_writes(tmp_path, monkeypa
         conn.execute("SELECT COUNT(*) FROM action_items").fetchone()
     finally:
         conn.close()
+    _action_board_and_project_manager_work(tmp_path, monkeypatch)
+    assert _comments_unavailable()
+
+
+def _action_board_and_project_manager_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Writes through the Action Board and project manager verbs succeed."""
+    import asyncio
+    import time
+
+    import lens.domains.projects._helpers as helpers_mod
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.domains.projects.crud import create_project_impl
+    from lens.domains.projects.project_manager import project_manager_clear_impl, project_manager_get_impl
+    from lens.schemas import (
+        ActionItem,
+        ActionItemCreateArgs,
+        CreateProjectArgs,
+        ProjectManagerChangeArgs,
+        ProjectManagerGetArgs,
+    )
+
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path / "data-home")
+    for module in ("crud", "action_items", "project_manager"):
+        monkeypatch.setattr(f"lens.domains.projects.{module}.emit_change", lambda *a, **k: None)
+
+    def run(coro: Any) -> Any:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+    handle = object()
+    project = run(create_project_impl(CreateProjectArgs(name="Still works"), handle))
+    now = int(time.time() * 1000)
+    item = ActionItem(id="", title="Still works", egregoreProjectId=project.id, createdAt=now, updatedAt=now)
+    assert run(action_item_create_impl(ActionItemCreateArgs(item=item), handle)).id
+    cleared = run(project_manager_clear_impl(ProjectManagerChangeArgs(
+        project_id=project.id, expected={"designation_revision": 0, "link_set": []}), handle))
+    assert cleared.state.policy == "cleared"
+    assert run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project.id), handle)).policy == "cleared"
+
+
+@pytest.mark.parametrize("form", sorted(QUOTED_REFERENCES))
+def test_temp_dependencies_on_the_connection_are_refused_in_every_quote_form(tmp_path, monkeypatch, form):
+    path = _v1_store(tmp_path, monkeypatch)
+    before_schema, before_rows = _schema(path), _dump(path)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"CREATE TEMP VIEW external_view AS SELECT * FROM {QUOTED_REFERENCES[form]}")
+        with pytest.raises(cts.CommentStoreSchemaRefused, match="references a rebuilt table"):
+            cts.ensure_comment_threads_schema(conn)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    assert _schema(path) == before_schema
+    assert _dump(path) == before_rows
 
 
 def test_temp_trigger_on_the_connection_is_refused(tmp_path, monkeypatch):

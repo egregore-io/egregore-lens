@@ -45,9 +45,15 @@ SQLite's documented order: create `_T_v2_new`, copy (rowids kept), verify,
 drop the old table, rename, recreate the owned indexes and triggers. It runs
 only after a preflight: SQLite 3.35+, `foreign_keys`, `legacy_alter_table`
 and `writable_schema` off, no attached database, no unknown object attached to
-either table (TEMP included), no other object or foreign key naming either
-table or its replacement name. The copy is verified before the old tables are
-dropped, in rowid batches of 500 inside SQL, by storage class: equal
+either table (TEMP included), no other object (main or TEMP) or foreign key
+naming either table or its replacement name in any form SQLite accepts as a
+name (bare, `"double"`, `` `backtick` ``, `[bracket]`, or a `'single-quoted'`
+string, schema-qualified or not, in any ASCII case), and, conservatively, no
+other object with a string literal containing either name or whose SQL cannot
+be tokenised. Each refusal happens before any write, so a dependent object
+can never make the rebuild's drop or rename fail on the shared store. The
+copy is verified before the old tables are dropped, in rowid batches of 500
+inside SQL, by storage class: equal
 `typeof`, exact `IS` for INTEGER/REAL/NULL (adjacent doubles differ), byte
 equality for TEXT/BLOB, equal counts, new-column defaults, and a
 `total_changes` delta equal to the rows copied. Before commit the result must

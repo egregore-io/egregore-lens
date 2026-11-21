@@ -758,8 +758,28 @@ def connection_settings_problem(conn: Any) -> str | None:
     return None
 
 
+def _names_a_target(tok_kind: str, value: str, targets: set[str]) -> bool:
+    """Whether one token may name a rebuilt table, in any form SQLite accepts.
+
+    Identifiers arrive unquoted and ASCII-lowercased (bare, "double", `back`
+    and [bracket] forms). SQLite also accepts a 'single-quoted' string as a
+    table name (``FROM 'comment_entries'``), so string literals count too,
+    and conservatively: a literal that merely contains a target name, in any
+    ASCII case, is treated as a reference. Blob literals cannot be names.
+    """
+    if tok_kind == "id":
+        return value in targets
+    if tok_kind == "str":
+        lowered = _ascii_lower(value)
+        return any(target in lowered for target in targets)
+    return False
+
+
 def _reference_problem(conn: Any) -> str | None:
-    """Any object outside the two tables that names them (or their replacements)."""
+    """Any object outside the two tables that names them (or their
+    replacements) in any quoting form, or that cannot be tokenised. Run
+    before any write: a dependent object missed here would make the
+    rebuild's DROP/RENAME fail on the shared store."""
     targets = set(REBUILT_TABLES) | set(REPLACEMENT_NAMES.values())
     for schema in ("main", "temp"):
         rows = conn.execute(
@@ -769,10 +789,10 @@ def _reference_problem(conn: Any) -> str | None:
             if _ascii_lower(str(tbl_name)) in targets:
                 continue
             try:
-                found = {value for tok_kind, value in tokens(str(sql)) if tok_kind == "id"}
+                found = tokens(str(sql))
             except _TokenizeError:
                 return f"unparseable {kind} {str(name)[:64]}"
-            if found & targets:
+            if any(_names_a_target(tok_kind, value, targets) for tok_kind, value in found):
                 return f"{kind} {str(name)[:64]} references a rebuilt table"
         for (table,) in conn.execute(
             f"SELECT name FROM {schema}.sqlite_master WHERE type = 'table'"

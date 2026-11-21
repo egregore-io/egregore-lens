@@ -152,6 +152,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — Nexus conversation: the session-level Live view indicator is
+  removed (owner decision). `pact-viewport-stream.md` and
+  `nexus-python-client-boundary.md` now state that no session-level indicator
+  is shown. Unchanged: live rows are never represented as saved evidence; row
+  provenance metadata, the distinct Saved source evidence renderer,
+  RecordingGapNotice and real history/recording errors remain.
 - 2026-11-21 — C35 frontend/backend read fencing is paired: captured
   `expectedGatewayUrl` reaches live observation, model and command-catalog
   reads; malformed or absent exact live identities never become name reads,

@@ -130,10 +130,18 @@ def credentials_dir_fd(*, create: bool) -> int | None:
     with ``fstat``, so a symlinked home is refused, never adopted), then
     ``comment-reply`` and ``credentials`` relative to their parent's
     descriptor. Each must be a real directory owned by this user with no
-    group or other bits; nothing is ever chmodded or adopted. A directory
-    created here is fsynced into its parent at once, so every new directory
-    entry up to the first pre-existing ancestor is durable before the issuer
-    writes its files, fsyncs this directory and commits.
+    group or other bits; nothing is ever chmodded or adopted.
+
+    With ``create`` (issuance only), each level's parent is fsynced on EVERY
+    call, after its directory is created or found: the data home for
+    ``comment-reply`` and ``comment-reply`` for ``credentials``. A directory
+    that already exists may come from an attempt whose parent fsync failed,
+    or from before a crash, so its entry is never assumed durable and no
+    in-memory "already synced" state exists to lose on restart. Both entries
+    are therefore durable before the issuer writes its files, fsyncs the
+    credential directory and commits. The cost is two directory fsyncs per
+    issuance (one per admitted comment, beside one fsync per credential
+    file); reads (``create`` false) sync nothing.
     """
     home = Path(os.path.abspath(_data_home()))
     try:
@@ -162,10 +170,11 @@ def credentials_dir_fd(*, create: bool) -> int | None:
                     os.mkdir(part, 0o700, dir_fd=fd)
                 except FileExistsError:
                     pass
-                os.fsync(fd)  # the new entry is durable in its parent
             st = os.stat(part, dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
                 raise RuntimeError("the credential directory must be a private directory owned by this user")
+            if create:
+                os.fsync(fd)  # this level's entry is durable in its parent, new or not
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = child

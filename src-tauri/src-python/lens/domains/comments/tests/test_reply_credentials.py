@@ -423,11 +423,15 @@ def test_a_failed_reconciliation_propagates_and_is_never_recorded_as_a_pass(stor
 # Durability of fresh directory entries before the issuing commit
 # ---------------------------------------------------------------------------
 
-def _record_durability(monkeypatch: pytest.MonkeyPatch, db: Path) -> list[tuple[str, ...]]:
+def _record_durability(
+    monkeypatch: pytest.MonkeyPatch, db: Path, *, fail_once: str | None = None
+) -> list[tuple[str, ...]]:
     """Record mkdir and fsync calls, each fsync with whether any capability
-    row was already committed (seen from a separate connection)."""
+    row was already committed (seen from a separate connection). With
+    ``fail_once``, the first fsync of that path raises (after being recorded)."""
     events: list[tuple[str, ...]] = []
     real_fsync, real_mkdir = os.fsync, os.mkdir
+    failed: list[str] = []
 
     def committed() -> str:
         reader = sqlite3.connect(db)
@@ -437,7 +441,11 @@ def _record_durability(monkeypatch: pytest.MonkeyPatch, db: Path) -> list[tuple[
             reader.close()
 
     def fsync(fd: int) -> None:
-        events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}"), committed()))
+        target = os.readlink(f"/proc/self/fd/{fd}")
+        events.append(("fsync", target, committed()))
+        if fail_once is not None and target == fail_once and not failed:
+            failed.append(target)
+            raise OSError(5, "simulated directory fsync failure")
         real_fsync(fd)
 
     def mkdir(path: Any, mode: int = 0o777, *, dir_fd: int | None = None) -> None:
@@ -469,10 +477,18 @@ def test_a_first_issuance_makes_every_new_directory_entry_durable_before_commit(
     assert events[-1] == ("fsync", folder, "0"), "the directory after its files, all before the commit"
 
 
-def test_a_later_issuance_syncs_only_its_files_and_directory(store, monkeypatch):
+def _levels(store: dict[str, Any]) -> tuple[str, str, str]:
+    home = os.path.realpath(store["home"])
+    parent = os.path.join(home, "comment-reply")
+    return home, parent, os.path.join(parent, "credentials")
+
+
+def test_every_issuance_syncs_the_parent_entries_before_its_files(store, monkeypatch):
+    # A directory that already exists may have been created by an attempt
+    # whose parent fsync failed, or before a crash: its entry is synced again.
     s = scenario(store)
     admit(store["db"], s["entry"].id, defaults(s, "paul"))
-    folder = os.path.join(os.path.realpath(store["home"]), "comment-reply", "credentials")
+    home, parent, folder = _levels(store)
     entry = _admit_again_entry(store, s)
     events = _record_durability(monkeypatch, store["db"])
 
@@ -480,23 +496,51 @@ def test_a_later_issuance_syncs_only_its_files_and_directory(store, monkeypatch)
 
     committed = str(len(db_rows(store["db"], "comment_reply_capabilities")) - len(result.recipients))
     assert [e for e in events if e[0] == "mkdir"] == []
-    assert events == [("fsync", os.path.join(folder, r.request_id), committed) for r in result.recipients] + [
+    assert events == [("fsync", home, committed), ("fsync", parent, committed)] + [
+        ("fsync", os.path.join(folder, r.request_id), committed) for r in result.recipients] + [
         ("fsync", folder, committed)]
 
 
 def test_a_missing_credentials_directory_is_synced_into_its_existing_parent(store, monkeypatch):
     s = scenario(store)
-    parent = store["home"] / "comment-reply"
-    parent.mkdir(mode=0o700)
-    real_parent = os.path.realpath(parent)
+    (store["home"] / "comment-reply").mkdir(mode=0o700)
+    home, parent, folder = _levels(store)
     events = _record_durability(monkeypatch, store["db"])
 
     admit(store["db"], s["entry"].id, defaults(s, "paul"))
 
-    folder = os.path.join(real_parent, "credentials")
-    assert events[:2] == [("mkdir", folder), ("fsync", real_parent, "0")]
+    assert events[:3] == [("fsync", home, "0"), ("mkdir", folder), ("fsync", parent, "0")]
     assert events[-1] == ("fsync", folder, "0")
-    assert ("fsync", os.path.realpath(store["home"]), "0") not in events, "the existing parent's entry is old"
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same_process", "after_restart"])
+@pytest.mark.parametrize("level", ["comment-reply", "credentials"])
+def test_a_failed_parent_fsync_is_repeated_before_a_retry_commits(store, monkeypatch, level, restart):
+    from lens.domains.comments import availability, capabilities
+
+    s = scenario(store)
+    home, parent, folder = _levels(store)
+    created, failing_parent = (parent, home) if level == "comment-reply" else (folder, parent)
+    with monkeypatch.context() as first_attempt:
+        events = _record_durability(first_attempt, store["db"], fail_once=failing_parent)
+        with pytest.raises(OSError, match="simulated directory fsync failure"):
+            admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    assert ("mkdir", created) in events and ("fsync", failing_parent, "0") in events
+    assert os.path.isdir(created), "the directory whose entry was not made durable remains"
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
+    if restart:  # a fresh process: no module state survives
+        capabilities.reset_for_tests()
+        availability.reset_for_tests()
+    events = _record_durability(monkeypatch, store["db"])
+
+    result = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+
+    files = sorted(("fsync", os.path.join(folder, r.request_id), "0") for r in result.recipients)
+    syncs = [e for e in events if e[0] == "fsync"]
+    assert syncs[:2] == [("fsync", home, "0"), ("fsync", parent, "0")], "both parent entries, before the commit"
+    assert sorted(syncs[2:-1]) == files
+    assert syncs[-1] == ("fsync", folder, "0")
+    assert len(db_rows(store["db"], "comment_reply_capabilities")) == len(result.recipients)
 
 
 # ---------------------------------------------------------------------------

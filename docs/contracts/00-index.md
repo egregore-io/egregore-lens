@@ -158,6 +158,30 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C39 corrections (storage slice 1, review fixes after the
+  rebase onto C41). The comment schema step runs last when the store opens,
+  after the Action Board and project manager steps, so a refused comment
+  store is decided at the open's final `schema_version` and nothing runs
+  after a refusal or a propagated failure. Migration preflight: an outside
+  object (main or TEMP) or foreign key naming `comment_entries` or
+  `comment_entry_recipients` in any form SQLite accepts as a name (bare,
+  double-quoted, backtick, bracket, or a single-quoted string, schema-
+  qualified or not, any ASCII case) refuses before any write, as does,
+  conservatively, any string literal containing either name or SQL that
+  cannot be tokenised; such a store stays byte-identical and only comments
+  become unavailable. Credential reconciliation skips only a verified busy
+  or locked store (`SQLITE_BUSY`/`SQLITE_LOCKED`, any extended code) until
+  the next start; every other failure (I/O, full disk, corruption, an unsafe
+  credential directory, an unavailable store) propagates, stops issuance or
+  reply, and is never recorded as a pass. Credential directories: the
+  configured data home itself must not be a symlink (`lstat`, `O_NOFOLLOW`,
+  `fstat`; the canonical realpath feeds only the profile binding), and the
+  subdirectories are checked and opened relative to their parent's
+  descriptor, never chmodded or adopted. Durability: every issuance fsyncs
+  each level's parent (data home for `comment-reply`, `comment-reply` for
+  `credentials`), new or pre-existing, before its files, the credential
+  directory and the commit, so an entry left by a failed parent fsync or a
+  crash is durable before a retry commits, also after a restart.
 - 2026-11-22 — C37 Projects view source correction. The view's hook captured
   its runtime but read through `listProjects`, which resolves the installed
   (global) runtime on each call, so with two providers, or after another

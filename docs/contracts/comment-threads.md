@@ -269,9 +269,13 @@ binding) and both subdirectories must be real directories, never symlinks
 relative to their parent's descriptor), owned by this user with no group or
 other bits; the subdirectories are created 0700 if missing; otherwise nothing
 is issued and the transaction rolls back, and nothing else's directory is
-chmodded or adopted. Inside the issuing transaction, before commit: each
-directory created for this issuance is fsynced into its parent at once (every
-new entry up to the first pre-existing ancestor), each file is created with
+chmodded or adopted. Inside the issuing transaction, before commit, on every
+issuance: each level's parent is fsynced (the data home for `comment-reply`,
+`comment-reply` for `credentials`) whether the directory was just created or
+already existed, because an existing directory may be left by an attempt
+whose parent fsync failed or by a crash; no in-memory state records an entry
+as synced, so this holds after a restart too (cost: two directory fsyncs per
+issuance; reads sync nothing). Then each file is created with
 `O_EXCL|O_NOFOLLOW` mode 0600 through the directory handle, written and
 fsynced, then the credential directory is fsynced. A crash before commit
 leaves files with no row (no authority); after commit an identical repeat returns the

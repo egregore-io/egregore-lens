@@ -1,0 +1,25 @@
+{
+  "name": "valid-surface-header-descriptor",
+  "folder": "lens.headerdescriptor",
+  "valid": true,
+  "raw": {
+    "id": "lens.headerdescriptor",
+    "name": "Header descriptor",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "conversation",
+          "label": "Conversation",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "under",
+          "header": "descriptor",
+          "headerRightControls": true,
+          "presentation": "chat"
+        }
+      ]
+    }
+  }
+}

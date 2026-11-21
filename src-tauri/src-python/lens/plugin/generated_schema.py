@@ -29,12 +29,13 @@ PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
 SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
+SURFACE_HEADERS = ("descriptor",)
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "fleet"))
@@ -137,6 +138,10 @@ GATE_FIXES = {
   "surfaceNonMainHeaderRightControls": {
     "violation": "HeaderRightControls are only valid for main surfaces",
     "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
+  },
+  "surfaceHeaderInvalid": {
+    "violation": "header must be \"descriptor\"",
+    "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -418,6 +423,7 @@ class SurfaceContribution(_Model):
     header_right_controls: bool | None = Field(
         default=None, alias="headerRightControls"
     )
+    header: Literal["descriptor"] | None = None
     presentation: Literal["chat", "view", "inspector"] | None = None
     region_claim: Literal["shared", "exclusive"] | None = Field(
         default=None, alias="regionClaim"
@@ -752,6 +758,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 )
             if slot != "main" and "headerRightControls" in surface_record:
                 return _gate(folder, locus, "surfaceNonMainHeaderRightControls")
+            if "header" in surface_record and (
+                not isinstance(surface_record["header"], str)
+                or surface_record["header"] not in SURFACE_HEADERS
+            ):
+                return _gate(folder, f"{locus}.header", "surfaceHeaderInvalid")
             if not _string(surface_record.get("label")):
                 return _gate(folder, locus, "surfaceLabelMissing")
             chrome = surface_record.get("chrome")

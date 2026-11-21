@@ -1,0 +1,30 @@
+{
+  "name": "invalid-surface-header-controls-field",
+  "folder": "lens.badheader",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badheader",
+    "contributes.surfaces[0].HeaderControls",
+    "extra fields are not allowed",
+    "Remove the unsupported field"
+  ],
+  "raw": {
+    "id": "lens.badheader",
+    "name": "Header descriptor",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "conversation",
+          "label": "Conversation",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "under",
+          "header": "descriptor",
+          "HeaderControls": true
+        }
+      ]
+    }
+  }
+}

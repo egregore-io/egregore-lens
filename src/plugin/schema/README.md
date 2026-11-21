@@ -20,6 +20,19 @@ node scripts/generate-plugin-schema.mjs
 
 Use `--check` in CI to fail if generated files drift from the schema.
 
+## Surface header descriptor declaration
+
+A `contributes.surfaces[]` entry may declare `"header": "descriptor"`: the
+surface supplies live title presentation for the H0 header through a factory
+bound as `ctx.surfaces.bind(id, Render, { header })`. `"descriptor"` is the only
+accepted value; anything else (another string, a different case, a boolean,
+`null`, an object) is refused. The plugin gate requires the factory exactly
+when the surface declares it and rejects an undeclared factory. The manifest has
+no explicit custom title seat, so it cannot express the `HeaderControls` +
+descriptor conflict; that conflict is rejected at registration for bundled
+contributions. `headerRightControls` coexists with `header`. See
+`docs/contracts/surface-header-descriptor.md`.
+
 ## Project integration runtime-link writes
 
 A `contributes.projectIntegrations[]` entry may declare

@@ -184,6 +184,7 @@
     "chrome": { "type": "string", "enum": ["main", "inspector", "rail"] },
     "headerInset": { "type": "string", "enum": ["offset", "under"] },
     "surfacePresentation": { "type": "string", "enum": ["chat", "view", "inspector"] },
+    "surfaceHeader": { "type": "string", "enum": ["descriptor"] },
     "regionClaim": { "type": "string", "enum": ["shared", "exclusive"] },
     "activationEvent": {
       "type": "string",
@@ -286,6 +287,7 @@
         "chrome": { "$ref": "#/$defs/chrome" },
         "headerInset": { "$ref": "#/$defs/headerInset" },
         "headerRightControls": { "type": "boolean" },
+        "header": { "$ref": "#/$defs/surfaceHeader" },
         "presentation": { "$ref": "#/$defs/surfacePresentation" },
         "restorableParams": {
           "type": "array",

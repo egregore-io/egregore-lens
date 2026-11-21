@@ -1,0 +1,29 @@
+{
+  "name": "invalid-surface-header-unknown",
+  "folder": "lens.badheader",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badheader",
+    "contributes.surfaces[0].header",
+    "header must be \"descriptor\"",
+    "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
+  ],
+  "raw": {
+    "id": "lens.badheader",
+    "name": "Header descriptor",
+    "version": "0.1.0",
+    "capabilities": [],
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "conversation",
+          "label": "Conversation",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "under",
+          "header": "custom"
+        }
+      ]
+    }
+  }
+}

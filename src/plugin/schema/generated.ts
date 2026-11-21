@@ -351,6 +351,10 @@ export const SURFACE_PRESENTATIONS = [
   "view",
   "inspector"
 ] as const;
+/** Header presentation a surface may declare it supplies (H0 title seat). */
+export const SURFACE_HEADERS = [
+  "descriptor"
+] as const;
 export const REGION_CLAIMS = [
   "shared",
   "exclusive"
@@ -393,6 +397,7 @@ const SURFACE_FIELDS = [
   "chrome",
   "headerInset",
   "headerRightControls",
+  "header",
   "presentation",
   "restorableParams",
   "listed",
@@ -571,6 +576,10 @@ const GATE_FIXES = {
   "surfaceNonMainHeaderRightControls": {
     "violation": "HeaderRightControls are only valid for main surfaces",
     "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
+  },
+  "surfaceHeaderInvalid": {
+    "violation": "header must be \"descriptor\"",
+    "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -835,6 +844,7 @@ export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
 export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
+export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | `onSurface:${string}`
@@ -922,6 +932,8 @@ interface PluginSurfaceContributionBase {
   label: string;
   chrome: PluginChrome;
   headerRightControls?: boolean;
+  /** "descriptor": the binding supplies a header descriptor factory (exactly when declared). */
+  header?: SurfaceHeaderDeclaration;
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
@@ -1274,6 +1286,13 @@ export function validateRawPluginManifest(
       }
       if (slot !== "main" && surface.headerRightControls !== undefined) {
         return fail(folder, locus, "surfaceNonMainHeaderRightControls");
+      }
+      if (
+        surface.header !== undefined &&
+        (typeof surface.header !== "string" ||
+          !SURFACE_HEADERS.includes(surface.header as SurfaceHeaderDeclaration))
+      ) {
+        return fail(folder, `${locus}.header`, "surfaceHeaderInvalid");
       }
       if (!stringValue(surface.label)) {
         return fail(folder, locus, "surfaceLabelMissing");

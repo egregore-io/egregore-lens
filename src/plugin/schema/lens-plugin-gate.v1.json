@@ -85,6 +85,10 @@
       "violation": "HeaderRightControls are only valid for main surfaces",
       "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
     },
+    "surfaceHeaderInvalid": {
+      "violation": "header must be \"descriptor\"",
+      "fix": "Use \"header\": \"descriptor\" when the surface binds a header descriptor factory, or remove \"header\""
+    },
     "surfaceRegionClaimInvalid": {
       "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
     },

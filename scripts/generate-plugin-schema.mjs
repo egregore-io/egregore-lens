@@ -45,6 +45,7 @@ const context = {
   chromes: enumValues("chrome"),
   headerInsets: enumValues("headerInset"),
   surfacePresentations: enumValues("surfacePresentation"),
+  surfaceHeaders: enumValues("surfaceHeader"),
   regionClaims: enumValues("regionClaim"),
   restartPolicies: defs.sidecar.properties.restart.enum,
   topFields: fieldNames(schema),
@@ -100,6 +101,8 @@ export const PLUGIN_SLOTS = ${json(c.slots)} as const;
 export const PLUGIN_CHROMES = ${json(c.chromes)} as const;
 export const SURFACE_HEADER_INSETS = ${json(c.headerInsets)} as const;
 export const SURFACE_PRESENTATIONS = ${json(c.surfacePresentations)} as const;
+/** Header presentation a surface may declare it supplies (H0 title seat). */
+export const SURFACE_HEADERS = ${json(c.surfaceHeaders)} as const;
 export const REGION_CLAIMS = ${json(c.regionClaims)} as const;
 export const SIDECAR_RESTART_POLICIES = ${json(c.restartPolicies)} as const;
 
@@ -133,6 +136,7 @@ export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
 export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
 export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
+export type SurfaceHeaderDeclaration = (typeof SURFACE_HEADERS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | \`onSurface:\${string}\`
@@ -220,6 +224,8 @@ interface PluginSurfaceContributionBase {
   label: string;
   chrome: PluginChrome;
   headerRightControls?: boolean;
+  /** "descriptor": the binding supplies a header descriptor factory (exactly when declared). */
+  header?: SurfaceHeaderDeclaration;
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
@@ -572,6 +578,13 @@ export function validateRawPluginManifest(
       }
       if (slot !== "main" && surface.headerRightControls !== undefined) {
         return fail(folder, locus, "surfaceNonMainHeaderRightControls");
+      }
+      if (
+        surface.header !== undefined &&
+        (typeof surface.header !== "string" ||
+          !SURFACE_HEADERS.includes(surface.header as SurfaceHeaderDeclaration))
+      ) {
+        return fail(folder, \`\${locus}.header\`, "surfaceHeaderInvalid");
       }
       if (!stringValue(surface.label)) {
         return fail(folder, locus, "surfaceLabelMissing");
@@ -1031,6 +1044,7 @@ PLUGIN_SLOTS = ${pyTuple(c.slots)}
 PLUGIN_CHROMES = ${pyTuple(c.chromes)}
 SURFACE_HEADER_INSETS = ${pyTuple(c.headerInsets)}
 SURFACE_PRESENTATIONS = ${pyTuple(c.surfacePresentations)}
+SURFACE_HEADERS = ${pyTuple(c.surfaceHeaders)}
 REGION_CLAIMS = ${pyTuple(c.regionClaims)}
 SIDECAR_RESTART_POLICIES = ${pyTuple(c.restartPolicies)}
 
@@ -1081,6 +1095,7 @@ class SurfaceContribution(_Model):
     header_right_controls: bool | None = Field(
         default=None, alias="headerRightControls"
     )
+    header: Literal${pyLiteral(c.surfaceHeaders)} | None = None
     presentation: Literal${pyLiteral(c.surfacePresentations)} | None = None
     region_claim: Literal${pyLiteral(c.regionClaims)} | None = Field(
         default=None, alias="regionClaim"
@@ -1415,6 +1430,11 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 )
             if slot != "main" and "headerRightControls" in surface_record:
                 return _gate(folder, locus, "surfaceNonMainHeaderRightControls")
+            if "header" in surface_record and (
+                not isinstance(surface_record["header"], str)
+                or surface_record["header"] not in SURFACE_HEADERS
+            ):
+                return _gate(folder, f"{locus}.header", "surfaceHeaderInvalid")
             if not _string(surface_record.get("label")):
                 return _gate(folder, locus, "surfaceLabelMissing")
             chrome = surface_record.get("chrome")

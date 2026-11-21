@@ -182,3 +182,29 @@ describe("Action Board store cache-write failures", () => {
     expect(readActionBoardItems()[0]?.title).toBe("Newer");
   });
 });
+
+describe("store writer: out-of-order results for one item", () => {
+  it("never lets an older write's late result replace a newer one in the cache", async () => {
+    const { readActionBoardItems, refreshActionBoardItems, updateActionBoardItem } = await import(
+      "@/ui/extensions/action-board/actionBoardStore"
+    );
+    backend.table.set("t2", action("t2", { title: "Before" }));
+    await refreshActionBoardItems();
+    const original = window.lensElectron!.invoke;
+    const held: Array<(value: unknown) => void> = [];
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) =>
+      command === "projects.action_item_update"
+        ? new Promise<unknown>((resolve) => held.push(resolve))
+        : original(command, args)) as typeof original;
+    const older = updateActionBoardItem("t2", { title: "Older" });
+    const newer = updateActionBoardItem("t2", { title: "Newer" });
+    await flush();
+    held[1]({ ...backend.table.get("t2")!, title: "Newer", updatedAt: 3 });
+    await newer;
+    held[0]({ ...backend.table.get("t2")!, title: "Older", updatedAt: 2 });
+    // The older write's outcome is still reported as it was.
+    await expect(older).resolves.toMatchObject({ title: "Older" });
+    expect(readActionBoardItems().find((item) => item.id === "t2")?.title).toBe("Newer");
+    window.lensElectron!.invoke = original;
+  });
+});

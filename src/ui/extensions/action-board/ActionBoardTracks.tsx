@@ -56,8 +56,8 @@ export function ActionBoardTrackBar({
 }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
-  const nameRef = useRef(name);
-  nameRef.current = name;
+  // Counts edits to the name; a write settles the form only if none came after it.
+  const nameEdits = useRef(0);
   const [busy, setBusy] = useState(false);
   const visible = tracks.filter((track) => track.state === "active" || track.id === activeTab);
 
@@ -65,12 +65,13 @@ export function ActionBoardTrackBar({
     event.preventDefault();
     if (busy) return;
     const submitted = name;
+    const editsAtSubmit = nameEdits.current;
     setBusy(true);
     onError(null);
     try {
       const created = await api.create(projectId, { name: submitted });
-      // Settle only the submitted text: a name typed since stays in the form.
-      if (nameRef.current === submitted) {
+      // Settle only the submitted revision: a name typed since stays in the form.
+      if (nameEdits.current === editsAtSubmit) {
         setName("");
         setAdding(false);
       }
@@ -115,7 +116,10 @@ export function ActionBoardTrackBar({
             placeholder="Track name"
             value={name}
             autoFocus
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              nameEdits.current += 1;
+              setName(event.target.value);
+            }}
           />
           <Button type="submit" size="xs" disabled={busy}>
             Add
@@ -304,10 +308,12 @@ export function ActionBoardTrackHeader({
   onDeleted: (text: string) => void;
   onError: (text: string | null) => void;
 }) {
-  const [renaming, setRenaming] = useState<string | null>(null);
+  // Each editor carries an edit revision; a write settles it only if no edit
+  // came after the submit (never by comparing the text).
+  const [renaming, setRenaming] = useState<{ text: string; revision: number } | null>(null);
   // The summary draft is the user's from the first keystroke: refreshes only
   // move its base, never its text (C38 rule, one field).
-  const [summary, setSummary] = useState<{ base: string; text: string } | null>(null);
+  const [summary, setSummary] = useState<{ base: string; text: string; revision: number } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const progress = progressText(items, track.id);
 
@@ -329,7 +335,7 @@ export function ActionBoardTrackHeader({
         {track.state === "archived" ? <Pill tone="amber">Archived</Pill> : null}
         <span className="lens-board-track-progress">{progress.text}</span>
         <span className="lens-board-track-actions">
-          <Button variant="ghost" size="xs" onClick={() => setRenaming(track.name)}>
+          <Button variant="ghost" size="xs" onClick={() => setRenaming({ text: track.name, revision: 0 })}>
             Rename
           </Button>
           <Button
@@ -366,13 +372,23 @@ export function ActionBoardTrackHeader({
             const submitted = renaming;
             void run(
               "rename the track",
-              () => api.update(track.id, { name: submitted }),
-              // Close only if the field still shows what was saved.
-              () => setRenaming((current) => (current === submitted ? null : current)),
+              () => api.update(track.id, { name: submitted.text }),
+              // Close only if no edit came after this submit.
+              () =>
+                setRenaming((current) =>
+                  current !== null && current.revision === submitted.revision ? null : current,
+                ),
             );
           }}
         >
-          <Input aria-label="Track name" value={renaming} autoFocus onChange={(event) => setRenaming(event.target.value)} />
+          <Input
+            aria-label="Track name"
+            value={renaming.text}
+            autoFocus
+            onChange={(event) =>
+              setRenaming({ text: event.target.value, revision: renaming.revision + 1 })
+            }
+          />
           <Button type="submit" size="xs">
             Save name
           </Button>
@@ -384,7 +400,11 @@ export function ActionBoardTrackHeader({
       {summary === null ? (
         <div className="lens-board-track-summary-row">
           <p className="lens-board-track-summary">{track.summary || "No summary yet."}</p>
-          <Button variant="ghost" size="xs" onClick={() => setSummary({ base: track.summary, text: track.summary })}>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setSummary({ base: track.summary, text: track.summary, revision: 0 })}
+          >
             Edit summary
           </Button>
         </div>
@@ -394,17 +414,17 @@ export function ActionBoardTrackHeader({
           aria-label="Edit track summary"
           onSubmit={(event) => {
             event.preventDefault();
-            const submitted = summary.text;
+            const submitted = summary;
             void run(
               "save the summary",
-              () => api.update(track.id, { summary: submitted }),
-              // Settle only the submitted text: typing since stays the user's,
-              // now over the saved value.
+              () => api.update(track.id, { summary: submitted.text }),
+              // Settle only the submitted revision: an edit since stays the
+              // user's, now over the saved value.
               () =>
                 setSummary((current) =>
-                  current === null || current.text === submitted
+                  current === null || current.revision === submitted.revision
                     ? null
-                    : { base: submitted, text: current.text },
+                    : { ...current, base: submitted.text },
                 ),
             );
           }}
@@ -413,7 +433,9 @@ export function ActionBoardTrackHeader({
             aria-label="Track summary"
             className="lens-board-textarea"
             value={summary.text}
-            onChange={(event) => setSummary({ base: summary.base, text: event.target.value })}
+            onChange={(event) =>
+              setSummary({ base: summary.base, text: event.target.value, revision: summary.revision + 1 })
+            }
           />
           {track.summary !== summary.base && track.summary !== summary.text ? (
             <span className="lens-board-track-note">

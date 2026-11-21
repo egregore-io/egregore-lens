@@ -156,7 +156,10 @@ source changes, to another runtime or to none): a read or write that started
 under a replaced source publishes nothing, success or failure, into the
 replacement's cache or status; a dropped read asks the current source to read
 again. A late write still resolves with the backend's outcome, is never
-turned into a failure, and is never retried. On the
+turned into a failure, and is never retried. Updates of one track (and, in the item store,
+writes of one item) enter the cache in the order they were sent: a late
+answer to an older update never puts an older row back, and is still
+returned to its caller as it was. On the
 board, every answer from a track write is bound to the project shown when
 it started and is dropped once another project is shown, so a late answer
 never changes the route, the notice or the error.
@@ -178,8 +181,9 @@ full reorder: active tracks in the new order, then archived ones), and
 delete behind a confirmation that names the task count; the notice after a
 delete uses the backend's `cleared_task_count`. Every refusal is shown with
 the backend's message. The summary editor, rename and Add track settle
-only the submitted text: text typed while the write was out stays in the
-editor (the summary now over the saved value). A board with no project selected reads no tracks.
+only the submitted edit revision: any edit made while the write was out
+keeps the editor open with the user's text (the summary now over the saved
+value), whatever that text is. A board with no project selected reads no tracks.
 
 Task detail: a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is

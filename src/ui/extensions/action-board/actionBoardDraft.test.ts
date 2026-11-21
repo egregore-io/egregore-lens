@@ -5,7 +5,6 @@ import {
   draftEditorFor,
   editDraft,
   isDraftDirty,
-  markDraftSaveFailed,
   markDraftSaved,
   reconcileDraftEditor,
   settleDraftSave,
@@ -74,8 +73,7 @@ describe("a refused save", () => {
   it("gives the saved fields back to the user so they stay unsaved", () => {
     const stored = normalizeActionItem({ id: "a1", title: "Plan", trackId: "t1", egregoreProjectId: "p1" })!;
     const before = editDraft(draftEditorFor(stored), { trackId: "t2" });
-    const saved = before.draft;
-    const failed = markDraftSaveFailed(markDraftSaved(before, saved), saved, before.base);
+    const failed = settleDraftSave(beginDraftSave(before, before.draft, 1), 1, "refused");
     expect(isDraftDirty(failed)).toBe(true);
     expect(failed.draft.trackId).toBe("t2");
     // The store still holds the old value; a refresh must not replace the user's.
@@ -86,15 +84,59 @@ describe("a refused save", () => {
 describe("overlapping saves", () => {
   it("ignores the store's echo of an older save while a newer one is out", () => {
     const stored = normalizeActionItem({ id: "a1", title: "Original" })!;
-    let editor = beginDraftSave(editDraft(draftEditorFor(stored), { title: "First" }), { ...draftEditorFor(stored).draft, title: "First" }, 1);
-    editor = beginDraftSave(editDraft(editor, { title: "Second" }), { ...editor.draft, title: "Second" }, 2);
+    let editor = editDraft(draftEditorFor(stored), { title: "First" });
+    editor = beginDraftSave(editor, editor.draft, 1);
+    editor = editDraft(editor, { title: "Second" });
+    editor = beginDraftSave(editor, editor.draft, 2);
     // Save 1 lands; its echo must not pull the field back to "First".
-    editor = reconcileDraftEditor(settleDraftSave(editor, 1), { ...stored, title: "First" });
+    editor = reconcileDraftEditor(settleDraftSave(editor, 1, "accepted"), { ...stored, title: "First" });
     expect(editor.draft.title).toBe("Second");
     // Save 2 is refused: the user keeps "Second", unsaved, over the stored "First".
-    const before = editor;
-    editor = markDraftSaveFailed(settleDraftSave(editor, 2), { ...before.draft }, { ...before.base, title: "First" });
+    editor = settleDraftSave(editor, 2, "refused");
     expect(editor.draft.title).toBe("Second");
+    expect(editor.base.title).toBe("First");
     expect(isDraftDirty(editor)).toBe(true);
+  });
+
+  it("never lets a superseded refusal undo a newer accepted save or the user's later typing", () => {
+    const stored = normalizeActionItem({ id: "a1", title: "Original", description: "" })!;
+    let editor = editDraft(draftEditorFor(stored), { title: "First" });
+    editor = beginDraftSave(editor, editor.draft, 1);
+    editor = editDraft(editor, { description: "New description" });
+    editor = beginDraftSave(editor, editor.draft, 2);
+    editor = settleDraftSave(editor, 2, "accepted");
+    editor = editDraft(editor, { title: "Original" });
+    expect(isDraftDirty(editor)).toBe(true);
+    // Save 1 is refused after save 2 (which also carried "First") was accepted.
+    editor = settleDraftSave(editor, 1, "refused");
+    expect(editor.base.title).toBe("First");
+    expect(editor.draft.title).toBe("Original");
+    expect(isDraftDirty(editor)).toBe(true);
+    // A refresh of the accepted row (only updatedAt changed) keeps the user's title.
+    editor = reconcileDraftEditor(editor, {
+      ...stored,
+      title: "First",
+      description: "New description",
+      updatedAt: 3,
+    });
+    expect(editor.draft.title).toBe("Original");
+    expect(isDraftDirty(editor)).toBe(true);
+  });
+
+  it("walks a refusal back past earlier refused saves and keeps the user's edit from any of them", () => {
+    const stored = normalizeActionItem({ id: "a1", title: "Original", description: "" })!;
+    let editor = editDraft(draftEditorFor(stored), { title: "First" });
+    editor = beginDraftSave(editor, editor.draft, 1);
+    editor = editDraft(editor, { description: "More" });
+    editor = beginDraftSave(editor, editor.draft, 2);
+    editor = settleDraftSave(editor, 1, "refused");
+    // Save 2 still owns the title it carried: nothing moved yet.
+    expect(editor.base.title).toBe("First");
+    editor = settleDraftSave(editor, 2, "refused");
+    expect(editor.base.title).toBe("Original");
+    expect(editor.base.description).toBe("");
+    expect(editor.draft).toMatchObject({ title: "First", description: "More" });
+    expect(isDraftDirty(editor)).toBe(true);
+    expect(editor.saves).toEqual([]);
   });
 });

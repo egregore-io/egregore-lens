@@ -7,7 +7,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
-import { writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import {
+  refreshActionBoardItems,
+  writeSelectedActionId,
+} from "@/ui/extensions/action-board/actionBoardStore";
 import { ActionBoardDetailSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { ActionBoardTrackBar, ActionBoardTrackHeader } from "@/ui/extensions/action-board/ActionBoardTracks";
 import { installLensRuntime } from "../LensRuntimeProvider";
@@ -163,6 +166,182 @@ describe("detail saves settle only their own request", () => {
   });
 });
 
+describe("detail saves settle by request revision, never by equal values", () => {
+  const description = () => screen.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
+
+  async function saveNow(pending: unknown[], count: number) {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pending).toHaveLength(count));
+  }
+
+  /** The backend accepts a held save: the row becomes what it sent. */
+  async function accept(held: { resolve: (value: unknown) => void; patch: Record<string, unknown> }, updatedAt: number) {
+    await act(async () => {
+      const stored = { ...backend.table.get("a")!, ...held.patch, updatedAt } as PersistedActionItem;
+      backend.table.set("a", stored);
+      held.resolve(stored);
+    });
+  }
+
+  async function refuse(held: { reject: (error: Error) => void }, message: string) {
+    await act(async () => {
+      held.reject(new Error(message));
+    });
+  }
+
+  /** Another writer changes only the description; the board re-reads. */
+  async function otherWriterRefresh(updatedAt: number, patch: Partial<PersistedActionItem> = {}) {
+    await act(async () => {
+      backend.table.set("a", { ...backend.table.get("a")!, ...patch, updatedAt } as PersistedActionItem);
+      await refreshActionBoardItems();
+    });
+  }
+
+  it("does not let an older refusal take back typing made after a newer accepted save (owner's witness)", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(title(), { target: { value: "First" } });
+    await saveNow(pending, 1);
+    fireEvent.change(description(), { target: { value: "New description" } });
+    await saveNow(pending, 2);
+    await accept(pending[1], 2);
+    fireEvent.change(title(), { target: { value: "Original" } });
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+
+    await refuse(pending[0], "Older request refused");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(screen.queryByText("Not saved: Older request refused")).toBeNull();
+
+    // A refresh adopts only what the user does not own.
+    await otherWriterRefresh(3, { acceptance_criteria: "From elsewhere" });
+    expect(title().value).toBe("Original");
+    expect(description().value).toBe("New description");
+    expect((screen.getByRole("textbox", { name: "Acceptance criteria" }) as HTMLTextAreaElement).value).toBe(
+      "From elsewhere",
+    );
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("keeps the newer refused text when the older save is accepted after it", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(title(), { target: { value: "First" } });
+    await saveNow(pending, 1);
+    fireEvent.change(title(), { target: { value: "Second" } });
+    await saveNow(pending, 2);
+
+    await refuse(pending[1], "Second refused");
+    expect(title().value).toBe("Second");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("Not saved: Second refused");
+
+    await accept(pending[0], 2);
+    expect(title().value).toBe("Second");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+
+    await otherWriterRefresh(3, { description: "Theirs" });
+    expect(title().value).toBe("Second");
+    expect(description().value).toBe("Theirs");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("settles three overlapping saves out of order by revision", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    for (const [index, text] of ["A", "B", "C"].entries()) {
+      fireEvent.change(title(), { target: { value: text } });
+      await saveNow(pending, index + 1);
+    }
+    // The middle save lands, the newest is refused, the oldest is refused last.
+    await accept(pending[1], 2);
+    expect(title().value).toBe("C");
+    expect(screen.queryByText("Unsaved")).toBeNull();
+    await refuse(pending[2], "C refused");
+    expect(title().value).toBe("C");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("Not saved: C refused");
+    await refuse(pending[0], "A refused");
+    expect(title().value).toBe("C");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    expect(screen.queryByText("Not saved: A refused")).toBeNull();
+
+    // The store holds B (the accepted save); the user still owns C.
+    await otherWriterRefresh(4, { description: "Theirs" });
+    expect(backend.table.get("a")?.title).toBe("B");
+    expect(title().value).toBe("C");
+    expect(description().value).toBe("Theirs");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("ends clean when the newest of three saves lands and the older ones are refused", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    for (const [index, text] of ["A", "B", "C"].entries()) {
+      fireEvent.change(title(), { target: { value: text } });
+      await saveNow(pending, index + 1);
+    }
+    await accept(pending[2], 2);
+    await refuse(pending[0], "A refused");
+    await refuse(pending[1], "B refused");
+    expect(title().value).toBe("C");
+    expect(screen.queryByText("Unsaved")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await otherWriterRefresh(3, { description: "Theirs" });
+    expect(title().value).toBe("C");
+    expect(description().value).toBe("Theirs");
+  });
+
+  it("keeps the newest save's refused text unsaved and adopts only unowned fields after it", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(title(), { target: { value: "Only try" } });
+    await saveNow(pending, 1);
+    await refuse(pending[0], "Refused");
+    expect(title().value).toBe("Only try");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    await otherWriterRefresh(2, { description: "Theirs", title: "Original" });
+    expect(title().value).toBe("Only try");
+    expect(description().value).toBe("Theirs");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+  });
+
+  it("keeps an untouched field that was carried by two refused saves the user's when the first carried an edit", async () => {
+    setupBackend([{ id: "a", title: "Original" }]);
+    const pending = holdUpdates();
+    writeSelectedActionId("a");
+    renderDetail();
+    await waitFor(() => expect(title().value).toBe("Original"));
+    fireEvent.change(title(), { target: { value: "First" } });
+    await saveNow(pending, 1);
+    // The second save edits only the description; it carries the title along.
+    fireEvent.change(description(), { target: { value: "More" } });
+    await saveNow(pending, 2);
+    await refuse(pending[0], "First refused");
+    await refuse(pending[1], "Second refused");
+    expect(title().value).toBe("First");
+    expect(description().value).toBe("More");
+    expect(screen.getByText("Unsaved")).toBeTruthy();
+    await otherWriterRefresh(2, { acceptance_criteria: "Theirs" });
+    expect(title().value).toBe("First");
+    expect(description().value).toBe("More");
+  });
+});
+
 describe("track editors settle only the submitted text", () => {
   it("keeps summary text typed while the save was out", async () => {
     let resolve!: (value: ActionTrack) => void;
@@ -203,6 +382,25 @@ describe("track editors settle only the submitted text", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save summary" }));
     });
     expect(screen.queryByRole("textbox", { name: "Track summary" })).toBeNull();
+  });
+
+  it("keeps the summary editor open when the text was edited back to the submitted text while out", async () => {
+    let resolve!: (value: ActionTrack) => void;
+    const update = vi.fn(() => new Promise<ActionTrack>((done) => (resolve = done)));
+    render(
+      <ActionBoardTrackHeader api={{ update } as never} items={[]} projectName="One" track={track} onDeleted={vi.fn()} onError={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit summary" }));
+    const box = () => screen.getByRole("textbox", { name: "Track summary" }) as HTMLTextAreaElement;
+    fireEvent.change(box(), { target: { value: "Same" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save summary" }));
+    fireEvent.change(box(), { target: { value: "Same plus" } });
+    fireEvent.change(box(), { target: { value: "Same" } });
+    await act(async () => {
+      resolve({ ...track, summary: "Same" });
+    });
+    // An edit happened after the submit: the editor is still the user's.
+    expect(box().value).toBe("Same");
   });
 
   it("keeps a new name typed while the rename was out", async () => {

@@ -40,6 +40,7 @@ import {
   hideActionBoardDetail,
   listenSelectedActionIdChange,
   readActionBoardAssistantSessionId,
+  readActionBoardItems,
   readSelectedActionId,
   saveActionBoardItem,
   usePersistentActionItems,
@@ -61,7 +62,6 @@ import {
   editDraft,
   beginDraftSave,
   isDraftDirty,
-  markDraftSaveFailed,
   reconcileDraftEditor,
   settleDraftSave,
   takeOtherDraftValue,
@@ -643,7 +643,6 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       ...draft,
       title: draft.title.trim() || "Untitled action",
     };
-    const previousBase = editor.base;
     const visit = visitRef.current;
     saveRequestRef.current += 1;
     const request = saveRequestRef.current;
@@ -651,24 +650,28 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     setEditor((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
     const inVisit = () => visitRef.current === visit && readSelectedActionId() === itemId;
+    // Settle exactly this request's revision, then read the store again for
+    // the fields it no longer holds back (a save out ignores store values).
+    const settle = (outcome: "accepted" | "refused") =>
+      setEditor((current) =>
+        current.itemId === itemId
+          ? reconcileDraftEditor(
+              settleDraftSave(current, request, outcome),
+              readActionBoardItems().find((item) => item.id === itemId) ?? null,
+            )
+          : current,
+      );
     saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
       () => {
-        if (!inVisit()) return;
-        setEditor((current) => (current.itemId === itemId ? settleDraftSave(current, request) : current));
+        if (inVisit()) settle("accepted");
       },
       (error: unknown) => {
         if (!inVisit()) return;
-        // The refused values go back to the user (still "Unsaved"); a newer
-        // save already took them over if it was sent after this one.
-        setEditor((current) =>
-          current.itemId === itemId
-            ? markDraftSaveFailed(settleDraftSave(current, request), saved, previousBase)
-            : current,
-        );
+        settle("refused");
         if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
       },
     );
-  }, [draft, editor.base, selected]);
+  }, [draft, selected]);
 
   const finishDelete = useCallback(() => {
     clearSelectedActionId();

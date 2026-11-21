@@ -356,16 +356,28 @@ async function loadBackendItems(): Promise<{
  * writer's views are consistent before the backend's change event lands. A
  * cache write that fails is logged; the call still resolves with the item.
  */
+// Per item, the order this store sent its writes. A write's result enters the
+// cache only if no later write of the same item was cached first, so a late
+// answer to an older write never puts an older row back (its outcome is still
+// returned to its caller as it was).
+const itemWritesSent = new Map<string, number>();
+const itemWritesCached = new Map<string, number>();
+
 export async function updateActionBoardItem(
   id: string,
   patch: Partial<PersistedActionItem>,
 ): Promise<PersistedActionItem> {
+  const order = (itemWritesSent.get(id) ?? 0) + 1;
+  itemWritesSent.set(id, order);
   beginPersist();
   try {
     const updated = await updateActionItem(id, patch);
     // The backend write succeeded; failing to cache it is not a failed write.
     try {
-      applyPersistedItem(updated);
+      if (order > (itemWritesCached.get(id) ?? 0)) {
+        itemWritesCached.set(id, order);
+        applyPersistedItem(updated);
+      }
     } catch (error) {
       console.warn("Action Board could not cache an updated item.", error);
     }
@@ -662,8 +674,19 @@ async function readTracksOnce(): Promise<void> {
   if (cacheFailure) setTracksReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
 }
 
-async function writeTrack<T>(run: () => Promise<T>, applyResult: (result: T) => void): Promise<T> {
+// Per track, the order this store sent its updates: an update's result enters
+// the cache only if no later update of the same track was cached first.
+const trackWritesSent = new Map<string, number>();
+const trackWritesCached = new Map<string, number>();
+
+async function writeTrack<T>(
+  run: () => Promise<T>,
+  applyResult: (result: T) => void,
+  trackId?: string,
+): Promise<T> {
   const generation = tracksSourceGeneration;
+  const order = trackId === undefined ? 0 : (trackWritesSent.get(trackId) ?? 0) + 1;
+  if (trackId !== undefined) trackWritesSent.set(trackId, order);
   pendingTrackWrites += 1;
   try {
     const result = await run();
@@ -672,6 +695,10 @@ async function writeTrack<T>(run: () => Promise<T>, applyResult: (result: T) => 
     // the replacement's cache (and is never retried); the current source's
     // reads show its truth.
     if (generation !== tracksSourceGeneration) return result;
+    if (trackId !== undefined) {
+      if (order <= (trackWritesCached.get(trackId) ?? 0)) return result;
+      trackWritesCached.set(trackId, order);
+    }
     try {
       tracksLocalRevision += 1;
       applyResult(result);
@@ -711,7 +738,7 @@ export function updateActionBoardTrack(
   id: string,
   patch: ActionTrackUpdateInput,
 ): Promise<ActionTrack> {
-  return writeTrack(() => source.updateTrack(id, patch), upsertCachedTrack);
+  return writeTrack(() => source.updateTrack(id, patch), upsertCachedTrack, id);
 }
 
 /** `trackIds` must list every track of the project (active and archived) once. */

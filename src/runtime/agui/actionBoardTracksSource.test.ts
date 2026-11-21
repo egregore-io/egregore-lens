@@ -11,6 +11,7 @@ import {
   readActionBoardTracksStatus,
   refreshActionBoardTracks,
   subscribeActionBoardTracks,
+  updateActionBoardTrack,
   type ActionTracksSource,
 } from "@/ui/extensions/action-board/actionBoardStore";
 
@@ -115,5 +116,27 @@ it("does not cache a held write from a replaced runtime source, and keeps its tr
     expect(replacement.createTrack).not.toHaveBeenCalled();
   } finally {
     stopNew();
+  }
+});
+
+it("never lets an older update's late answer replace a newer one for the same track", async () => {
+  const answers: Array<(value: ReturnType<typeof track>) => void> = [];
+  const current = source({
+    listTracks: vi.fn(async () => ({ tracks: [track("start")] })) as never,
+    updateTrack: vi.fn(() => new Promise((resolve) => answers.push(resolve))) as never,
+  });
+  const stop = subscribeActionBoardTracks(current, () => undefined);
+  await refreshActionBoardTracks();
+  const older = updateActionBoardTrack(current, "t", { name: "older" });
+  const newer = updateActionBoardTrack(current, "t", { name: "newer" });
+  answers[1](track("newer"));
+  await newer;
+  answers[0](track("older"));
+  // The older write's outcome is still its own.
+  await expect(older).resolves.toMatchObject({ name: "older" });
+  try {
+    expect(readActionBoardTracks().map((entry) => entry.name)).toEqual(["newer"]);
+  } finally {
+    stop();
   }
 });

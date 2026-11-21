@@ -157,6 +157,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C37/C38 save revisions (review fix). A refusal of an older
+  save rolled a base back by equal value after a newer accepted save had set
+  it, clearing "Unsaved" and letting a refresh overwrite the user's typing.
+  The detail editor now owns fields explicitly (edited since their base was
+  set) and settles each save by request revision: only the fields that
+  revision still owns move, refusals walk back past earlier refused saves,
+  and store values are not read for a field a save holds. Track editors
+  settle by edit revision, and the item and track stores cache writes of one
+  record in the order they were sent.
+
 - 2026-11-21 — C37 track source generation (review fix). A replaced runtime
   source's held read published its old tracks to the replacement's
   subscribers. Track reads and writes now publish into the cache and status

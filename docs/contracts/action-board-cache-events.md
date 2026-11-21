@@ -130,12 +130,14 @@ refresh started for a source, project or session they no longer show.
 ## Detail editor: edit ownership
 
 The detail editor (`ActionBoardDetailSurface`, `actionBoardDraft.ts`) keeps,
-for every field, a base: the value it last saved or adopted from the store.
+for every field, a base: the value it last saved or adopted from the store,
+and which save request revision set it (none: the store). Ownership is
+explicit and never inferred from equal values.
 
-- A field whose draft value differs from its base belongs to the user. No
-  refresh writes over it, including the echo of the editor's own save, whose
-  item differs from what was sent because the backend restamps `updatedAt`
-  and `completedAt`.
+- A field the user edited since its base was last set belongs to the user.
+  No refresh writes over it, including the echo of the editor's own save,
+  whose item differs from what was sent because the backend restamps
+  `updatedAt` and `completedAt`.
 - A field the user has not changed follows the store, so another writer's
   change to it shows at once.
 - Save writes the draft (title trimmed, or "Untitled action") and makes it the
@@ -148,11 +150,18 @@ for every field, a base: the value it last saved or adopted from the store.
   again (still "Unsaved"), so no refresh replaces the user's values. A cache
   write that fails after the backend accepted a save or a delete is logged
   and never reported as a failed save or delete.
-- Saves may overlap. The editor remembers the saves it sent until the newest
-  settles: while a newer save of a field is out, the store echoing an older
-  sent value of that field never moves it. A refused save gives its values
-  back to the user unless a newer save took them over, so "Save First, Save
-  Second, First lands, Second refused" keeps "Second", unsaved.
+- Saves may overlap and settle in any order. Each save request carries a
+  revision and sends the whole draft; from then on it owns every field's
+  base until it settles or a newer save takes the field. While a save that
+  owns a field is out, the store's value for that field is not read. When a
+  save settles, only the fields that revision still owns are touched, then
+  the store is read again for the fields no longer held. Accepted: those
+  bases are the stored value. Refused: each goes back to the base it
+  replaced, past earlier saves that were refused too, and a field the user
+  had edited in any of those refused saves is the user's again ("Unsaved").
+  A superseded refusal therefore never takes back typing made after a newer
+  save, never changes a base a newer accepted save set, and never clears
+  "Unsaved".
 - Every async answer is fenced by the visit (one stay on one selected task)
   that sent it: a save's or delete's answer after the selection moved
   settles nothing and shows no error on the task now shown. A save's refusal
@@ -162,7 +171,7 @@ for every field, a base: the value it last saved or adopted from the store.
   with that value and a "Use other version" button. Save writes the user's
   text over it; "Use other version" takes the other value; typing the same
   value as the other writer clears it.
-- "Unsaved" means some field differs from its base.
+- "Unsaved" means a field the user owns differs from its base.
 - A selection change starts from the store. An item deleted elsewhere empties
   the editor (unchanged).
 

@@ -8,12 +8,28 @@ import {
 export type DraftField = keyof DraftAction;
 
 /**
- * The detail editor's state for one selected item.
+ * One save the editor sent. Saves are numbered by request revision, and a
+ * field's base is owned by the revision that last set it (`owners`; absent
+ * means adopted from the store). Settling a save applies only to the fields
+ * that revision still owns; ownership is never inferred from equal values.
+ */
+type SaveRecord = {
+  revision: number;
+  state: "pending" | "accepted" | "refused";
+  /** The fields the user had edited when this save was sent. */
+  edited: ReadonlySet<DraftField>;
+  /** Each field's base and its owner just before this save took it. */
+  previous: Readonly<Record<string, { value: unknown; owner: number }>>;
+};
+
+/**
+ * The detail editor's state for one selected item (C38).
  *
- * Ownership is per field. `base` holds, for every field, the last value the
- * editor saved or adopted from the store. A field whose `draft` value differs
- * from its `base` is the user's: no refresh writes over it, including the echo
- * of the editor's own save. Every other field follows the store. When another
+ * Ownership is per field and explicit. A field the user edited since its
+ * base was last set (`edited`) is the user's: no refresh writes over it,
+ * including the echo of the editor's own save. Every other field follows the
+ * store. While a save that owns a field's base is out, the store's value for
+ * that field is not read at all: the save's own answer decides. When another
  * writer changes a field the user owns, the user's text stays, `base` takes
  * the other value (so Save still writes the user's text, now knowingly over
  * it) and the field is listed in `conflicts` until the user saves, takes the
@@ -24,16 +40,15 @@ export type DraftEditor = {
   draft: DraftAction;
   base: DraftAction;
   conflicts: ReadonlySet<DraftField>;
-  /**
-   * Saves sent since the editor last had none out, oldest first, settled or
-   * not. While a newer save of a field is still out, the store echoing an
-   * OLDER sent value of that field is not a change by anyone: it never moves
-   * the field. Cleared once every one has settled.
-   */
-  pending?: ReadonlyArray<{ revision: number; saved: DraftAction; settled: boolean }>;
+  edited: ReadonlySet<DraftField>;
+  /** The save revision that set each field's base; absent: the store's. */
+  owners: Readonly<Partial<Record<DraftField, number>>>;
+  /** Sent saves, oldest first, kept until none is pending. */
+  saves: readonly SaveRecord[];
 };
 
 const NO_CONFLICTS: ReadonlySet<DraftField> = new Set();
+const NO_FIELDS: ReadonlySet<DraftField> = new Set();
 
 function sameValue(left: unknown, right: unknown): boolean {
   return left === right || JSON.stringify(left) === JSON.stringify(right);
@@ -44,23 +59,25 @@ function draftFields(draft: DraftAction): DraftField[] {
 }
 
 export function draftEditorFor(item: ActionItem | null): DraftEditor {
-  if (!item) {
-    return { itemId: null, draft: EMPTY_DRAFT, base: EMPTY_DRAFT, conflicts: NO_CONFLICTS };
-  }
-  const draft = actionToDraft(item);
-  return { itemId: item.id, draft, base: draft, conflicts: NO_CONFLICTS };
+  const draft = item ? actionToDraft(item) : EMPTY_DRAFT;
+  return {
+    itemId: item?.id ?? null,
+    draft,
+    base: draft,
+    conflicts: NO_CONFLICTS,
+    edited: NO_FIELDS,
+    owners: {},
+    saves: [],
+  };
 }
 
-/** An echo of an older save still in flight behind a newer one of the same field. */
-function isOlderPendingEcho(editor: DraftEditor, field: DraftField, value: unknown): boolean {
-  const sent = editor.pending ?? [];
-  const out = sent.filter((entry) => !entry.settled);
-  if (!out.length) return false;
-  const newest = out[out.length - 1];
-  if (sameValue(value, newest.saved[field])) return false;
-  return sent.some(
-    (entry) => entry.revision < newest.revision && sameValue(entry.saved[field], value),
-  );
+function ownerOf(editor: DraftEditor, field: DraftField): number {
+  return editor.owners[field] ?? 0;
+}
+
+function heldByPendingSave(editor: DraftEditor, field: DraftField): boolean {
+  const owner = ownerOf(editor, field);
+  return owner !== 0 && editor.saves.some((save) => save.revision === owner && save.state === "pending");
 }
 
 /** Fold the store's current item into the editor without touching the user's fields. */
@@ -72,121 +89,168 @@ export function reconcileDraftEditor(
   const incoming = actionToDraft(item);
   const draft = { ...editor.draft } as Record<DraftField, unknown>;
   const base = { ...editor.base } as Record<DraftField, unknown>;
+  const owners = { ...editor.owners };
   const conflicts = new Set(editor.conflicts);
   let changed = false;
   for (const field of draftFields(incoming)) {
+    // A save that set this field is out; its answer, not the store, decides.
+    if (heldByPendingSave(editor, field)) continue;
     const next = incoming[field];
-    if (isOlderPendingEcho(editor, field, next)) continue;
-    const owned = !sameValue(editor.draft[field], editor.base[field]);
-    if (!owned) {
-      if (!sameValue(draft[field], next)) {
-        draft[field] = next;
-        changed = true;
-      }
-      if (!sameValue(base[field], next)) {
-        base[field] = next;
-        changed = true;
-      }
-      if (conflicts.delete(field)) changed = true;
-      continue;
-    }
-    // The user's field. The value the editor itself sent or last saw is not
-    // a change by anyone else; anything else is.
-    if (sameValue(next, editor.base[field])) continue;
+    if (sameValue(next, base[field])) continue;
     base[field] = next;
+    delete owners[field];
     changed = true;
-    if (sameValue(next, editor.draft[field])) conflicts.delete(field);
-    else conflicts.add(field);
+    if (!editor.edited.has(field)) {
+      draft[field] = next;
+      conflicts.delete(field);
+    } else if (sameValue(next, draft[field])) {
+      conflicts.delete(field);
+    } else {
+      conflicts.add(field);
+    }
   }
   if (!changed) return editor;
   return {
-    itemId: editor.itemId,
+    ...editor,
     draft: draft as DraftAction,
     base: base as DraftAction,
+    owners,
     conflicts,
-    pending: editor.pending,
   };
 }
 
 export function editDraft(editor: DraftEditor, patch: Partial<DraftAction>): DraftEditor {
   const draft = { ...editor.draft, ...patch };
+  const edited = new Set(editor.edited);
+  for (const field of Object.keys(patch) as DraftField[]) edited.add(field);
   let conflicts = editor.conflicts;
   for (const field of editor.conflicts) {
     if (!sameValue(draft[field], editor.base[field])) continue;
     if (conflicts === editor.conflicts) conflicts = new Set(editor.conflicts);
     (conflicts as Set<DraftField>).delete(field);
   }
-  return { ...editor, draft, conflicts };
+  return { ...editor, draft, conflicts, edited };
 }
 
-/** After a save: the saved values are now what the editor last sent. */
+/** A save already accepted: the saved values are what the store now holds. */
 export function markDraftSaved(editor: DraftEditor, saved: DraftAction): DraftEditor {
   return {
-    itemId: editor.itemId,
+    ...editor,
     draft: saved,
     base: saved,
     conflicts: NO_CONFLICTS,
-    pending: editor.pending,
+    edited: NO_FIELDS,
+    owners: {},
   };
 }
 
-/** A save is sent: as `markDraftSaved`, and it is pending until settled. */
+/**
+ * Save request `revision` is sent with `saved` (the whole draft). It owns
+ * every field's base until it settles or a newer save takes the field, and
+ * remembers what each base was before, and which fields were the user's.
+ */
 export function beginDraftSave(
   editor: DraftEditor,
   saved: DraftAction,
   revision: number,
 ): DraftEditor {
+  const previous: Record<string, { value: unknown; owner: number }> = {};
+  const owners: Partial<Record<DraftField, number>> = {};
+  for (const field of draftFields(saved)) {
+    previous[field] = { value: editor.base[field], owner: ownerOf(editor, field) };
+    owners[field] = revision;
+  }
   return {
-    ...markDraftSaved(editor, saved),
-    pending: [...(editor.pending ?? []), { revision, saved, settled: false }],
+    itemId: editor.itemId,
+    draft: saved,
+    base: saved,
+    conflicts: NO_CONFLICTS,
+    edited: NO_FIELDS,
+    owners,
+    saves: [
+      ...editor.saves,
+      { revision, state: "pending", edited: editor.edited, previous },
+    ],
   };
 }
 
-/** A save settled (either way): it is no longer pending. */
-export function settleDraftSave(editor: DraftEditor, revision: number): DraftEditor {
-  const sent = editor.pending ?? [];
-  if (!sent.some((entry) => entry.revision === revision && !entry.settled)) return editor;
-  const next = sent.map((entry) => (entry.revision === revision ? { ...entry, settled: true } : entry));
-  return { ...editor, pending: next.every((entry) => entry.settled) ? [] : next };
-}
-
 /**
- * After a refused save: every field the save had made its own again belongs
- * to the user, so the editor stays "Unsaved" and a refresh cannot replace the
- * user's values with the stored ones. A field another writer changed since
- * the save keeps that writer's value as its base.
+ * Save request `revision` settled. Accepted: the fields it still owns now
+ * hold the stored value. Refused: each field it still owns goes back to the
+ * base it replaced, past any earlier saves that were refused too; a field
+ * the user had edited in this save or one of those refused earlier saves is
+ * the user's again (still "Unsaved"). A field a newer save took is not
+ * touched either way.
  */
-export function markDraftSaveFailed(
+export function settleDraftSave(
   editor: DraftEditor,
-  saved: DraftAction,
-  previousBase: DraftAction,
+  revision: number,
+  outcome: "accepted" | "refused",
 ): DraftEditor {
-  const base = { ...editor.base } as Record<DraftField, unknown>;
-  let changed = false;
-  for (const field of draftFields(saved)) {
-    if (!sameValue(editor.base[field], saved[field])) continue;
-    if (sameValue(base[field], previousBase[field])) continue;
-    base[field] = previousBase[field];
-    changed = true;
+  const record = editor.saves.find((save) => save.revision === revision);
+  if (!record || record.state !== "pending") return editor;
+  const saves = editor.saves.map((save) =>
+    save.revision === revision ? { ...save, state: outcome } : save,
+  );
+  let draft = editor.draft;
+  let base = editor.base;
+  let owners = editor.owners;
+  let edited = editor.edited;
+  if (outcome === "refused") {
+    const nextDraft = { ...editor.draft } as Record<DraftField, unknown>;
+    const nextBase = { ...editor.base } as Record<DraftField, unknown>;
+    const nextOwners = { ...editor.owners };
+    const nextEdited = new Set(editor.edited);
+    for (const field of draftFields(editor.draft)) {
+      if (ownerOf(editor, field) !== revision) continue;
+      let previous = record.previous[field];
+      let usersEdit = record.edited.has(field);
+      while (previous && previous.owner !== 0) {
+        const earlier = saves.find((save) => save.revision === previous.owner);
+        if (!earlier || earlier.state !== "refused") break;
+        usersEdit = usersEdit || earlier.edited.has(field);
+        previous = earlier.previous[field];
+      }
+      nextBase[field] = previous?.value;
+      if (previous && previous.owner !== 0) nextOwners[field] = previous.owner;
+      else delete nextOwners[field];
+      if (usersEdit) nextEdited.add(field);
+      else if (!nextEdited.has(field)) nextDraft[field] = nextBase[field];
+    }
+    draft = nextDraft as DraftAction;
+    base = nextBase as DraftAction;
+    owners = nextOwners;
+    edited = nextEdited;
   }
-  return changed ? { ...editor, base: base as DraftAction } : editor;
+  const stillOut = saves.some((save) => save.state === "pending");
+  return {
+    ...editor,
+    draft,
+    base,
+    edited,
+    // With nothing out, accepted owners are as good as the store's.
+    owners: stillOut ? owners : {},
+    saves: stillOut ? saves : [],
+  };
 }
 
 /** Take the other writer's value for a conflicted field. */
 export function takeOtherDraftValue(editor: DraftEditor, field: DraftField): DraftEditor {
   const conflicts = new Set(editor.conflicts);
   conflicts.delete(field);
+  const edited = new Set(editor.edited);
+  edited.delete(field);
   return {
     ...editor,
     draft: { ...editor.draft, [field]: editor.base[field] },
     conflicts,
+    edited,
   };
 }
 
+/** "Unsaved": a field the user owns holds something other than its base. */
 export function isDraftDirty(editor: DraftEditor): boolean {
-  return draftFields(editor.draft).some(
-    (field) => !sameValue(editor.draft[field], editor.base[field]),
-  );
+  return [...editor.edited].some((field) => !sameValue(editor.draft[field], editor.base[field]));
 }
 
 /** Conflicted fields the user still owns, each with the other writer's value. */

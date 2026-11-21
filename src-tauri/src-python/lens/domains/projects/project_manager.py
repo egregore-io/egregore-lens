@@ -363,17 +363,17 @@ def _first_eligible(links: list[_Link], eligible_kinds: frozenset[str]) -> _Link
     return next((link for link in links if link.kind in eligible_kinds), None)
 
 
-def _next_of_kind_after(
-    links: list[_Link], kind: str, removed: _Link, source: str | None
+def _first_remaining_eligible(
+    links: list[_Link], eligible_kinds: frozenset[str], source: str, removed: _Link
 ) -> _Link | None:
-    """The first link of ``kind`` on ``source`` after ``removed`` in
-    association order (no wrap). Links on another source are not successors
-    and do not block one."""
+    """R[0]: the first REMAINING link of any declared eligible kind on
+    ``source``, in association order, earlier rows included. Links on another
+    source are never successors and do not block one."""
     return next(
         (
             link
             for link in links
-            if link.kind == kind and link.source == source and link.order > removed.order
+            if link.id != removed.id and link.kind in eligible_kinds and link.source == source
         ),
         None,
     )
@@ -447,15 +447,17 @@ def validated_promotion(promotion: ProjectManagerPromotion | None) -> _Promotion
     """Validate trusted-host promotion evidence before the delete transaction.
 
     Malformed evidence raises, so the delete is refused before anything is
-    written. Well-formed evidence that does not hold in the transaction never
-    refuses the delete; it leaves the project manager unset.
+    written: a missing or malformed ``eligible_kinds``, or a candidate whose
+    kind is outside it. Well-formed evidence that does not hold in the
+    transaction never refuses the delete; it leaves the project manager unset
+    and vacated.
     """
     if promotion is None:
         return None
-    return _Promotion(
-        expected=_validated_expected(promotion.expected),
-        candidate=_validated_candidate(promotion.candidate),
-    )
+    expected = _validated_expected(promotion.expected, require_scope=True)
+    candidate = _validated_candidate(promotion.candidate)
+    _require_in_scope(candidate, expected)
+    return _Promotion(expected=expected, candidate=candidate)
 
 
 def _promotion_target(
@@ -463,23 +465,27 @@ def _promotion_target(
 ) -> _Candidate | None:
     """The candidate to promote, only when every check holds in this transaction.
 
-    The successor is anchored to the removed link's own kind (the kind the
-    project manager was selected as), so a candidate of another kind can
-    never skip the next link of that kind. Automatic promotion also preserves
-    the stored designation's source: evidence that matches the candidate's
-    own source is necessary but not sufficient, and a link on another source
-    is never promoted (the project manager is then unset).
+    The successor is R[0]: the first remaining link, in association order and
+    earlier rows included, of the kinds the host captured as eligible
+    (``expected.eligible_kinds``), on the STORED designation's source. The
+    captured scope must cover the stored designation's kind. Automatic
+    promotion preserves the stored source: evidence that matches the
+    candidate's own source is necessary but not sufficient. There is no skip
+    and no fallback: any other candidate means no promotion.
     """
     if promotion is None or _expected_conflict(row, links, promotion.expected) is not None:
         return None
+    eligible_kinds = promotion.expected.eligible_kinds
+    if not eligible_kinds or row.link_kind not in eligible_kinds:
+        return None
     link = _matching_link(links, promotion.candidate)
-    if link is None or link.id == removed.id or link.kind != removed.kind:
+    if link is None or link.id == removed.id:
         return None
     source = row.link_source
     if source is None or removed.source != source or link.source != source:
         return None
-    following = _next_of_kind_after(links, removed.kind, removed, source)
-    if following is None or following.id != link.id:
+    first = _first_remaining_eligible(links, eligible_kinds, source, removed)
+    if first is None or first.id != link.id:
         return None
     return promotion.candidate
 
@@ -497,13 +503,12 @@ def apply_runtime_link_removal(
     caller found the row (owner and not-found rules are the caller's) and
     BEFORE the row is deleted, so ``expected.link_set`` is compared with the
     links the caller saw. Only a removal of the stored reference changes
-    anything: with valid promotion evidence for the next link of the removed
-    link's kind on the stored designation's source after it in association
-    order (no wrap-around) it is promoted
-    (policy unchanged, promotion recorded); otherwise the reference is cleared
-    and the policy is
-    kept, so the project manager is unset, never a guessed successor. A
-    ``cleared`` designation, an unset one and a removal of any other link
+    anything (on either path): with valid promotion evidence for R[0] (see
+    ``_promotion_target``) it is promoted (policy unchanged, promotion
+    recorded); otherwise the reference is cleared, the policy is kept and the
+    removal is recorded as ``vacated_*``, so the project manager is unset,
+    never a guessed successor, and cannot initialise until an explicit reset.
+    A ``cleared`` designation, an unset one and a removal of any other link
     change nothing and bump nothing. Returns the event fragment, or ``None``.
     """
     row = _read_row(conn, project_id)
@@ -521,6 +526,8 @@ def apply_runtime_link_removal(
         promoted_from_row_id=removed_link_id if successor is not None else None,
         promoted_at=now if successor is not None else None,
         now=now,
+        vacated_from_row_id=None if successor is not None else removed_link_id,
+        vacated_at=None if successor is not None else now,
     )
     return {"change": "promoted" if successor is not None else "unset", "revision": revision}
 

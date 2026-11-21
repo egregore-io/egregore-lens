@@ -884,36 +884,36 @@ def test_removing_the_pm_link_with_evidence_for_the_next_link_promotes_it(db: Pa
     assert [(row[2], row[9]) for row in committed] == [(b.id, a.id)]
 
 
-def test_promotion_takes_the_link_after_an_explicit_pm_in_association_order(db: Path, events: _Events) -> None:
+def test_promotion_takes_the_first_remaining_eligible_link_even_an_earlier_one(db: Path, events: _Events) -> None:
     project_id = _project("Promote explicit")
     a, b, c, state = _crew(project_id)
     pm = _set(project_id, _expected(state), _cand(b)).state
 
-    _remove(project_id, b.id, _promotion(pm, c))
+    _remove(project_id, b.id, _promotion(pm, a))
 
     after = _get(project_id)
     assert (after.policy, after.link.link_row_id, after.promoted_from_row_id, after.revision) == (
-        "explicit", c.id, b.id, 2,
+        "explicit", a.id, b.id, 2,
     )
+    assert (after.vacated_from_row_id, after.vacated_at) == (None, None)
     # A later explicit choice clears the promotion record.
-    chosen = _set(project_id, _expected(after), _cand(a)).state
+    chosen = _set(project_id, _expected(after), _cand(c)).state
     assert (chosen.promoted_from_row_id, chosen.promoted_at) == (None, None)
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        "valid",  # control: the same setup promotes with exact evidence
+        "valid",  # control: the same setup promotes A, the first remaining eligible link
         "absent",
-        "later link",
-        "earlier link",
+        "the next link",
+        "a later link",
         "the removed link",
         "stale revision",
         "stale link set",
         "wrong target",
         "evidence source",
         "other project",
-        "next link of another kind",
     ],
 )
 def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
@@ -924,22 +924,21 @@ def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
     foreign = _link(other_project, "bob")
     a, b, c, state = _crew(project_id)
     _set(project_id, _expected(state), _cand(b))
-    # Links of the candidate's kind and of another kind, both after C.
+    # A later eligible link and a later link of a kind outside the scope.
     zoe = _link(project_id, "zoe")
-    late_thread = _link(project_id, "later-thread", kind=_THREAD)
+    _link(project_id, "later-thread", kind=_THREAD)
     pm = _get(project_id)  # the capture every case below shares
     promotions: dict[str, dict[str, Any] | None] = {
-        "valid": _promotion(pm, c),
+        "valid": _promotion(pm, a),
         "absent": None,
-        "later link": _promotion(pm, zoe),
-        "earlier link": _promotion(pm, a),
+        "the next link": _promotion(pm, c),
+        "a later link": _promotion(pm, zoe),
         "the removed link": _promotion(pm, b),
-        "stale revision": {"expected": _expected(pm, designation_revision=0), "candidate": _cand(c)},
-        "stale link set": {"expected": _expected(pm, link_set=pm.link_set[:-1]), "candidate": _cand(c)},
-        "wrong target": _promotion(pm, c, target_id="paul"),
-        "evidence source": _promotion(pm, c, evidence_source=_OTHER_GW),
+        "stale revision": {"expected": _expected(pm, designation_revision=0), "candidate": _cand(a)},
+        "stale link set": {"expected": _expected(pm, link_set=pm.link_set[:-1]), "candidate": _cand(a)},
+        "wrong target": _promotion(pm, a, target_id="trisha"),
+        "evidence source": _promotion(pm, a, evidence_source=_OTHER_GW),
         "other project": _promotion(pm, foreign),
-        "next link of another kind": _promotion(pm, late_thread),
     }
     assert _get(project_id) == pm  # building the cases changed nothing
     events.calls.clear()
@@ -951,12 +950,16 @@ def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
     assert b.id not in after.link_set
     if case == "valid":
         assert (after.policy, after.status, after.link.link_row_id, after.promoted_from_row_id) == (
-            "explicit", "set", c.id, b.id,
+            "explicit", "set", a.id, b.id,
         )
+        assert after.vacated_from_row_id is None
         change = "promoted"
     else:
+        # Failed or stale evidence: the delete commits, unset and vacated, no fallback.
         assert (after.policy, after.status, after.link, after.evidence) == ("explicit", "unset", None, None)
         assert (after.promoted_from_row_id, after.promoted_at) == (None, None)
+        assert after.vacated_from_row_id == b.id and after.vacated_at is not None
+        assert after.initialisable is False
         change = "unset"
     assert [(c_[0], c_[1]) for c_ in events.calls] == [
         ("projects_changed", {"id": project_id, "runtime_link_removed": b.id,
@@ -964,15 +967,23 @@ def test_removing_the_pm_link_without_valid_evidence_leaves_it_unset(
     ]
 
 
-def test_removing_the_last_pm_link_does_not_wrap_to_the_first(db: Path) -> None:
-    project_id = _project("No wrap")
-    a, _b, c, state = _crew(project_id)
+def test_removing_the_last_pm_link_promotes_an_earlier_remaining_link(db: Path) -> None:
+    project_id = _project("Earlier remaining")
+    a, b, c, state = _crew(project_id)
     pm = _set(project_id, _expected(state), _cand(c)).state
 
     _remove(project_id, c.id, _promotion(pm, a))
 
     after = _get(project_id)
-    assert (after.policy, after.status, after.revision) == ("explicit", "unset", 2)
+    assert (after.policy, after.status, after.link.link_row_id, after.revision) == ("explicit", "set", a.id, 2)
+
+    # Any other remaining link is not R[0]: unset and vacated, never a guess.
+    other = _project("Earlier remaining refused")
+    a2, b2, c2, state2 = _crew(other)
+    pm2 = _set(other, _expected(state2), _cand(c2)).state
+    _remove(other, c2.id, _promotion(pm2, b2))
+    refused = _get(other)
+    assert (refused.status, refused.link, refused.vacated_from_row_id) == ("unset", None, c2.id)
 
 
 def test_scoped_delete_of_the_pm_link_always_unsets(db: Path, events: _Events) -> None:
@@ -992,6 +1003,7 @@ def test_scoped_delete_of_the_pm_link_always_unsets(db: Path, events: _Events) -
     assert receipt.id == first.id
     after = _get(project_id)
     assert (after.policy, after.status, after.link, after.revision) == ("auto", "unset", None, 2)
+    assert (after.vacated_from_row_id, after.initialisable) == (first.id, False)
     assert [(c[0], c[1]) for c in events.calls] == [
         ("projects_changed", {"id": project_id, "runtime_link_removed": first.id,
                               "project_manager": {"change": "unset", "revision": 2}}),
@@ -1034,6 +1046,7 @@ def test_removing_another_link_never_changes_the_designation(db: Path, events: _
     assert _pm_rows(db) == rows
     after = _get(project_id)
     assert (after.revision, after.link.link_row_id, after.status) == (1, a.id, "set")
+    assert after.vacated_from_row_id is None
     assert [payload for _n, payload, _r in events.calls] == [
         {"id": project_id, "runtime_link_removed": c.id},
         {"id": project_id, "runtime_link_removed": state.link_set[0]},
@@ -1041,15 +1054,20 @@ def test_removing_another_link_never_changes_the_designation(db: Path, events: _
     ]
 
 
-@pytest.mark.parametrize("policy", ["cleared", "unset auto", "no row"])
+@pytest.mark.parametrize("policy", ["cleared", "unset auto", "no row", "vacated"])
 def test_link_removals_change_nothing_without_a_stored_reference(db: Path, events: _Events, policy: str) -> None:
     project_id = _project(f"Nothing {policy}")
-    a, b, _c, state = _crew(project_id)
+    a, b, c, state = _crew(project_id)
     if policy == "cleared":
         state = _clear(project_id, _expected(state)).state
     elif policy == "unset auto":
         state = _set(project_id, _expected(state), _cand(a)).state
         state = _reset(project_id, _expected(state)).state
+    elif policy == "vacated":
+        state = _set(project_id, _expected(state), _cand(c)).state
+        _remove(project_id, c.id)
+        state = _get(project_id)
+        assert state.vacated_from_row_id == c.id
     rows = _pm_rows(db)
     events.calls.clear()
 
@@ -1076,10 +1094,14 @@ def test_delete_then_readd_does_not_resurrect_the_designation(db: Path, events: 
     after = _get(project_id)
     assert after == unset.model_copy(update={"link_set": [b.id, again.id]})
     assert (after.status, after.link, after.revision) == ("unset", None, pm.revision + 1)
+    assert (after.vacated_from_row_id, after.initialisable) == (a.id, False)
     assert all("project_manager" not in payload for _n, payload, _r in events.calls)
-    # The re-added link is now the newest, so the auto selection is not it.
-    assert _initialise(project_id, _expected(after), _cand(again)).code == "not_first_link"
-    assert _initialise(project_id, _expected(after), _cand(b)).state.link.link_row_id == b.id
+    # No reconnect-time recovery: the vacated designation does not initialise.
+    assert _initialise(project_id, _expected(after), _cand(b)).code == "not_initialisable"
+    # After an explicit reset, the re-added link is the newest, so it is not first.
+    reset = _reset(project_id, _expected(after)).state
+    assert _initialise(project_id, _expected(reset), _cand(again)).code == "not_first_link"
+    assert _initialise(project_id, _expected(reset), _cand(b)).state.link.link_row_id == b.id
 
 
 def test_delete_refusals_keep_the_existing_rules_and_change_nothing(db: Path, events: _Events) -> None:
@@ -1156,7 +1178,7 @@ def test_promotion_target_refuses_a_successor_from_another_source() -> None:
     c = _Link("c", "example.agent", "gateway-a", "agent-c", 3.0)
     row = _Row("auto", "a", "example.agent", "gateway-a", "agent-a", 1000, "gateway-a", 1, None, None, 1.0)
     links = [a, b, c]
-    expected = _Expected(1, frozenset({"a", "b", "c"}))
+    expected = _Expected(1, frozenset({"a", "b", "c"}), frozenset({"example.agent"}))
     other_source = _Candidate("b", "example.agent", "gateway-b", "agent-b", 2000, "gateway-b")
 
     assert _promotion_target(row, links, a, _Promotion(expected, other_source)) is None
@@ -1165,7 +1187,7 @@ def test_promotion_target_refuses_a_successor_from_another_source() -> None:
     same_source = _Candidate("c", "example.agent", "gateway-a", "agent-c", 2000, "gateway-a")
     assert _promotion_target(row, links, a, _Promotion(expected, same_source)) is same_source
     # Controls: a stale revision and evidence from another source still refuse.
-    stale = _Expected(0, expected.link_set)
+    stale = _Expected(0, expected.link_set, expected.eligible_kinds)
     assert _promotion_target(row, links, a, _Promotion(stale, same_source)) is None
     mismatched = _Candidate("c", "example.agent", "gateway-a", "agent-c", 2000, "gateway-b")
     assert _promotion_target(row, links, a, _Promotion(expected, mismatched)) is None
@@ -1422,3 +1444,128 @@ def test_the_scope_is_never_persisted_or_used_to_recompute_a_designation(db: Pat
     finally:
         conn.close()
     assert not any("kind" in column and column != "link_kind" for column in columns)
+
+
+# ---------------------------------------------------------------------------
+# promotion over the captured eligible scope, and the vacated record
+# ---------------------------------------------------------------------------
+
+def test_promotion_target_requires_a_scope_that_covers_the_designation() -> None:
+    from lens.domains.projects.project_manager import (
+        _Candidate,
+        _Expected,
+        _Link,
+        _Promotion,
+        _promotion_target,
+        _Row,
+    )
+
+    a = _Link("a", "example.agent", "gw", "agent-a", 1.0)
+    b = _Link("b", "example.agent", "gw", "agent-b", 2.0)
+    row = _Row("auto", "a", "example.agent", "gw", "agent-a", 1000, "gw", 1, None, None, 1.0)
+    candidate = _Candidate("b", "example.agent", "gw", "agent-b", 2000, "gw")
+    ids = frozenset({"a", "b"})
+
+    assert _promotion_target(row, [a, b], a, _Promotion(_Expected(1, ids), candidate)) is None
+    outside = _Expected(1, ids, frozenset({"example.other"}))
+    assert _promotion_target(row, [a, b], a, _Promotion(outside, candidate)) is None
+    covering = _Expected(1, ids, frozenset({"example.agent"}))
+    assert _promotion_target(row, [a, b], a, _Promotion(covering, candidate)) is candidate
+
+
+@pytest.mark.parametrize("scope", [[_AGENT, _OTHER_AGENT], [_OTHER_AGENT, _AGENT]])
+def test_promotion_takes_the_first_remaining_link_across_the_declared_kinds(
+    db: Path, events: _Events, scope: list[str]
+) -> None:
+    def crew(name: str) -> tuple[str, Any, Any, Any, Any]:
+        project_id = _project(name)
+        _link(project_id, "ops", kind=_THREAD)            # outside the scope: never counts
+        other = _link(project_id, "zoe", kind=_OTHER_AGENT)  # earliest eligible
+        a = _link(project_id, "paul")
+        b = _link(project_id, "trisha")
+        pm = _set(project_id, _expected(_get(project_id), eligible_kinds=scope), _cand(a)).state
+        return project_id, other, a, b, pm
+
+    project_id, other, a, b, pm = crew(f"Across promote {'-'.join(scope)}")
+    _remove(project_id, a.id, {"expected": _expected(pm, eligible_kinds=scope), "candidate": _cand(other)})
+    after = _get(project_id)
+    assert (after.status, after.link.link_row_id, after.promoted_from_row_id) == ("set", other.id, a.id)
+
+    project_id, other, a, b, pm = crew(f"Across refuse {'-'.join(scope)}")
+    _remove(project_id, a.id, {"expected": _expected(pm, eligible_kinds=scope), "candidate": _cand(b)})
+    after = _get(project_id)
+    assert (after.status, after.link, after.vacated_from_row_id) == ("unset", None, a.id)
+
+    # With only the agent kind declared, B is the first remaining eligible link.
+    project_id, other, a, b, pm = crew(f"Across narrow {'-'.join(scope)}")
+    _remove(project_id, a.id, {"expected": _expected(pm, eligible_kinds=[_AGENT]), "candidate": _cand(b)})
+    assert _get(project_id).link.link_row_id == b.id
+
+
+def test_promotion_needs_the_stored_kind_in_the_captured_scope(db: Path) -> None:
+    project_id = _project("Stored kind")
+    other = _link(project_id, "zoe", kind=_OTHER_AGENT)
+    a = _link(project_id, "paul")
+    pm = _set(project_id, _expected(_get(project_id)), _cand(a)).state
+
+    _remove(project_id, a.id, {"expected": _expected(pm, eligible_kinds=[_OTHER_AGENT]), "candidate": _cand(other)})
+
+    after = _get(project_id)
+    assert (after.status, after.link, after.vacated_from_row_id) == ("unset", None, a.id)
+
+
+@pytest.mark.parametrize(
+    ("label", "message"),
+    [
+        ("candidate kind outside the scope", "candidate kind is not in expected eligible_kinds"),
+        ("no scope", "eligible_kinds is required"),
+    ],
+)
+def test_a_promotion_inconsistent_with_its_own_scope_refuses_the_delete(
+    db: Path, events: _Events, label: str, message: str
+) -> None:
+    project_id = _project(f"Inconsistent {label}")
+    a, b, _c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a)).state
+    thread = _get_links(project_id)[0]
+    if label == "no scope":
+        promotion = _promotion(pm, b)
+        del promotion["expected"]["eligible_kinds"]
+    else:
+        promotion = _promotion(pm, thread)
+    rows = _pm_rows(db)
+    links = _link_ids(project_id)
+    events.calls.clear()
+
+    with pytest.raises(RuntimeError, match=message):
+        _remove(project_id, a.id, promotion)
+
+    assert _pm_rows(db) == rows and _link_ids(project_id) == links and events.calls == []
+
+
+def _get_links(project_id: str) -> list[Any]:
+    from lens.domains.projects.crud import _read_project_runtime_links
+
+    return sorted(_read_project_runtime_links(project_id), key=lambda link: (link.created_at, link.id))
+
+
+def test_a_vacating_removal_ends_initialisation_until_an_explicit_reset(db: Path, events: _Events) -> None:
+    project_id = _project("Vacating removal")
+    a, b, _c, state = _crew(project_id)
+    pm = _initialise(project_id, _expected(state), _cand(a)).state
+
+    _remove(project_id, a.id)  # no evidence
+
+    vacated = _get(project_id)
+    assert (vacated.policy, vacated.status, vacated.revision) == ("auto", "unset", 2)
+    assert (vacated.vacated_from_row_id, vacated.initialisable) == (a.id, False)
+    assert vacated.vacated_at is not None
+    events.calls.clear()
+    # Reconnect or a later read never re-selects: initialise stays refused.
+    for _ in range(2):
+        refused = _initialise(project_id, _expected(vacated), _cand(b))
+        assert (refused.status, refused.code) == ("unchanged", "not_initialisable")
+    assert events.calls == []
+    reset = _reset(project_id, _expected(vacated))
+    assert (reset.status, reset.state.revision, reset.state.initialisable) == ("committed", 3, True)
+    assert _initialise(project_id, _expected(reset.state), _cand(b)).state.link.link_row_id == b.id

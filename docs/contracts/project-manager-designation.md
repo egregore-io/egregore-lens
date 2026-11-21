@@ -176,33 +176,43 @@ existing owner and not-found rules and before it is deleted,
 `project_manager.apply_runtime_link_removal` runs.
 
 - The trusted remove takes an optional `promotion: {expected, candidate}`
-  (the shapes above), supplied by the trusted host. The scoped remove
-  arguments have no such field (an extra key is ignored), and
-  `_delete_runtime_link` refuses an owner together with promotion evidence.
+  (the shapes above; `expected.eligible_kinds` is required), supplied by the
+  trusted host. The scoped remove arguments have no such field (an extra key
+  is ignored), and `_delete_runtime_link` refuses an owner together with
+  promotion evidence.
 - Malformed promotion input raises before the transaction and nothing is
-  deleted. Well-formed evidence that does not hold never refuses the delete.
-- Removing the stored reference's link:
+  deleted: bounds as above, a missing or malformed `eligible_kinds`, or a
+  candidate whose kind is outside it. Well-formed evidence that does not
+  hold never refuses the delete.
+- Removing the stored reference's link (on either path):
   - with valid evidence, the candidate is promoted: policy unchanged,
     reference and evidence replaced, `promoted_from_row_id` = the removed
     link, `promoted_at` = now, revision + 1. Valid means: `expected` holds
     (revision, and the link set as the caller saw it, including the link
-    being removed), the candidate matches a link of this project exactly
-    (identity, and evidence observed under its own source), its kind is the
-    removed link's kind, its source is the stored designation's source
-    (automatic promotion preserves the source; evidence matching the
-    candidate's own source is necessary but not sufficient), and it is
-    exactly the NEXT link of that kind on that source after the removed one
-    in association order. Links on another source are never successors and
-    do not block one. There is no wrap-around: removing the last such link
-    promotes nothing.
-  - otherwise (no evidence, a later or earlier link, another kind, another
-    source, a stale
-    capture, a mismatch, a scoped delete) the reference, evidence and
-    promotion record are cleared and the policy is kept: the project manager
-    is UNSET, never a guessed successor. `explicit` or `auto` with no
-    reference stays distinct from `cleared`.
-- Removing any other link, or any link while the designation is `cleared`,
-  unset or absent, changes nothing and bumps nothing.
+    being removed); the captured `eligible_kinds` include the stored
+    designation's kind; the candidate matches a link of this project exactly
+    (identity, and evidence observed under its own source); its source is
+    the stored designation's source (automatic promotion preserves the
+    source; evidence matching the candidate's own source is necessary but
+    not sufficient); and it is exactly **R[0]**, the first REMAINING link of
+    any captured eligible kind on the stored source in association order,
+    earlier rows included. Removing an explicit PM that is last therefore
+    promotes an earlier remaining eligible link. Links on another source are
+    never successors and do not block one.
+  - otherwise (no evidence, any candidate other than R[0], a scope that does
+    not cover the stored kind, another source, a stale capture, a mismatch,
+    a scoped delete) the delete commits and the reference, evidence and
+    promotion record are cleared, the policy is kept and the removal is
+    recorded (`vacated_from_row_id` = the removed link, `vacated_at` = now):
+    the project manager is UNSET, never a guessed successor, with no skip
+    and no fallback. `explicit` or `auto` with no reference stays distinct
+    from `cleared`. A vacated designation is not initialisable: no later
+    read, reconnect or `initialise` re-selects; only `set`, `clear` or an
+    explicit `reset_to_auto` (a real commit) moves on.
+- Removing any other link, on either path, or any link while the
+  designation is `cleared`, unset (including vacated) or absent, changes
+  nothing and bumps nothing. The scoped path vacates only when it removed
+  the stored PM link.
 - The delete and the designation change commit or roll back together.
   Exactly one `projects_changed` is emitted after commit, as before,
   extended with `project_manager: {change: "promoted" | "unset", revision}`
@@ -210,10 +220,10 @@ existing owner and not-found rules and before it is deleted,
   the scoped receipt) are unchanged; the host reads the new state with `get`.
 - Delete then re-add does not resurrect a reference: the re-added link is a
   new row id, so the stored `link_row_id` no longer matches. After an
-  integrated delete the designation is unset; after a removal that bypassed
-  the integration it reads `dangling`. Nothing re-attaches it on read. A
-  later `initialise` (auto with no reference) follows the normal first-link
-  rule, where a re-added link is the newest of its kind.
+  integrated delete the designation is unset and vacated; after a removal
+  that bypassed the integration it reads `dangling`. Nothing re-attaches it
+  on read. After an explicit `reset_to_auto`, `initialise` follows the
+  first-eligible-link rule, where a re-added link is the newest.
 
 ## Runtime
 

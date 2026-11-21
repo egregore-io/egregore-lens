@@ -22,10 +22,17 @@ first Lens or Egregore import:
 * ``python -I -B`` ignores ``PYTHON*`` variables, user site and the script
   directory, and writes no bytecode.
 
-Everything fails closed: if the namespace cannot be created, the catalog
-snapshot cannot be found, or any root is not temporary, the runner refuses
-before the child imports Lens or Egregore. It never falls back to an ordinary
-launch or to the remote catalog.
+The runner owns its sandbox. The caller names a ``base`` that must not exist
+yet in any form; the runner creates it with ``mkdir`` (mode 0700, which never
+follows or reuses a path) inside a real, user-owned parent with no symlink in
+its path, and creates everything inside it with exclusive, no-follow
+operations. A reused, pre-existing or symlinked base, home or roots is refused
+before anything is written or launched.
+
+Everything fails closed: if the sandbox is unsafe, the namespace cannot be
+created, the catalog snapshot cannot be found, or any root is not inside the
+sandbox, the runner refuses before the child imports Lens or Egregore. It
+never falls back to an ordinary launch or to the remote catalog.
 
 This module is imported by the parent test process and is also the child's
 entry script, so it must import only the standard library at module level.
@@ -44,7 +51,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -176,13 +182,96 @@ def require_network_namespace(namespace_cmd: Sequence[str]) -> None:
         )
 
 
+_NOFOLLOW_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _private_dir(path: Path) -> None:
+    """Create ``path`` (mode 0700), or accept it only as a real directory we own."""
+
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise RealRootGuardError(f"{path} exists and is not a directory owned by this user") from None
+
+
+def _private_dirs(root: Path, rel: Path) -> None:
+    """Create each component of ``root/rel`` without following any symlink."""
+
+    current = root
+    for part in rel.parts:
+        current = current / part
+        _private_dir(current)
+
+
+def _create_new_file(path: Path, content: bytes) -> None:
+    """Write a file that must not exist yet; never follows a symlink."""
+
+    fd = os.open(path, _NOFOLLOW_CREATE, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
+
+
+def _read_regular_file(path: Path) -> bytes | None:
+    """Read ``path`` only if it is a regular file (not a symlink); None if absent."""
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise RealRootGuardError(f"{path} is not a regular file")
+        return handle.read()
+
+
+def check_new_sandbox(base: Path) -> Path:
+    """Validate, without writing, that ``base`` can become a fresh sandbox.
+
+    ``base`` must not exist in any form (directory, file, symlink, dangling
+    symlink). Its parent must be a real directory owned by this user with no
+    symlink anywhere in its path, so the sandbox is exactly where it says.
+    """
+
+    base = Path(os.path.abspath(base))
+    parent = base.parent
+    try:
+        st = os.lstat(parent)
+    except FileNotFoundError:
+        raise RealRootGuardError(f"sandbox parent {parent} does not exist") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise RealRootGuardError(f"sandbox parent {parent} is not a directory owned by this user")
+    if os.path.realpath(parent) != str(parent):
+        raise RealRootGuardError(f"sandbox parent {parent} has a symlink in its path")
+    if os.path.lexists(base):
+        raise RealRootGuardError(f"sandbox {base} already exists; refusing to reuse or follow it")
+    return base
+
+
+def create_sandbox(base: Path) -> None:
+    """Create the fresh, private sandbox; fails if anything appeared at ``base``."""
+
+    try:
+        os.mkdir(base, 0o700)
+    except FileExistsError:
+        raise RealRootGuardError(f"sandbox {base} appeared before it could be created") from None
+    st = os.lstat(base)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise RealRootGuardError(f"sandbox {base} is not a private directory owned by this user")
+    for name in ("home", "roots", "tmp", "cwd"):
+        os.mkdir(base / name, 0o700)
+
+
 def seed_user_home(home: Path) -> None:
+    """Seed sentinels into a fresh home; refuses rather than follow or overwrite."""
+
     for rel, content in HOME_SENTINEL_FILES.items():
-        path = home / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        _private_dirs(home, Path(rel).parent)
+        _create_new_file(home / rel, content)
     ui_cache = home / HOME_SENTINEL_UI_CACHE
-    ui_cache.parent.mkdir(parents=True, exist_ok=True)
+    _private_dirs(home, Path(HOME_SENTINEL_UI_CACHE).parent)
+    _create_new_file(ui_cache, b"")  # an empty file is a valid empty database
     conn = sqlite3.connect(ui_cache)
     try:
         conn.execute("CREATE TABLE sentinel (note TEXT NOT NULL)")
@@ -277,11 +366,14 @@ def run_isolated(
 ) -> ChildRun:
     """Run ``scenario`` in a fresh, network-less interpreter rooted under ``base``.
 
-    ``mode="isolated"`` is what tests use. ``mode="default-roots"`` sets no
-    root overrides, so production falls back to its defaults under the
-    sentinel ``HOME``; it exists only to prove the sentinel can see a leak.
-    Raises :class:`RealRootGuardError` before launching anything when the
-    namespace or the catalog snapshot is unavailable.
+    ``base`` must not exist yet; the runner creates and owns it (see
+    :func:`check_new_sandbox`). ``mode="isolated"`` is what tests use.
+    ``mode="default-roots"`` sets no root overrides, so production falls back
+    to its defaults under the sentinel ``HOME``; it exists only to prove the
+    sentinel can see a leak. Raises :class:`RealRootGuardError` before writing
+    or launching anything when the sandbox is unsafe or the catalog snapshot
+    is unavailable, and before writing anything when the namespace cannot be
+    created. ``namespace_cmd`` is a test seam for the refusal paths.
     """
 
     if scenario not in SCENARIOS:
@@ -289,17 +381,15 @@ def run_isolated(
     models_path = Path(models_path) if models_path is not None else bundled_models_snapshot()
     if not models_path.is_file():
         raise RealRootGuardError(f"models catalog {models_path} is not a file; refusing the remote catalog")
+    base = check_new_sandbox(base)
     namespace_cmd = list(namespace_cmd) if namespace_cmd is not None else default_namespace_cmd()
     require_network_namespace(namespace_cmd)
 
-    base = Path(base)
+    create_sandbox(base)
     home, roots = base / "home", base / "roots"
-    for directory in (home, roots, base / "tmp", base / "cwd"):
-        directory.mkdir(parents=True, exist_ok=True)
     seed_user_home(home)
     before = snapshot_tree(home)
     result_path = base / "child-result.json"
-    result_path.unlink(missing_ok=True)
     env = child_env(base, models_path, mode=mode)
     env.update(env_overrides or {})
     python = [sys.executable, "-I", "-B", "-X", "utf8"] + (["-X", "importtime"] if trace_imports else [])
@@ -317,12 +407,13 @@ def run_isolated(
         text=True,
         timeout=timeout,
     )
+    raw_result = _read_regular_file(result_path)
     run = ChildRun(
         base=base,
         home=home,
         roots=roots,
         returncode=proc.returncode,
-        result=json.loads(result_path.read_text()) if result_path.is_file() else None,
+        result=json.loads(raw_result) if raw_result is not None else None,
         home_changes=describe_changes(before, snapshot_tree(home)),
         stdout=proc.stdout,
         stderr=proc.stderr,
@@ -337,47 +428,8 @@ def run_isolated(
 
 
 # ---------------------------------------------------------------------------
-# Parent side: refuse in-process runtime use unless this process is isolated
+# Parent side: never import the runtime host or Egregore in-process
 # ---------------------------------------------------------------------------
-
-
-def _temp_root() -> Path:
-    return Path(os.path.realpath(tempfile.gettempdir()))
-
-
-def parent_isolation_problems() -> dict[str, str]:
-    """Why this (parent) process may not import the runtime host or Egregore.
-
-    Reads what is already resolved without importing Lens or Egregore: an
-    import of ``lens.appspace`` would freeze its roots for later tests. Empty
-    means the process was started fully isolated (temporary HOME and roots,
-    dotenv disabled, catalog pinned), so in-process use is allowed.
-    """
-
-    temp = _temp_root()
-    roots: dict[str, str] = {"HOME": str(Path.home())}
-    for name in ROOT_ENV_VARS:
-        if os.environ.get(name):
-            roots[name] = os.environ[name]
-    debug_log = os.environ.get("EGREGORE_DEBUG_LOG", "")
-    if os.sep in debug_log:
-        roots["EGREGORE_DEBUG_LOG"] = debug_log
-    lens_appspace = sys.modules.get("lens.appspace")
-    if lens_appspace is not None:
-        for attr in ("LENS_DATA_HOME", "LOGS_ROOT", "CACHE_ROOT", "LENS_EGREGORE_ROOT"):
-            roots[f"lens.appspace.{attr}"] = str(getattr(lens_appspace, attr))
-    egregore_appspace = sys.modules.get("egregore.core.appspace")
-    current = getattr(egregore_appspace, "_current", None)
-    if current is not None:
-        for attr in ("config_root", "data_root", "state_root", "sessions_root", "event_root"):
-            roots[f"egregore appspace {attr}"] = str(getattr(current, attr))
-    problems = {label: f"{path} is not under {temp}" for label, path in roots.items() if not is_under(path, temp)}
-    if os.environ.get("PYTHON_DOTENV_DISABLED") != "1":
-        problems["PYTHON_DOTENV_DISABLED"] = "not 1, so importing Egregore loads the repository .env"
-    models = os.environ.get("EGREGORE_MODELS_PATH", "")
-    if not models or not os.path.isfile(models):
-        problems["EGREGORE_MODELS_PATH"] = f"{models!r} is not a file, so Egregore may fetch models.dev"
-    return problems
 
 
 class InProcessRuntimeImportGuard(importlib.abc.MetaPathFinder):
@@ -396,24 +448,20 @@ class InProcessRuntimeImportGuard(importlib.abc.MetaPathFinder):
 
 @contextlib.contextmanager
 def in_process_runtime_guard(where: str) -> Iterator[None]:
-    """While active, in-process runtime use fails fast unless fully isolated.
+    """While active, in-process runtime use fails fast. Always armed.
 
-    Blocks imports of ``lens.runtime.app`` and ``egregore`` (both write logs
-    at import) and, when the host module was already imported by an earlier
-    test, replaces ``construct_services``/``build_commands`` with a refusal.
-    A no-op only when :func:`parent_isolation_problems` finds nothing.
+    Refuses later imports of ``lens.runtime.app`` and ``egregore`` (both write
+    logs at import) and, if the host module is already loaded, replaces
+    ``construct_services``/``build_commands`` with a refusal for the duration.
+    Nothing in this process's environment switches it off: real construction
+    belongs in :func:`run_isolated`. It only prevents what happens after it is
+    installed; it cannot undo anything a module already did when it was
+    imported earlier in the process.
     """
 
-    problems = parent_isolation_problems()
-    if not problems:
-        yield
-        return
     message = (
-        f"{where}: this process is not isolated {problems}. Run Lens runtime "
-        "construction through lens.runtime.tests._isolation.run_isolated(), or "
-        "start pytest with HOME and every Lens/XDG/Egregore root under a "
-        "temporary directory, PYTHON_DOTENV_DISABLED=1 and EGREGORE_MODELS_PATH "
-        "set to the bundled catalog snapshot."
+        f"{where}: Lens runtime construction never runs in the pytest process. "
+        "Run it through lens.runtime.tests._isolation.run_isolated()."
     )
 
     def _refuse(*_args: Any, **_kwargs: Any) -> Any:
@@ -443,6 +491,14 @@ def _child_guard_environment(base: Path, mode: str, parent_netns: int) -> None:
     """Refuse to continue unless fully isolated. Runs before any Lens import."""
 
     problems: list[str] = []
+    for directory in (base, base / "home", base / "roots"):
+        try:
+            st = os.lstat(directory)
+        except OSError as err:
+            problems.append(f"{directory} is missing ({err})")
+            continue
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            problems.append(f"{directory} is not a private directory owned by this user")
     try:
         if os.stat("/proc/self/ns/net").st_ino == parent_netns:
             problems.append("not in its own network namespace")
@@ -557,7 +613,7 @@ def _child_main(argv: list[str]) -> int:
     parser.add_argument("--result", required=True, type=Path)
     parser.add_argument("--parent-netns", required=True, type=int)
     args = parser.parse_args(argv)
-    base = args.base.resolve()
+    base = Path(os.path.abspath(args.base))  # the runner created it; never resolve through links
     allowed = base / ("roots" if args.mode == "isolated" else "home")
     try:
         _child_guard_environment(base, args.mode, args.parent_netns)
@@ -594,20 +650,19 @@ def _child_main(argv: list[str]) -> int:
     except RealRootGuardError as err:
         print(f"[isolated-child] GUARD: {err}", file=sys.stderr)
         return GUARD_EXIT_CODE
-    args.result.write_text(
-        json.dumps(
-            {
-                "mode": args.mode,
-                "lens_file": lens.__file__,
-                "lens_roots": lens_roots,
-                "egregore_roots": egregore_roots,
-                "log_file_handlers": handlers,
-                "scenario": outcome,
-            },
-            default=repr,
-            indent=2,
-        )
+    report = json.dumps(
+        {
+            "mode": args.mode,
+            "lens_file": lens.__file__,
+            "lens_roots": lens_roots,
+            "egregore_roots": egregore_roots,
+            "log_file_handlers": handlers,
+            "scenario": outcome,
+        },
+        default=repr,
+        indent=2,
     )
+    _create_new_file(args.result, report.encode("utf-8"))
     return 0
 
 

@@ -15,7 +15,7 @@ from lens.runtime.tests._isolation import run_isolated
 
 @pytest.fixture(scope="module")
 def dispatch_child(tmp_path_factory):
-    return run_isolated("dispatch", tmp_path_factory.mktemp("dispatch-child"))
+    return run_isolated("dispatch", tmp_path_factory.mktemp("dispatch-child") / "run")
 
 
 def _wire(child, name):

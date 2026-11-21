@@ -6,10 +6,13 @@ at import time (Egregore truncates its debug log; the host attaches
 real service construction run it in an isolated child process
 (``lens.runtime.tests._isolation.run_isolated``).
 
-This conftest is the tripwire for everything else: while this directory is
-collected or run, importing the runtime host or Egregore in this process, or
-calling ``construct_services`` after an earlier test imported it, fails fast
-unless every root this process resolves is already temporary.
+This conftest is a tripwire, always armed: while this directory is collected
+or run, a later import of the runtime host or Egregore in this process fails
+fast, and so does calling ``construct_services``/``build_commands`` if the
+host module is already loaded. No environment switches it off. It cannot undo
+anything a module already did when it was imported before the tripwire was
+installed (for example by another test directory earlier in the session);
+only a launcher that isolates the whole process before it starts can.
 """
 
 import pytest

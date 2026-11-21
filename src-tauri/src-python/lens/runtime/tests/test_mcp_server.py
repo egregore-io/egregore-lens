@@ -18,7 +18,7 @@ async def test_mcp_lists_runtime_debug_tools():
 def test_mcp_turn_status_uses_runtime_appspace_current_session(tmp_path):
     # Constructs the real services, so it runs in an isolated child process
     # (see _isolation): set current_session_id, run lens_turn_status, restore.
-    child = run_isolated("mcp_turn_status", tmp_path)
+    child = run_isolated("mcp_turn_status", tmp_path / "run")
     assert child.home_changes == []
     result = child.result["scenario"]["run_tool"]
 

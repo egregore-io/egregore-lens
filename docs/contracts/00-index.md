@@ -152,13 +152,20 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C35 frontend/backend read fencing is paired: captured
+  `expectedGatewayUrl` reaches live observation, model and command-catalog
+  reads; malformed or absent exact live identities never become name reads,
+  while exact saved history remains available without a roster entry.
+  Catalog owners retire on source/auth epoch and exact-session removal;
+  late success/failure/finalization cannot affect replacement owners. Slash
+  command routing uses the composer's captured authority. Source and
+  regression-test qualification is separate from running-app verification.
 - 2026-11-21 — C35 backend read fences: `models`, `observe_tail` and
   `commands` accept optional `expectedGatewayUrl`, validate it against the
   single resolved portable client, and refuse a mismatch before downstream
   work. Strict selector and held-resolution regression tests cover these
-  routes. Legacy omission is preserved; linked frontend selector forwarding
-  and exact-source/session catalog ownership remain a companion integration
-  gate, not cleared by backend-only tests.
+  routes. Legacy omission is preserved; the companion integration gate is
+  covered by the paired frontend correction above, not backend-only tests.
 - 2026-11-21 — C35 features: `ProjectIntegrationOpenTarget.title?` (display
   only, host-bounded, through canonical navigation from the dashboard panel
   and the Fleet; absent keeps the surface label; Action Board unchanged). The
@@ -184,8 +191,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   change it releases its observer and drops late results, and a send cannot
   reach the new Gateway. Unbound panes are unchanged. Stored thread links are
   listed but no longer opened or previewed from a project until thread routes
-  are source-fenced. `observe_tail`, `models` and the `commands` catalog read
-  still need backend Gateway checks.
+  are source-fenced. The initially outstanding `observe_tail`, `models` and
+  `commands` backend checks are closed by the paired corrections above.
 
 - 2026-11-21 — C35 Fleet live refresh: `projects_changed` reaches the renderer
   only as an AG-UI CUSTOM event on the global `agui` channel. The Fleet

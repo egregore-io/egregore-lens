@@ -105,6 +105,14 @@ type NexusActiveLane = Readonly<{
   gatewayUrl?: string;
 }>;
 
+/** Who a command catalog, or its in-flight read, belongs to: the source epoch
+ * it was asked under and its exact session. The object is also the token. */
+type CommandCatalogOwner = Readonly<{
+  epoch: object;
+  agentId: string | null;
+  sessionId: string | null;
+}>;
+
 /** One bus message resolved by id (read_message verb) — the data behind the
  * opened nexus tool chip's envelope. */
 export type NexusResolvedMessage = {
@@ -442,6 +450,7 @@ export class NexusUi {
       }
       this.scheduleGatewayHistoryPoll();
       this.pruneSessionModelBindings();
+      this.pruneCommandCatalogs();
       const targets = new Set(this.sessionBindings.keys());
       for (const target of targets) this.reconcileSessionModelBinding(target);
       const connected = Boolean(this.store.getSnapshot().status?.connected);
@@ -737,11 +746,13 @@ export class NexusUi {
       mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
     // A captured lane on another Gateway claims nothing.
     if (exact && !this.laneSourceCurrent(exact)) return;
-    // Session bind is the catalog moment (spec §13.6): warm the command
-    // catalog so slash routing is catalog-driven by the first send.
-    if (mode === "session") this.ensureCommandCatalog(target);
-    if (sameActiveLane(this.lane, mode, target, exact)) return;
-    this.setLane(mode, target, exact ?? undefined);
+    if (!sameActiveLane(this.lane, mode, target, exact)) {
+      this.setLane(mode, target, exact ?? undefined);
+    }
+    // Session bind is the catalog moment (spec §13.6): once the exact lane is
+    // set, warm THAT lane's command catalog so slash routing is
+    // catalog-driven by the first send.
+    if (mode === "session") this.ensureCommandCatalog(target, authority);
   }
 
   releaseLane(
@@ -801,6 +812,8 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): () => void {
     const exact = normalizeSessionLaneAuthority(authority);
+    // A malformed explicit authority observes nothing (never by name).
+    if (authority !== undefined && !exact) return () => undefined;
     // A captured lane observes only its own source, and only while connected to it.
     if (exact && !this.laneSourceCurrent(exact)) return () => undefined;
     const gateway =
@@ -1218,11 +1231,18 @@ export class NexusUi {
     const activityReadCurrent = this.sessionStream.captureActivityRead(key);
     // Start observe first. Posting is never the operation that wakes this lane;
     // live mutations can arrive while the isolated PACT reader hydrates.
-    const observe = this.readSessionSource<{
-      events: NexusStreamRow[];
-      turnActive?: boolean;
-      queue?: unknown;
-    }>("observe_tail", this.sessionBackendArgs(target, authority));
+    // An explicit authority that no longer names an exact roster session
+    // observes nothing (never by name); its exact history read below stands.
+    const observeArgs = this.sessionReadArgs(target, authority);
+    const observe = observeArgs
+      ? this.readSessionSource<{
+          events: NexusStreamRow[];
+          turnActive?: boolean;
+          queue?: unknown;
+        }>("observe_tail", observeArgs)
+      : Promise.reject(
+          new Error("Live session read requires the exact selected agent and runtime session"),
+        );
     const pact = this.readSessionHistory(
       target, authority, { direction: "before", limit: 80 },
     );
@@ -2610,32 +2630,129 @@ export class NexusUi {
     }
   }
 
-  // Discovered command catalogs per session target; null = the gateway
-  // answered nothing (predates the command surface) — stay passthrough.
-  private commandCatalogs = new Map<string, NexusCommandCatalog | null>();
-  private commandCatalogFetches = new Set<string>();
+  // Discovered command catalogs per exact session identity (Gateway, agentId,
+  // sessionId), never per display name; null = the gateway answered nothing
+  // (predates the command surface) — stay passthrough. A cached catalog and
+  // its in-flight read each carry an owner token: the source epoch it was
+  // asked under (historySourceEpoch: replaced on a Gateway switch, a source
+  // generation replacement and sign-in) plus its exact session. An owner
+  // whose epoch was replaced, or whose session left the roster, is retired,
+  // and only the live token for a key may fill or clear that key.
+  private commandCatalogs = new Map<
+    string,
+    { owner: CommandCatalogOwner; catalog: NexusCommandCatalog | null }
+  >();
+  private commandCatalogFetches = new Map<string, CommandCatalogOwner>();
+
+  /** The catalog identity and request args a lane may use right now, or null
+   * when it may not read one: captured on another Gateway, or an exact
+   * selection that left the roster (never fall back to the name). A captured
+   * lane is keyed by its captured Gateway; others by the connected one. */
+  private commandCatalogRequest(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): {
+    key: string;
+    args: NonNullable<ReturnType<NexusUi["sessionReadArgs"]>>;
+    agentId: string | null;
+    sessionId: string | null;
+  } | null {
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) return null;
+    if (exact && (!this.laneSourceCurrent(exact) || !this.memberForAgent(target, exact))) {
+      return null;
+    }
+    const args = this.sessionReadArgs(target, exact ?? undefined);
+    if (!args) return null;
+    const gateway = this.laneGateway(exact) ?? "";
+    const agentId = args.agentId ?? null;
+    const sessionId = args.sessionId ?? null;
+    return {
+      key: JSON.stringify(
+        agentId && sessionId
+          ? [gateway, agentId, sessionId]
+          : [gateway, agentId, sessionId, target],
+      ),
+      args,
+      agentId,
+      sessionId,
+    };
+  }
+
+  private commandCatalogLive(owner: CommandCatalogOwner): boolean {
+    if (owner.epoch !== this.historySourceEpoch) return false;
+    if (!owner.agentId || !owner.sessionId) return true;
+    return this.store.getSnapshot().members.some(
+      (member) =>
+        member.agentId === owner.agentId && member.sessionId === owner.sessionId,
+    );
+  }
+
+  /** Store-change seam (beside pruneSessionModelBindings): retire catalogs
+   * and in-flight reads whose source epoch was replaced or whose exact
+   * session left the roster, so an A→B→A or S1→S2→S1 return starts fresh. */
+  private pruneCommandCatalogs(): void {
+    for (const [key, entry] of this.commandCatalogs) {
+      if (!this.commandCatalogLive(entry.owner)) this.commandCatalogs.delete(key);
+    }
+    for (const [key, owner] of this.commandCatalogFetches) {
+      if (!this.commandCatalogLive(owner)) this.commandCatalogFetches.delete(key);
+    }
+  }
 
   /** Fire-and-forget discovery (spec §13.6): routing always uses whatever is
    * loaded RIGHT NOW; a fetch never blocks or queues composer text. */
-  ensureCommandCatalog(target: string): void {
-    if (this.commandCatalogs.has(target)) return;
-    if (this.commandCatalogFetches.has(target)) return;
-    this.commandCatalogFetches.add(target);
+  ensureCommandCatalog(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    // A read started while sign-in is changing would outlive its credentials.
+    if (this.sessionLoginPending) return;
+    const request = this.commandCatalogRequest(target, authority);
+    if (!request) return;
+    const { key, args } = request;
+    const cached = this.commandCatalogs.get(key);
+    if (cached && this.commandCatalogLive(cached.owner)) return;
+    const pending = this.commandCatalogFetches.get(key);
+    if (pending && this.commandCatalogLive(pending)) return;
+    // Whatever older entry this key held is retired; this request owns it.
+    this.commandCatalogs.delete(key);
+    const owner: CommandCatalogOwner = {
+      epoch: this.historySourceEpoch,
+      agentId: request.agentId,
+      sessionId: request.sessionId,
+    };
+    this.commandCatalogFetches.set(key, owner);
+    // A late answer (or failure) fills the key only while this request is
+    // still its live owner and the lane still resolves to the same identity.
+    const accept = (catalog: NexusCommandCatalog | null) => {
+      if (
+        this.disposed ||
+        this.commandCatalogFetches.get(key) !== owner ||
+        !this.commandCatalogLive(owner) ||
+        this.commandCatalogRequest(target, authority)?.key !== key
+      )
+        return;
+      this.commandCatalogs.set(key, { owner, catalog });
+    };
     void this.ctx.backend
-      .invoke<NexusCommandCatalog>("commands", this.sessionBackendArgs(target))
-      .then((catalog) => {
-        this.commandCatalogs.set(target, catalog);
-      })
-      .catch(() => {
-        this.commandCatalogs.set(target, null);
-      })
+      .invoke<NexusCommandCatalog>("commands", args)
+      .then(accept, () => accept(null))
       .finally(() => {
-        this.commandCatalogFetches.delete(target);
+        // A retired request's cleanup never touches its replacement.
+        if (this.commandCatalogFetches.get(key) === owner) {
+          this.commandCatalogFetches.delete(key);
+        }
       });
   }
 
-  commandCatalogFor(target: string): NexusCommandCatalog | null {
-    return this.commandCatalogs.get(target) ?? null;
+  commandCatalogFor(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): NexusCommandCatalog | null {
+    const request = this.commandCatalogRequest(target, authority);
+    const cached = request ? this.commandCatalogs.get(request.key) : undefined;
+    return cached && this.commandCatalogLive(cached.owner) ? cached.catalog : null;
   }
 
   sessionModelSnapshot(
@@ -2656,12 +2773,17 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<SessionModelSnapshot> {
+    // A lane captured on another Gateway reads no model list at all.
+    if (!this.laneSourceCurrent(authority)) {
+      throw new Error("This conversation is linked on another Gateway");
+    }
     const binding = this.reconcileSessionModelBinding(
       target,
       undefined,
       authority,
     );
-    if (!binding) {
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) {
       throw new Error(
         "session model catalog requires a connected gateway, stable agent id, and runtime session id",
       );
@@ -2669,10 +2791,7 @@ export class NexusUi {
     const requestGeneration = this.beginSessionModelCatalogRequest(binding);
     let catalog: unknown;
     try {
-      catalog = await this.ctx.backend.invoke(
-        "models",
-        this.sessionBackendArgs(target, authority),
-      );
+      catalog = await this.ctx.backend.invoke("models", args);
     } catch (error) {
       if (
         this.isCurrentSessionModelCatalogRequest(
@@ -2805,8 +2924,11 @@ export class NexusUi {
           "session prompt no longer matches the exact selected agent and runtime session",
         );
       }
-      this.ensureCommandCatalog(target);
-      const routed = routeComposerText(this.commandCatalogs.get(target), body);
+      this.ensureCommandCatalog(target, options.sessionAuthority);
+      const routed = routeComposerText(
+        this.commandCatalogFor(target, options.sessionAuthority),
+        body,
+      );
       if (routed.kind === "command") {
         if (options.modelPrompt) {
           throw new Error(
@@ -3075,10 +3197,14 @@ export class NexusUi {
     );
   }
 
-  sessionTextUsesPrompt(target: string, body: string): boolean {
+  sessionTextUsesPrompt(
+    target: string,
+    body: string,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
     return (
-      routeComposerText(this.commandCatalogs.get(target), body).kind !==
-      "command"
+      routeComposerText(this.commandCatalogFor(target, authority), body)
+        .kind !== "command"
     );
   }
 
@@ -3178,6 +3304,28 @@ export class NexusUi {
       // Lets the observe/queue routes scope by source; readSessionSource
       // refuses such a read while connected elsewhere.
       ...(captured ? { gateway: captured } : {}),
+    };
+  }
+
+  /** Args for the read routes the backend source-checks (`models`,
+   * `observe_tail`, `commands`): the existing args plus, for a lane with a
+   * captured Gateway, that Gateway as `expectedGatewayUrl`. A lane without
+   * one sends exactly the existing args (omission stays legal there).
+   * An explicit authority reads only its own exact session: malformed, or no
+   * longer in the roster, it is refused (null) and never becomes a name read.
+   * Recorded history keeps its own exact selectors (sessionHistoryArgs). */
+  private sessionReadArgs(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): (ReturnType<NexusUi["sessionBackendArgs"]> & { expectedGatewayUrl?: string }) | null {
+    if (authority === undefined) return this.sessionBackendArgs(target);
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (!exact || !this.memberForAgent(target, exact)) return null;
+    return {
+      ...this.sessionBackendArgs(target, exact),
+      agentId: exact.agentId,
+      sessionId: exact.sessionId,
+      ...(exact.gatewayUrl ? { expectedGatewayUrl: exact.gatewayUrl } : {}),
     };
   }
 

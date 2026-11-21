@@ -307,7 +307,9 @@ types in this note.
     `submission_recovery`, `queue_snapshot` and `observe_tail`
     (`sessionBackendArgs`), and `gatewayUrl` on `runtime_watch`. The lane key,
     conversation identity, observer, recording-gap lane and the brief opened
-    from the lane use the captured URL too.
+    from the lane use the captured URL too. `models`, `observe_tail` and
+    `commands` additionally send `expectedGatewayUrl` through
+    `sessionReadArgs`; existing `gateway` arguments are preserved.
   - The pane works only while the store is connected to exactly that URL.
     Otherwise it renders "This conversation is linked on another Gateway
     (<url>). Reconnect to that Gateway to use it." (or a not-connected
@@ -336,10 +338,21 @@ types in this note.
     redirects. Omission preserves legacy callers;
     explicit null, blank and non-string selectors are rejected. Trailing
     slashes compare as in the existing session mutation routes. Linked
-    callers must send the selector: frontend currency checks and the older
-    `gateway` argument are not substitutes. Wiring those callers and fencing
-    command catalogs by exact source/session remain integration gates until
-    their companion frontend change is verified.
+    callers send the selector: frontend currency checks and the older
+    `gateway` argument are not substitutes. Explicit malformed live-read
+    authority, or an exact session absent from the roster, refuses without
+    falling back to the display name. Exact recorded-history reads remain
+    independently available when that roster entry is absent.
+  - Command catalogs and pending discovery belong to the exact Gateway,
+    agent and session plus an owner token. The existing history source epoch
+    retires owners on Gateway/recording-source changes, replacement source
+    generation and sign-in; removal of the exact roster session also retires
+    them. Returning to the same URL or session does not revive an old owner.
+    Late successes, failures and finalizers cannot change replacement state.
+    Claiming a lane or sending may request fresh discovery, but retirement
+    does not replay user input. Until a current catalog arrives, existing
+    slash-text passthrough behaviour remains. The composer passes the same
+    captured authority for both prompt and structured-command routing.
 - **Threads.** Thread links can be stored and listed. Opening or previewing
   them from a project is refused until thread routes have a source fence.
   Thread history, posts and the thread conversation currently read by name
@@ -436,8 +449,6 @@ links that providers declare as Fleet members (for example linked agents).
 
 - Thread linking, and opening or previewing linked threads, until thread
   history and posts are source-fenced end to end (needs the Python backend).
-- Backend Gateway checks for `observe_tail`, `models` and the `commands`
-  catalog read (frontend-fenced only).
 - Linking from the chat surface (a project picker on a conversation) and the
   embedded full chat inside a project.
 - Storage enforcement of declared kinds.

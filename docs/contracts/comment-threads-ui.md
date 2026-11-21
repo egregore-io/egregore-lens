@@ -132,8 +132,13 @@ It must behave as follows; each line is tested.
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
-- `src/ui/features/comments/commentsBoundary.test.ts`: no host imports; wire
-  field names only in the adapter.
+- `src/ui/features/comments/commentsBoundary.test.ts`: no host imports (tests
+  included); wire field names only in the adapter; the host door's exact
+  named exports and no Action Board import of core comments around it.
+- `src/runtime/agui/actionBoardDetailComments.test.tsx`: the real mounted
+  consumer (the Action Board detail importing through `host.ts`, the door not
+  mocked): the selected task's threads, switching tasks, the editor's draft
+  through comment refreshes, nothing sent, a failing port.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
@@ -146,15 +151,25 @@ It must behave as follows; each line is tested.
 
 ## Hosts
 
-- First host, pending: the Action Board task detail, with subject
-  `{kind: "task", taskId, alias: T-<n>, title}`. Extension UI may reach core
-  UI only through the extension host door (`src/ui/extensions/host.ts`;
-  `check:ui-architecture` refuses `@/ui/features` imports from
-  `src/ui/extensions`), and that door does not export `CommentThreads` yet.
-  Until it does, no host mounts the panel.
+- First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
+  `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
+  (not the unsaved draft), panel label "Task comments". Selecting another
+  task switches the subject; threads, drafts and errors never cross tasks.
+  Comment refreshes never touch the detail editor's own draft, and a failing
+  comments port leaves the editor working.
+- The door: bundled extensions reach the panel only through the extension
+  host boundary module `src/ui/extensions/host.ts`, which re-exports by name
+  `CommentThreads` and its public types `CommentThreadsProps`,
+  `CommentSubjectInput` and `CommentRange` from the core comments public entry
+  `@/ui/features/comments` (no `export *`). The Action Board imports only that
+  door; `check:ui-architecture` still refuses `@/ui/features` imports from
+  `src/ui/extensions` with no exception added. This is the existing bundled
+  extension boundary, not a new `@lens/plugin` or manifest-plugin grant:
+  manifest plugins get nothing new. Core comments code depends on no host.
+  `commentsBoundary.test.ts` guards the door's exact names and both
+  directions.
 
 ## Known limits
 
 - Verified by TypeScript tests through a fake Electron backend; not in the
   running app or over Tauri.
-- No host mounts the panel yet (see Hosts).

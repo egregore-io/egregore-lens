@@ -3,7 +3,6 @@
 // backend behind `window.lensElectron`: the exact wire arguments each port
 // call produces, and how stored rows map into the UI's types.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import type { PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
   createFakeActionItemsBackend,
@@ -11,6 +10,11 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentsPortError, type CommentSubjectInput } from "./CommentsPort";
 import { backendMessage, createRuntimeCommentsPort } from "./runtimeCommentsPort";
+
+/** A stored task row (only what the comments backend reads: id, ref, project). */
+function storedTask(fields: { id: string; ref: string; title: string; egregoreProjectId: string }) {
+  return { ...fields, createdAt: 1, updatedAt: 1, metadata: {} } as unknown as PersistedActionItem;
+}
 
 const backend = createFakeActionItemsBackend();
 const port = createRuntimeCommentsPort(domainCommentsRuntime());
@@ -37,16 +41,10 @@ function wire(command: string) {
 beforeEach(() => {
   backend.reset();
   backend.install();
-  backend.table.set("a1", {
-    ...EMPTY_DRAFT,
-    id: "a1",
-    ref: "T-4",
-    title: "Plan the release",
-    egregoreProjectId: "p1",
-    createdAt: 1,
-    updatedAt: 1,
-    metadata: {},
-  } as PersistedActionItem);
+  backend.table.set(
+    "a1",
+    storedTask({ id: "a1", ref: "T-4", title: "Plan the release", egregoreProjectId: "p1" }),
+  );
 });
 
 afterEach(() => {

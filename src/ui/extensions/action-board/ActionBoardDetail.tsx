@@ -13,12 +13,17 @@ import {
   Select,
   Textarea,
 } from "@/ui/design/primitives";
-import type { ProjectMeta } from "@/ui/extensions/host";
+import {
+  CommentThreads,
+  type CommentSubjectInput,
+  type ProjectMeta,
+} from "@/ui/extensions/host";
 import { ConfirmDialog } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
   EXECUTION_LABEL,
   OWNER_LABEL,
+  actionDisplayTitle,
   PRIORITY_LABEL,
   SOURCE_LABEL,
   STATUS_LABEL,
@@ -138,6 +143,13 @@ export function ActionDetail({
       )
     : [];
   const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
+  // The stored task, not the unsaved draft, is what the threads are about.
+  const commentSubject: CommentSubjectInput = {
+    kind: "task",
+    taskId: selected.id,
+    alias: selected.ref ?? null,
+    title: actionDisplayTitle(selected),
+  };
 
   return (
     <aside className="lens-board-detail-aside u-min-h-0" style={{ height: "100%" }}>
@@ -549,6 +561,10 @@ export function ActionDetail({
               </div>
             </div>
           </details>
+
+          <section className="lens-board-detail-section lens-board-detail-comments">
+            <CommentThreads label="Task comments" subject={commentSubject} />
+          </section>
         </div>
         <div className="lens-board-detail-footer">
           <Button

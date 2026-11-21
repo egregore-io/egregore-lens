@@ -66,6 +66,14 @@ export { useLayoutMax } from "@/stores/workbench/layout";
 export { surfaceUserActionError } from "@/stores/userActions";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
+// Bundled-extension door to the core comment threads panel (C40): the named
+// component and its public prop/subject types only. Not a plugin grant.
+export {
+  CommentThreads,
+  type CommentRange,
+  type CommentSubjectInput,
+  type CommentThreadsProps,
+} from "@/ui/features/comments";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";

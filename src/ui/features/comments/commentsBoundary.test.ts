@@ -9,19 +9,21 @@ const ROOT = process.cwd();
 const CORE_ROOTS = ["src/ui/features/comments", "src/ports/comments"];
 const ADAPTER = "src/ports/comments/runtimeCommentsPort.ts";
 
-function* walk(path: string): Generator<string> {
+function* walk(path: string, tests: boolean): Generator<string> {
   for (const entry of readdirSync(path)) {
     const full = join(path, entry);
-    if (statSync(full).isDirectory()) yield* walk(full);
-    else if (/\.(ts|tsx)$/.test(entry) && !/\.test\.tsx?$/.test(entry)) yield full;
+    if (statSync(full).isDirectory()) yield* walk(full, tests);
+    else if (/\.(ts|tsx)$/.test(entry) && (tests || !/\.test\.tsx?$/.test(entry))) yield full;
   }
 }
 
-function coreFiles(): string[] {
+function coreFiles({ tests = false }: { tests?: boolean } = {}): string[] {
   return CORE_ROOTS.flatMap((root) =>
-    [...walk(join(ROOT, root))].map((file) => relative(ROOT, file).split("\\").join("/")),
+    [...walk(join(ROOT, root), tests)].map((file) => relative(ROOT, file).split("\\").join("/")),
   );
 }
+
+const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
 
 const HOST_IMPORT =
   /from\s+["'][^"']*(?:action-board|nexus|projects-dashboard|project-wiki|@\/plugin|plugins\/|@\/ui\/extensions)[^"']*["']/;
@@ -29,16 +31,38 @@ const WIRE_FIELD =
   /\b(?:thread_id|subject_ref|subject_kind|subject_key|entry_count|entries_before|threads_before|created_at|closed_at|removed_at|added_at|target_id|project_id|thread_recipient_id|entry_recipient_id|entry_limit|thread_limit|include_removed|recipient_id)\b/;
 
 describe("core comments boundary", () => {
-  it("imports no Action Board, Nexus, plugin or extension code", () => {
-    const offenders = coreFiles().filter((file) => HOST_IMPORT.test(readFileSync(join(ROOT, file), "utf8")));
+  it("imports no Action Board, Nexus, plugin or extension code, tests included", () => {
+    const offenders = coreFiles({ tests: true }).filter((file) => HOST_IMPORT.test(read(file)));
     expect(offenders).toEqual([]);
+  });
+
+  it("is reached by extensions only through one named host door export", () => {
+    const host = read("src/ui/extensions/host.ts");
+    const fromComments = [...host.matchAll(/export\s*(\*|\{[^}]*\})\s*from\s*["']([^"']*comments[^"']*)["']/g)];
+    expect(fromComments.map((match) => match[2])).toEqual(["@/ui/features/comments"]);
+    const names = fromComments[0][1]
+      .replace(/[{}]/g, "")
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean);
+    expect(names).toEqual([
+      "CommentThreads",
+      "type CommentRange",
+      "type CommentSubjectInput",
+      "type CommentThreadsProps",
+    ]);
+    expect(host).not.toMatch(/export\s*\*\s*from\s*["'][^"']*comments/);
+    const actionBoard = readdirSync(join(ROOT, "src/ui/extensions/action-board"))
+      .filter((entry) => /\.(ts|tsx)$/.test(entry))
+      .filter((entry) => /@\/ui\/features|@\/ports\/comments|features\/comments/.test(read(`src/ui/extensions/action-board/${entry}`)));
+    expect(actionBoard).toEqual([]);
   });
 
   it("names wire fields only in the runtime adapter", () => {
     const offenders = coreFiles()
       .filter((file) => file !== ADAPTER)
-      .filter((file) => WIRE_FIELD.test(readFileSync(join(ROOT, file), "utf8")));
+      .filter((file) => WIRE_FIELD.test(read(file)));
     expect(offenders).toEqual([]);
-    expect(WIRE_FIELD.test(readFileSync(join(ROOT, ADAPTER), "utf8"))).toBe(true);
+    expect(WIRE_FIELD.test(read(ADAPTER))).toBe(true);
   });
 });

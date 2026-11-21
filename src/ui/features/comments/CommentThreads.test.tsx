@@ -16,23 +16,14 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
-import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { CommentThreads } from "./CommentThreads";
 import { ReadOnlyCommentThreads } from "./ReadOnlyCommentThreads";
 
 const backend = createFakeActionItemsBackend();
 
+/** A stored task row (only what the comments backend reads: id, ref, project). */
 function task(id: string, ref: string, title = id): PersistedActionItem {
-  return {
-    ...EMPTY_DRAFT,
-    id,
-    ref,
-    title,
-    egregoreProjectId: "p1",
-    createdAt: 1,
-    updatedAt: 1,
-    metadata: {},
-  } as PersistedActionItem;
+  return { id, ref, title, egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, metadata: {} } as unknown as PersistedActionItem;
 }
 
 const subjectA: CommentSubjectInput = { kind: "task", taskId: "a1", alias: "T-1", title: "Plan release" };

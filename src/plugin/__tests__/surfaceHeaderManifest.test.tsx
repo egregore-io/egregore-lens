@@ -16,6 +16,7 @@ import type {
   RegisteredExtension,
   SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
+  SurfaceHeaderHandle,
 } from "@/ports";
 import {
   resolvePaneContribution,
@@ -30,6 +31,7 @@ import {
 import {
   acquireSurfaceHeaderOwner,
   surfaceHeaderInstance,
+  useSurfaceHeaderDescriptor,
 } from "@/stores/extensions/surfaceHeaderOwners";
 import type { LensPlugin } from "../plugin";
 import type { PluginContext } from "../context";
@@ -449,6 +451,73 @@ describe("C36 lazy manifest header isolation", () => {
       expect(records.length).toBeGreaterThan(1);
       expect(records.slice(1)).toEqual(records.slice(1).map(() => ({ subscribed: 1, disposed: 1, unsubscribed: 1 })));
       expect(records[0]!.disposed).toBe(1);
+    },
+  );
+
+  it.each(["getSnapshot call", "handle getter", "descriptor field getter"] as const)(
+    "never adopts a value produced while its activation retried during a provider %s",
+    async (stage) => {
+      const id = `lens.badheaderstep${stage.replace(/ /g, "")}`.toLowerCase();
+      let extension: RegisteredExtension | null = null;
+      let retryOnce = true;
+      let activations = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const dispose = vi.fn();
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn(() => unsubscribe);
+      const retry = () => {
+        if (!retryOnce) return;
+        retryOnce = false;
+        extension!.projectIntegrations[0]!.activation!.retry();
+      };
+      const descriptor = () => stage === "descriptor field getter"
+        ? Object.defineProperty({}, "title", { enumerable: true, get() { retry(); return "retired activation title"; } })
+        : { title: "retired activation title" };
+      const result = registerManifestPlugins({
+        manifests: loadManifests(() => [{ folder: id, raw: {
+          id, name: id, version: "0.0.1", capabilities: [],
+          contributes: {
+            surfaces: [{ id: "home", label: "Home", slot: "main", chrome: "main", headerInset: "offset", header: "descriptor" }],
+            commands: [{ id: "start", title: "Start" }],
+            projectIntegrations: [{ id: "nexus", contract: "lens.project-nexus", version: 1, title: "Threads", goToLabel: "Go" }],
+          },
+        } }]),
+        entries: { [id]: async () => ({ default: { async activate(ctx: PluginContext) {
+          activations += 1;
+          if (activations > 1) await held;
+          ctx.surfaces.bind("home", () => null, { header: () => ({
+            getSnapshot: () => {
+              if (stage === "getSnapshot call") retry();
+              return descriptor();
+            },
+            get subscribe() {
+              if (stage === "handle getter") retry();
+              return subscribe;
+            },
+            dispose,
+          }) as unknown as SurfaceHeaderHandle });
+          ctx.commands.bind("start", () => {});
+          ctx.projectIntegrations.bind("nexus", { Render: () => null, open: () => ({ extensionId: id, surfaceId: "home", params: {} }) });
+        } } }) },
+      });
+      expect(result.failed).toEqual([]);
+      extension = listRegisteredExtensions().find((item) => item.id === id)!;
+      await extension.commands[0]!.run({});
+      const factory = extension.surfaces[0]!.headerFactory!;
+      function Seat() {
+        return <div>{useSurfaceHeaderDescriptor(factory, `lazy-${id}`, {})?.title ?? "fallback"}</div>;
+      }
+      const view = render(<Seat />);
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(subscribe).toHaveBeenCalledTimes(stage === "handle getter" ? 0 : 1);
+      expect(unsubscribe).toHaveBeenCalledTimes(subscribe.mock.calls.length);
+      expect(view.container.textContent).toBe("fallback");
+      await act(async () => { await Promise.resolve(); });
+      expect(view.container.textContent).toBe("fallback");
+      await act(async () => { release(); await held; });
+      view.unmount();
+      await unregisterExtension(id);
     },
   );
 });

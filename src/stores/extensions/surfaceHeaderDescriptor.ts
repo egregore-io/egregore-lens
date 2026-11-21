@@ -175,25 +175,29 @@ export function assertSurfaceHeaderDeclaration(
     "id" | "header" | "headerFactory" | "HeaderControls"
   >,
 ): void {
-  const where = `[surface-header] ${extensionId} surface "${contribution.id}"`;
-  const declared = contribution.header !== undefined;
-  if (declared && contribution.header !== "descriptor") {
-    throw new Error(`${where}: header must be "descriptor" (got ${JSON.stringify(contribution.header)}).`);
+  // Each field is read exactly once (a bundled contribution may use getters).
+  const id = contribution.id;
+  const header = contribution.header;
+  const headerFactory = contribution.headerFactory;
+  const HeaderControls = contribution.HeaderControls;
+  const where = `[surface-header] ${extensionId} surface "${id}"`;
+  const declared = header !== undefined;
+  if (declared && header !== "descriptor") {
+    throw new Error(`${where}: header must be "descriptor" (got ${JSON.stringify(header)}).`);
   }
-  const hasFactory = contribution.headerFactory !== undefined;
-  if (declared && typeof contribution.headerFactory !== "function") {
+  if (declared && typeof headerFactory !== "function") {
     throw new Error(
       `${where} declares header "descriptor" but supplies no headerFactory. ` +
         `Add headerFactory or remove header.`,
     );
   }
-  if (!declared && hasFactory) {
+  if (!declared && headerFactory !== undefined) {
     throw new Error(
       `${where} supplies a headerFactory without declaring header "descriptor". ` +
         `Declare header: "descriptor" or remove headerFactory.`,
     );
   }
-  if (declared && contribution.HeaderControls) {
+  if (declared && HeaderControls) {
     throw new Error(
       `${where} declares both an explicit HeaderControls title seat and a header descriptor. ` +
         `Keep one: HeaderControls replaces the whole title seat; the descriptor fills the generated one.`,

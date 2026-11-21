@@ -574,6 +574,80 @@ describe("C36 instance-bound handle lifetime", () => {
     },
   );
 
+  it.each(["getSnapshot getter", "subscribe getter", "dispose getter", "getSnapshot call", "descriptor field getter"] as const)(
+    "never adopts anything after the registration retires during a provider %s",
+    (stage) => {
+      let extension: RegisteredExtension | null = null;
+      const retireNow = () => void extension!.dispose();
+      const dispose = vi.fn();
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn(() => unsubscribe);
+      const descriptor = stage === "descriptor field getter"
+        ? Object.defineProperty({}, "title", { enumerable: true, get() { retireNow(); return "late title"; } })
+        : { title: "late title" };
+      const getSnapshot = () => {
+        if (stage === "getSnapshot call") retireNow();
+        return descriptor;
+      };
+      const factory: SurfaceHeaderFactory = () => ({
+        get getSnapshot() {
+          if (stage === "getSnapshot getter") retireNow();
+          return getSnapshot;
+        },
+        get subscribe() {
+          if (stage === "subscribe getter") retireNow();
+          return subscribe;
+        },
+        get dispose() {
+          if (stage === "dispose getter") retireNow();
+          return dispose;
+        },
+      }) as unknown as SurfaceHeaderHandle;
+      extension = registerSurface({ header: "descriptor", headerFactory: factory });
+      const view = render(<Header target={pane(extension, `s-step-${stage.replace(/ /g, "-")}`)} />);
+      expect(chipText(view.container)).toBe("# Team <Leaders> & co");
+      expect(dispose).toHaveBeenCalledTimes(1);
+      // Retired while reading the handle: no subscription at all.
+      expect(subscribe).toHaveBeenCalledTimes(stage.endsWith("getter") && stage !== "descriptor field getter" ? 0 : 1);
+      expect(unsubscribe).toHaveBeenCalledTimes(subscribe.mock.calls.length);
+      view.unmount();
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).toHaveBeenCalledTimes(subscribe.mock.calls.length);
+    },
+  );
+
+  it("reads the seat's contribution fields once at build, not on every render", () => {
+    const provider = fakeProvider(() => ({ title: "bob" }));
+    const reads = { header: 0, headerFactory: 0, HeaderControls: 0 };
+    const contribution = {
+      id: "conversation",
+      label: "Plain label",
+      description: "Conversation surface",
+      preferredChrome: "main",
+      preferredSlot: "main",
+      headerInset: "offset",
+      Render: () => <div />,
+      get header() { reads.header += 1; return "descriptor" as const; },
+      get headerFactory() { reads.headerFactory += 1; return provider.factory; },
+      get HeaderControls() { reads.HeaderControls += 1; return undefined; },
+    } as unknown as ExtensionSurfaceContribution;
+    const extension = registerBundledExtension(
+      { id: "lens.c36.getter-contribution", name: "C36 Seat", description: "d", status: "installed", Icon },
+      (host) => host.surfaces.register(contribution),
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    // The registration gate read each field exactly once.
+    expect(reads).toEqual({ header: 1, headerFactory: 1, HeaderControls: 1 });
+    const target = pane(extension, "s-getter-contribution");
+    const view = render(<Header target={target} />);
+    const afterBuild = { ...reads };
+    view.rerender(<Header target={{ ...target, title: "again" }} />);
+    view.rerender(<Header target={{ ...target, title: "and again" }} />);
+    expect(reads).toEqual(afterBuild);
+    expect(chipText(view.container)).toBe("bob");
+  });
+
   it("retires on replacement even when the SAME factory is registered again", () => {
     const provider = fakeProvider(() => ({ title: "bob" }));
     const extension = registerSurface({ header: "descriptor", headerFactory: provider.factory });

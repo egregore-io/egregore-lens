@@ -139,7 +139,11 @@ function resolveExtensionPaneContribution(
     }) {
       // C36 title seat precedence (ExtensionTitleSeat.tsx): explicit custom
       // HeaderControls, else a declared descriptor, else the generated chip.
-      const seat = chooseExtensionTitleSeat(match.surface);
+      // The seat fields were read once, at contribution build (above).
+      const seat = chooseExtensionTitleSeat({
+        HeaderControls: SurfaceHeaderControls,
+        headerFactory: SurfaceHeaderFactory,
+      });
       if (seat === "explicit" && SurfaceHeaderControls) {
         return (
           <SurfaceHeaderControls

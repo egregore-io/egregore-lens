@@ -42,9 +42,16 @@ import type {
   ExtensionHeaderControlsProps,
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
+  SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
-  SurfaceHeaderHandle,
 } from "@/ports/extensions/ExtensionPort";
+import { validateSurfaceHeaderDescriptor } from "@/stores/extensions/surfaceHeaderDescriptor";
+import {
+  captureHeaderHandle,
+  cleanUpOnce,
+  providerStep,
+  type CapturedHeaderHandle,
+} from "@/stores/extensions/surfaceHeaderProviderStep";
 import type {
   ProjectIntegrationBinding,
   ProjectActionItemsReadStatus,
@@ -1003,27 +1010,32 @@ function makeLazySurfaceHeader(
   entries: PluginEntries,
 ): SurfaceHeaderFactory {
   return (instance) => {
-    type Inner = { activation: Activation; handle: SurfaceHeaderHandle | null; unsubscribe: (() => void) | null; failed: boolean };
+    type Inner = {
+      activation: Activation & { status: "ready" };
+      handle: CapturedHeaderHandle | null;
+      unsubscribe: unknown;
+      failed: boolean;
+      raw: unknown;
+      snapshot: SurfaceHeaderDescriptor | null;
+    };
+    const UNREAD = Symbol("unread");
     let inner: Inner | null = null;
     let disposed = false;
     const listeners = new Set<() => void>();
     const emit = () => {
       for (const listener of [...listeners]) listener();
     };
+    // The exact captured record of THIS activation; re-checked after every
+    // provider step (surfaceHeaderProviderStep.ts).
+    const liveFor = (record: Inner) => () =>
+      inner === record && !disposed && isCurrentActivation(manifest.id, record.activation);
     const retireInner = () => {
       const current = inner;
       inner = null;
       if (!current) return;
-      try {
-        current.unsubscribe?.();
-      } catch {
-        // The provider's failing cleanup stays inside the provider.
-      }
-      try {
-        current.handle?.dispose?.();
-      } catch {
-        // Same.
-      }
+      // Provider cleanups, once each; nothing is adopted after them.
+      cleanUpOnce(current.unsubscribe);
+      cleanUpOnce(current.handle?.dispose);
     };
     const rebind = () => {
       if (disposed) return;
@@ -1035,52 +1047,58 @@ function makeLazySurfaceHeader(
       if (inner && inner.activation === ready) return;
       if (!inner && !ready) return;
       retireInner();
+      // The bound options were snapshotted once at bind: plain host data.
       const bound = ready?.binds.surfaces.get(surfaceId)?.options.header;
       if (ready && typeof bound === "function") {
-        const record: Inner = { activation: ready, handle: null, unsubscribe: null, failed: false };
+        const record: Inner = {
+          activation: ready,
+          handle: null,
+          unsubscribe: null,
+          failed: false,
+          raw: UNREAD,
+          snapshot: null,
+        };
         inner = record;
-        // Retirement-safe acquisition: the provider's own callbacks can
-        // retire this record synchronously (e.g. an activation retry from the
-        // factory or from subscribe). After EACH call the exact captured
-        // record is re-checked; late resources are cleaned once and never
-        // attached, and the successor is never touched.
-        const current = () => inner === record && !disposed;
-        let handle: SurfaceHeaderHandle | null = null;
-        try {
-          handle = bound(instance) ?? null;
-        } catch {
-          record.failed = true;
-        }
-        if (!current()) {
-          try {
-            handle?.dispose?.();
-          } catch {
-            // Isolated: the provider's failing cleanup stays inside it.
-          }
+        const live = liveFor(record);
+        // Retirement-safe acquisition: a provider step (the factory, a
+        // getter on its handle, subscribe) can retire this record, e.g. by an
+        // activation retry. Late resources are cleaned once and never
+        // attached; the successor record is never touched.
+        const made = providerStep(live, () => bound(instance));
+        if (!made.current) {
+          disposeLateHeaderHandle(made.value);
           return;
         }
-        record.handle = handle;
-        if (handle && !record.failed) {
-          let unsubscribe: unknown;
-          try {
-            unsubscribe = handle.subscribe(() => {
-              if (inner === record && !disposed) emit();
-            });
-          } catch {
-            record.failed = true;
-          }
-          if (!current()) {
-            // retireInner already disposed the attached handle; the late
-            // unsubscriber runs once here.
-            try {
-              if (typeof unsubscribe === "function") (unsubscribe as () => void)();
-            } catch {
-              // Isolated.
-            }
-            return;
-          }
-          record.unsubscribe = typeof unsubscribe === "function" ? (unsubscribe as () => void) : null;
+        if (!made.ok) {
+          record.failed = true;
+          emit();
+          return;
         }
+        const produced = made.value;
+        const captured = providerStep(live, () => captureHeaderHandle(produced));
+        if (!captured.current) {
+          cleanUpOnce(captured.value?.dispose);
+          return;
+        }
+        record.handle = captured.ok ? captured.value : null;
+        if (!record.handle?.usable) {
+          record.failed = true;
+          emit();
+          return;
+        }
+        const handle = record.handle;
+        const subscribed = providerStep(live, () =>
+          handle.subscribe(() => {
+            if (inner === record && !disposed) emit();
+          }),
+        );
+        if (!subscribed.current) {
+          // retireInner already disposed the attached handle.
+          cleanUpOnce(subscribed.value);
+          return;
+        }
+        if (!subscribed.ok) record.failed = true;
+        else record.unsubscribe = subscribed.value;
       }
       emit();
     };
@@ -1107,10 +1125,24 @@ function makeLazySurfaceHeader(
       throw error;
     }
     return {
+      // The provider's snapshot and the validation of what it returned are
+      // provider steps: a value produced while (or after) its activation
+      // retired is never returned. The result is a frozen plain descriptor,
+      // so the host's own validation runs no provider code.
       getSnapshot: () => {
-        const current = inner;
-        if (!current || current.failed || !current.handle) return null;
-        return current.handle.getSnapshot();
+        const record = inner;
+        if (!record || record.failed || !record.handle?.usable) return null;
+        const live = liveFor(record);
+        const handle = record.handle;
+        const got = providerStep(live, () => handle.getSnapshot());
+        if (!got.current || !got.ok) return null;
+        if (got.value === record.raw) return record.snapshot;
+        const raw = got.value;
+        const checked = providerStep(live, () => validateSurfaceHeaderDescriptor(raw));
+        if (!checked.current) return null;
+        record.raw = raw;
+        record.snapshot = checked.ok ? checked.value : null;
+        return record.snapshot;
       },
       subscribe: (listener) => {
         listeners.add(listener);
@@ -1128,6 +1160,18 @@ function makeLazySurfaceHeader(
       },
     };
   };
+}
+
+/** A handle that arrived after its record retired: read `dispose` once and call it. */
+function disposeLateHeaderHandle(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  let dispose: unknown;
+  try {
+    dispose = (value as { dispose?: unknown }).dispose;
+  } catch {
+    return;
+  }
+  cleanUpOnce(dispose, value);
 }
 
 function makeLazyRail(

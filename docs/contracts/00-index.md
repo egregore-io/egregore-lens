@@ -158,6 +158,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-21 — C36 correction (lifetime, third pass): one provider-interaction
+  rule, `providerStep`, applied to the generic owner and the manifest lazy
+  handle. Property reads (getters), calls and returned values are each a step
+  followed by a re-check of the exact owner or captured record and activation
+  before anything is adopted, stored or returned. Handle methods are captured
+  once; a late handle is disposed once with no subscription or read; a lazy
+  snapshot produced while its activation retried is never returned (the lazy
+  handle returns a validated frozen descriptor); seat and gate contribution
+  fields are read once.
+
 - 2026-11-21 — C36 correction (lifetime, second pass): a seat's registration is
   the exact registered extension record plus its surface, so re-registering the
   SAME contribution object under the same id also retires the old owners.

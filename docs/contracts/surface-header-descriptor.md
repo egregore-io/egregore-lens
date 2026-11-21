@@ -156,14 +156,22 @@ type SurfaceHeaderFactory = (instance: SurfaceHeaderInstance) => SurfaceHeaderHa
   provider notifications are ignored, the seat shows the fallback, and the
   retired registration is never acquired again. A replacement renders through
   its own seat the next time the header resolves the contribution.
-- Retirement-safe acquisition: an owner (and a manifest plugin's lazy handle)
-  can be retired synchronously DURING its own setup, by a registry change or
-  an activation retry raised from the factory or from `subscribe`. Setup
-  re-checks the exact owner (for the lazy handle, the exact captured record and
-  activation) after each external call: a handle returned after retirement is
-  disposed once and its subscription is skipped; an unsubscriber returned after
-  retirement runs once; neither is ever adopted, and a successor is never
-  touched. Late notifications stay fenced.
+- The provider-interaction rule (one helper, `providerStep` in
+  `src/stores/extensions/surfaceHeaderProviderStep.ts`, used by the generic
+  owner and by the manifest lazy handle): EVERY interaction with provider code
+  is one external step, including property reads (getters are code) and the
+  reading of returned values (a handle's methods, a descriptor's fields). After
+  each step the exact captured owner (for the lazy handle: the exact captured
+  record and activation) is re-checked, and only while it is still current is
+  anything adopted, stored, returned or followed by another provider
+  interaction. A handle returned after retirement is disposed once with no
+  subscription and no read; an unsubscriber returned after retirement runs
+  once; a snapshot produced while its owner or activation retired is never
+  returned or shown; a successor is never touched. A handle's methods are read
+  once (`captureHeaderHandle`) and never re-read; the lazy handle returns a
+  validated frozen descriptor, so the host's validation runs no provider code.
+  Contribution fields (`header`, `headerFactory`, `HeaderControls`) are read
+  once at registration and once at contribution build, never per render.
 - Isolation: throws from the factory, `getSnapshot`, `subscribe`, the
   unsubscribe function and `dispose` are caught for that instance and mean
   "descriptor absent"; they never break the header or another pane.

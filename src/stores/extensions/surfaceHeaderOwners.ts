@@ -11,9 +11,10 @@
  * new generation, StrictMode's simulated unmount). Retirement runs the
  * provider's unsubscribe and `dispose` once each, fences later notifications
  * and makes the descriptor read as absent; a retired registration is never
- * acquired again. Every provider call is isolated: a throw
- * from the factory, `getSnapshot`, `subscribe`, the unsubscribe function or
- * `dispose` means "descriptor absent" for that owner only.
+ * acquired again. Every provider interaction (property reads included) is
+ * isolated and followed by a re-check of the owner: a throw from the factory,
+ * a getter, `getSnapshot`, `subscribe`, the unsubscribe function or `dispose`
+ * means "descriptor absent" for that owner only.
  *
  * Nothing here reads or writes layout, surface params or any title store.
  */
@@ -21,13 +22,18 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   SurfaceHeaderDescriptor,
   SurfaceHeaderFactory,
-  SurfaceHeaderHandle,
   SurfaceHeaderInstance,
 } from "@/ports";
 import {
   sameSurfaceHeaderDescriptor,
   validateSurfaceHeaderDescriptor,
 } from "./surfaceHeaderDescriptor";
+import {
+  captureHeaderHandle,
+  cleanUpOnce,
+  providerStep,
+  type CapturedHeaderHandle,
+} from "./surfaceHeaderProviderStep";
 
 /**
  * The registration a seat's factory came from. `isCurrent` is true while that
@@ -46,8 +52,8 @@ type Owner = {
   unsubscribeRegistration: (() => void) | null;
   refs: number;
   retired: boolean;
-  /** Provider handle; null when the factory threw or returned a non-handle. */
-  handle: SurfaceHeaderHandle | null;
+  /** Provider handle with its methods captured once; null when the factory threw. */
+  handle: CapturedHeaderHandle | null;
   /** Raw snapshot reference last read, to keep the validated one stable. */
   raw: unknown;
   /** Subscribe threw: the handle cannot be trusted to notify. */
@@ -126,31 +132,29 @@ function subscribeKey(key: string, listener: () => void): () => void {
   };
 }
 
-function isHandle(value: unknown): value is SurfaceHeaderHandle {
-  if (typeof value !== "object" || value === null) return false;
-  try {
-    const candidate = value as Partial<SurfaceHeaderHandle>;
-    return typeof candidate.getSnapshot === "function" && typeof candidate.subscribe === "function";
-  } catch {
-    return false;
-  }
-}
-
-/** Re-read the provider snapshot; true when the validated descriptor changed. */
+/**
+ * Re-read the provider snapshot; true when the validated descriptor changed.
+ * The snapshot call and the validation (which reads the returned descriptor's
+ * fields) are each a provider step, re-checked before anything is adopted.
+ */
 function read(owner: Owner): boolean {
+  const live = () => !owner.retired;
+  const handle = owner.handle;
   const previous = owner.snapshot;
   let next: SurfaceHeaderDescriptor | null = null;
-  if (owner.handle && !owner.failed) {
-    try {
-      const raw = owner.handle.getSnapshot();
-      // The provider may have retired the owner from inside getSnapshot.
-      if (owner.retired) return false;
-      if (raw === owner.raw) return false;
-      owner.raw = raw;
-      next = validateSurfaceHeaderDescriptor(raw);
-    } catch {
+  if (handle?.usable && !owner.failed) {
+    const got = providerStep(live, () => handle.getSnapshot());
+    if (!got.current) return false;
+    if (!got.ok) {
       owner.raw = UNREAD;
-      next = null;
+    } else if (got.value === owner.raw) {
+      return false;
+    } else {
+      const raw = got.value;
+      const checked = providerStep(live, () => validateSurfaceHeaderDescriptor(raw));
+      if (!checked.current) return false;
+      owner.raw = raw;
+      next = checked.ok ? checked.value : null;
     }
   }
   if (sameSurfaceHeaderDescriptor(previous, next)) return false;
@@ -175,32 +179,12 @@ function retire(owner: Owner): void {
   owner.unsubscribe = null;
   const handle = owner.handle;
   owner.handle = null;
-  if (unsubscribe) {
-    try {
-      unsubscribe();
-    } catch {
-      // A provider's failing cleanup stays inside the provider.
-    }
-  }
-  if (handle) {
-    try {
-      if (typeof handle.dispose === "function") handle.dispose();
-    } catch {
-      // Same: isolated per instance.
-    }
-  }
+  // Provider cleanups, each once and isolated; nothing is adopted after them.
+  cleanUpOnce(unsubscribe);
+  cleanUpOnce(handle?.dispose);
   const hadSnapshot = owner.snapshot !== null;
   owner.snapshot = null;
   if (hadSnapshot) notify(owner.key);
-}
-
-/** Call a late-returned provider cleanup once, never adopting it. */
-function cleanUpLate(cleanup: () => void): void {
-  try {
-    cleanup();
-  } catch {
-    // Isolated per instance.
-  }
 }
 
 function create(
@@ -222,11 +206,12 @@ function create(
     snapshot: null,
   };
   owners.set(key, owner);
-  // Retirement-safe acquisition: the owner can retire synchronously DURING any
-  // external call below (the registry publishes while the factory or the
-  // provider's subscribe runs). After EACH call the owner is re-checked; a
-  // resource returned after retirement is cleaned up exactly once and never
-  // adopted, and no later step (subscription, read) runs.
+  // Retirement-safe acquisition (surfaceHeaderProviderStep.ts): the owner can
+  // retire synchronously DURING any provider interaction below (the factory,
+  // a getter on the returned handle, subscribe, getSnapshot, a getter on the
+  // returned descriptor). Each is one `providerStep`, after which the owner is
+  // re-checked; a resource returned after retirement is cleaned up exactly
+  // once and never adopted, and no later provider interaction runs.
   if (registration) {
     // Registry-owned lifetime: removal or replacement of the contribution
     // retires this owner synchronously, before any UI re-render.
@@ -241,7 +226,7 @@ function create(
       return owner;
     }
     if (owner.retired) {
-      if (typeof unsubscribe === "function") cleanUpLate(unsubscribe as () => void);
+      if (typeof unsubscribe === "function") cleanUpOnce(unsubscribe);
       return owner;
     }
     owner.unsubscribeRegistration = typeof unsubscribe === "function" ? (unsubscribe as () => void) : null;
@@ -250,51 +235,61 @@ function create(
       return owner;
     }
   }
-  let produced: unknown = null;
-  try {
-    produced = factory(instance);
-  } catch {
-    produced = null;
-  }
-  if (owner.retired) {
-    // Retired during the factory: dispose the late handle once, skip its
-    // subscription entirely.
-    const late = produced as Partial<SurfaceHeaderHandle> | null;
-    if (late && typeof late === "object") {
-      cleanUpLate(() => {
-        if (typeof late.dispose === "function") late.dispose();
-      });
-    }
+  const live = () => !owner.retired;
+  const made = providerStep(live, () => factory(instance));
+  if (!made.current) {
+    // Retired during the factory: dispose the late handle once, nothing else.
+    disposeLateHandle(made.value);
     return owner;
   }
-  if (isHandle(produced)) {
-    owner.handle = produced;
-  } else if (produced && typeof produced === "object") {
-    // Not a usable handle; still honour its dispose on retirement.
-    owner.handle = produced as SurfaceHeaderHandle;
-    owner.failed = true;
+  if (!made.ok) return owner;
+  const produced = made.value;
+  // Reading the handle's methods runs provider getters: one more step.
+  const captured = providerStep(live, () => captureHeaderHandle(produced));
+  if (!captured.current) {
+    cleanUpOnce(captured.value?.dispose);
+    return owner;
   }
-  if (owner.handle && !owner.failed) {
-    let unsubscribe: unknown;
-    try {
-      unsubscribe = owner.handle.subscribe(() => {
-        // Fence: a retired or failed owner ignores late notifications.
-        if (owner.retired || owner.failed) return;
-        if (read(owner)) notify(owner.key);
-      });
-    } catch {
-      owner.failed = true;
-    }
-    if (owner.retired) {
-      // Retired during subscribe: `retire` already disposed the handle; the
-      // late unsubscriber runs once and is never adopted.
-      if (typeof unsubscribe === "function") cleanUpLate(unsubscribe as () => void);
-      return owner;
-    }
-    owner.unsubscribe = typeof unsubscribe === "function" ? (unsubscribe as () => void) : null;
+  owner.handle = captured.ok ? captured.value : null;
+  if (!owner.handle) return owner;
+  if (!owner.handle.usable) {
+    // Not a usable handle; still honour its dispose on retirement.
+    owner.failed = true;
+    return owner;
+  }
+  const handle = owner.handle;
+  const subscribed = providerStep(live, () =>
+    handle.subscribe(() => {
+      // Fence: a retired or failed owner ignores late notifications.
+      if (owner.retired || owner.failed) return;
+      if (read(owner)) notify(owner.key);
+    }),
+  );
+  if (!subscribed.current) {
+    // Retired during subscribe: `retire` already disposed the handle; the late
+    // unsubscriber runs once and is never adopted.
+    cleanUpOnce(subscribed.value);
+    return owner;
+  }
+  if (!subscribed.ok) {
+    owner.failed = true;
+  } else {
+    owner.unsubscribe = typeof subscribed.value === "function" ? (subscribed.value as () => void) : null;
   }
   read(owner);
   return owner;
+}
+
+/** A handle that arrived after retirement: read its `dispose` once and call it. */
+function disposeLateHandle(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  let dispose: unknown;
+  try {
+    dispose = (value as { dispose?: unknown }).dispose;
+  } catch {
+    return;
+  }
+  cleanUpOnce(dispose, value);
 }
 
 /**

@@ -1,0 +1,158 @@
+# Action Board cache and change events
+
+Status: Implemented in source; TypeScript tests; running-app verification
+pending.
+Owner: Action Board (`src/ui/extensions/action-board`). The backend
+`projects.action_item*` commands and their change event belong to the
+projects domain.
+Registry: [00-index.md](./00-index.md) (row C38)
+
+This contract fixes how the renderer keeps action items current: where the
+truth is, the one cache, how a backend change reaches it, how refreshes are
+ordered and fenced, what the store's writer promises, how the detail editor
+keeps the user's typing, and which callers still go around the store.
+
+## Truth and the one cache
+
+- The truth is the backend `action_items` table, read with
+  `projects.action_items_list` and written with `projects.action_item_create`,
+  `_update` and `_delete` (`lens/domains/projects/action_items.py`).
+- The renderer has exactly one cache: the Action Board store's
+  `lens:extension:action-board:items:cache:v2` localStorage key
+  (`actionBoardStore.ts`). It is a rebuildable projection. Every view in the
+  Action Board reads it through the store; views outside the Action Board read
+  it through the `actionItems` integration source (below). No view keeps its
+  own copy of the list or its own refresh logic.
+- Reads are structurally shared: the same cache text returns the same array,
+  and an item whose content did not change keeps its object identity.
+
+## Change event
+
+- After every committed create, update or delete the backend calls
+  `emit_change(app_handle, "action_items_changed", {id, created | updated |
+  deleted: true})`. It is sent only as an AG-UI `CUSTOM` event on the global
+  `agui` channel. There is no `action_items_changed` transport channel, so
+  `runtime.events.subscribe("action_items_changed")` never fires.
+- `decodeRuntimeEvent` decodes it as `action_items.changed`.
+  `useGlobalAguiBridge` re-dispatches it as the window event
+  `LENS_ACTION_ITEMS_REFRESH_EVENT` (`"lens:action-items-refresh"`,
+  `src/lib/protocol.ts`) with the change payload as `detail`, through the same
+  map that carries `sessions_changed` (`lens:sessions-refresh`) and
+  `projects_changed` (`LENS_PROJECTS_REFRESH_EVENT`).
+- The store does not interpret the payload. Every event requests one
+  coalesced re-read of the whole list.
+
+## Listener lifetime
+
+- `subscribeActionBoardItems(listener)` subscribes to the cache. While at
+  least one subscription exists, the store holds exactly one window listener
+  for `LENS_ACTION_ITEMS_REFRESH_EVENT`. The count is per store, not per
+  consumer: mounts, StrictMode double effects and remounts never add a second
+  listener. The returned unsubscribe is idempotent. The last unsubscribe
+  removes the listener. Nothing polls.
+
+## Refresh
+
+- `refreshActionBoardItems()` is single-flight. One backend read is in flight
+  at a time. Requests made while it runs, from events or explicit callers,
+  fold into one trailing read that starts after it. A burst therefore costs at
+  most two reads, and reads resolve in the order they started.
+- The returned promise resolves with the store's current items once the reads
+  it waited on are done, never with a result that was not applied.
+- A failed read falls back to the legacy pre-SQLite items, else the current
+  cache (unchanged behaviour), under the same fences.
+
+## Stale-read fences
+
+A read result is written to the cache only if no newer state exists:
+
+1. No local write was made since the read started (board edits through the
+   store hook, the store writer). Otherwise the result is dropped and the
+   store re-reads.
+2. No local write is still persisting. Otherwise the result is dropped and
+   the store re-reads once every pending persist has settled.
+3. The cache text is unchanged since the read started (another window may
+   have rewritten it). Otherwise the result is dropped and the store re-reads.
+
+A late read can therefore never put back a value that a newer read or a
+local edit already replaced. Data is not filter- or project-scoped: a read
+held across a project or filter change applies to the whole list and each
+view filters at render. Consumers that hold their own effect state drop a
+refresh started for a source, project or session they no longer show.
+
+## Writers
+
+- Board edits through `usePersistentActionItems().setItems` update the view at
+  once, write the cache in a microtask and persist the delta with the
+  host's create/update/delete. The write counts as a local write for the
+  fences from the moment `setItems` is called.
+- `updateActionBoardItem(id, patch)` has the host `updateActionItem`
+  contract: it resolves with exactly the item the backend returned and
+  rejects with the backend's error unchanged. On success that item replaces
+  its row in the one cache and the store's subscribers are notified. On
+  failure the cache is untouched. The project dashboard's board move and the
+  dashboard widget's "Mark done" use it.
+
+## Detail editor: edit ownership
+
+The detail editor (`ActionBoardDetailSurface`, `actionBoardDraft.ts`) keeps,
+for every field, a base: the value it last saved or adopted from the store.
+
+- A field whose draft value differs from its base belongs to the user. No
+  refresh writes over it, including the echo of the editor's own save, whose
+  item differs from what was sent because the backend restamps `updatedAt`
+  and `completedAt`.
+- A field the user has not changed follows the store, so another writer's
+  change to it shows at once.
+- Save writes the draft (title trimmed, or "Untitled action") and makes it the
+  new base. Text typed after Save is a new edit and is kept and saved next.
+- When another writer changes a field the user owns, the user's text stays,
+  the base takes the other value, and the editor shows "Changed elsewhere"
+  with that value and a "Use other version" button. Save writes the user's
+  text over it; "Use other version" takes the other value; typing the same
+  value as the other writer clears it.
+- "Unsaved" means some field differs from its base.
+- A selection change starts from the store. An item deleted elsewhere empties
+  the editor (unchanged).
+
+## Integration source and remaining direct callers
+
+- `ProjectActionItemsSource` (`src/ports/extensions/ProjectIntegrationPort.ts`)
+  is `{getSnapshot, subscribe, refresh}` over the same store. It is
+  read-only. The project dashboard and the coding panel's Tasks read through
+  it.
+- Two writers in `lens.projects` still call the host runtime functions: the
+  wiki's plan-comment sync (`listActionItems`, `createActionItem`,
+  `updateActionItem` in `ProjectWikiSurface.tsx`) and the coding panel's
+  ticket completion (`updateActionItem` in `ProjectCodingPanelsSurface.tsx`).
+  The source has no writer, and Projects may not import the Action Board
+  store (projects plugin revision spec, 2026-07-11, section 6.4). Their writes
+  reach every view through `action_items_changed`.
+- `src/ui/extensions/action-board/actionItemCallers.test.ts` enumerates these
+  callers (shrink only) and fails on any other direct caller in `src/` or
+  `plugins/`. Routing them needs a writer on the source first.
+
+## Known limits
+
+- Board saves persist the whole item as the update patch. A change another
+  writer makes to a different field of the same item can be overwritten by a
+  board save that lands after it, before the store has re-read.
+- A persist pending in another window is not visible to this window's fences.
+- Verified by TypeScript tests through a fake Electron backend and the real
+  decoder, bridge, store and views; not yet in the running app or over Tauri.
+
+## Tests
+
+- `src/runtime/agui/actionItemsChangedDelivery.test.tsx`: real path; create,
+  update, delete; all three change events bridge; burst coalescing; late-read
+  and local-edit fences; reads held across a project or filter change; one
+  listener under StrictMode, none after teardown; the store writer's return
+  and error semantics.
+- `src/runtime/agui/actionBoardDetailDraft.test.tsx` and
+  `src/ui/extensions/action-board/actionBoardDraft.test.ts`: edit ownership.
+- `src/runtime/agui/runtimeEvents.test.ts`: decoding.
+- `ProjectsDashboardSurface.navigation.test.tsx`,
+  `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,
+  `ActionBoardProjectIntegration.persistence.test.tsx`: consumers and
+  routing.
+- `actionItemCallers.test.ts`: direct-caller guard.

@@ -1,8 +1,9 @@
-"""Additive migration of the comment thread tables.
+"""Creation of the comment thread tables (v2) on stores that have none.
 
-Same rules as the Action Board tables: additive and transactional, existing
-rows keep their ids and bytes, a rerun is a no-op, a failure midway rolls
-back completely, and session-cache cleanup never touches product rows.
+Existing rows of other tables keep their ids and bytes, a rerun is a no-op, a
+failure midway rolls back completely, and session-cache cleanup never touches
+product rows. The v1 -> v2 reconstruction has its own suite
+(``test_comment_threads_v2_migration.py``).
 """
 from __future__ import annotations
 
@@ -23,6 +24,9 @@ _TABLES = (
     "comment_entries",
     "comment_entry_recipients",
     "comment_entry_receipts",
+    "comment_entry_admissions",
+    "comment_reply_capabilities",
+    "lens_store_identity",
 )
 _OBJECTS = _TABLES + (
     "idx_comment_threads_subject",
@@ -35,6 +39,15 @@ _OBJECTS = _TABLES + (
     "trg_comment_entry_recipients_frozen",
     "idx_comment_entry_receipts_message",
     "trg_comment_entry_receipts_append_only",
+    "uq_comment_entries_reply_capability",
+    "trg_comment_entry_admissions_frozen",
+    "idx_comment_reply_capabilities_thread_state",
+    "idx_comment_reply_capabilities_target",
+    "idx_comment_reply_capabilities_link",
+    "idx_comment_reply_capabilities_authority",
+    "trg_comment_reply_capabilities_transition",
+    "trg_lens_store_identity_immutable",
+    "trg_lens_store_identity_permanent",
 )
 _ITEM_JSON = '{"createdAt":1000,"id":"item-a","title":"Old","updatedAt":2000}'
 
@@ -82,7 +95,7 @@ def _rows(path: Path) -> dict[str, list[tuple[Any, ...]]]:
         }
         for table in _TABLES:
             if table in _names(path):
-                out[table] = conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+                out[table] = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
         return out
     finally:
         conn.close()
@@ -94,7 +107,7 @@ def _make_store(path: Path, monkeypatch: pytest.MonkeyPatch, *, with_action_boar
     with monkeypatch.context() as patch:
         if not with_action_board:
             patch.setattr(abs_mod, "_ACTION_BOARD_OBJECTS", ())
-        patch.setattr(cts_mod, "_COMMENT_THREAD_OBJECTS", ())
+        patch.setattr(sc, "ensure_comment_threads_schema", lambda conn: None)
         _open_store()
     conn = _raw(path)
     try:
@@ -228,8 +241,21 @@ def test_session_cache_cleanup_leaves_comment_rows_intact(db_path: Path) -> None
             " source, body, created_at) VALUES ('e', 'th', 1, 'note', 'user', 'user', 'User', 'local_user', 'hi', 2)"
         )
         conn.execute(
-            "INSERT INTO comment_entry_recipients (id, entry_id, thread_recipient_id, project_id, kind, source,"
-            " target_id, admitted_at) VALUES ('s', 'e', 'r', 'p1', 'nexus-agent', 'gw', 'paul', 3)"
+            "INSERT INTO comment_entry_recipients (id, entry_id, origin, thread_recipient_id, project_id, kind,"
+            " source, target_id, label, admitted_at, admission_version)"
+            " VALUES ('s', 'e', 'thread', 'r', 'p1', 'nexus-agent', 'gw', 'paul', 'Paul', 3, 2)"
+        )
+        conn.execute(
+            "INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,"
+            " authority_kind, authority_account_uid, request_digest, recipient_count, admitted_at_ms)"
+            " VALUES ('e', 2, 'th', 'sid', 'host_local_user', 1000, 'd', 1, 3000)"
+        )
+        conn.execute(
+            "INSERT INTO comment_reply_capabilities (id, request_id, entry_recipient_id, entry_id, thread_id,"
+            " store_identity_id, profile_binding, authority_kind, authority_account_uid, project_id, kind,"
+            " source, target_id, label, digest, issued_at_ms, expires_at_ms, state)"
+            " VALUES ('c', 'rq', 's', 'e', 'th', 'sid', 'pb1:x', 'host_local_user', 1000, 'p1',"
+            " 'nexus-agent', 'gw', 'paul', 'Paul', 'sha256:x', 3000, 86403000, 'issued')"
         )
         conn.execute(
             "INSERT INTO comment_entry_receipts (id, entry_recipient_id, number, state, recorded_at)"
@@ -245,6 +271,7 @@ def test_session_cache_cleanup_leaves_comment_rows_intact(db_path: Path) -> None
         conn.close()
     before = {table: rows for table, rows in _rows(db_path).items() if table in _TABLES}
     assert all(before[table] for table in _TABLES)
+    assert "lens_store_identity" in before
 
     assert sc._delete_cached_scaffolds_sql("sess-1") is True
     assert session_admin._delete_session_ui("sess-1") is True

@@ -35,6 +35,8 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
@@ -46,6 +48,7 @@ from lens.domains.projects.action_board_rules import (
     multiline_text,
     single_line_text,
 )
+from lens.domains.comments.availability import require_available
 from lens.domains.projects.action_items import _read_connection, _write_transaction
 from lens.schemas import (
     CommentAdmissionArgs,
@@ -136,6 +139,21 @@ class CommentSubjectHasThreadsError(RuntimeError):
 
 def thread_ref(ref_number: Any) -> str:
     return f"TH-{int(ref_number)}"
+
+
+@contextmanager
+def _comment_write() -> Iterator[Any]:
+    """A write transaction on an available comment store (selective degradation)."""
+    with _write_transaction() as conn:
+        require_available(conn)
+        yield conn
+
+
+@contextmanager
+def _comment_read() -> Iterator[Any]:
+    with _read_connection() as conn:
+        require_available(conn)
+        yield conn
 
 
 def _thread_from_row(row: Any) -> CommentThread:
@@ -313,6 +331,7 @@ def _read_entry(conn: Any, thread: CommentThread, number: int) -> CommentEntry |
 
 
 def read_thread_by_ref_number(conn: Any, ref_number: int) -> CommentThread | None:
+    require_available(conn)
     row = conn.execute(
         f"SELECT {_THREAD_COLUMNS} FROM comment_threads t WHERE t.ref_number = ?",
         (ref_number,),
@@ -436,7 +455,7 @@ async def comment_threads_list_impl(
     entry_limit = _bounded_int(body.entry_limit, "entry_limit", _ENTRY_LIMIT_MAX)
     thread_limit = _bounded_int(body.thread_limit, "thread_limit", _THREAD_LIMIT_MAX)
     before = _cursor(body.threads_before, "threads_before")
-    with _read_connection() as conn:
+    with _comment_read() as conn:
         rows = conn.execute(
             f"""
             SELECT {_THREAD_COLUMNS} FROM comment_threads t
@@ -466,7 +485,7 @@ async def comment_entries_list_impl(
     thread_id = entity_id(body.thread_id, "thread id")
     limit = _bounded_int(body.limit, "limit", _ENTRIES_PAGE_MAX)
     before = _cursor(body.before, "before")
-    with _read_connection() as conn:
+    with _comment_read() as conn:
         thread = _require_thread(conn, thread_id)
         entries, next_before = _entry_page(conn, thread, before, limit)
     return CommentEntriesListResult(thread_id=thread_id, entries=entries, before=next_before)
@@ -478,7 +497,7 @@ async def comment_recipients_list_impl(
 ) -> CommentRecipientsListResult:
     """A thread's recipients in the order added; tombstoned ones only when asked."""
     thread_id = entity_id(body.thread_id, "thread id")
-    with _read_connection() as conn:
+    with _comment_read() as conn:
         _require_thread(conn, thread_id)
         rows = conn.execute(
             f"""
@@ -512,7 +531,7 @@ async def comment_thread_open_impl(
     if len(identities) > _ACTIVE_RECIPIENTS_MAX:
         raise RuntimeError(f"a comment thread has at most {_ACTIVE_RECIPIENTS_MAX} recipients")
     now = time.time()
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         project_id = subject.project_id
         if subject.task_id is not None:
             row = conn.execute(
@@ -571,7 +590,7 @@ async def comment_entry_append_impl(
         raise RuntimeError("comment body cannot be empty")
     author_id = single_line_text(body.author.id, "author id", max_len=_AUTHOR_ID_MAX, required=True)
     author_label = single_line_text(body.author.label, "author label", max_len=_AUTHOR_LABEL_MAX, required=True)
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         if thread.state == "closed" and body.kind != "system":
             raise RuntimeError(f"comment thread is closed: {thread_id}")
@@ -592,7 +611,7 @@ async def comment_entry_append_impl(
 
 async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, state: str, change: str) -> CommentThread:
     thread_id = entity_id(body.thread_id, "thread id")
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         if thread.state == state:
             return thread
@@ -626,7 +645,7 @@ async def comment_recipient_add_impl(
     """
     thread_id = entity_id(body.thread_id, "thread id")
     identity = _recipient_identity(body.recipient)
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(
@@ -650,7 +669,7 @@ async def comment_recipient_remove_impl(
     """Tombstone a recipient: history is kept, it gains no new comments."""
     thread_id = entity_id(body.thread_id, "thread id")
     recipient_id = entity_id(body.recipient_id, "recipient id")
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         row = conn.execute(
             f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ? AND thread_id = ?",
@@ -703,7 +722,7 @@ async def admit_comment_for_delivery(
         if wanted.setdefault(recipient_id, evidence) != evidence:
             raise RuntimeError(f"recipient {recipient_id} is named twice with different evidence")
     now = time.time()
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         entry = conn.execute(
             "SELECT thread_id, kind, source FROM comment_entries WHERE id = ?", (entry_id,)
         ).fetchone()
@@ -725,8 +744,8 @@ async def admit_comment_for_delivery(
                 raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
             conn.execute(
                 f"""
-                INSERT OR IGNORE INTO comment_entry_recipients ({_SNAPSHOT_COLUMNS})
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO comment_entry_recipients ({_SNAPSHOT_COLUMNS}, origin)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'thread')
                 """,
                 (uuid.uuid4().hex, entry_id, recipient_id, *row[2:6], agent_id, session_id, now),
             )
@@ -770,7 +789,7 @@ async def record_comment_receipt(
         raise RuntimeError("not_sent cannot carry a message_id")
     detail = multiline_text(body.detail, "receipt detail", max_len=_DETAIL_MAX)
     created = False
-    with _write_transaction() as conn:
+    with _comment_write() as conn:
         snapshot = conn.execute(
             "SELECT entry_id FROM comment_entry_recipients WHERE id = ?", (snapshot_id,)
         ).fetchone()

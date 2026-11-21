@@ -18,7 +18,10 @@ from typing import Any
 from lens.appspace import CACHE_ROOT, LENS_DATA_HOME
 from lens.json_patch import _apply_json_patch, _make_json_patch
 from lens.stores.action_board_schema import ensure_action_board_schema
-from lens.stores.comment_threads_schema import ensure_comment_threads_schema
+from lens.stores.comment_threads_schema import (
+    CommentStoreSchemaRefused,
+    ensure_comment_threads_schema,
+)
 from lens.stores.project_manager_schema import ensure_project_manager_schema
 
 logger = logging.getLogger(__name__)
@@ -672,7 +675,20 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     )
     # Product tables: non-rebuildable user data, not cache.
     ensure_action_board_schema(conn)
-    ensure_comment_threads_schema(conn)
+    try:
+        ensure_comment_threads_schema(conn)
+    except CommentStoreSchemaRefused:
+        # Selective degradation: only the comments feature is unavailable,
+        # recorded per store. The refusal is raised only after a confirmed
+        # rollback, so the connection is idle and safe to return.
+        if conn.in_transaction:
+            conn.close()
+            raise
+    except BaseException:
+        conn.close()
+        raise
+    # The project manager schema is independent of the comment store: it is
+    # ensured whether or not the comments feature degraded above.
     ensure_project_manager_schema(conn)
     return conn
 

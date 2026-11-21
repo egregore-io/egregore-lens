@@ -13,9 +13,65 @@ store (`cache/ui-cache.sqlite3`) beside `projects` and `action_items`, as
 non-rebuildable product data under the same migration rules as the
 [Action Board store](./action-board-store.md): additive, one transaction,
 a read-only no-op when current, rows keep their ids and bytes, foreign keys
-checked in code inside each write. Tables: `comment_threads`,
-`comment_thread_recipients`, `comment_entries`, `comment_entry_recipients`,
-`comment_entry_receipts` (`lens/stores/comment_threads_schema.py`).
+checked in code inside each write, with one ratified exception (below).
+Tables (schema v2): `comment_threads`, `comment_thread_recipients`,
+`comment_entries`, `comment_entry_recipients`, `comment_entry_receipts`,
+`comment_entry_admissions`, `comment_reply_capabilities`,
+`lens_store_identity` (`lens/stores/comment_threads_schema.py`, definitions
+frozen in `lens/stores/comment_threads_v2_migration.py`).
+
+## Schema version and the one-time v1 → v2 reconstruction (contract exception)
+
+Opening the store recognises the comment schema from ONE read snapshot
+(every `sqlite_master`, `table_xinfo`, `index_list` and `index_xinfo` read
+inside one `BEGIN … ROLLBACK`), releases it, and only for an absent or exact
+v1 store takes `BEGIN IMMEDIATE`, recognises again and re-dispatches under the
+writer lock. A concurrent winner's v2 is success: no second migration, no
+identity reseed.
+
+A state is known only when every owned table matches one complete frozen
+definition: the normalised CREATE text (SQLite tokens, whitespace and comments
+dropped, identifiers unquoted and ASCII-lowercased, string literals
+byte-exact, no synonym folding, `IF NOT EXISTS` dropped, the object-name token
+compared separately), SQLite's own `table_xinfo`/`index_list`/`index_xinfo`
+view, and the owned named indexes and triggers. v1 is C39 as main shipped it;
+v2 adds the tables below and exactly one `lens_store_identity` row. A marker
+string or a matching column list never blesses a weakened CHECK or a missing
+index. Partial or unknown states are refused with no writes.
+
+**Exception.** From an exact v1 state only, `comment_entries` and
+`comment_entry_recipients` are reconstructed once, in one transaction, in
+SQLite's documented order: create `_T_v2_new`, copy (rowids kept), verify,
+drop the old table, rename, recreate the owned indexes and triggers. It runs
+only after a preflight: SQLite 3.35+, `foreign_keys`, `legacy_alter_table`
+and `writable_schema` off, no attached database, no unknown object attached to
+either table (TEMP included), no other object or foreign key naming either
+table or its replacement name. The copy is verified before the old tables are
+dropped, in rowid batches of 500 inside SQL, by storage class: equal
+`typeof`, exact `IS` for INTEGER/REAL/NULL (adjacent doubles differ), byte
+equality for TEXT/BLOB, equal counts, new-column defaults, and a
+`total_changes` delta equal to the rows copied. Before commit the result must
+recognise as v2 with the reference scan clean, counts and orphan counts
+unchanged, `foreign_key_check` empty and `quick_check` ok. The rename leaves
+two textual differences from a fresh store (the quoted table-name token and
+the automatic index names); equivalence is semantic. There is never a reset,
+a fallback rebuild or `writable_schema`, and no other table is ever rebuilt.
+
+## Availability (selective degradation)
+
+Only `CommentStoreSchemaRefused` is caught at the connector, and only after a
+confirmed rollback (or with no write at all): a partial or unknown schema, a
+failed preflight, or a failed copy/result check whose originals then pass
+`quick_check`. Shared-database I/O errors, a full disk, corruption and a
+failing rollback propagate and close the connection; they are never turned
+into "comments only". While refused, every comments function fails with
+"comment store unavailable"; unrelated operations continue. The state is kept
+per exact store and profile, keyed by `(profile binding, realpath of the
+database file, st_dev, st_ino)` with the `schema_version` it was decided at,
+logged once with a bounded reason (no row data), and re-examined only when
+that schema version changes or the process restarts. There is no automatic
+reset or repair. This is selective degradation, not a promise that every
+mutation stays available.
 
 Storing or listing a thread never reads a file, sends a message or edits
 anything. The older plan/code comment store (`domains/projects/plan_comments.py`)

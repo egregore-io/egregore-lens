@@ -36,6 +36,10 @@ shared step engine `lens.stores.additive_schema`).
   and writes nothing.
 - The connector does not enable foreign keys. Membership is validated in code
   inside each write transaction, never by FK declarations.
+- The one exception to "additive only" in this store is the ratified one-time
+  C39 v1 → v2 reconstruction of `comment_entries` and
+  `comment_entry_recipients` ([comment-threads.md](./comment-threads.md)); no
+  other table is ever rebuilt.
 
 ## Tracks
 

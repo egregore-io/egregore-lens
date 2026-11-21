@@ -108,6 +108,9 @@ export function ActionBoardRail({
     typeof activeParams.project === "string"
       ? activeParams.project
       : "";
+  // A filter applies to the Projects view too, so picking one keeps that
+  // view; from any other view it opens the list, as before.
+  const filterView = activeParams.view === "projects" ? "projects" : "list";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({
@@ -118,11 +121,11 @@ export function ActionBoardRail({
           project: "",
           projectId: "",
           q: "",
-          view: "list",
+          view: filterView,
         },
       });
     },
-    [extension.id, navigation],
+    [extension.id, filterView, navigation],
   );
   const openProject = useCallback(
     (project: ExtensionRailProject) => {

@@ -1,6 +1,6 @@
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Columns3, CalendarDays, List, Search } from "lucide-react";
+import { Columns3, CalendarDays, List, ListTree, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -56,6 +56,7 @@ import {
   ActionBoardTrackOverview,
 } from "./ActionBoardTracks";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
+import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
 import {
   draftConflicts,
   draftEditorFor,
@@ -115,9 +116,14 @@ export function ActionBoardSurface({
     },
     [contract, updateParams],
   );
-  const { filter, routeProject, routeProjectId, routeTrack, search, view } =
-    getActionBoardRouteState(surfaceParams);
-  const tracksApi = useActionBoardTracks(Boolean(routeProjectId));
+  const route = getActionBoardRouteState(surfaceParams);
+  const { filter, routeTrack, search, view } = route;
+  // The Projects view spans every project: a project left in the route does
+  // not scope it. It reads every project's tracks (the store's one read).
+  const projectsView = view === "projects";
+  const routeProjectId = projectsView ? "" : route.routeProjectId;
+  const routeProject = projectsView ? "" : route.routeProject;
+  const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
   const tracksOfProject = useMemo(
     () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
     [routeProjectId, tracksApi.tracks],
@@ -397,7 +403,18 @@ export function ActionBoardSurface({
                   }}
                 />
               ) : null}
-              {routeProjectId && trackTab === "overview" ? null : filteredItems.length === 0 &&
+              {routeProjectId && trackTab === "overview" ? null : projectsView ? (
+                <ActionBoardProjectsView
+                  items={items}
+                  tracks={tracksApi.tracks}
+                  tracksStatus={tracksApi.status}
+                  filter={filter}
+                  search={search}
+                  selectedId={selectedId}
+                  onMove={moveAction}
+                  onSelect={openActionDetail}
+                />
+              ) : filteredItems.length === 0 &&
                 routeProjectId &&
                 trackTab !== "all" ? (
                 <p className="lens-board-track-note lens-board-track-empty">
@@ -460,6 +477,7 @@ const VIEW_TOGGLES: Array<{
   { id: "list", Icon: List, label: "List" },
   { id: "kanban", Icon: Columns3, label: "Board" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
+  { id: "projects", Icon: ListTree, label: "Projects" },
 ];
 
 export function ActionBoardHeaderControls({
@@ -469,8 +487,12 @@ export function ActionBoardHeaderControls({
 }: ExtensionHeaderControlsProps) {
   const [items] = usePersistentActionItems();
   const surfaceParams = contract?.params ?? pane.params ?? {};
-  const { filter, routeProject, routeProjectId, routeTrack, search, view } =
-    getActionBoardRouteState(surfaceParams);
+  const route = getActionBoardRouteState(surfaceParams);
+  const { filter, routeTrack, search, view } = route;
+  // As on the surface: the Projects view is not scoped to a project.
+  const projectsView = view === "projects";
+  const routeProjectId = projectsView ? "" : route.routeProjectId;
+  const routeProject = projectsView ? "" : route.routeProject;
   const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
   const trackTab = resolveTrackTab(
     routeTrack,
@@ -551,7 +573,10 @@ export function ActionBoardHeaderControls({
             aria-pressed={view === id}
             className="lens-board-view-btn"
             data-active={view === id ? "true" : "false"}
-            onClick={() => setActionRoute({ view: id })}
+            onClick={() =>
+              // Projects spans every project, so choosing it leaves the project.
+              setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
+            }
           >
             <Icon className="lens-board-rail-heading-glyph" />
             {label}

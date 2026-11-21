@@ -8,8 +8,15 @@
 // client sent byte for byte. Reads can be held to stage stale or late results.
 import type { LensActionItemsRuntime, LensCommentsRuntime } from "../../LensRuntimeContract";
 import * as domain from "../../implementations/tauriDomains";
-import type { ActionTrack, PersistedActionItem } from "../../implementations/tauriDomains";
+import type { ActionTrack, PersistedActionItem, ProjectMeta } from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
+
+function defaultProjectMeta(): Array<[string, ProjectMeta]> {
+  return [
+    ["p1", { id: "p1", name: "Project One", created_at: 1, updated_at: 1, session_count: 0 }],
+    ["p2", { id: "p2", name: "Project Two", created_at: 1, updated_at: 1, session_count: 0 }],
+  ];
+}
 
 type Handler = (payload: unknown) => void;
 
@@ -55,6 +62,8 @@ export function createFakeActionItemsBackend() {
   /** action_tracks, as action_tracks.py keeps them. */
   const tracks = new Map<string, ActionTrack>();
   const projects = new Set<string>(["p1", "p2"]);
+  /** projects rows as projects.list_projects serves them, in list order. */
+  const projectMeta = new Map<string, ProjectMeta>(defaultProjectMeta());
   const trackCounter = { value: 0 };
   const state = {
     listCalls: 0,
@@ -69,6 +78,10 @@ export function createFakeActionItemsBackend() {
     trackListCalls: 0,
     holdTracks: false,
     heldTracks: [] as Array<() => void>,
+    projectListCalls: 0,
+    /** When set, projects.list_projects is held: it answers with the rows as they were when it was asked. */
+    holdProjects: false,
+    heldProjects: [] as Array<() => void>,
     /** When set, projects.action_item_delete rejects with it (any refusal text). */
     failDelete: null as Error | null,
     holdDeletes: false,
@@ -154,6 +167,12 @@ export function createFakeActionItemsBackend() {
   async function invoke(command: string, args: Record<string, unknown>) {
     state.calls.push({ command, args: clone(args) });
     switch (command) {
+      case "projects.list_projects": {
+        state.projectListCalls += 1;
+        const listed = [...projectMeta.values()].map(clone);
+        if (state.holdProjects) await new Promise<void>((resolve) => state.heldProjects.push(resolve));
+        return { projects: listed };
+      }
       case "projects.action_items_list": {
         state.listCalls += 1;
         if (state.failList) throw state.failList;
@@ -356,6 +375,23 @@ export function createFakeActionItemsBackend() {
     releaseHeldTracks(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.heldTracks.splice(0, count)) resolve();
     },
+    releaseHeldProjects(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldProjects.splice(0, count)) resolve();
+    },
+    projectMeta,
+    /** Add a project (appended to the list), as projects.create_project; emits projects_changed when asked. */
+    seedProject(meta: Pick<ProjectMeta, "id" | "name"> & Partial<ProjectMeta>, { emit = false } = {}) {
+      projects.add(meta.id);
+      projectMeta.set(meta.id, { created_at: 1, updated_at: 1, session_count: 0, ...meta });
+      if (emit) emitFrame("projects_changed", { id: meta.id, created: true });
+    },
+    /** Rename a project and emit projects_changed after the write, as projects.update_project. */
+    renameProject(id: string, name: string) {
+      const current = projectMeta.get(id);
+      if (!current) throw new Error(`project not found: ${id}`);
+      projectMeta.set(id, { ...current, name, updated_at: current.updated_at + 1 });
+      emitFrame("projects_changed", { id, updated: true });
+    },
     /** Store a track directly, as the backend holds it. */
     seedTrack(input: Partial<ActionTrack> & Pick<ActionTrack, "project_id" | "name">): ActionTrack {
       trackCounter.value += 1;
@@ -393,6 +429,11 @@ export function createFakeActionItemsBackend() {
       projects.clear();
       projects.add("p1");
       projects.add("p2");
+      projectMeta.clear();
+      for (const [id, meta] of defaultProjectMeta()) projectMeta.set(id, meta);
+      state.projectListCalls = 0;
+      state.holdProjects = false;
+      state.heldProjects = [];
       trackCounter.value = 0;
       comments.reset();
     },

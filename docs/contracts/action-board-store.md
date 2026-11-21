@@ -186,7 +186,7 @@ and reopen never reuse one. An answer acts only on the visit that submitted
 it and only if it was that visit's newest submit: it closes the editor if no
 edit came after it, else the summary keeps the user's text over the saved
 value. An earlier visit's or an older submit's answer, accepted or refused,
-neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks.
+neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks, except in the Projects view (below).
 
 Task detail: a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is
@@ -200,6 +200,47 @@ Loose tasks: the filter `noproject` ("No project" in the rail) lists every
 task without a project id, including one that carries only a project name.
 Such a task used to appear in neither the inbox (which excludes any project
 name) nor a project board; stored data is not rewritten.
+
+## Projects view
+
+The fourth view (`view=projects`, a restorable route value like `list`,
+`kanban` and `calendar`) is one outline over every project
+(`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
+
+- Projects, in the app's project order, come through the bundled-extension
+  host door: `listProjects` in `src/ui/extensions/host.ts`, the runtime
+  `projects.list`. They are re-read on the bridged `projects_changed` event
+  (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)), one
+  read at a time with one trailing read for a burst, so an older answer never
+  replaces a newer one; a failed read keeps the last projects and says so.
+  The Action Board imports no Projects code and Projects imports no Action
+  Board code (guard: `actionBoardProjectsSeam.test.ts`). A task whose project
+  id is not in the list keeps a group, named from the task, after them.
+- In each project: its active tracks in track order (`TR-<n>`, name, the
+  summary on one line with the full text in the tooltip primitive, done over
+  total and a progress meter), its archived tracks only after "Show archived
+  tracks" for that project, then No track (only when it has tasks). A task
+  whose track is not in the cache yet is under No track. Last: No project,
+  every task without a project id, a name-only task included.
+- Rows are the list view's rows, so a row opens the same detail panel and
+  its status control, alias and order are the list's. Counts (open, done,
+  total) and progress leave cancelled tasks out, and cancelled tasks are not
+  listed, as in the list view. The board filter and search apply as in the
+  list view; picking a filter in the rail keeps the Projects view (from the
+  other views it still opens the list).
+- Every group is a disclosure button (`aria-expanded`, `aria-controls`) inside
+  its heading (h2 project, h3 track); counts are text, never colour alone.
+  Collapse state, the archived-track choice per project and the empty-groups
+  choice are view state in the Action Board's extension storage
+  (`projects-view:v1`), never task data. Empty groups (a project with no task
+  to show, which is a one-line note; a track with none) show by default,
+  except while a filter or search is active; "Hide empty projects" sets the
+  user's choice either way.
+- "Open project" navigates to the project's track tabs with exactly the
+  route its rail entry uses; the per-project view is unchanged.
+- Tracks of every project come from the store's one `listTracks()` read (no
+  project id) with its fences and read status. Choosing Projects clears the
+  route's project; a project left in a restored route does not scope it.
 
 ## Change events
 

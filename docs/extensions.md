@@ -205,7 +205,7 @@ Action Board is the first installed bundled extension:
 
 - Extension id: `lens.action-board`
 - Surface id: `action-board`
-- Primary surface: Action Board list/kanban/calendar workspace
+- Primary surface: Action Board list/kanban/calendar/projects workspace
 - Side drawer: Action detail
 - Assistant: Action Board aided capture
 - Current connected source: Linear manual links

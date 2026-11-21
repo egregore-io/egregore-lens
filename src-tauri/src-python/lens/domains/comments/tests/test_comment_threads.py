@@ -363,6 +363,53 @@ def test_subjects_are_strictly_validated(tmp_path, events, subject, message):
     assert _tables(tmp_path)["comment_threads"] == []
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "./C:/secrets",
+        ".//C:/secrets",
+        "docs/./C:/x",
+        ".\\C:\\x",
+        "C:x",
+        "c:/x",
+        "a/../../x",
+        "a/b/../c",
+        "./../x",
+        "//server/share",
+        "/abs/path",
+        "\\\\server\\share",
+        "docs\\nested/plan.md",
+        "docs/nested\\plan.md",
+        "/./x",
+    ],
+)
+def test_canonical_file_paths_stay_relative(path):
+    """The canonical path is validated after normalisation, with no file I/O."""
+    from lens.domains.comments.subjects import validate_subject
+
+    with pytest.raises(RuntimeError, match="relative|traverse|backslash"):
+        validate_subject(_file_subject(path=path))
+
+
+@pytest.mark.parametrize(
+    ("path", "canonical"),
+    [
+        ("docs/plan.md", "docs/plan.md"),
+        ("./docs//nested/./plan.md", "docs/nested/plan.md"),
+        ("a/b/c/d.md", "a/b/c/d.md"),
+        ("notes:v2.md", "notes:v2.md"),
+        ("dir.with.dots/file", "dir.with.dots/file"),
+        ("docs/plan.md/", "docs/plan.md"),
+    ],
+)
+def test_valid_relative_paths_normalise_unchanged_in_meaning(path, canonical):
+    from lens.domains.comments.subjects import validate_subject
+
+    subject = validate_subject(_file_subject(path=path))
+    assert subject.value["path"] == canonical
+    assert subject.key == f":{canonical}"
+
+
 def test_encoded_subject_is_bounded(tmp_path, events, monkeypatch):
     import lens.domains.comments.subjects as subjects_mod
 

@@ -49,6 +49,10 @@ derived from the subject at creation that never changes afterwards.
   language?}`. Key: `"<projectId or empty>:<path>"`.
   - `path` is relative POSIX, normalised (no `.` or empty segments), with no
     `..`, leading `/`, backslash or drive letter, at most 1024 characters.
+    The canonical path is re-checked after normalisation (string rules only,
+    no file I/O), so `./C:/x` or `.//C:/x` cannot become a drive path; a
+    segment that starts with a drive designator (`C:`, `C:x`) is refused
+    anywhere in the path.
   - `range` is `{startLine, endLine, startColumn?, endColumn?}` in the
     CodeMirror convention of this repo's editor: 1-based lines, 0-based
     columns in UTF-16 code units, start inclusive and end exclusive. Without

@@ -58,6 +58,7 @@ _COLUMN_MAX = 1_000_000
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,63}")
 _REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}")
 _CONTENT_HASH = re.compile(r"[a-z0-9-]{1,16}:[A-Za-z0-9+/=_-]{1,128}")
+_DRIVE = re.compile(r"[A-Za-z]:")
 
 
 @dataclass(frozen=True)
@@ -98,17 +99,33 @@ def _path(value: Any) -> str:
         raise RuntimeError("file_range path is not valid text") from exc
     if has_control_character(value) or "\\" in value:
         raise RuntimeError("file_range path contains control characters or backslashes")
-    if value.startswith("/") or re.match(r"[A-Za-z]:", value):
+    if value.startswith("/"):
         raise RuntimeError("file_range path must be relative")
-    segments = [segment for segment in value.split("/") if segment not in ("", ".")]
-    if any(segment == ".." for segment in segments):
-        raise RuntimeError("file_range path cannot traverse with ..")
-    path = "/".join(segments)
-    if not path:
-        raise RuntimeError("file_range path cannot be empty")
+    path = "/".join(segment for segment in value.split("/") if segment not in ("", "."))
+    _require_canonical_relative(path)
     if len(path) > _PATH_MAX:
         raise RuntimeError(f"file_range path exceeds {_PATH_MAX} characters")
     return path
+
+
+def _require_canonical_relative(path: str) -> None:
+    """Re-check the NORMALISED path (string rules only; never touches the filesystem).
+
+    It must be non-empty and relative: no leading separator (absolute or UNC),
+    no backslash, no drive designator in any segment (``C:``, ``C:x``), and no
+    ``.``, ``..`` or empty segment.
+    """
+    if not path:
+        raise RuntimeError("file_range path cannot be empty")
+    if path.startswith("/") or "\\" in path:
+        raise RuntimeError("file_range path must be relative")
+    for segment in path.split("/"):
+        if segment in ("", "."):
+            raise RuntimeError("file_range path must be relative")
+        if segment == "..":
+            raise RuntimeError("file_range path cannot traverse with ..")
+        if _DRIVE.match(segment):
+            raise RuntimeError("file_range path must be relative, not a drive path")
 
 
 def _range(value: Any) -> dict[str, int]:

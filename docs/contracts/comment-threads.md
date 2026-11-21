@@ -178,7 +178,13 @@ Deleting a task that is the subject of threads is refused
 (`CommentSubjectHasThreadsError`, code `subject_has_comment_threads`, with the
 count) unless `projects.action_item_delete` gets `delete_threads: true`; then
 those threads and all their rows are deleted in the same transaction. Moving a
-task between projects or tracks never touches its threads.
+task between projects or tracks never touches its threads. The delete proves
+the invariant inside its own transaction: a v2 store takes this path; otherwise
+`comment_threads` must be absent, or individually recognised as exact before
+its count is trusted (zero threads deletes; threads without the flag refuse
+with the count; threads with the flag refuse as unavailable); anything else
+refuses the deletion. "No threads" is never inferred from an unvalidated
+table.
 
 Writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
 subjectKey, change: opened | appended | closed | reopened | recipient_added |

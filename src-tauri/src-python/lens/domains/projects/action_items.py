@@ -401,6 +401,41 @@ async def action_item_update_impl(
     return _action_item_model(item, ref_number)
 
 
+def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:
+    """Prove, inside the delete transaction, what the task's comment threads are.
+
+    A v2 comment store takes the normal path (refuse, or delete the threads
+    with ``delete_threads``). Otherwise "no threads" is never inferred: the
+    ``comment_threads`` table must be absent, or individually recognised as
+    exact, before its count is trusted; anything else refuses the deletion.
+    """
+    from lens.domains.comments.availability import CommentStoreUnavailable
+    from lens.domains.comments.threads import CommentSubjectHasThreadsError, delete_subject_threads
+    from lens.stores.comment_threads_v2_migration import recognise_state, table_state
+
+    label = f"action item {task_id}"
+    if recognise_state(conn).state == "v2":
+        return delete_subject_threads(conn, "task", task_id, label, delete_threads=delete_threads)
+    threads_table = table_state(conn, "comment_threads")
+    if threads_table == "absent":
+        return 0
+    if threads_table != "exact":
+        raise CommentStoreUnavailable(
+            "comment store unavailable; cannot prove the task has no comment threads"
+        )
+    (count,) = conn.execute(
+        "SELECT COUNT(*) FROM comment_threads WHERE subject_kind = 'task' AND subject_key = ?",
+        (task_id,),
+    ).fetchone()
+    if not count:
+        return 0
+    if not delete_threads:
+        raise CommentSubjectHasThreadsError(label, int(count))
+    raise CommentStoreUnavailable(
+        "comment store unavailable; the task's comment threads cannot be deleted now"
+    )
+
+
 async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
@@ -409,17 +444,14 @@ async def action_item_delete_impl(
 
     Without the flag the delete is refused (``CommentSubjectHasThreadsError``
     carries the thread count) and nothing is deleted. With it, the threads
-    about the item and all their rows go in the same transaction.
+    about the item and all their rows go in the same transaction. The comment
+    invariant is proven inside this transaction (``_delete_task_threads``).
     """
-    from lens.domains.comments.threads import delete_subject_threads
-
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
-        threads_deleted = delete_subject_threads(
-            conn, "task", action_id, f"action item {action_id}", delete_threads=body.delete_threads
-        )
+        threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
     payload: dict[str, Any] = {"id": action_id, "deleted": True}
     if threads_deleted:

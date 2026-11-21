@@ -902,6 +902,22 @@ async def admit_comment_for_delivery(
     return result
 
 
+def _current_link(conn: Any, identity: list[str]) -> str | None:
+    """The id of the one runtime link with exactly this identity, or None.
+
+    Exact ``(project_id, kind, source, target_id)``: no normalisation, and a
+    legacy link without a source never matches. More than one row (which
+    the identity index forbids) is treated as no match.
+    """
+    project_id, kind, source, target_id = identity
+    rows = conn.execute(
+        "SELECT id FROM project_runtime_links WHERE project_id = ? AND kind = ? AND source = ?"
+        " AND target_id = ? LIMIT 2",
+        (project_id, kind, source, target_id),
+    ).fetchall()
+    return str(rows[0][0]) if len(rows) == 1 else None
+
+
 def _issue(
     conn: Any,
     thread: CommentThread,
@@ -913,27 +929,39 @@ def _issue(
     written: list[str],
 ) -> None:
     """New issuance inside the admission transaction. Every credential file
-    written is appended to ``written`` (discarded if the transaction fails)."""
+    written is appended to ``written`` (discarded if the transaction fails).
+
+    Every recipient resolves to a CURRENT runtime link of the thread's
+    captured project, in this same transaction, and the link row id is
+    recorded: a default needs a thread with a project and an identity of that
+    project; any default or mention that does not resolve exactly refuses the
+    whole admission before anything is minted or written. This runs only for
+    new issuance: a replay is decided earlier, from the request digest, which
+    does not include the resolved link ids.
+    """
     caps = capabilities()
     if thread.state != "open":
         raise RuntimeError(f"comment thread is closed: {thread.id}")
     effective: dict[tuple[str, ...], dict[str, Any]] = {}
     for part in default_parts:
+        recipient_id = part["thread_recipient_id"]
         if not part["_active"]:
-            raise RuntimeError(f"recipient {part['thread_recipient_id']} is not an active recipient of this thread")
-        effective.setdefault(tuple(part["identity"]), dict(part, link_id=None))
+            raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
+        if thread.project_id is None:
+            raise RuntimeError("comment thread has no project, so its recipients cannot be resolved")
+        if part["identity"][0] != thread.project_id:
+            raise RuntimeError(f"recipient {recipient_id} is not in the thread's project")
+        linked = _current_link(conn, part["identity"])
+        if linked is None:
+            raise RuntimeError(f"recipient {recipient_id} does not match a runtime link of the thread's project")
+        effective.setdefault(tuple(part["identity"]), dict(part, link_id=linked))
     for part in mention_parts:
-        project_id, kind, source, target_id = part["identity"]
-        linked = conn.execute(
-            "SELECT id FROM project_runtime_links WHERE project_id = ? AND kind = ? AND source = ?"
-            " AND target_id = ? ORDER BY id LIMIT 1",
-            (project_id, kind, source, target_id),
-        ).fetchone()
-        if linked is None or thread.project_id is None or project_id != thread.project_id:
+        linked = _current_link(conn, part["identity"])
+        if linked is None or thread.project_id is None or part["identity"][0] != thread.project_id:
             raise RuntimeError(
                 f"mention {part['mention_ordinal']} does not match a runtime link of the thread's project"
             )
-        effective.setdefault(tuple(part["identity"]), dict(part, link_id=str(linked[0])))
+        effective.setdefault(tuple(part["identity"]), dict(part, link_id=linked))
     if not effective:
         raise RuntimeError("admission needs at least one recipient")
     if len(effective) > _ADMISSION_MAX:

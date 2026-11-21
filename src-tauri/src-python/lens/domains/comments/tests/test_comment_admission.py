@@ -255,7 +255,8 @@ def test_admission_freezes_one_labelled_snapshot_and_mints_capabilities(store):
     rows = {(r.origin, r.recipient.target_id): r for r in result.recipients}
     assert set(rows) == {("thread", "paul"), ("thread", "bob"), ("mention", "carol")}
     assert rows[("mention", "carol")].label == "Carol" and rows[("mention", "carol")].link_id
-    assert rows[("thread", "paul")].label == "Paul" and rows[("thread", "paul")].link_id is None
+    assert rows[("thread", "paul")].label == "Paul"
+    assert rows[("thread", "paul")].link_id == _link_ids(s["project"].id)["paul"], "the resolved link row"
     for row in result.recipients:
         assert row.capability_state == "issued" and row.credential == "present"
         assert len(row.request_id) == 32 and row.expires_at_ms > 0
@@ -285,6 +286,7 @@ def test_a_default_that_is_also_mentioned_is_one_row_with_the_default_label(stor
     (paul,) = thread_recipients(thread.id)
     result = admit(store["db"], entry.id, [{"thread_recipient_id": paul.id, "label": "Paul"}])
     assert [(r.origin, r.label) for r in result.recipients] == [("thread", "Paul")]
+    assert result.recipients[0].link_id == _link_ids(proj.id)["paul"]
 
 
 @pytest.mark.parametrize(
@@ -440,3 +442,124 @@ def test_a_legacy_snapshot_stays_historical(store):
         admit(store["db"], s["entry"].id, defaults(s, "paul"))
     assert refused.value.code == "historical"
     assert db_rows(store["db"], "comment_reply_capabilities") == []
+
+
+# ---------------------------------------------------------------------------
+# New issuance resolves every default to a current runtime link (C39)
+# ---------------------------------------------------------------------------
+
+def _link_ids(project_id: str) -> dict[str, str]:
+    from lens.domains.projects.crud import _read_project_detail
+
+    return {l.target_id: l.id for l in _read_project_detail(project_id).runtime_links}
+
+
+def _remove_link(project_id: str, link_id: str) -> None:
+    from lens.domains.projects.crud import remove_project_runtime_link_impl
+    from lens.schemas import RemoveProjectRuntimeLinkArgs
+
+    run(remove_project_runtime_link_impl(
+        RemoveProjectRuntimeLinkArgs(project_id=project_id, link_id=link_id), _FakeHandle()))
+
+
+def _nothing_issued(store: dict[str, Any]) -> None:
+    for table in ("comment_reply_capabilities", "comment_entry_admissions", "comment_entry_recipients"):
+        assert db_rows(store["db"], table) == [], table
+    folder = store["home"] / "comment-reply" / "credentials"
+    assert not folder.exists() or os.listdir(folder) == []
+
+
+def test_each_default_and_its_capability_record_the_resolved_link_row(store):
+    s = scenario(store)
+    result = admit(store["db"], s["entry"].id, defaults(s, "paul", "bob"))
+    ids = _link_ids(s["project"].id)
+    assert {r.recipient.target_id: r.link_id for r in result.recipients} == ids
+    conn = sqlite3.connect(store["db"])
+    try:
+        recorded = dict(conn.execute("SELECT target_id, link_id FROM comment_reply_capabilities").fetchall())
+    finally:
+        conn.close()
+    assert recorded == ids
+
+
+@pytest.mark.parametrize("problem", ["link_missing", "legacy_link_without_source", "foreign_project", "no_project"])
+def test_a_default_that_does_not_resolve_refuses_the_whole_admission(store, problem):
+    from lens.domains.comments.threads import comment_recipient_add_impl
+    from lens.schemas import CommentRecipientAddArgs
+
+    s = scenario(store)
+    project_id = s["project"].id
+    chosen = defaults(s, "paul", "bob")
+    entry_id = s["entry"].id
+    message = "does not match a runtime link of the thread's project"
+    if problem == "link_missing":
+        _remove_link(project_id, _link_ids(project_id)["paul"])
+    elif problem == "legacy_link_without_source":
+        conn = sqlite3.connect(store["db"])
+        try:
+            conn.execute("UPDATE project_runtime_links SET source = NULL WHERE target_id = 'paul'")
+            conn.commit()
+        finally:
+            conn.close()
+    elif problem == "foreign_project":
+        other = project("Other")
+        link(other.id, "zoe")
+        zoe = run(comment_recipient_add_impl(CommentRecipientAddArgs(
+            thread_id=s["thread"].id, recipient=identity(other.id, "zoe")), _FakeHandle()))
+        chosen = chosen + [{"thread_recipient_id": zoe.id, "label": "Zoe"}]
+        message = "is not in the thread's project"
+    else:
+        loose = open_thread(task().id, [identity(project_id, "paul")])
+        entry_id = append(loose.id, "No project here").id
+        chosen = [{"thread_recipient_id": thread_recipients(loose.id)[0].id, "label": "Paul"}]
+        message = "comment thread has no project"
+    recipients_before = db_rows(store["db"], "comment_thread_recipients")
+
+    with pytest.raises(RuntimeError, match=message):
+        admit(store["db"], entry_id, chosen)
+
+    _nothing_issued(store)
+    assert db_rows(store["db"], "comment_thread_recipients") == recipients_before, "recipients untouched"
+
+
+def test_replay_precedes_link_validation_and_never_remints(store):
+    s = scenario(store)
+    project_id = s["project"].id
+    first = admit(store["db"], s["entry"].id, defaults(s, "paul", "bob"))
+    original = _link_ids(project_id)["paul"]
+    _remove_link(project_id, original)
+    link(project_id, "paul")
+    assert _link_ids(project_id)["paul"] != original
+    rows = db_rows(store["db"], "comment_reply_capabilities")
+
+    again = admit(store["db"], s["entry"].id, defaults(s, "paul", "bob"))
+
+    assert again.replayed is True, "the resolved link id is not part of the request digest"
+    paul = next(r for r in again.recipients if r.recipient.target_id == "paul")
+    assert (paul.capability_state, paul.link_id) == ("revoked", original)
+    assert db_rows(store["db"], "comment_reply_capabilities") == rows
+    assert {r.request_id for r in again.recipients} == {r.request_id for r in first.recipients}
+
+
+def test_a_new_admission_may_use_a_newly_linked_target_without_resurrecting_the_old(store):
+    s = scenario(store)
+    project_id = s["project"].id
+    first = admit(store["db"], s["entry"].id, defaults(s, "paul"))
+    old = next(r for r in first.recipients if r.recipient.target_id == "paul")
+    _remove_link(project_id, _link_ids(project_id)["paul"])
+    link(project_id, "paul")
+    later = append(s["thread"].id, "After re-linking")
+
+    fresh = admit(store["db"], later.id, defaults(s, "paul"))
+
+    (paul,) = fresh.recipients
+    assert paul.capability_state == "issued" and paul.link_id == _link_ids(project_id)["paul"]
+    assert paul.request_id != old.request_id
+    conn = sqlite3.connect(store["db"])
+    try:
+        (state,) = conn.execute(
+            "SELECT state FROM comment_reply_capabilities WHERE request_id = ?", (old.request_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert state == "revoked"

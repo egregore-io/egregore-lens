@@ -158,6 +158,22 @@ def _open_task(task_id: str | None = None, **kwargs: Any) -> Any:
     return _open(_task_subject(task_id or _task().id), **kwargs)
 
 
+def _linked(*targets: str, title: str = "Task", **task_fields: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """A task in a real project with ``targets`` linked as runtime links, and
+    their identities: new admission resolves each recipient to a current
+    link of the thread's project (C39)."""
+    from lens.domains.projects.crud import add_project_runtime_link_impl
+    from lens.schemas import AddProjectRuntimeLinkArgs
+
+    project_id = task_fields.pop("egregoreProjectId", None) or _project(f"Linked {title}").id
+    identities = [_identity(target, project_id=project_id) for target in targets]
+    for item in identities:
+        _run(add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
+            project_id=project_id, kind=item["kind"], source=item["source"], target_id=item["target_id"],
+        ), _FakeHandle()))
+    return _task(title, egregoreProjectId=project_id, **task_fields), identities
+
+
 def _append(thread_id: str, kind: str = "note", body: str = "hello", **extra: Any) -> Any:
     from lens.domains.comments.threads import comment_entry_append_impl
     from lens.schemas import CommentEntryAppendArgs
@@ -455,7 +471,8 @@ def test_append_comments_and_read_them_back(tmp_path, events):
 
 
 def test_comments_cannot_be_edited_in_storage(tmp_path, events):
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("paul")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id)
     (snapshot,) = _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     _receipt(snapshot.id, "not_sent")
@@ -626,7 +643,8 @@ def test_active_recipients_are_bounded(tmp_path, events, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_admission_freezes_a_snapshot_that_later_changes_never_touch(tmp_path, events):
-    thread = _open_task(recipients=[_identity("paul"), _identity("bob")])
+    task, linked = _linked("paul", "bob")
+    thread = _open_task(task.id, recipients=linked)
     paul, bob = _recipients(thread.id)
     entry = _append(thread.id, "ask", "Review?")
 
@@ -677,7 +695,8 @@ def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_pat
 
 
 def _one_snapshot() -> Any:
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("paul")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     return thread, _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])[0]
 
@@ -754,7 +773,8 @@ def test_a_repeat_after_different_evidence_is_new_evidence(tmp_path, events):
 
 
 def test_receipts_are_per_recipient_evidence(tmp_path, events):
-    thread = _open_task(recipients=[_identity("paul"), _identity("bob")])
+    task, linked = _linked("paul", "bob")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     paul, bob = _admit(entry.id, [{"thread_recipient_id": r.id} for r in _recipients(thread.id)])
     entry_rows = _tables(tmp_path)["comment_entries"]
@@ -783,7 +803,8 @@ def test_receipts_are_per_recipient_evidence(tmp_path, events):
     ],
 )
 def test_receipts_are_validated(tmp_path, events, kwargs, message):
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("paul")
+    thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id).id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     state = kwargs.pop("state")
     with pytest.raises(RuntimeError, match=message):
@@ -847,9 +868,9 @@ def test_deleting_a_task_with_threads_is_refused_without_the_flag(tmp_path, even
 
 
 def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events):
-    doomed, kept = _task("Doomed"), _task("Kept")
-    for task in (doomed, kept):
-        thread = _open_task(task.id, recipients=[_identity(task.title)])
+    (doomed, doomed_ids), (kept, kept_ids) = _linked("Doomed", title="Doomed"), _linked("Kept", title="Kept")
+    for task, linked in ((doomed, doomed_ids), (kept, kept_ids)):
+        thread = _open_task(task.id, recipients=linked)
         (snapshot,) = _admit(_append(thread.id).id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
         _receipt(snapshot.id, "not_sent")
     file_thread = _open(_file_subject())
@@ -869,8 +890,8 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
 def test_moving_a_task_never_changes_its_threads(tmp_path, events):
     old, new = _project("Old"), _project("New")
     old_track, new_track = _track(old.id), _track(new.id)
-    task = _task("Mover", egregoreProjectId=old.id, trackId=old_track.id)
-    thread = _open_task(task.id, recipients=[_identity()])
+    task, linked = _linked("paul", title="Mover", egregoreProjectId=old.id, trackId=old_track.id)
+    thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id, "ask").id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     _receipt(snapshot.id, "accepted_by_bus", provider_id="lens.nexus", message_id="m-1")
     before = _tables(tmp_path)
@@ -964,12 +985,12 @@ def test_concurrent_task_delete_and_thread_open_leave_no_orphans(tmp_path, event
 # ---------------------------------------------------------------------------
 
 def test_writes_emit_comment_threads_changed_after_commit(tmp_path, events):
-    task = _task()
+    task, linked = _linked("paul")
     thread = _open_task(task.id)
     key = {"threadId": thread.id, "subjectKind": "task", "subjectKey": task.id}
     entry = _append(thread.id)
-    recipient = _add_recipient(thread.id, _identity())
-    _add_recipient(thread.id, _identity())  # already active: no event
+    recipient = _add_recipient(thread.id, linked[0])
+    _add_recipient(thread.id, linked[0])  # already active: no event
     (snapshot,) = _admit(entry.id, [{"thread_recipient_id": recipient.id}])
     _receipt(snapshot.id, "not_sent")
     _remove_recipient(thread.id, recipient.id)

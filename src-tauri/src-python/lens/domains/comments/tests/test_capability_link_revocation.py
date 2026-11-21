@@ -616,3 +616,38 @@ def test_a_reply_after_the_delete_is_refused_as_revoked(store, monkeypatch):
     assert "error" not in removed
     assert isinstance(replied.get("error"), ReplyRefused) and replied["error"].code == "revoked"
     assert _caps(store["db"])[by["paul"].request_id][1:3] == ("revoked", "target_deleted")
+
+
+# ---------------------------------------------------------------------------
+# With defaults resolved to their links at new issuance
+# ---------------------------------------------------------------------------
+
+def test_a_new_admission_to_a_default_after_its_link_was_deleted_is_refused(store, monkeypatch):
+    import lens.domains.comments.capabilities as caps
+
+    s = scenario(store)
+    links = _links(s["project"].id)
+    plain = append(s["thread"].id, "No mentions")
+    paused, release = _pause_after(monkeypatch, caps, "revoke_capabilities_for_runtime_link")
+    first, removed = _in_thread(lambda: _remove(s["project"].id, links["paul"].id))
+    admitted = _blocked_then_released(
+        first, paused, release, lambda: admit(store["db"], plain.id, defaults(s, "paul", "bob")))
+
+    assert "error" not in removed
+    assert isinstance(admitted.get("error"), RuntimeError)
+    assert "does not match a runtime link of the thread's project" in str(admitted["error"])
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
+
+
+def test_an_existing_default_row_without_a_recorded_link_still_revokes_by_identity(store):
+    s, by, links = _admitted(store)
+    assert _caps(store["db"])[by["paul"].request_id][3] == links["paul"].id
+    # A default capability minted before defaults recorded their link.
+    _insert_capability_like(store["db"], by["paul"].request_id, request_id="c" * 32, link_id=None)
+
+    _remove(s["project"].id, links["paul"].id)
+
+    caps = _caps(store["db"])
+    assert caps["c" * 32][1:3] == ("revoked", "target_deleted")
+    assert caps[by["paul"].request_id][1:3] == ("revoked", "target_deleted")
+    assert caps[by["bob"].request_id][1] == "issued"

@@ -191,12 +191,24 @@ become thread recipients. Admission takes a host-constructed
 - Snapshot rows without an admission row (admitted before v2) are
   `historical`: never labelled and never given a capability.
 - New issuance only: the thread is open; each default is an active recipient
-  of this thread and has a label; each mention exactly matches a
-  `project_runtime_links` row of the thread's captured project, whose id is
-  recorded (membership only, not eligibility, liveness or permission);
-  recipients merge by identity, a default also mentioned keeping
-  `origin = 'thread'` and the default's label; 1 to 32 recipients. Every new
-  row (`admission_version = 2`) carries a frozen label.
+  of this thread and has a label; the thread has a captured project, each
+  default's identity names that project, and every default and mention
+  matches exactly one `project_runtime_links` row by its exact
+  `(project_id, kind, source, target_id)`, read in the same transaction (no
+  normalisation, no inferred current project; a legacy link without a source
+  never matches). The matched link's row id is recorded on the snapshot row
+  and its capability (membership only, not eligibility, liveness or
+  permission). A missing, foreign or unresolved recipient refuses the whole
+  admission before anything is minted or written, and thread recipients are
+  never changed. Recipients merge by identity, a default also mentioned
+  keeping `origin = 'thread'` and the default's label; 1 to 32 recipients.
+  Every new row (`admission_version = 2`) carries a frozen label. The
+  resolved link ids are not part of the request digest, so a replay is
+  decided before any link is checked: after a link is removed and added back,
+  a replay returns the original (revoked) snapshot and never remints, while a
+  new admission resolves the new link and mints only for itself. Rows
+  admitted before defaults recorded their link keep `link_id` NULL and are
+  revoked by exact identity.
 
 The snapshot is never rewritten (trigger). Later recipient changes never touch
 earlier snapshots and never cause earlier comments to be sent. Admission

@@ -931,6 +931,13 @@ describe("CommentThreads: a refused comment store", () => {
   });
 });
 
+/** Text a sighted person sees: visually hidden descriptions and announcements left out. */
+function visibleText(scope: HTMLElement) {
+  const copy = scope.cloneNode(true) as HTMLElement;
+  for (const hidden of copy.querySelectorAll(".lens-comments-sr-only")) hidden.remove();
+  return copy.textContent ?? "";
+}
+
 /** The entry head's avatar box. */
 function avatarOf(row: HTMLElement) {
   return row.querySelector<HTMLElement>(".lens-comments-entry-head [data-avatar]");
@@ -953,17 +960,19 @@ function identiconFill(box: HTMLElement | null) {
 /**
  * The tooltip a trigger shows on keyboard focus; blurred and closed
  * afterwards. The tooltip must be anchored to its trigger: unanchored popper
- * content stays parked off screen at `translate(0, -200%)`.
+ * content stays parked off screen at `translate(0, -200%)`. Tooltips are
+ * visual only (`aria-hidden`), so every tooltip query here includes hidden
+ * elements.
  */
 async function tooltipOnFocus(trigger: HTMLElement) {
   act(() => trigger.focus());
-  const tooltip = await screen.findByRole("tooltip");
+  const tooltip = await screen.findByRole("tooltip", { hidden: true });
   const text = tooltip.textContent;
   const wrapper = tooltip.closest<HTMLElement>("[data-radix-popper-content-wrapper]");
   expect(wrapper).not.toBeNull();
   await waitFor(() => expect(wrapper!.style.transform).not.toBe("translate(0, -200%)"));
   act(() => trigger.blur());
-  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
   return text;
 }
 
@@ -995,7 +1004,7 @@ async function closeWithEscape(trigger: HTMLElement) {
   await waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
   await waitFor(() => expect(document.activeElement).toBe(trigger));
   act(() => trigger.blur());
-  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
 }
 
 /** One thread with a row of every kind: TH-1#1 user ... TH-1#5 unrecognised. */
@@ -1080,8 +1089,9 @@ describe("CommentThreads: visual rows and states", () => {
     expect(shapes.every(Boolean)).toBe(true);
     expect(new Set(shapes).size).toBe(3);
 
-    // No sentence inline: the phrases live in names, tooltips and popovers.
-    const text = panel().textContent ?? "";
+    // No sentence inline: the phrases live in names, descriptions (visually
+    // hidden), tooltips and popovers.
+    const text = visibleText(panel());
     for (const phrase of [
       "Reply for Bob via Lens reply command",
       "Agent, via relay",
@@ -1284,7 +1294,7 @@ describe("CommentThreads: one announcement and focus on a refused store", () => 
 
     // A second refusal while latched moves nothing.
     act(() => info.blur());
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
     expect(document.activeElement).toBe(document.body);
     refreshA1();
     await flush();
@@ -1446,7 +1456,7 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
       await waitFor(() => expect(document.activeElement).toBe(info));
       expect(info.getAttribute("data-focus-ring")).toBe("auto");
       await flush();
-      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
       expect(within(threadCard("TH-1")).getByRole("note", { name: KEPT_DRAFT_LABEL }).textContent).toContain(
         "Still mine",
       );
@@ -1543,7 +1553,7 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
     await waitFor(() => expect(relay.getAttribute("aria-expanded")).toBe("false"));
     await waitFor(() => expect(document.activeElement).toBe(relay));
     await flush();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
     // Nothing in the comments consumes a second Escape: it reaches the host.
     const second = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     relay.dispatchEvent(second);
@@ -1551,12 +1561,12 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
     // A deliberate Tab back shows it.
     act(() => relay.blur());
     act(() => relay.focus());
-    expect((await screen.findByRole("tooltip")).textContent).toBe(RELAY_PROVENANCE_LABEL);
+    expect((await screen.findByRole("tooltip", { hidden: true })).textContent).toBe(RELAY_PROVENANCE_LABEL);
     act(() => relay.blur());
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
     // So does a deliberate hover.
     fireEvent.pointerMove(relay);
-    expect((await screen.findByRole("tooltip", {}, { timeout: 2000 })).textContent).toBe(RELAY_PROVENANCE_LABEL);
+    expect((await screen.findByRole("tooltip", { hidden: true }, { timeout: 2000 })).textContent).toBe(RELAY_PROVENANCE_LABEL);
   });
 
   it("gives each icon one accessible name: no description repeating it while the tooltip shows on a deliberate Tab", async () => {
@@ -1567,16 +1577,16 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
     ] as const) {
       const trigger = within(row).getByRole("button", { name });
       act(() => trigger.focus());
-      expect((await screen.findByRole("tooltip")).textContent).toBe(name);
+      expect((await screen.findByRole("tooltip", { hidden: true })).textContent).toBe(name);
       expect(trigger.hasAttribute("aria-describedby")).toBe(false);
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
       act(() => trigger.blur());
-      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
     }
     // The door's tooltip differs from its name; a description never repeats the name.
     const door = within(rows.door).getByRole("button", { name: "Reply for Bob via Lens reply command" });
     act(() => door.focus());
-    expect((await screen.findByRole("tooltip")).textContent).toBe(REPLY_DOOR_TOOLTIP);
+    expect((await screen.findByRole("tooltip", { hidden: true })).textContent).toBe(REPLY_DOOR_TOOLTIP);
     const described = door.getAttribute("aria-describedby");
     if (described) expect(document.getElementById(described)?.textContent).not.toBe(door.getAttribute("aria-label"));
     act(() => door.blur());
@@ -1597,10 +1607,10 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
       [lock, KEPT_DRAFT_LABEL],
     ] as const) {
       act(() => trigger.focus());
-      expect((await screen.findByRole("tooltip")).textContent).toBe(name);
+      expect((await screen.findByRole("tooltip", { hidden: true })).textContent).toBe(name);
       expect(trigger.hasAttribute("aria-describedby")).toBe(false);
       act(() => trigger.blur());
-      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
     }
     expect(info.getAttribute("aria-expanded")).toBe("false");
   });
@@ -1772,5 +1782,131 @@ describe("CommentThreads: no automatic focus in an inactive window, and only for
     await flush();
     await flush();
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+/** A door reply as the port hands it to the read-only list. */
+function doorEntry(number: number, label: string, id: string) {
+  return {
+    id: `door-${number}`,
+    alias: `TH-1#${number}`,
+    number,
+    threadId: "t1",
+    author: { kind: "reply_door" as const, label, id },
+    provenance: "reply_door" as const,
+    body: `Door reply ${number}`,
+    createdAt: 1,
+    delivery: [],
+  };
+}
+
+describe("CommentThreads: one stable description per distinct hint, tooltips visual only", () => {
+  it("gives the door's hint one stable description, present before focus and unchanged as the visual tooltip opens and closes", async () => {
+    const rows = await threadOfEveryKind();
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bob via Lens reply command" });
+    // Before any focus: the description is already there, rendered with the button.
+    const id = door.getAttribute("aria-describedby");
+    expect(id).toBeTruthy();
+    const hint = document.getElementById(id!)!;
+    expect(hint.textContent).toBe(REPLY_DOOR_TOOLTIP);
+    expect(hint.classList.contains("lens-comments-sr-only")).toBe(true);
+    expect(rows.door.contains(hint)).toBe(true);
+
+    // The visual tooltip opens: the same description, and nothing new in the
+    // accessibility tree (the tooltip is aria-hidden, its role="tooltip" copy too).
+    act(() => door.focus());
+    const tooltip = await screen.findByRole("tooltip", { hidden: true });
+    expect(tooltip.textContent).toBe(REPLY_DOOR_TOOLTIP);
+    expect(tooltip.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(door.getAttribute("aria-describedby")).toBe(id);
+    expect(document.getElementById(id!)).toBe(hint);
+
+    // It closes: still the same description.
+    act(() => door.blur());
+    await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
+    expect(door.getAttribute("aria-describedby")).toBe(id);
+    expect(hint.textContent).toBe(REPLY_DOOR_TOOLTIP);
+
+    // And after its explanation popover opens and closes.
+    await openExplanation(door);
+    expect(door.getAttribute("aria-describedby")).toBe(id);
+    await closeWithEscape(door);
+    expect(door.getAttribute("aria-describedby")).toBe(id);
+    expect(document.getElementById(id!)).toBe(hint);
+  });
+
+  it("gives two door triggers two distinct description ids", () => {
+    render(
+      <ReadOnlyCommentThreads
+        label="Doors"
+        threads={[
+          {
+            thread: {
+              id: "t1",
+              alias: "TH-1",
+              state: "open",
+              title: null,
+              subjectAlias: null,
+              entryCount: 2,
+              createdAt: 1,
+              closedAt: null,
+            },
+            entries: [doorEntry(1, "Paul", "paul"), doorEntry(2, "Bob", "bob")],
+          },
+        ]}
+      />,
+    );
+    const doors = within(panel("Doors")).getAllByRole("button", { name: /via Lens reply command/ });
+    expect(doors).toHaveLength(2);
+    const ids = doors.map((door) => door.getAttribute("aria-describedby"));
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) expect(document.getElementById(id!)?.textContent).toBe(REPLY_DOOR_TOOLTIP);
+  });
+
+  it("keeps equal-name hints visual only: no description before, during or after the tooltip", async () => {
+    const rows = await threadOfEveryKind();
+    for (const [row, name] of [
+      [rows.relay, RELAY_PROVENANCE_LABEL],
+      [rows.unknown, UNRECOGNISED_SOURCE_TEXT],
+    ] as const) {
+      const trigger = within(row).getByRole("button", { name });
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      act(() => trigger.focus());
+      const tooltip = await screen.findByRole("tooltip", { hidden: true });
+      expect(tooltip.textContent).toBe(name);
+      expect(tooltip.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      act(() => trigger.blur());
+      await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+    }
+  });
+
+  it("keeps the info button's and the kept-draft lock's tooltips out of the accessibility tree, with no description", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), {
+      target: { value: "Still mine" },
+    });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    const lock = within(threadCard("TH-1")).getByRole("img", { name: KEPT_DRAFT_LABEL });
+    for (const [trigger, name] of [
+      [info, STORE_DETAILS_LABEL],
+      [lock, KEPT_DRAFT_LABEL],
+    ] as const) {
+      act(() => trigger.focus());
+      const tooltip = await screen.findByRole("tooltip", { hidden: true });
+      expect(tooltip.textContent).toBe(name);
+      expect(tooltip.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      act(() => trigger.blur());
+      await waitFor(() => expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull());
+    }
   });
 });

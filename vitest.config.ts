@@ -26,6 +26,8 @@ export default defineConfig({
       "scripts/dev/**/*.test.mjs",
       // Dev-server config helpers (node-only, typed by tsconfig.node.json).
       "vite/**/*.test.ts",
+      // The Lens-patched vim core: its refusal matrix, verifier and build-route guards.
+      "vendor/codemirror-vim-core/test/**/*.test.ts",
     ],
     environment: "node",
     fileParallelism: false,

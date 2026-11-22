@@ -1,12 +1,5 @@
 # Frontend test gate: typecheck + unit (vitest) + backend-free Playwright app suite.
 # Enforces the standing rule that interactive elements ship with a behavior test.
-#
-# KNOWN BLOCKER (resolve before this can run in CI): package.json has a local
-# file: dep that does NOT exist in a clean checkout —
-#   "@chenglou/pretext": "file:../Research/pretext"
-# so `npm ci` fails in CI until it is vendored into the repo or published.
-# Until then the gate runs locally via `npm run test:ci`. Once that file: dep is
-# resolved, this workflow runs as-is (no further changes needed).
 name: test
 
 on:
@@ -32,6 +25,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify the vim core artifact
+        run: node vendor/codemirror-vim-core/verify.mjs .
 
       - name: Install Playwright chromium
         run: npx playwright install --with-deps chromium

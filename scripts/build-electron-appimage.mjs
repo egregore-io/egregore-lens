@@ -34,6 +34,16 @@ const skipPrealpha =
   process.argv.includes("--skip-prealpha") ||
   process.env.LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA === "1";
 
+// Reusing earlier output is refused: it could predate the approved patched vim
+// core, and only a fresh build runs the vim core guard. Refused before anything
+// is copied, deleted or downloaded.
+if (skipPrealpha) {
+  console.error(
+    "Refused: --skip-prealpha / LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA would package an existing prealpha bundle that no current build verified. Run without it so the build (and its vim core guard) runs first.",
+  );
+  process.exit(2);
+}
+
 if (!skipPrealpha) {
   await run(process.platform === "win32" ? "npm.cmd" : "npm", [
     "run",

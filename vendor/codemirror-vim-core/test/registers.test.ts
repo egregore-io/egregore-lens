@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The installed Lens-patched vim core: every route that names "+ or "* is refused before
 // any effect, and ordinary vim behaviour is unchanged. Not wired into the editor.
 import { describe, expect, it, vi } from "vitest";

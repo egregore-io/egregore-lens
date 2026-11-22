@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 import { linkedPluginRoots } from "./vite/linkedPluginRoots";
+import { vimCoreGuard } from "./vite/vimCoreGuard";
 
 const preserveLoggingBuild =
   process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
@@ -39,7 +40,7 @@ export default defineConfig(async () => ({
     ),
   },
   base: "./",
-  plugins: [lensDevIdentityPlugin(), react(), inspectorPlugin()],
+  plugins: [vimCoreGuard({ root: realpathSync(__dirname) }), lensDevIdentityPlugin(), react(), inspectorPlugin()],
   build: {
     minify: preserveLoggingBuild ? false : "esbuild",
     sourcemap: preserveLoggingBuild,

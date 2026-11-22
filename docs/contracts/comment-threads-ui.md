@@ -162,11 +162,17 @@ It must behave as follows; each line is tested.
      Escape is the host's (an open tooltip may still consume one). A later
      deliberate hover or Tab shows it again. Nothing is hover-only: the
      accessible name and the popover carry every tooltip's meaning.
-   - One accessible name per button: a tooltip whose text equals the name is
-     never attached as the button's description (no `aria-describedby` to
-     it; the kept-draft lock likewise). The door's tooltip differs from its
-     name and may describe it. `aria-expanded` and the popover's explanation
-     stay.
+   - One accessible name per button, and the tooltip is visual only: every
+     comments tooltip renders with `aria-hidden="true"` on its content,
+     which also hides Radix's `role="tooltip"` copy, and the button sets its
+     own `aria-describedby`, overriding the one Radix adds while open. A hint
+     equal to the name (relay, unrecognised, info, the kept-draft lock) has
+     no description. The door's distinct hint ("Answered with the Lens reply
+     command") is the button's one description: a visually hidden element
+     rendered with the button, with a unique id per trigger, referenced from
+     the first render and unchanged as the tooltip opens and closes. It is
+     spoken with the button's name, once. `aria-expanded` and the popover's
+     explanation stay.
    - The popovers keep a collision padding from the window edge (local to
      them) and show Lens's focus outline, not the browser's default. The
      unrecognised icon uses the defined `--lens-warning` colour.
@@ -354,6 +360,10 @@ It must behave as follows; each line is tested.
   window blurred) gets no move, now or on its return. A second port on the
   same subject neither recovers the previous owner's heading focus nor
   consumes its pending intent; the same port and subject still recover.
+  Descriptions: the door's description id and text the same before, while
+  and after its tooltip shows and after its popover closes, rendered with
+  the button; two door triggers, two ids; no description on equal-name
+  hints; every tooltip aria-hidden (no accessible `role="tooltip"`).
 - `src/ui/features/comments/commentThreadsStyles.test.ts`: the stylesheet's
   load-bearing rules (the defined `--lens-warning` for the two warning
   icons, the popover's Lens focus outline, the container-based entry head

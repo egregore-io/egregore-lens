@@ -196,6 +196,11 @@ function CommentExplainButton({
   children?: ReactNode;
 }) {
   const titleId = useId();
+  // A hint that says something the name does not (the door's) is the
+  // button's one description: a stable id, rendered with the button from its
+  // first render, never the tooltip. A hint equal to the name is visual only.
+  const hintId = useId();
+  const describes = tooltip !== name;
   const buttonEl = useRef<HTMLButtonElement>(null);
   const [tipOpen, setTipOpen] = useState(false);
   // The next focus is not deliberate (restored by the closing popover, or
@@ -242,14 +247,16 @@ function CommentExplainButton({
                 className="lens-comments-mark"
                 aria-label={name}
                 data-provenance={provenance}
-                // One accessible name: a tooltip that says the same is not a description.
-                {...(tooltip === name ? { "aria-describedby": undefined } : {})}
+                // Set on the button itself, so it overrides the tooltip's own
+                // aria-describedby: the stable hint, or none at all.
+                aria-describedby={describes ? hintId : undefined}
               >
                 <Icon aria-hidden="true" className="lens-comments-mark-icon" />
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent>{tooltip}</TooltipContent>
+          {/* Visual only: aria-hidden covers the text and Radix's role="tooltip" copy. */}
+          <TooltipContent aria-hidden="true">{tooltip}</TooltipContent>
         </TooltipRoot>
         <PopoverContent
           align="start"
@@ -264,6 +271,11 @@ function CommentExplainButton({
           {children}
         </PopoverContent>
       </Popover>
+      {describes ? (
+        <span id={hintId} className="lens-comments-sr-only">
+          {tooltip}
+        </span>
+      ) : null}
     </TooltipProvider>
   );
 }
@@ -285,7 +297,8 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
             <Icon aria-hidden="true" className="lens-comments-mark-icon" />
           </span>
         </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
+        {/* Visual only: the label is already the accessible name. */}
+        <TooltipContent aria-hidden="true">{label}</TooltipContent>
       </TooltipRoot>
     </TooltipProvider>
   );

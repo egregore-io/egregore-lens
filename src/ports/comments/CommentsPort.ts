@@ -75,9 +75,15 @@ export type CommentEntryView = {
   threadId: string;
   /**
    * `label` is the stored author label (for `reply_door`, the captured
-   * recipient's label, or its id). For `unrecognised` it is not an identity.
+   * recipient's label, or its id). For `unrecognised` it is empty: no stored
+   * label is exposed.
+   *
+   * `id` is the stored author id, present only on recognised agent rows
+   * (`agent`, `reply_door`) that have one. It is display seed material for an
+   * avatar, not authenticated caller proof, never a capability or request id,
+   * and not qualified by source, so two sources can share one.
    */
-  author: { kind: CommentAuthorKind; label: string };
+  author: { kind: CommentAuthorKind; label: string; id?: string };
   provenance: CommentProvenance;
   body: string;
   createdAt: number;

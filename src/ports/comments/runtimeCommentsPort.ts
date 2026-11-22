@@ -193,15 +193,28 @@ function entryView(entry: CommentEntry): CommentEntryView {
     alias: entry.ref,
     number: entry.number,
     threadId: entry.thread_id,
-    author: {
-      kind: AUTHOR_KIND[provenance],
-      label: entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance],
-    },
+    author: authorView(entry, provenance),
     provenance,
     body: String(entry.body ?? ""),
     createdAt: entry.created_at,
     delivery: (Array.isArray(entry.recipients) ? entry.recipients : []).map(deliveryView),
   };
+}
+
+/**
+ * The author as the view may show it. An unrecognised row exposes neither its
+ * stored label nor its stored id. Only a recognised agent row (a verified
+ * relay or a door reply) carries the stored author id, as avatar seed
+ * material: it is read from the stored author alone, never from a capability,
+ * relay or request id, and it is not authenticated caller proof.
+ */
+function authorView(entry: CommentEntry, provenance: CommentProvenance): CommentEntryView["author"] {
+  const kind = AUTHOR_KIND[provenance];
+  if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
+  const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
+  const storedId = entry.author?.id;
+  const agentRow = provenance === "relay" || provenance === "reply_door";
+  return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
 }
 
 /**

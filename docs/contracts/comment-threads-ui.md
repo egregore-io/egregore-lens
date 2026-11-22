@@ -52,7 +52,17 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
     label is the captured author label, else its id).
   - Anything else (an unknown or missing source, a relay without its ids or
     agent author, malformed or incomplete door evidence): `unrecognised`,
-    never falling through to the user or to a verified agent.
+    never falling through to the user or to a verified agent. Its view
+    author is `{kind: "unrecognised", label: ""}`: no stored label and no
+    stored id is exposed.
+
+  The author view's optional `id` is the stored author id, set only on a
+  recognised agent row (`agent` or `reply_door`) that has a non-empty one,
+  and read from the stored author alone (never from a capability, relay or
+  request id). It is display seed material for an avatar, not authenticated
+  caller proof. It is not qualified by source, so two sources (or two
+  surfaces) can give the same id and draw the same avatar: the same mark
+  never claims the same identity. The user's rows carry no `id`.
 
   The capability id is a provenance reference, not a credential: the adapter
   reads it only to recognise the row and never copies it into the view. A
@@ -240,7 +250,10 @@ It must behave as follows; each line is tested.
   port call through the real bindings to a fake Electron backend; mapping of
   aliases, relay authorship and receipts; the four provenance cases (door
   replies with their label, malformed door evidence, unknown sources and
-  relays without evidence as unrecognised); typed errors, `store_unavailable`
+  relays without evidence as unrecognised); the stored author id only on
+  recognised agent rows (none on the user's rows, none without a stored id,
+  never a capability or message id) and no stored label or id on
+  unrecognised rows; typed errors, `store_unavailable`
   first whatever its reason says, a missing bridge still `unavailable`;
   subject keys; only comment verbs called.
 - `src/runtime/agui/commentThreadsChangedDelivery.test.tsx`: real frame →

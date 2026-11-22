@@ -136,10 +136,10 @@
   }
 
   .lens-comments-unavailable[data-reason="store"] .lens-comments-state-icon {
-    color: var(--lens-status-warning);
+    color: var(--lens-warning);
   }
 
-  /* Announced with its status region, not drawn. */
+  /* The panel's announcer, and any line that is announced, not drawn. */
   .lens-comments-sr-only {
     position: absolute;
     width: 1px;
@@ -180,6 +180,11 @@
   .lens-comments-notice[data-tone="error"] {
     border-color: var(--lens-status-danger);
     color: var(--lens-status-danger);
+  }
+
+  /* An outcome of a refused store (not saved): seen, not announced again. */
+  .lens-comments-notice[data-tone="read-only"] {
+    color: var(--lens-text-secondary);
   }
 
   .lens-comments-notice-detail {
@@ -305,14 +310,21 @@
     font-weight: var(--lens-font-weight-regular);
   }
 
+  /* One line at any width: avatar, icon, time and alias keep their size and
+     the name gives way (ellipsis), so the alias never wraps or overflows. */
   .lens-comments-entry-head {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--lens-space-2);
+    min-width: 0;
   }
 
   .lens-comments-author {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: 600;
   }
 
@@ -357,11 +369,12 @@
 
   /* Provenance and info icons: buttons whose names say what they mean. */
   .lens-comments-mark {
+    flex: none;
     color: var(--lens-text-muted);
   }
 
   .lens-comments-mark[data-provenance="unrecognised"] {
-    color: var(--lens-status-warning);
+    color: var(--lens-warning);
   }
 
   .lens-comments-mark-icon {
@@ -390,6 +403,16 @@
     line-height: var(--lens-line-normal);
   }
 
+  /* Radix focuses the popover when it opens: Lens's focus colour, not the
+     browser's default outline; collision padding keeps it off the edge. */
+  .lens-comments-explain:focus {
+    outline: none;
+  }
+
+  .lens-comments-explain:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+  }
+
   .lens-comments-explain-title {
     margin: 0;
     font-weight: 600;
@@ -408,12 +431,15 @@
   }
 
   .lens-comments-time {
+    flex: none;
+    white-space: nowrap;
     color: var(--lens-text-muted);
     font-size: var(--lens-text-xs);
   }
 
   .lens-comments-entry-alias {
     margin-inline-start: auto;
+    flex: none;
   }
 
   .lens-comments-body {

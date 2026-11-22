@@ -39,7 +39,12 @@ export const THREAD_PAGE_SIZE = 10;
 export const ENTRY_PAGE_SIZE = 20;
 export const OLDER_ENTRIES_PAGE_SIZE = 50;
 
-export type CommentNotice = { message: string; detail: string | null };
+/**
+ * An operation's outcome for the UI. `code` keeps the typed reason when the
+ * comment store was refused (never matched from the backend's words), so the
+ * panel can show the outcome without announcing the same refusal twice.
+ */
+export type CommentNotice = { message: string; detail: string | null; code?: "store_unavailable" };
 
 export type CommentThreadState = {
   thread: CommentThreadView;
@@ -131,6 +136,7 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
 const READ_ONLY: CommentNotice = {
   message: "Not saved: comments are read-only right now.",
   detail: null,
+  code: "store_unavailable",
 };
 
 function isStoreRefusal(problem: CommentsPortError): boolean {
@@ -168,7 +174,8 @@ function failure(error: unknown): CommentsPortError {
 }
 
 function notice(message: string, error: CommentsPortError): CommentNotice {
-  return { message, detail: error.message || null };
+  const detail = error.message || null;
+  return isStoreRefusal(error) ? { message, detail, code: "store_unavailable" } : { message, detail };
 }
 
 /** Keep older comments already loaded when they join up with the refreshed page. */

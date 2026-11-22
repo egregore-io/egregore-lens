@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   CircleHelp,
@@ -124,6 +125,16 @@ export function CommentNoticeLine({
   notice: CommentNotice;
   tone?: "error" | "info";
 }) {
+  // A refused store's outcome (a write not saved) stays visible as plain
+  // text: the panel's announcer already speaks for that one refusal.
+  if (notice.code === "store_unavailable") {
+    return (
+      <div className="lens-comments-notice" data-tone="read-only">
+        <span>{notice.message}</span>
+        {notice.detail ? <span className="lens-comments-notice-detail">{notice.detail}</span> : null}
+      </div>
+    );
+  }
   return (
     <div className="lens-comments-notice" data-tone={tone} role={tone === "error" ? "alert" : "status"}>
       <span>{notice.message}</span>
@@ -138,12 +149,16 @@ export function CommentNoticeLine({
  * Enter or Space (a native button). Escape closes the popover and focus
  * returns to the button. Nothing it says is hover-only.
  */
+/** The gap an explanation popover keeps from the window edge (the `--lens-space-2` step). */
+const EXPLAIN_EDGE_GAP_PX = 8;
+
 function CommentExplainButton({
   icon: Icon,
   name,
   tooltip,
   title,
   provenance,
+  buttonRef,
   children,
 }: {
   icon: LucideIcon;
@@ -155,6 +170,8 @@ function CommentExplainButton({
   title: string;
   /** Which provenance case the icon stands for (entry rows only). */
   provenance?: "relay" | "reply_door" | "unrecognised";
+  /** The button itself, for a caller that must move focus to it. */
+  buttonRef?: Ref<HTMLButtonElement>;
   children?: ReactNode;
 }) {
   const titleId = useId();
@@ -165,6 +182,7 @@ function CommentExplainButton({
           <TooltipTrigger asChild>
             <PopoverTrigger asChild>
               <Button
+                ref={buttonRef}
                 variant="ghost"
                 size="icon-xs"
                 className="lens-comments-mark"
@@ -177,7 +195,12 @@ function CommentExplainButton({
           </TooltipTrigger>
           <TooltipContent>{tooltip}</TooltipContent>
         </TooltipRoot>
-        <PopoverContent align="start" className="lens-comments-explain" aria-labelledby={titleId}>
+        <PopoverContent
+          align="start"
+          collisionPadding={EXPLAIN_EDGE_GAP_PX}
+          className="lens-comments-explain"
+          aria-labelledby={titleId}
+        >
           <p id={titleId} className="lens-comments-explain-title">
             {title}
           </p>
@@ -305,30 +328,49 @@ export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
 }
 
 /**
- * A refused comment store, compact: a lock and "Comments are read-only". The
- * full sentences and the backend's reason are announced with the status
- * region (a visually hidden line) and shown in the info button's popover.
+ * The panel's one announcer: a polite, atomic status region that is always
+ * rendered, empty until the store is refused, and then holds the full
+ * sentences and the backend's reason. Updating text in a region that already
+ * exists is what screen readers announce reliably; nothing interactive is in
+ * it. Visually hidden: the banner below is what is seen.
  */
-export function CommentStoreReadOnly({ reason }: { reason: string }) {
+export function CommentStoreAnnouncer({ reason }: { reason: string | null }) {
   return (
-    <div className="lens-comments-unavailable" data-reason="store" role="status">
-      <Lock aria-hidden="true" data-icon="lock" className="lens-comments-state-icon" />
-      <span className="lens-comments-unavailable-text">{STORE_READ_ONLY_TEXT}</span>
-      <span className="lens-comments-sr-only">
-        <span>{STORE_UNAVAILABLE_TEXT}</span> <span>{reason}</span>
-      </span>
-      <CommentExplainButton
-        icon={Info}
-        name={STORE_DETAILS_LABEL}
-        tooltip={STORE_DETAILS_LABEL}
-        title={STORE_READ_ONLY_TEXT}
-      >
-        <p className="lens-comments-explain-note">{STORE_UNAVAILABLE_TEXT}</p>
-        <p className="lens-comments-explain-detail">{reason}</p>
-      </CommentExplainButton>
+    <div className="lens-comments-announcer lens-comments-sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {reason === null ? null : (
+        <>
+          <span>{STORE_UNAVAILABLE_TEXT}</span> <span>{reason}</span>
+        </>
+      )}
     </div>
   );
 }
+
+/**
+ * A refused comment store, compact and seen: a lock, "Comments are
+ * read-only" and the info button, whose popover shows the full sentences and
+ * the backend's reason. Not a live region (`CommentStoreAnnouncer` is).
+ */
+export const CommentStoreReadOnly = forwardRef<HTMLButtonElement, { reason: string }>(
+  function CommentStoreReadOnly({ reason }, infoRef) {
+    return (
+      <div className="lens-comments-unavailable" data-reason="store">
+        <Lock aria-hidden="true" data-icon="lock" className="lens-comments-state-icon" />
+        <span className="lens-comments-unavailable-text">{STORE_READ_ONLY_TEXT}</span>
+        <CommentExplainButton
+          icon={Info}
+          name={STORE_DETAILS_LABEL}
+          tooltip={STORE_DETAILS_LABEL}
+          title={STORE_READ_ONLY_TEXT}
+          buttonRef={infoRef}
+        >
+          <p className="lens-comments-explain-note">{STORE_UNAVAILABLE_TEXT}</p>
+          <p className="lens-comments-explain-detail">{reason}</p>
+        </CommentExplainButton>
+      </div>
+    );
+  },
+);
 
 /** An unavailable subject (or no comments port): its own words, with a distinct icon. */
 export function CommentUnavailableLine({ text, reason }: { text: string; reason: "subject" | "port" }) {
@@ -522,12 +564,20 @@ export function CommentThreadCard({
   );
 }
 
-/** Focus a textarea once it exists, for New thread and Reopen. */
-export function useFocusRequest() {
+/**
+ * Focus a textarea once it exists, for New thread and Reopen. While
+ * `enabled` is false (comments are read-only) a request is retired, not kept,
+ * so a later recovery never pulls focus back into a composer.
+ */
+export function useFocusRequest(enabled = true) {
   const targets = useRef(new Map<string, HTMLTextAreaElement>());
   const [request, setRequest] = useState<string | null>(null);
   useEffect(() => {
     if (!request) return;
+    if (!enabled) {
+      setRequest(null);
+      return;
+    }
     const target = targets.current.get(request);
     if (!target) return;
     target.focus();

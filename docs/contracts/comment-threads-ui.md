@@ -159,7 +159,12 @@ It must behave as follows; each line is tested.
      popover, a dialog labelled by its first line, which restates the
      meaning). Escape closes it and focus returns to the button. Nothing is
      hover-only: the accessible name and the popover carry every tooltip's
-     meaning.
+     meaning. The popovers keep a collision padding from the window edge
+     (local to them) and show Lens's focus outline, not the browser's
+     default. The unrecognised icon uses the defined `--lens-warning` colour.
+   - An entry's head stays on one line at any width: avatar, icon, time and
+     alias keep their size and the name truncates with an ellipsis (its full
+     text stays in the DOM), so the alias never wraps or overflows.
    - Copy: one constant each in `commentFormat.ts` (`RELAY_PROVENANCE_LABEL`,
      `replyDoorAuthorText`, `REPLY_DOOR_TOOLTIP`, `REPLY_DOOR_PROVENANCE_NOTE`,
      `UNRECOGNISED_SOURCE_TEXT`, `UNKNOWN_AUTHOR_NAME`).
@@ -187,14 +192,31 @@ It must behave as follows; each line is tested.
       so it latches before stale content is dropped (a superseded ordinary
       error is still dropped). A refusal answered for an owner that is no
       longer current never latches the current one. The panel shows a
-      compact banner: a lock icon and "Comments are read-only"
-      (`STORE_READ_ONLY_TEXT`) in a `role="status"` region that also
-      carries, visually hidden, the full sentences (`STORE_UNAVAILABLE_TEXT`;
-      they never claim nothing was changed) and the backend's reason, so both
-      are announced with the banner. An info button named "Why comments are
+      compact banner, not itself a live region: a lock icon (the defined
+      `--lens-warning` colour), "Comments are read-only"
+      (`STORE_READ_ONLY_TEXT`) and an info button named "Why comments are
       read-only" (`STORE_DETAILS_LABEL`, tooltip the same, on hover and
-      focus) opens a popover with those sentences and the reason; Escape
-      closes it and focus returns to the button. While latched, the new-thread and
+      focus) whose popover holds the full sentences (`STORE_UNAVAILABLE_TEXT`;
+      they never claim nothing was changed) and the backend's reason; Escape
+      closes it and focus returns to the button.
+      - One announcement: each panel always renders one polite, atomic
+        `role="status"` announcer, visually hidden and empty, and on the
+        transition its text becomes those sentences and the reason. The info
+        button is outside it. A repeated refusal does not change its text;
+        recovery empties it. No alert is raised for the same refusal: an
+        operation's outcome under a refused store (a write not saved, a
+        thread not started, closed or reopened) stays as visible, non-live
+        text, the notice keeping the typed `store_unavailable` code (never
+        matched from the backend's words). Other alerts and receipts are
+        unchanged, and nothing says every pending operation failed.
+      - Focus: if this panel held the focus on a control that the transition
+        removed (focus fell to the body), focus moves to the info button.
+        Never from another pane, never when nothing in the panel was focused
+        (a background refresh), never on a repeated refusal. While read-only
+        a focus request is retired, so a later recovery never pulls focus
+        into a composer.
+
+      While latched, the new-thread and
       reply composers, Send,
       Close/Reopen, New thread, the "Start a thread" empty state, "Show
       older threads" and "Show earlier comments" are hidden (the panel has
@@ -257,12 +279,24 @@ It must behave as follows; each line is tested.
   tooltip anchored to its trigger (the design `PopoverTrigger` forwards its
   ref, `src/ui/design/primitives/overlays/Popover.test.tsx`); no
   capability id and no unrecognised stored label in the DOM. A refused store:
-  the compact banner with its lock, the full copy and reason announced in
-  its status region and behind the info button, no composer, actions or
-  paging, content and drafts kept (the lock's name and tooltip), zero writes
-  and no retry; the missing-subject copy kept distinct with its own icon; an
-  open in flight when the refusal arrives never sends its first comment;
-  recovery on a change event with the draft intact; two panels isolated.
+  the compact banner with its lock, the full copy and reason behind the info
+  button, no composer, actions or paging, content and drafts kept (the lock's
+  name and tooltip), zero writes and no retry; the missing-subject copy kept
+  distinct with its own icon; an open in flight when the refusal arrives
+  never sends its first comment; recovery on a change event with the draft
+  intact; two panels isolated. One announcement: the announcer present and
+  empty before, the same node updated on the transition, the only live
+  region holding the refusal, no alert for it while the refused append's
+  outcome stays as non-live text, the info button outside it, unchanged on a
+  repeat. Focus: moved to the info button only when this panel's focused
+  control disappeared; kept when it stays, is in another pane or nothing was
+  focused; not moved on a repeat; a retired request never refocuses a
+  composer on recovery.
+- `src/ui/features/comments/commentThreadsStyles.test.ts`: the stylesheet's
+  load-bearing rules (the defined `--lens-warning` for the two warning
+  icons, the popover's Lens focus outline, the one-line entry head).
+- `src/ui/features/comments/commentPopover.test.tsx`: the explanation
+  popover opens with a positive collision padding.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
 - `src/ui/features/comments/useCommentThreads.test.tsx`: operation ownership
   across a port and subject change (new thread, append, close), busy through
@@ -331,10 +365,11 @@ It must behave as follows; each line is tested.
 ## Known limits
 
 - Verified by TypeScript tests through a fake Electron backend in jsdom;
-  not in the running app or over Tauri. Visual review, real keyboard use
-  (Enter and Space activation, tab order, Escape in the app) and real
-  screen-reader output (including how the banner's status region is
-  announced) remain acceptance gates, not test claims.
+  not in the running app or over Tauri. Visual review (the warning colour,
+  the popover's edge gap and outline, narrow rows), real keyboard use
+  (Escape returning focus to the icon, the focus move to the info button)
+  and real screen-reader output (the announcer spoken once, with focus
+  moving at the same moment) remain acceptance gates, not test claims.
 - The copy is the owner's except one new short string, provisional:
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.

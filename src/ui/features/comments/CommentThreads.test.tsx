@@ -863,9 +863,12 @@ describe("CommentThreads: a refused comment store", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
 
     expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
-    const alert = within(threadCard("TH-1")).getByRole("alert");
-    expect(alert.textContent).toContain("Not saved.");
-    expect(alert.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    // The refused append's outcome stays visible, but is not a second live
+    // announcement of the same refusal.
+    const outcome = within(threadCard("TH-1")).getByText("Not saved.").closest<HTMLElement>(".lens-comments-notice")!;
+    expect(outcome.textContent).toContain("Not saved.");
+    expect(outcome.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(within(threadCard("TH-1")).queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(within(threadCard("TH-1")).getByText("Still mine")).toBeTruthy();
     const settled = backend.state.calls.length;
@@ -1141,17 +1144,18 @@ describe("CommentThreads: visual rows and states", () => {
       expect(node).not.toBeNull();
       return node!;
     });
-    expect(banner.getAttribute("role")).toBe("status");
+    // The visible banner is not itself a live region: the panel's stable
+    // announcer speaks for the refusal.
+    expect(banner.getAttribute("role")).toBeNull();
     expect(within(banner).getByText(STORE_READ_ONLY_TEXT)).toBeTruthy();
     expect(banner.querySelector('svg[data-icon="lock"]')?.getAttribute("aria-hidden")).toBe("true");
-    // Announced: the status region carries the full sentences and the reason,
-    // as a visually hidden line, not as inline paragraph text.
-    expect(banner.textContent).toContain(STORE_UNAVAILABLE_TEXT);
-    expect(banner.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
-    expect(within(banner).getByText(STORE_UNAVAILABLE_TEXT).closest(".lens-comments-sr-only")).not.toBeNull();
-    expect(
-      within(banner).getByText(`comment store unavailable: ${REFUSED_REASON}`).closest(".lens-comments-sr-only"),
-    ).not.toBeNull();
+    // Announced: the announcer carries the full sentences and the reason, as
+    // a visually hidden line, not as inline paragraph text.
+    const region = announcerOf(panel())!;
+    expect(region.textContent).toContain(STORE_UNAVAILABLE_TEXT);
+    expect(region.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(region.classList.contains("lens-comments-sr-only")).toBe(true);
+    expect(banner.textContent).not.toContain(STORE_UNAVAILABLE_TEXT);
 
     // Reachable: the info button states its meaning and opens the details.
     const info = within(banner).getByRole("button", { name: STORE_DETAILS_LABEL });
@@ -1196,5 +1200,181 @@ describe("CommentThreads: visual rows and states", () => {
     expect(panel().querySelector('[data-reason="store"]')).toBeNull();
     expect(screen.queryByText(STORE_READ_ONLY_TEXT)).toBeNull();
     expect(screen.queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull();
+  });
+});
+
+/** The panel's one stable announcer for the switch to read-only. */
+function announcerOf(scope: HTMLElement) {
+  return scope.querySelector<HTMLElement>(".lens-comments-announcer");
+}
+
+/** Every element that announces its changes (a live region). */
+function liveRegions(root: HTMLElement) {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>('[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])'),
+  );
+}
+
+describe("CommentThreads: one announcement and focus on a refused store", () => {
+  it("announces the refusal once, by updating a stable status region that started empty, with no competing alert", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    const region = announcerOf(panel());
+    expect(region).not.toBeNull();
+    expect(region!.getAttribute("role")).toBe("status");
+    expect(region!.getAttribute("aria-live")).toBe("polite");
+    expect(region!.getAttribute("aria-atomic")).toBe("true");
+    expect(region!.textContent).toBe("");
+
+    fireEvent.change(box, { target: { value: "Still mine" } });
+    backend.comments.refuse(REFUSED_REASON);
+    const before = backend.state.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
+    await waitFor(() => expect(region!.textContent).toContain(STORE_UNAVAILABLE_TEXT));
+    // The same node, updated in place.
+    expect(announcerOf(panel())).toBe(region);
+    expect(region!.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    // Exactly one live region speaks for this refusal, and no alert does.
+    expect(liveRegions(document.body).filter((node) => node.textContent?.includes(REFUSED_REASON))).toEqual([
+      region,
+    ]);
+    expect(within(panel()).queryAllByRole("alert")).toEqual([]);
+    // The refused append's own outcome stays inspectable, as non-live text.
+    const outcome = within(threadCard("TH-1")).getByText("Not saved.");
+    expect(outcome.closest('[role="alert"], [role="status"], [aria-live]')).toBeNull();
+    // The interactive info button is outside the announcing text.
+    const info = within(panel()).getByRole("button", { name: STORE_DETAILS_LABEL });
+    expect(region!.contains(info)).toBe(false);
+    // The draft is kept and nothing else was written.
+    expect(within(threadCard("TH-1")).getByText("Still mine")).toBeTruthy();
+    await flush();
+    expect(writesSince(before)).toEqual(["comments.entry_append"]);
+
+    // A repeated refusal changes nothing that would be spoken again.
+    const text = region!.textContent;
+    refreshA1();
+    await flush();
+    await flush();
+    expect(region!.textContent).toBe(text);
+    expect(within(panel()).queryAllByRole("alert")).toEqual([]);
+  });
+
+  it("moves focus to the info button when this panel's focused control disappears on the switch to read-only, and never again on a repeat", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), {
+      target: { value: "Still mine" },
+    });
+    const send = screen.getByRole("button", { name: "Send comment on TH-1" });
+    act(() => send.focus());
+    expect(document.activeElement).toBe(send);
+    backend.comments.refuse(REFUSED_REASON);
+    fireEvent.click(send);
+
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await waitFor(() => expect(document.activeElement).toBe(info));
+    expect(within(threadCard("TH-1")).getByRole("note", { name: KEPT_DRAFT_LABEL }).textContent).toContain(
+      "Still mine",
+    );
+
+    // A second refusal while latched moves nothing.
+    act(() => info.blur());
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+    refreshA1();
+    await flush();
+    await flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps the focus where it is when the focused control stays, is in another pane, or nothing is focused (a background refresh)", async () => {
+    await openThreadWith("a1", ["Before"]);
+    await openThreadWith("b1", ["About B"]);
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <CommentThreads subject={subjectA} label="A comments" />
+        <CommentThreads subject={subjectB} label="B comments" />
+      </>,
+    );
+    const a = panel("A comments");
+    const b = panel("B comments");
+    await within(a).findByRole("textbox", { name: "Comment on TH-1" });
+    await within(b).findByRole("textbox", { name: "Comment on TH-2" });
+
+    // Focus in another pane: a background refresh refused for A takes nothing.
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(a).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(elsewhere);
+    cleanup();
+    backend.comments.restore();
+
+    // A focused control that stays in the panel keeps the focus.
+    render(<CommentThreads subject={subjectA} />);
+    const copy = await within(panel()).findByRole("button", { name: "Copy thread alias TH-1" });
+    act(() => copy.focus());
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(copy);
+    cleanup();
+    backend.comments.restore();
+
+    // Nothing focused: a background refresh moves no focus.
+    render(<CommentThreads subject={subjectA} />);
+    await within(panel()).findByRole("textbox", { name: "Comment on TH-1" });
+    expect(document.activeElement).toBe(document.body);
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("retires an obsolete focus request, so a later recovery never pulls focus into a composer; the draft is kept", async () => {
+    render(
+      <Bridge>
+        <CommentThreads subject={subjectA} />
+      </Bridge>,
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Kick off" },
+    });
+    backend.comments.hold("comments.thread_open");
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    await flush();
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    backend.comments.stopHolding("comments.thread_open");
+    await act(async () => {
+      backend.comments.release("comments.thread_open");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+    const card = await waitFor(() => threadCard("TH-1"));
+    expect(within(card).getByText("Kick off")).toBeTruthy();
+
+    // The store is back; another surface's write triggers one fresh read.
+    backend.comments.restore();
+    await act(async () => {
+      await domain.appendComment("thread-1", { kind: "note", body: "From elsewhere" });
+    });
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    const composer = (await within(threadCard("TH-1")).findByRole("textbox", {
+      name: "Comment on TH-1",
+    })) as HTMLTextAreaElement;
+    expect(composer.value).toBe("Kick off");
+    await flush();
+    await flush();
+    expect(document.activeElement).not.toBe(composer);
+    // Recovery empties the announcer without a new announcement of its own.
+    expect(announcerOf(panel())!.textContent).toBe("");
   });
 });

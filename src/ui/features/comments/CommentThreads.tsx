@@ -1,5 +1,5 @@
 import "./comment-threads.css";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Button } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -21,6 +21,7 @@ import {
   CommentComposer,
   CommentKeptDraft,
   CommentNoticeLine,
+  CommentStoreAnnouncer,
   CommentStoreReadOnly,
   CommentSubjectChip,
   CommentThreadCard,
@@ -69,12 +70,16 @@ function CommentThreadsPanel({
   const [drafts, setDrafts] = useState<CommentDrafts>(NO_DRAFTS);
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   const [composingNew, setComposingNew] = useState<string | null>(null);
-  const focus = useFocusRequest();
 
   const unavailable = Boolean(unavailableReason) || state.unavailable;
   // A refused comment store (latched in the hook, which also refuses these
   // actions itself): no write and no older page until it recovers.
   const storeRefused = state.storeUnavailable;
+  // While read-only, a focus request is retired rather than kept for later.
+  const focus = useFocusRequest(storeRefused === null);
+  const panelRef = useRef<HTMLElement>(null);
+  const infoRef = useRef<HTMLButtonElement>(null);
+  useStoreRefusalFocus(storeRefused !== null, panelRef, infoRef);
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
@@ -198,7 +203,7 @@ function CommentThreadsPanel({
   };
 
   return (
-    <section className="lens-comments" aria-label={label}>
+    <section ref={panelRef} className="lens-comments" aria-label={label}>
       <header className="lens-comments-head">
         <h3 className="lens-comments-title">Comments</h3>
         {state.threads.length ? (
@@ -221,7 +226,8 @@ function CommentThreadsPanel({
         ) : null}
       </header>
       <CommentSubjectChip subject={subject} />
-      {storeRefused ? <CommentStoreReadOnly reason={storeRefused.reason} /> : null}
+      <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
+      {storeRefused ? <CommentStoreReadOnly ref={infoRef} reason={storeRefused.reason} /> : null}
       {unavailable ? (
         <CommentUnavailableLine
           reason={unavailableReason || port ? "subject" : "port"}
@@ -275,6 +281,43 @@ function CommentThreadsPanel({
       ) : null}
     </section>
   );
+}
+
+/**
+ * On the switch to read-only (the store refused), move focus to the banner's
+ * info button only if this panel held the focus on a control the switch
+ * removed (focus fell to the body). The switching render still sees the old
+ * DOM, so it records whether the panel held the focus before the commit takes
+ * the controls away. Never on a repeated refusal, never from another pane,
+ * never when nothing in the panel was focused (a background refresh).
+ */
+function useStoreRefusalFocus(
+  latched: boolean,
+  panel: RefObject<HTMLElement>,
+  info: RefObject<HTMLButtonElement>,
+) {
+  const wasLatched = useRef(latched);
+  const heldFocus = useRef(false);
+  if (latched && !wasLatched.current) heldFocus.current = focusIsWithin(panel.current);
+  useLayoutEffect(() => {
+    if (latched && !wasLatched.current && heldFocus.current && focusWasLost()) {
+      info.current?.focus();
+    }
+    heldFocus.current = false;
+    wasLatched.current = latched;
+  }, [latched, panel, info]);
+}
+
+function focusIsWithin(node: HTMLElement | null): boolean {
+  if (!node || typeof document === "undefined") return false;
+  const active = document.activeElement;
+  return Boolean(active && active !== document.body && node.contains(active));
+}
+
+/** The focused control is gone: focus is on the body, nowhere, or on a removed node. */
+function focusWasLost(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected;
 }
 
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {

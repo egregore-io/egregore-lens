@@ -19,7 +19,10 @@ import {
 } from "./ProjectNexusIntegration";
 import nexusManifest from "../lens-plugin.json";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
 
 const GATEWAY = "http://127.0.0.1:7777";
 const OTHER_GATEWAY = "http://localhost:7777";
@@ -204,6 +207,67 @@ describe("Nexus project integration: threads", () => {
 });
 
 describe("Nexus project integration: linking threads", () => {
+  it("keeps both section headers above their own rows and remembers each disclosure on reopen", () => {
+    const ui = fakeUi({
+      members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })],
+      threads: [{ name: "release", members: [], lastAt: 1 }],
+    });
+    render(view({ ui, runtimeLinkActions: fakeActions() }));
+    openPicker();
+    const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name} 1$`) });
+    for (const name of ["Agents", "Channels"]) {
+      const button = header(name);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      const rows = document.getElementById(button.getAttribute("aria-controls")!);
+      expect(rows?.classList.contains("nx-project-picker-rows")).toBe(true);
+      expect(rows?.contains(button)).toBe(false);
+    }
+    fireEvent.click(header("Agents"));
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("option", { name: "Ada" })).toBeNull();
+    expect(screen.getByRole("option", { name: "#release" })).toBeTruthy();
+    fireEvent.keyDown(header("Agents"), { key: "Escape" });
+    openPicker();
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.change(pickerInput(), { target: { value: "ad" } });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("option", { name: "Ada" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Channels 0" })).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Channels" })).getByText("No matches")).toBeTruthy();
+    fireEvent.change(pickerInput(), { target: { value: "" } });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(header("Agents"), { key: "ArrowRight" });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(header("Channels"), { key: "ArrowLeft" });
+    expect(header("Channels").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(header("Channels"), { key: "Enter" });
+    expect(header("Channels").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("moves from the last eligible agent to the first eligible channel with the arrow keys", () => {
+    render(view({
+      ui: fakeUi({
+        members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })],
+        threads: [
+          { name: "linked", members: [], lastAt: 1 },
+          { name: "release", members: [], lastAt: 2 },
+        ],
+      }),
+      runtimeLinks: [runtimeLink("nexus-thread", "linked")],
+      runtimeLinkActions: fakeActions(),
+    }));
+    openPicker();
+    const input = pickerInput();
+    const activeLabel = () => document.getElementById(input.getAttribute("aria-activedescendant")!)?.getAttribute("aria-label");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Ada");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("#release");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(activeLabel()).toBe("Ada");
+  });
+
   it("opens one searchable picker with both groups and checked, disabled local links", () => {
     const actions = fakeActions();
     render(view({
@@ -225,7 +289,7 @@ describe("Nexus project integration: linking threads", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     openPicker();
     expect(document.querySelector("select")).toBeNull();
-    const list = screen.getByRole("listbox");
+    const list = screen.getByRole("dialog", { name: "Link an agent or channel" });
     expect(within(list).getAllByRole("group")).toEqual([
       within(list).getByRole("group", { name: "Agents" }),
       within(list).getByRole("group", { name: "Channels" }),

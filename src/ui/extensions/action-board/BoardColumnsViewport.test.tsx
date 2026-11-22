@@ -9,13 +9,16 @@ it("pins the header and editor footer to the visible page edges when an intermed
   render(
     <div data-testid="page" style={{ overflowY: "auto" }}>
       <div style={{ overflowY: "auto" }}>
-        <BoardColumnsViewport className="lens-project-action-board">Cards</BoardColumnsViewport>
+        <BoardColumnsViewport className="lens-project-action-board" columnClassName="lens-project-action-column"
+          columns={[]} columnProps={() => { throw new Error("No columns"); }}>
+          {() => null}
+        </BoardColumnsViewport>
       </div>
     </div>,
   );
   const page = screen.getByTestId("page");
   const lane = screen.getByRole("region", { name: "Status columns" });
-  const frame = lane.parentElement!;
+  const frame = lane.parentElement!.parentElement!;
   for (const [node, top, height, content] of [
     [page, 60, 400, 1500], [frame, -100, 1200, 1200], [lane, -100, 1200, 1200],
   ] as const) {

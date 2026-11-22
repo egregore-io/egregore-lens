@@ -95,11 +95,11 @@ describe("Projects outline: project, track, task", () => {
       ],
     });
     expect(rowIds(result, "pa")).toEqual([
-      "doing",
-      "review",
       "todo-high-new",
       "todo-high-old",
       "todo-low",
+      "doing",
+      "review",
       "done",
     ]);
   });

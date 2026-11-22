@@ -1,8 +1,9 @@
-import { BoardColumnsViewport } from "./BoardColumnsViewport";
+import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,7 +21,6 @@ import {
 import type { ProjectIntegrationHeaderControlsProps } from "@/ports";
 import {
   actionDisplayTitle,
-  KANBAN_STATUSES,
   statusLabel,
   type ActionItem,
   type ActionStatus,
@@ -41,7 +41,6 @@ import {
   updateActionBoardItem,
   writeOverviewPanelView,
   type ActionBoardSelection,
-  type OverviewPanelView,
 } from "./actionBoardStore";
 import {
   ActionBoardDetailPanel,
@@ -50,6 +49,7 @@ import {
   VIEW_TOGGLES,
 } from "./ActionBoardSurface";
 import { useActionCardDrag } from "./useActionCardDrag";
+import { CopyAlias } from "./ActionBoardShared";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
 import { EXPAND_MS, ExpandInPlace, revealExpanded, useExpandMotion } from "./ActionBoardExpand";
 
@@ -118,6 +118,7 @@ function ActionBoardProjectIntegration(props: ProjectIntegrationRenderProps) {
 
   return (
     <ActionBoardProjectIntegrationView
+      key={props.projectId}
       {...props}
       items={items}
       onRefresh={refresh}
@@ -189,7 +190,8 @@ export function ActionBoardProjectIntegrationView({
     };
   };
 
-  const view = usePanelView();
+  const { view, widthProbe } = usePanelView();
+  const [expandedGroup, setExpandedGroup] = useState<ActionStatus | null>(null);
   const baseId = useId();
   const stageLabelId = (stage: ActionStatus) => `${baseId}-stage-${stage}`;
   const ownerId = (row: ActionItem) => `${baseId}-owner-${row.id}`;
@@ -217,26 +219,51 @@ export function ActionBoardProjectIntegrationView({
     const stageId = grouped ? stageLabelId(row.status) : `${baseId}-row-stage-${row.id}`;
     return (
       <div key={row.id} className="lens-project-action-item" data-open={task.openId === row.id ? "true" : undefined}>
-        <button {...cardToggle(row)} className="lens-project-action-row" aria-describedby={describedBy(row, stageId)}>
+        <div className="lens-project-action-row">
           <ChevronRight aria-hidden="true" className="lens-board-outline-chevron lens-project-action-caret" />
-          <span className="lens-board-ref-column" title={row.ref ?? undefined}>{row.ref}</span>
-          <span id={titleId(row)} className="lens-project-action-title" title={actionDisplayTitle(row)}>
-            {actionDisplayTitle(row)}
+          <span className="lens-board-ref-column">
+            {row.ref && <CopyAlias alias={row.ref} what="task" />}
           </span>
-          {!grouped && <ActionTracker row={row} />}
-          {grouped ? null : (
-            <span id={stageId} className="lens-project-action-stage" data-stage={row.status}>
-              {statusLabel(row.status)}
-            </span>
-          )}
-          <ActionItemMeta item={row} ownerLabelId={ownerId(row)} ageLabelId={ageId(row)} />
-        </button>
+          <button {...cardToggle(row)} className="lens-project-action-row-toggle"
+            title={actionDisplayTitle(row)} aria-describedby={describedBy(row, stageId)}>
+            <span id={titleId(row)} className="lens-project-action-title">{actionDisplayTitle(row)}</span>
+            {!grouped && <ActionTracker row={row} />}
+            {!grouped && (
+              <span id={stageId} className="lens-project-action-stage" data-stage={row.status}>
+                {statusLabel(row.status)}
+              </span>
+            )}
+            <ActionItemMeta item={row} ownerLabelId={ownerId(row)} ageLabelId={ageId(row)} />
+          </button>
+        </div>
         {expansion(row, "overview-row")}
       </div>
     );
   };
 
-  const visibleRows = mode === "summary" ? rows.filter((row) => row.status !== "done").slice(0, 5) : rows;
+  const columns = useMemo(() => statusColumns(rows), [rows]);
+  const groups = columns.map(column => {
+    const expanded = expandedGroup === column.status;
+    const preview = column.items.slice(0, PREVIEW_LIMIT);
+    // A moved or restored selection must keep its editor and unsaved work.
+    const selected = column.items.find(item => item.id === task.openId);
+    if (selected && !preview.includes(selected)) preview[preview.length - 1] = selected;
+    return { ...column, shown: expanded ? column.items : preview, expanded };
+  });
+  const more = (group: typeof groups[number]) => {
+    const remaining = group.items.length - PREVIEW_LIMIT;
+    if (remaining <= 0) return null;
+    const label = group.expanded ? "Show fewer" : `+${remaining} more`;
+    return (
+      <button type="button" className="lens-project-action-more" aria-label={`${label} · ${statusLabel(group.status)}`}
+        aria-expanded={group.expanded} onClick={() => setExpandedGroup(group.expanded ? null : group.status)}>
+        {label}
+      </button>
+    );
+  };
+  const visibleRows = mode === "summary"
+    ? rows.filter(row => row.status !== "done").slice(0, 5)
+    : groups.flatMap(group => group.shown);
   let cards;
   if (rows.length === 0) {
     cards = <div className="lens-project-integration-empty">No actions in this project.</div>;
@@ -244,9 +271,9 @@ export function ActionBoardProjectIntegrationView({
     cards = (
       <div className="lens-project-action-summary">
         <div className="lens-project-action-counts">
-          {KANBAN_STATUSES.map((stage) => (
-            <span key={stage}>
-              {statusLabel(stage)} {rows.filter((row) => row.status === stage).length}
+          {columns.map(({ status, items }) => (
+            <span key={status}>
+              {statusLabel(status)} {items.length}
             </span>
           ))}
         </div>
@@ -258,8 +285,8 @@ export function ActionBoardProjectIntegrationView({
   } else if (view === "list") {
     cards = (
       <div className="lens-project-action-rows lens-project-action-list">
-        {KANBAN_STATUSES.map((stage) => {
-          const staged = rows.filter((row) => row.status === stage);
+        {groups.map((group) => {
+          const { status: stage, items: staged } = group;
           if (staged.length === 0) return null;
           return (
             <div key={stage} role="group" aria-labelledby={stageLabelId(stage)} className="lens-project-action-group">
@@ -268,7 +295,8 @@ export function ActionBoardProjectIntegrationView({
                 <span id={stageLabelId(stage)}>{statusLabel(stage)}</span>
                 <span className="lens-project-action-count">{staged.length}</span>
               </div>
-              {staged.map((row) => listRow(row, true))}
+              {group.shown.map((row) => listRow(row, true))}
+              {more(group)}
             </div>
           );
         })}
@@ -276,24 +304,19 @@ export function ActionBoardProjectIntegrationView({
     );
   } else {
     cards = (
-      <BoardColumnsViewport className="lens-project-action-board">
-        {KANBAN_STATUSES.map((stage) => {
-          const staged = rows.filter((row) => row.status === stage);
+      <BoardColumnsViewport className="lens-project-action-board" columnClassName="lens-project-action-column"
+        columns={groups} columnProps={drag.columnProps} openId={task.openId}>
+        {(group) => {
+          const { status: stage, items: staged } = group;
           return (
-            <section
-              key={stage}
-              className="lens-project-action-column"
-              {...drag.columnProps(stage)}
-              data-stage={stage}
-              data-open={staged.some((row) => row.id === task.openId) ? "true" : undefined}
-            >
+            <>
               <header className="lens-project-action-column-head">
                 <StageDot stage={stage} />
                 <h4 id={stageLabelId(stage)}>{statusLabel(stage)}</h4>
                 <span className="lens-project-action-count">{staged.length}</span>
               </header>
               <div className="lens-project-action-column-cards">
-                {staged.map((row) => (
+                {group.shown.map((row) => (
                   <article key={row.id} data-selected={task.openId === row.id ? "true" : undefined}>
                     <ActionCardFace
                       dragProps={drag.cardProps(row.id)}
@@ -310,10 +333,11 @@ export function ActionBoardProjectIntegrationView({
                     {expansion(row, "card")}
                   </article>
                 ))}
+                {more(group)}
               </div>
-            </section>
+            </>
           );
-        })}
+        }}
       </BoardColumnsViewport>
     );
   }
@@ -334,7 +358,10 @@ export function ActionBoardProjectIntegrationView({
       }}
     >
       <TaskDiscussionSummaries tasks={visibleRows}>
-        <div className="lens-project-action-cards">{cards}</div>
+        <div className="lens-project-action-cards" data-expanded-group={expandedGroup ?? undefined}>
+          {widthProbe}
+          {cards}
+        </div>
       </TaskDiscussionSummaries>
     </div>
   );
@@ -494,13 +521,28 @@ function StageDot({ stage }: { stage: ActionStatus }) {
 
 const PANEL_VIEW_TOGGLES = VIEW_TOGGLES.filter((toggle) => toggle.id === "list" || toggle.id === "kanban");
 
-/**
- * The Overview panel's own view (List or Board), stored by the store for
- * every project's panel: never the project tab's or the surface's view.
- * Calendar stays on the Action Board tab (Go to Action Board).
- */
-function usePanelView(): OverviewPanelView {
-  return useSyncExternalStore(subscribeOverviewPanelView, readOverviewPanelView, readOverviewPanelView);
+const PREVIEW_LIMIT = 3;
+
+function usePanelView() {
+  const saved = useSyncExternalStore(subscribeOverviewPanelView, readOverviewPanelView, readOverviewPanelView);
+  const probe = useRef<HTMLSpanElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  // CSS measures the widget. Observing the query result lets the header and
+  // body agree on the active view without writing a transient preference.
+  useLayoutEffect(() => {
+    const node = probe.current;
+    if (!node) return;
+    const update = () => setNarrow(node.getBoundingClientRect().width > 0);
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(node);
+    return () => observer?.disconnect();
+  }, []);
+  return {
+    view: narrow ? "list" as const : saved,
+    narrow,
+    widthProbe: <span ref={probe} aria-hidden="true" className="lens-board-width-probe" />,
+  };
 }
 
 const CALENDAR_LINK_NAME = "Open Calendar on the Action Board tab";
@@ -512,15 +554,23 @@ const CALENDAR_LINK_NAME = "Open Calendar on the Action Board tab";
  * own in-memory route), never the panel's stored view.
  */
 function ActionBoardPanelHeaderControls({ mode, projectId, openProjectView }: ProjectIntegrationHeaderControlsProps) {
-  const view = usePanelView();
   if (mode !== "expanded") return null;
+  return <ExpandedPanelHeader projectId={projectId} openProjectView={openProjectView} />;
+}
+
+function ExpandedPanelHeader({ projectId, openProjectView }: Pick<ProjectIntegrationHeaderControlsProps, "projectId" | "openProjectView">) {
+  const { view, narrow, widthProbe } = usePanelView();
   return (
     <div className="lens-project-action-view-switch u-row">
+      {widthProbe}
       <ActionBoardViewToggles
         compact
         toggles={PANEL_VIEW_TOGGLES}
+        disabledReasons={narrow ? { kanban: "Board view needs a wider widget (28rem)." } : undefined}
         view={view}
-        onChoose={(id) => writeOverviewPanelView(overviewPanelView(id))}
+        onChoose={(id) => {
+          if (!narrow) writeOverviewPanelView(overviewPanelView(id));
+        }}
       />
       {openProjectView ? (
         <button

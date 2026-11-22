@@ -620,30 +620,38 @@ export function ActionBoardViewToggles({
   view,
   onChoose,
   compact = false,
+  disabledReasons,
   className,
 }: {
   toggles: readonly ActionBoardViewToggle[];
   view: ActionView;
   onChoose(id: ActionView): void;
   compact?: boolean;
+  disabledReasons?: Partial<Record<ActionView, string>>;
   className?: string;
 }) {
   return (
     <div className={cn("lens-board-view-toggle-group u-row u-shrink-0", className)}>
-      {toggles.map(({ id, Icon, label }) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={view === id}
-          {...(compact ? { "aria-label": `${label} view`, title: `${label} view` } : {})}
-          className="lens-board-view-btn"
-          data-active={view === id ? "true" : "false"}
-          onClick={() => onChoose(id)}
-        >
-          <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
-          {compact ? null : label}
-        </button>
-      ))}
+      {toggles.map(({ id, Icon, label }) => {
+        const reason = disabledReasons?.[id];
+        const name = `${label} view`;
+        const button = (
+          <button
+            key={id}
+            type="button"
+            disabled={Boolean(reason)}
+            aria-pressed={view === id}
+            {...(compact ? { "aria-label": name, title: reason ?? name } : {})}
+            className="lens-board-view-btn"
+            data-active={view === id ? "true" : "false"}
+            onClick={() => onChoose(id)}
+          >
+            <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
+            {compact ? null : label}
+          </button>
+        );
+        return compact ? <span key={id} title={reason}>{button}</span> : button;
+      })}
     </div>
   );
 }

@@ -224,6 +224,8 @@ describe("splitBranchName for middle ellipsis", () => {
   it.each([
     ["", "", ""], ["a", "a", ""], ["main", "ma", "in"],
     ["a🚀b", "a🚀", "b"], ["topic/one", "topic", "/one"],
+    ["fix/release/0.1.9", "fix/release", "/0.1.9"],
+    ["trisha/task-envelope", "trisha", "/task-envelope"],
     ["a👩‍💻b", "a👩‍💻", "b"], ["ae\u0301b", "ae\u0301", "b"],
   ])("keeps the beginning and end of %s intact for opposite-edge clipping", (name, start, end) => {
     expect(splitBranchName(name)).toEqual([start, end]);

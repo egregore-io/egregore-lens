@@ -100,16 +100,12 @@ export function ExpandInPlace({
 
 type Span = Readonly<{ top: number; bottom: number }>;
 
-/**
- * How far to scroll a view so an expanded block shows: its header (the row)
- * stays in view and as much of the block as fits. Never scrolls the header
- * past the view's top; a header above or below the view is brought back.
- */
-export function revealScrollDelta(block: Span, view: Span): number {
-  if (block.top < view.top) return block.top - view.top;
-  const overflow = block.bottom - view.bottom;
-  if (overflow <= 0) return 0;
-  return Math.min(overflow, block.top - view.top);
+/** Reveal the row and start of its detail, keeping a visible row anchored. */
+export function revealScrollDelta(header: Span, detailBottom: number, view: Span): number {
+  if (header.top < view.top) return header.top - view.top;
+  if (header.bottom < view.bottom) return 0;
+  const firstDetailLine = Math.min(detailBottom, header.bottom + 24);
+  return Math.min(firstDetailLine - view.bottom, header.top - view.top);
 }
 
 function scrollParent(node: HTMLElement): HTMLElement | null {
@@ -122,25 +118,23 @@ function scrollParent(node: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/**
- * Scrolls the nearest scrolling ancestor the least it needs so the region's
- * header (the element before it) and as much of its block (the region's
- * parent) as fits are in view.
- */
+/** An inline detail follows its header in the same item. */
 export function revealExpanded(region: HTMLElement, smooth: boolean) {
-  const block = region.parentElement;
   const header = region.previousElementSibling;
-  if (!block || !(header instanceof HTMLElement)) return;
-  revealBlock(block, header, smooth);
+  if (!(header instanceof HTMLElement)) return;
+  revealBlock(region, header, smooth);
 }
 
 export function revealBlock(block: HTMLElement, header: HTMLElement, smooth: boolean) {
   const scroller = scrollParent(block);
   if (!scroller) return;
   const view = scroller.getBoundingClientRect();
+  const headerRect = header.getBoundingClientRect();
+  // A standalone editor has no preceding row. Reveal the top of its own header.
   const delta = revealScrollDelta(
-    { top: header.getBoundingClientRect().top, bottom: block.getBoundingClientRect().bottom },
-    { top: view.top, bottom: view.bottom },
+    { top: headerRect.top, bottom: header === block ? headerRect.top : headerRect.bottom },
+    block.getBoundingClientRect().bottom,
+    view,
   );
   if (delta === 0) return;
   if (typeof scroller.scrollBy === "function") scroller.scrollBy({ top: delta, behavior: smooth ? "smooth" : "auto" });

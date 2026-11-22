@@ -513,8 +513,13 @@ types in this note.
   thread link is `{kind: "nexus-thread", source, targetId: <exact name>,
   metadata: {label: <name>}}`.
   - **Link control.** The header button “Link an agent or channel” opens a
-    searchable picker with Agents and Channels groups. Each group is sorted
-    by name. Links already on this project and Gateway are checked and
+    searchable picker with Agents and Channels sections. Each header shows its
+    matching count and stays above its own scrolling rows. Both sections start
+    open and remember their folds locally. Searching opens the results and
+    leaves an empty line and zero count for a section without matches.
+    Up and Down move through eligible rows across sections. Enter or the
+    horizontal arrows operate a focused header. Each section sorts by name.
+    Links already on this project and Gateway are checked and
     disabled. Choosing a row closes the picker and makes one scoped `add`
     call after rechecking the Gateway and target. Gateway failures disable
     the button with the reason on hover.
@@ -876,8 +881,10 @@ through the port; Projects still imports no Action Board code.
   the same `useProjectDependency` readiness as its Overview panel and
   mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
   without a ready contribution or a `ProjectView` it says "The Action Board
-  is not available in this window." The project page owns vertical scrolling
-  for its board and task detail. Track tabs stay on one horizontal line.
+  is not available in this window." The project page owns vertical scrolling when the columns fit. A board wider
+  than its slot scrolls on both axes within the visible height, with sticky
+  headers and a reachable horizontal scrollbar. The tab includes every card.
+  Track tabs stay on one horizontal line.
 - **Go to.** When the contribution has a `ProjectView`, the Overview
   panel's "Go to Action Board" selects the tab and hands it the panel's
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
@@ -894,12 +901,12 @@ through the port; Projects still imports no Action Board code.
   header (a caret turns; the region is labelled by the row's title); the
   block's height animates open and closed (rows 0fr to 1fr,
   `--lens-duration-standard`; none under `prefers-reduced-motion`), and once
-  open the nearest scroller moves the least it needs to show the row and as
-  much of the task as fits, never the row out of view. One task at a time;
+  open the nearest scroller keeps a visible row and the start of its detail
+  in place. When needed it reveals the first detail line while keeping the row in view. One task at a time;
   a second click or Escape closes it (an Escape a
   control already consumed is left alone, by the panel and by the bento);
-  focus moves into the detail and back to the card. The card's status
-  select moves the task without opening it. The open task is the panel's
+  focus moves into the detail and back to the card. The card’s status
+  chip opens its keyboard-accessible move menu independently of disclosure. The open task is the panel's
   own in-memory state per project ([C37](./action-board-store.md) "Board
   instances"); while open it is also the panel's selection, so Go to opens
   the same task in the tab. Nothing here changes the tab or navigates;
@@ -921,18 +928,26 @@ through the port; Projects still imports no Action Board code.
   and calls `openProjectView()`, which selects the tab with no selection.
   The calendar itself stays on the tab: it is a month grid at least 928px
   wide with six rows of cells at least 128px high and an Unscheduled
-  column, and its items are not disclosure buttons. Board shows one horizontally scrollable row
-  of content-height columns with sticky headers. The panel and project tab
-  label each stored status identically. Backlog, Todo, In Progress, In Review,
+  column, and its items are not disclosure buttons. Board packs whole columns into horizontal snap positions.
+  Empty stages occupy a labelled 2rem strip and expand as drop targets.
+  Occupied stages share the remaining width at each position, budgeting
+  11rem per stage. An edge fade indicates additional columns.
+  Below 28rem of widget width, the Overview uses List and the Board button
+  explains its disabled state. Widening the widget restores the saved choice.
+  Overview previews three tasks per status in either view. “+N more” expands
+  that status in place. The board and expanded list have a 30rem height cap.
+  The panel and project tab
+  group their lists in the same workflow order as their columns. Backlog, Todo, In Progress, In Review,
   Blocked and Done each have their own column and count. Cancelled tasks are
-  excluded from these projections. Each card has a status dot, task ref when
-  present, a two-line title with the full title on hover, an optional one-line
-  description and one named status selector. Its metadata groups the assigned
+  excluded from these projections. Each card has a dot-only status chip named for the task and its current
+  status, a copyable task ref when present, a two-line title with the full
+  title on hover, and an optional one-line description. Its metadata groups the assigned
   person's avatar, a non-default priority mark, the shared discussion mark
   (C40) and age. List rows reserve a fixed width for the ref ahead of the
   title and align the metadata at the right. An unassigned task has no avatar.
   The collapsed summary includes the status beside each row. List rows and
-  board cards expand in place with the task's controls beneath the header.
+  board cards expand in place with the task’s controls beneath the header.
+  The copyable ref stays in the row. Its expanded header carries the status chip and Edit.
   The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read

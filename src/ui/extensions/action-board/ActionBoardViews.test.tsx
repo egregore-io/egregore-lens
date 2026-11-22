@@ -71,14 +71,17 @@ describe("board card face", () => {
     return { card, onMove, onSelect, onOpenDetail };
   }
 
-  it("uses one named native status control, independent of the card disclosure", () => {
+  it("uses one named dot-only status chip and a keyboard-opened menu, independent of the card disclosure", () => {
     const { card, onMove, onOpenDetail } = board();
     expect(card.querySelectorAll("button[title^='Move to']")).toHaveLength(0);
-    const status = screen.getByRole("combobox", { name: `Move ${title}` });
-    expect(card.querySelectorAll("select")).toHaveLength(1);
-    expect(card.querySelector(".lens-project-action-dot")).toBeTruthy();
-    fireEvent.keyDown(status, { key: " " });
-    fireEvent.change(status, { target: { value: "in_review" } });
+    const status = screen.getByRole("button", { name: `Change status of ${title}: Todo` });
+    expect(status.getAttribute("title")).toContain("Todo");
+    expect(status.textContent).toBe("");
+    expect(status.querySelector(".lens-project-action-dot")).toBeTruthy();
+    expect(card.querySelector("select")).toBeNull();
+    fireEvent.keyDown(status, { key: "Enter" });
+    expect(screen.getByRole("menuitem", { name: "Cancelled" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "In Review" }));
     expect(onMove).toHaveBeenCalledWith(item.id, "in_review");
     expect(onOpenDetail).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: `Open ${title}` }));

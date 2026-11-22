@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { Select } from "@/ui/design/primitives";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
-import type { ActionPriority, ActionStatus } from "./actionBoardModel";
+import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 
 type FieldProps = {
   children: ReactNode;
@@ -92,6 +92,32 @@ export function CopyAlias({
     >
       {alias}
     </button>
+  );
+}
+
+/** The column header supplies the visible label for a card's status. */
+export function ActionStatusChip({ status, cardTitle, disabled, onChange }: {
+  status: ActionStatus;
+  cardTitle?: string;
+  disabled?: boolean;
+  onChange: (status: ActionStatus) => void;
+}) {
+  const label = statusLabel(status);
+  const name = cardTitle ? `Change status of ${cardTitle}: ${label}` : `Change status: ${label}`;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
+          <span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />
+          {!cardTitle && label}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((next) => (
+          <DropdownMenuItem key={next} onSelect={() => onChange(next)}>{statusLabel(next)}</DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

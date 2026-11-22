@@ -1,5 +1,8 @@
 @layer lens-features {
   .lens-projects-dashboard {
+    container: projects-dashboard / inline-size;
+    width: 100%;
+    min-width: 0;
     min-height: 100%;
     overflow: auto;
     scrollbar-gutter: stable;
@@ -1789,6 +1792,7 @@
   }
 
   .lens-project-integration-bento {
+    container: project-widget / inline-size;
     min-width: 0;
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-lg);
@@ -1928,6 +1932,7 @@
   .lens-projects-overview {
     container-type: inline-size;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--lens-space-4);
     margin-top: var(--lens-space-3);
   }
@@ -2090,6 +2095,10 @@
     margin-inline-start: auto;
     border-left: 0;
     padding-inline: var(--lens-space-1);
+  }
+
+  @container project-widget (width < 28rem) {
+    .lens-project-integration-goto-label { display: none; }
   }
 
   .lens-project-integration-header-slot {
@@ -2308,11 +2317,13 @@
     font-weight: 500;
   }
 
-  @media (max-width: 860px) {
+  @container projects-dashboard (max-width: 860px) {
     .lens-projects-dashboard-inner {
       padding: var(--lens-space-3);
     }
+  }
 
+  @media (max-width: 860px) {
     .lens-projects-home-console {
       width: 100%;
     }

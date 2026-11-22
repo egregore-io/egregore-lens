@@ -196,13 +196,15 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       expect(detail.queryByRole("button", { name: "Close action detail" })).toBeNull();
       if (view === "Board") {
         const card = within(region.closest("article")!);
-        expect(card.queryByRole("button", { name: /^Change status/ })).toBeNull();
-        expect(card.getAllByRole("combobox", { name: "Move Ship it" })).toHaveLength(1);
+        expect(card.getAllByRole("button", { name: "Change status of Ship it: In Progress" })).toHaveLength(1);
         expect(card.getAllByRole("button", { name: "Copy task alias T-2" })).toHaveLength(1);
-        expect(card.getByRole("option", { name: "Cancelled" })).toBeTruthy();
+
       } else {
         expect(detail.getByRole("button", { name: /^Change status/ })).toBeTruthy();
-        expect(detail.getByRole("button", { name: "Copy task alias T-2" })).toBeTruthy();
+        expect(detail.queryByText("T-2")).toBeNull();
+        const task = within(region.closest(".lens-project-action-item")!);
+        expect(task.getAllByText("T-2")).toHaveLength(1);
+        expect(task.getByRole("button", { name: "Copy task alias T-2" })).toBeTruthy();
       }
       expect(region.querySelector('[style*="height"]')).toBeNull();
       const discussion = await detail.findByRole("article", { name: "Thread TH-1" });
@@ -264,13 +266,14 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     );
   });
 
-  it("moves a task with the card's status select without expanding it", async () => {
+  it("moves a task with the card's status chip without expanding it", async () => {
     render(
       <Bridge>
         <Panel initiallyExpanded />
       </Bridge>,
     );
-    fireEvent.change(await panel().findByRole("combobox", { name: "Move Wire it" }), { target: { value: "done" } });
+    fireEvent.keyDown(await panel().findByRole("button", { name: "Change status of Wire it: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { status: "done" } }));
     expect(panelDetail()).toBeNull();
   });

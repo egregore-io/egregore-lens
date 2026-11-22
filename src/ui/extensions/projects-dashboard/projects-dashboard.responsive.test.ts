@@ -10,6 +10,13 @@ function rule(selector: string): string {
 }
 
 describe("Projects dashboard responsive contract", () => {
+  it("sizes the page from the host pane and applies compact padding within that width", () => {
+    expect(rule(".lens-projects-dashboard")).toContain("container: projects-dashboard / inline-size");
+    expect(rule(".lens-projects-dashboard")).toContain("min-width: 0");
+    expect(rule(".lens-projects-overview")).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(css).toMatch(/@container projects-dashboard\s*\(max-width:\s*[^)]+\)\s*\{\s*\.lens-projects-dashboard-inner\s*\{[^}]*padding:\s*var\(--lens-space-3\)/);
+  });
+
   it("keeps the nerve-center row one compact line that wraps instead of widening the workbench", () => {
     // The path is copied, not printed: no rule styles a printed path any more.
     expect(rule(".lens-projects-nerve")).toContain("flex-wrap: wrap");

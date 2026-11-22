@@ -86,7 +86,10 @@ describe("ProjectIntegrationBento", () => {
     expect(onToggle).toHaveBeenCalledOnce();
     expect(onNavigate).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    const goTo = screen.getByRole("button", { name: "Go to Action Board" });
+    expect(goTo.title).toBe("Go to Action Board");
+    expect(goTo.querySelector(".lens-project-integration-goto-label")?.textContent).toBe(goTo.title);
+    fireEvent.click(goTo);
     expect(onNavigate).toHaveBeenCalledWith({
       extensionId: "lens.action-board",
       surfaceId: "action-board",
@@ -635,11 +638,11 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 
-  it("keeps the card's status select apart from the expand; the title comes first in tab order", () => {
+  it("keeps the card's status chip apart from the expand; the title comes first in tab order", () => {
     const { onSelect } = renderCards("expanded");
     const title = screen.getByRole("button", { name: "Open Wire it" }) as HTMLButtonElement;
-    const select = screen.getByRole("combobox", { name: "Move Wire it" }) as HTMLSelectElement;
-    // A real button (Enter and Space activate it natively), then the select.
+    const chip = screen.getByRole("button", { name: "Change status of Wire it: Todo" });
+    // A real button (Enter and Space activate it natively), then the chip.
     expect(title.tagName).toBe("BUTTON");
     expect(title.type).toBe("button");
     expect(title.disabled).toBe(false);
@@ -647,16 +650,14 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     const card = title.closest("article")!;
     expect(Array.from(card.querySelectorAll("button, select, a[href], input, textarea, [tabindex]"))).toEqual([
       title,
-      select,
+      chip,
     ]);
     title.focus();
     expect(document.activeElement).toBe(title);
 
-    select.focus();
-    fireEvent.keyDown(select, { key: "Enter" });
-    fireEvent.keyDown(select, { key: " " });
-    fireEvent.change(select, { target: { value: "done" } });
-    fireEvent.click(select);
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     expect(detail()).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 

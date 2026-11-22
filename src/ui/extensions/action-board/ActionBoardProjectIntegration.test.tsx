@@ -149,7 +149,7 @@ describe("Action Board project integration: the Overview's rows and cards", () =
       .split(" ")
       .map((id) => document.getElementById(id)?.textContent ?? "");
 
-  it("draws a card as its assignee's avatar, title, age with a clock and the status select", () => {
+  it("draws a card as its assignee's avatar, title, age with a clock and the status chip", () => {
     renderPanel();
     const title = screen.getByRole("button", { name: "Open Agent API design" });
     const card = title.closest("article")!;
@@ -159,7 +159,7 @@ describe("Action Board project integration: the Overview's rows and cards", () =
     expect(within(card).getByText("1h")).toBeTruthy();
     // Stage, assignee and age describe the card for assistive technology.
     expect(description(title)).toEqual(["In Progress", "paul", "1h"]);
-    expect(within(card).getByRole("combobox", { name: "Move Agent API design" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Change status of Agent API design: In Progress" })).toBeTruthy();
   });
 
   it("omits an unassigned card’s avatar and any placeholder", () => {
@@ -210,9 +210,10 @@ describe("Action Board project integration: the Overview's rows and cards", () =
     expect(blocked.querySelector(".lens-project-action-group-head .lens-project-action-dot")?.getAttribute("data-stage")).toBe("blocked");
     expect(within(blocked).getByText("1", { selector: ".lens-project-action-count" })).toBeTruthy();
     const row = within(groups[1]).getByRole("button", { name: "Open Agent API design" });
-    expect(row.querySelector("svg.lens-project-action-avatar-mark")).toBeTruthy();
-    expect(row.querySelector(".lens-project-action-age")?.nextElementSibling).toBeNull();
-    expect(row.querySelector(".lens-project-action-stage")).toBeNull();
+    const head = row.closest(".lens-project-action-row")!;
+    expect(head.querySelector("svg.lens-project-action-avatar-mark")).toBeTruthy();
+    expect(head.querySelector(".lens-project-action-age")?.nextElementSibling).toBeNull();
+    expect(head.querySelector(".lens-project-action-stage")).toBeNull();
     expect(description(row)).toEqual(["In Progress", "paul", "1h"]);
   });
 
@@ -236,10 +237,9 @@ describe("shared Action Board projections", () => {
     const tasks = statuses.map(([status]) => action({ id: status, title: "Task " + status, status }));
     const view = render(<ActionBoardProjectIntegrationView {...project} items={tasks} />);
     for (const [status, label] of statuses) {
-      const select = screen.getByRole("combobox", { name: "Move Task " + status }) as HTMLSelectElement;
-      expect(select.value).toBe(status);
-      expect(select.selectedOptions[0].textContent).toBe(label);
-      expect(within(select.closest("section")!).getByRole("heading", { name: label })).toBeTruthy();
+      const chip = screen.getByRole("button", { name: `Change status of Task ${status}: ${label}` });
+      expect(chip.querySelector(".lens-project-action-dot")?.getAttribute("data-stage")).toBe(status);
+      expect(within(chip.closest("section")!).getByRole("heading", { name: label })).toBeTruthy();
     }
     view.rerender(<KanbanBoard {...tab} items={tasks} onOpenDetail={() => {}} />);
     for (const [status, label] of statuses) {
@@ -257,6 +257,16 @@ describe("shared Action Board projections", () => {
       const group = screen.getByRole("group", { name: label });
       expect(within(group).getByText("Task " + status)).toBeTruthy();
     }
+  });
+
+  it("lists nonempty statuses in workflow order on both surfaces", () => {
+    const tasks = [...statuses].reverse().map(([status]) => action({ id: status, title: "Task " + status, status }));
+    const labels = statuses.map(([, label]) => label);
+    window.localStorage.setItem("lens:extension:action-board:overview-panel:view:v1", "list");
+    const view = render(<ActionBoardProjectIntegrationView {...project} items={tasks} />);
+    expect(screen.getAllByRole("group").map((group) => document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent)).toEqual(labels);
+    view.rerender(<TickTickActionList {...tab} items={tasks} />);
+    expect(Array.from(view.container.querySelectorAll(".lens-board-triage-head-label"), (node) => node.textContent)).toEqual(labels);
   });
 
   it.each(["overview", "tab"])("aligns %s list refs and shows only actual assignees and non-default priorities", (surface) => {

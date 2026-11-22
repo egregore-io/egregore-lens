@@ -4,10 +4,10 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { TaskDiscussionMark } from "@/ui/extensions/host";
 import {
-  STATUS_LABEL, PRIORITY_LABEL, actionDisplayTitle, statusLabel,
+  PRIORITY_LABEL, actionDisplayTitle,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
-import { CopyAlias, PriorityGlyph, statusTone } from "./ActionBoardShared";
+import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -54,18 +54,8 @@ export function ActionCardFace({
         <span id={titleId} title={title} className="lens-board-kanban-card-title">{title}</span>
       </button>
       <div className="lens-board-kanban-card-top">
-        <span className="lens-project-action-dot" data-stage={item.status} aria-hidden="true" />
+        <ActionStatusChip status={item.status} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
-        <select
-          className="lens-board-pill lens-board-card-status"
-          data-tone={statusTone(item.status)}
-          aria-label={`Move ${title}`}
-          title={`Change status · ${statusLabel(item.status)}`}
-          value={item.status}
-          onChange={(event) => onMove(event.target.value as ActionStatus)}
-        >
-          {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
-        </select>
       </div>
       {item.description && <div className="lens-board-kanban-card-desc">{item.description}</div>}
       <div className="lens-project-action-card-meta">

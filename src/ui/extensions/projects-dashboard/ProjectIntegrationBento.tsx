@@ -176,10 +176,12 @@ export function ProjectIntegrationBento({
           <button
             type="button"
             className="lens-project-integration-goto"
+            aria-label={state.contract.goToLabel}
+            title={state.contract.goToLabel}
             disabled={openInput === null}
             onClick={goTo}
           >
-            {state.contract.goToLabel}
+            <span className="lens-project-integration-goto-label">{state.contract.goToLabel}</span>
             <ArrowUpRight aria-hidden="true" />
           </button>
         ))}

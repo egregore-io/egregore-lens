@@ -2754,9 +2754,15 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-project-picker-list {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  max-height: 18rem;
-  overflow-y: auto;
+}
+
+.nx-project-picker-group {
+  display: flex;
+  flex-direction: column;
+  min-height: min-content;
 }
 
 .nx-project-picker-group + .nx-project-picker-group {
@@ -2765,8 +2771,25 @@ button.nx-project-link-main:focus-visible {
   padding-top: var(--lens-space-2);
 }
 
-.nx-project-picker-group > .nx-project-section-title {
-  padding: var(--lens-space-1) var(--lens-space-2);
+.nx-project-picker-header {
+  flex: none;
+  justify-content: flex-start;
+}
+
+.nx-project-picker-header [data-count] {
+  color: var(--lens-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-project-picker-rows {
+  min-height: 0;
+  max-height: clamp(0rem, calc((var(--radix-popover-content-available-height) - 8rem) / 2), 12rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nx-project-picker-rows .nx-project-empty {
+  padding-inline: var(--lens-space-2);
 }
 
 .nx-project-picker-option {

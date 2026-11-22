@@ -81,14 +81,15 @@ describe("Overview Action Board panel: a list row expands in place", () => {
   ] as const)("mounts the task right under the clicked row, in that row's own item (%s)", (_name, view, mode) => {
     const { container } = render(panel(view, mode));
     const ship = row("Ship it");
-    const item = ship.parentElement!;
+    const header = ship.closest(".lens-project-action-row")!;
+    const item = header.parentElement!;
     fireEvent.click(ship);
 
     const detail = controlled(ship)!;
     expect(detail).toBeTruthy();
     // The row is the block's header; the detail is the element right after it, in the same item.
-    expect(item.firstElementChild).toBe(ship);
-    expect(ship.nextElementSibling).toBe(detail);
+    expect(item.firstElementChild).toBe(header);
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBe(detail);
     expect(detail.parentElement).toBe(item);
     // In the rows, before the later rows (pushed down), never after them.
     const rows = ship.closest(".lens-project-action-rows")!;
@@ -104,15 +105,16 @@ describe("Overview Action Board panel: a list row expands in place", () => {
   it("names the region by its row, toggles aria-expanded and marks the row open with a turning caret", () => {
     render(panel("list"));
     const ship = row("Ship it");
-    const caret = ship.querySelector("svg.lens-project-action-caret");
+    const header = ship.closest(".lens-project-action-row")!;
+    const caret = header.querySelector("svg.lens-project-action-caret");
     expect(caret?.getAttribute("aria-hidden")).toBe("true");
-    expect(ship.firstElementChild).toBe(caret);
+    expect(header.firstElementChild).toBe(caret);
     expect(ship.getAttribute("aria-expanded")).toBe("false");
-    expect(ship.parentElement!.hasAttribute("data-open")).toBe(false);
+    expect(header.parentElement!.hasAttribute("data-open")).toBe(false);
 
     fireEvent.click(ship);
     expect(ship.getAttribute("aria-expanded")).toBe("true");
-    expect(ship.parentElement!.getAttribute("data-open")).toBe("true");
+    expect(header.parentElement!.getAttribute("data-open")).toBe("true");
     const detail = screen.getByRole("region", { name: "Ship it" });
     expect(ship.getAttribute("aria-controls")).toBe(detail.id);
     // Labelled by the row: its label lives inside the row's button.
@@ -133,7 +135,7 @@ describe("Overview Action Board panel: a list row expands in place", () => {
     fireEvent.click(ship);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
-    expect(ship.nextElementSibling).toBeNull();
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBeNull();
     expect(ship.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(ship);
 
@@ -143,7 +145,7 @@ describe("Overview Action Board panel: a list row expands in place", () => {
     expect(ship.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
     expect(test.getAttribute("aria-expanded")).toBe("true");
-    expect(test.nextElementSibling).toBe(screen.getByRole("region", { name: "Test it" }));
+    expect(test.closest(".lens-project-action-row")!.nextElementSibling).toBe(screen.getByRole("region", { name: "Test it" }));
     expect(screen.getAllByRole("region")).toHaveLength(1);
 
     fireEvent.click(test);
@@ -158,13 +160,13 @@ describe("Overview Action Board panel: a list row expands in place", () => {
     view.rerender(panel("list", "expanded", ITEMS.map((item) => ({ ...item }))));
     const ship = row("Ship it");
     expect(ship.getAttribute("aria-expanded")).toBe("true");
-    expect(ship.nextElementSibling).toBe(controlled(ship));
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBe(controlled(ship));
     view.unmount();
 
     render(panel("list"));
     const again = row("Ship it");
     expect(again.getAttribute("aria-expanded")).toBe("true");
-    expect(again.nextElementSibling).toBe(screen.getByRole("region", { name: "Ship it" }));
+    expect(again.closest(".lens-project-action-row")!.nextElementSibling).toBe(screen.getByRole("region", { name: "Ship it" }));
   });
 });
 
@@ -203,7 +205,7 @@ describe("Overview Action Board panel: the block animates open and closed", () =
         if (record.attributeName === "data-open" && (record.target as Element).matches("section")) changes.push(record.oldValue);
       }
     });
-    observer.observe(ship.parentElement!, { subtree: true, attributes: true, attributeOldValue: true });
+    observer.observe(ship.closest(".lens-project-action-item")!, { subtree: true, attributes: true, attributeOldValue: true });
 
     fireEvent.click(ship);
     const detail = controlled(ship)!;
@@ -215,7 +217,7 @@ describe("Overview Action Board panel: the block animates open and closed", () =
 
     fireEvent.click(ship);
     // Collapsing: still under the row, out of the accessibility tree.
-    expect(ship.nextElementSibling).toBe(detail);
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBe(detail);
     expect(detail.getAttribute("data-open")).toBe("false");
     expect(detail.getAttribute("aria-hidden")).toBe("true");
     expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
@@ -223,7 +225,7 @@ describe("Overview Action Board panel: the block animates open and closed", () =
     act(() => {
       vi.advanceTimersByTime(EXPAND_MS + 100);
     });
-    expect(ship.nextElementSibling).toBeNull();
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBeNull();
     observer.disconnect();
   });
 
@@ -236,14 +238,14 @@ describe("Overview Action Board panel: the block animates open and closed", () =
     const closing = controlled(ship)!;
     fireEvent.click(row("Test it"));
     // Both blocks under their own rows; only the open one is in the tree.
-    expect(ship.nextElementSibling).toBe(closing);
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBe(closing);
     expect(closing.getAttribute("aria-hidden")).toBe("true");
-    expect(row("Test it").nextElementSibling).toBe(screen.getByRole("region", { name: "Test it" }));
+    expect(row("Test it").closest(".lens-project-action-row")!.nextElementSibling).toBe(screen.getByRole("region", { name: "Test it" }));
     expect(screen.getAllByRole("region")).toHaveLength(1);
     act(() => {
       vi.advanceTimersByTime(EXPAND_MS + 100);
     });
-    expect(ship.nextElementSibling).toBeNull();
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBeNull();
   });
 
   it.each([
@@ -260,7 +262,7 @@ describe("Overview Action Board panel: the block animates open and closed", () =
     expect(detail.getAttribute("data-open")).toBe("true");
     fireEvent.click(ship);
     // Gone at once: nothing animates out.
-    expect(ship.nextElementSibling).toBeNull();
+    expect(ship.closest(".lens-project-action-row")!.nextElementSibling).toBeNull();
   });
 
   it("opens at once, without animating, when the panel returns with a task open", () => {
@@ -315,7 +317,7 @@ describe("Overview Action Board panel: the block animates open and closed", () =
 describe("Overview Action Board panel: the open row stays in view", () => {
   const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
 
-  it("scrolls the project page just enough to show both the row and as much of its detail as fits", () => {
+  it("leaves a visible row and the start of its detail in place, including a tall detail", () => {
     mockMotion(true);
     render(<div data-testid="project-page" style={{ overflowY: "auto" }}>{panel("list")}</div>);
     const page = screen.getByTestId("project-page");
@@ -327,28 +329,31 @@ describe("Overview Action Board panel: the open row stays in view", () => {
 
     // The row starts near the bottom of the page and its detail exceeds the viewport.
     const ship = row("Ship it");
-    ship.getBoundingClientRect = () => rect(330, 366) as DOMRect;
-    ship.parentElement!.getBoundingClientRect = () => rect(330, 800) as DOMRect;
+    const shipHeader = ship.closest(".lens-project-action-row")!;
+    shipHeader.getBoundingClientRect = () => rect(330, 366) as DOMRect;
+    shipHeader.parentElement!.getBoundingClientRect = () => rect(330, 800) as DOMRect;
     fireEvent.click(ship);
-    expect(scrollBy).toHaveBeenCalledWith({ top: 230, behavior: "auto" });
+    expect(scrollBy).not.toHaveBeenCalled();
 
     // A row whose block fits where it is: nothing scrolls.
     scrollBy.mockClear();
     const wire = row("Wire it");
-    wire.getBoundingClientRect = () => rect(120, 156) as DOMRect;
-    wire.parentElement!.getBoundingClientRect = () => rect(120, 380) as DOMRect;
+    const wireHeader = wire.closest(".lens-project-action-row")!;
+    wireHeader.getBoundingClientRect = () => rect(120, 156) as DOMRect;
+    wireHeader.parentElement!.getBoundingClientRect = () => rect(120, 380) as DOMRect;
     fireEvent.click(wire);
     expect(scrollBy).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["fits where it is", { top: 120, bottom: 380 }, 0],
-    ["runs past the bottom", { top: 200, bottom: 450 }, 50],
-    ["is taller than the view (the row header goes to the top, never past it)", { top: 330, bottom: 800 }, 230],
-    ["has its row above the view", { top: 60, bottom: 300 }, -40],
-    ["has its row below the view", { top: 420, bottom: 500 }, 100],
-  ])("reveals a block that %s", (_name, block, delta) => {
-    expect(revealScrollDelta(block, { top: 100, bottom: 400 })).toBe(delta);
+    ["leaves a visible row and the first detail line in place", { top: 330, bottom: 366 }, 800, 0],
+    ["reveals just the first detail line", { top: 370, bottom: 406 }, 800, 30],
+    ["shows all of a shorter detail", { top: 364, bottom: 400 }, 402, 2],
+    ["recovers a row above the view", { top: 60, bottom: 96 }, 300, -40],
+    ["reveals a row below the view", { top: 420, bottom: 456 }, 800, 80],
+    ["keeps the top of a very tall card visible", { top: 140, bottom: 600 }, 800, 40],
+  ] as const)("%s", (_name, header, detailBottom, delta) => {
+    expect(revealScrollDelta(header, detailBottom, { top: 100, bottom: 400 })).toBe(delta);
   });
 });
 

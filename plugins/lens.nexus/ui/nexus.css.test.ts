@@ -20,6 +20,14 @@ describe("nexus pane scroll contract", () => {
 });
 
 describe("Agents and channels widget", () => {
+  it("bounds each picker's row list independently and keeps its disclosure outside the scroll area", () => {
+    expect(cssRule(".nx-project-picker-list")).not.toMatch(/overflow-y:\s*(auto|scroll)/);
+    expect(cssRule(".nx-project-picker-rows")).toMatch(/overflow-y:\s*auto/);
+    expect(cssRule(".nx-project-picker-rows")).toMatch(/max-height:/);
+    expect(cssRule(".nx-project-picker-header")).toMatch(/flex:\s*none/);
+    expect(cssRule(".nx-project-picker-group + .nx-project-picker-group")).toMatch(/border-top:/);
+  });
+
   it("keeps a single stack across rail widths", () => {
     const layouts = [...css.matchAll(/\.nx-project\s*\{([^}]*)\}/g)];
     const columns = layouts.flatMap(([, body]) =>

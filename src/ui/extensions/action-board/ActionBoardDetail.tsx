@@ -9,10 +9,6 @@ import {
 } from "lucide-react";
 import {
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   IconButton,
   Input,
   Select,
@@ -44,7 +40,7 @@ import {
 } from "./actionBoardModel";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import { ActionStatusChip, CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -175,7 +171,6 @@ export function ActionDetail({
 }) {
   const inline = placement !== "companion";
   const showHeading = placement === "companion" || placement === "page";
-  const showAlias = showHeading || placement === "overview-row";
   const showHeader = placement !== "card" || !editing;
   const [tab, setTab] = useState("Details");
   const detailRef = useRef<HTMLElement>(null);
@@ -215,7 +210,7 @@ export function ActionDetail({
     <aside ref={detailRef} className={cn("lens-board-detail-aside", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}>
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
-          <div className="lens-board-detail-header-row u-row">
+          <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
             {showHeading && (
               <IconButton
                 type="button"
@@ -229,7 +224,7 @@ export function ActionDetail({
                 <ArrowLeft className="lens-board-rail-heading-glyph" />
               </IconButton>
             )}
-            {showAlias && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
+            {showHeading && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
             {showHeading && (
               <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
                 {actionDisplayTitle(stored)}
@@ -237,26 +232,7 @@ export function ActionDetail({
             )}
             {placement !== "card" && editing && <Pill tone={statusTone(draft.status)}>{statusLabel(draft.status)}</Pill>}
             {placement !== "card" && !editing && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="lens-board-pill"
-                    data-tone={statusTone(stored.status)}
-                    aria-label={"Change status: " + statusLabel(stored.status)}
-                    disabled={changingStatus || pendingSave}
-                  >
-                    {statusLabel(stored.status)}
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((status) => (
-                    <DropdownMenuItem key={status} onSelect={() => onStatusChange(status)}>
-                      {statusLabel(status)}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <ActionStatusChip status={stored.status} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
             )}
             {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             {!editing && (

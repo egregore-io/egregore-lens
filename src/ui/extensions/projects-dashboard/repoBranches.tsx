@@ -209,7 +209,10 @@ function RepoBranchesPanel({
     [agents, result, workdirs],
   );
   const showFilter = rows.length > REPO_BRANCH_FILTER_THRESHOLD;
-  const matches = showFilter ? rows.filter((row) => rowMatches(row, filter)) : rows;
+  const filtering = expanded && showFilter && filter.trim().length > 0;
+  const matches = filtering ? rows.filter((row) => rowMatches(row, filter)) : rows;
+  const rowCount = matches.length;
+  const partialCount = result?.truncated && !filtering;
   const visible = showAll ? matches : matches.slice(0, BRANCH_PREVIEW_ROWS);
 
   const assign = useCallback(
@@ -265,10 +268,10 @@ function RepoBranchesPanel({
   }
 
   const count =
-    state.phase === "ready" ? `${result!.branches.length}${result!.truncated ? "+" : ""}` : state.phase === "error" ? "!" : "…";
+    state.phase === "ready" ? `${rowCount}${partialCount ? "+" : ""}` : state.phase === "error" ? "!" : "…";
   const countLabel =
     state.phase === "ready"
-      ? `${result!.branches.length}${result!.truncated ? " or more" : ""} branches`
+      ? `${rowCount}${partialCount ? " or more" : ""}${filtering ? " matching" : ""} branches`
       : state.phase === "error"
         ? "branches could not be read"
         : "loading branches";
@@ -385,13 +388,13 @@ function RepoBranchesPanel({
                       ))}
                     </tbody>
                   </table>
-                  {matches.length > BRANCH_PREVIEW_ROWS ? (
+                  {rowCount > BRANCH_PREVIEW_ROWS ? (
                     <Button
                       variant="ghost" size="sm" className="lens-repo-branches-more"
                       aria-controls={`${listId}-table`} aria-expanded={showAll}
                       onClick={() => setShowAll(!showAll)}
                     >
-                      {showAll ? "Show fewer" : `Show all ${matches.length}`}
+                      {showAll ? "Show fewer" : `Show all ${rowCount}`}
                     </Button>
                   ) : null}
                 </>
@@ -564,10 +567,12 @@ function OwnerView({ owner }: { owner: RepoOwner }) {
       </span>
     );
   }
-  const lastCommit = `Last commit by ${owner.author || "unknown"}`;
+  const author = owner.author.trim() || "unknown";
+  const lastCommit = `Last commit by ${author}`;
   return (
     <span role="img" aria-label={lastCommit} className="lens-repo-branch-last" title={lastCommit}>
-      {Array.from(owner.author.trim())[0]?.toLocaleUpperCase() || "?"}
+      <Identicon seed={author} className="lens-repo-branch-avatar" />
+      <span className="lens-repo-branch-byline">by {author.split(/\s+/, 1)[0]}</span>
     </span>
   );
 }

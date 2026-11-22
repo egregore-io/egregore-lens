@@ -256,8 +256,8 @@ describe("Action Board in a project tab", () => {
     const detail = await tab().findByRole("region", { name: "Wire it" });
     const card = within(detail.closest("article")!);
     expect(card.getAllByRole("button", { name: "Copy task alias T-1" })).toHaveLength(1);
-    expect(card.queryByRole("button", { name: /^Change status/ })).toBeNull();
-    expect(card.getByRole("combobox", { name: "Move Wire it" })).toBeTruthy();
+    expect(card.getAllByRole("button", { name: /^Change status/ })).toHaveLength(1);
+    expect(card.getByRole("button", { name: "Change status of Wire it: Todo" })).toBeTruthy();
     expect(detail.closest(".lens-board-kanban-col")?.contains(tab().getByRole("button", { name: "Close Wire it" }))).toBe(true);
     view.rerender(
       <Bridge>

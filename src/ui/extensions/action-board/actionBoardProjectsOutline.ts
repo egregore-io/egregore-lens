@@ -1,6 +1,6 @@
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
-  STATUS_GROUP_ORDER,
+  KANBAN_STATUSES,
   byTriageOrder,
   filterActionItems,
   projectTracks,
@@ -93,7 +93,7 @@ export function noTrackGroupKey(projectId: string) {
   return `none:${projectId}`;
 }
 
-const STATUS_RANK = new Map(STATUS_GROUP_ORDER.map((status, index) => [status, index] as const));
+const STATUS_RANK = new Map(KANBAN_STATUSES.map((status, index) => [status, index] as const));
 
 function byListOrder(a: ActionItem, b: ActionItem) {
   const statusDelta = (STATUS_RANK.get(a.status) ?? 0) - (STATUS_RANK.get(b.status) ?? 0);

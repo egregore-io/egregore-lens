@@ -183,7 +183,7 @@ describe("Action Board task detail: comment threads", () => {
     fireEvent.change(box, { target: { value: "Check the totals" } });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await expandPreview("Check the totals");
-    expect(within(panel()).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
+    expect(within(panel()).getByTitle("Saved here. Not sent to an agent yet.")).toBeTruthy();
     const commands = backend.state.calls.slice(before).map((call) => call.command);
     expect(commands).toContain("comments.entry_append");
     expect(commands.filter((command) => /send|admit|relay|receipt|deliver|chat\./.test(command))).toEqual([]);
@@ -394,7 +394,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     await expandPreview("Ping");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
     await waitFor(() =>
-      expect(within(entry).getByText("trisha: Not sent: failed · Nexus refused the message (404): unknown agent")).toBeTruthy(),
+      expect(within(entry).getByTitle("Nexus refused the message (404): unknown agent")).toBeTruthy(),
     );
     expect(invoke.mock.calls.filter((call) => call[0] === "dm_agent")).toHaveLength(1);
   });

@@ -380,7 +380,7 @@ describe("CommentThreads: writing", () => {
 
     const card = threadCard("TH-1");
     await waitFor(() => expect(within(card).getByText("Please check the totals")).toBeTruthy());
-    expect(within(card).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
+    expect(within(card).getByTitle("Saved here. Not sent to an agent yet.")).toBeTruthy();
     expect(within(card).getByText("Saved as TH-1#1. Not sent to an agent yet.")).toBeTruthy();
     expect((within(card).getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     expect(card.textContent).not.toMatch(/\bdelivered\b/i);
@@ -484,10 +484,10 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const local = screen.getByRole("listitem", { name: "Comment TH-1#2" });
     expect(relayed.getAttribute("data-author")).toBe("agent");
     expect(within(relayed).getByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeTruthy();
-    expect(within(relayed).queryByText("Saved here. Not sent to an agent yet.")).toBeNull();
+    expect(within(relayed).queryByTitle("Saved here. Not sent to an agent yet.")).toBeNull();
     expect(local.getAttribute("data-author")).toBe("user");
     expect(within(local).queryByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeNull();
-    expect(within(local).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
+    expect(within(local).getByTitle("Saved here. Not sent to an agent yet.")).toBeTruthy();
   });
 
   it("shows a door reply for its recipient via the Lens reply command, with an expandable provenance note", async () => {
@@ -565,22 +565,25 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
   });
 
   it("shows recipients as the thread's selection only, with no picker", async () => {
+    const targetId = "a_s_be8bb63439694d4abfebc4840230414e";
     const thread = await openThreadWith("a1", ["Hello"]);
     await domain.addCommentRecipient(thread.id, {
       project_id: "p1",
       kind: "nexus-agent",
       source: "http://127.0.0.1:8765",
-      target_id: "paul",
+      target_id: targetId,
     });
     render(<CommentThreads subject={subjectA} />);
     const card = await waitFor(() => threadCard("TH-1"));
-    await waitFor(() =>
-      expect(card.textContent).toContain("Selected for this thread: paul (nexus-agent)"),
-    );
+    const chip = await within(card).findByTitle(targetId);
+    expect(chip.textContent).toBe("Agent");
+    expect(identiconFill(chip)).toBe(identiconMark(targetId).color);
+    expect(card.textContent).not.toContain(targetId);
+    expect(card.textContent).not.toContain("nexus-agent");
     expect(within(card).queryByRole("combobox")).toBeNull();
     expect(within(card).queryByRole("button", { name: /recipient/i })).toBeNull();
     // The selection does not make an unsent comment look sent.
-    expect(within(card).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
+    expect(within(card).getByTitle("Saved here. Not sent to an agent yet.")).toBeTruthy();
   });
 
   it("words receipts as recorded and never shows an unknown state as sent", async () => {
@@ -594,9 +597,9 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     render(<CommentThreads subject={subjectA} />);
     const records = await screen.findByRole("list", { name: "Delivery records for TH-1#1" });
     expect(Array.from(records.querySelectorAll("li")).map((node) => node.textContent)).toEqual([
-      "paul: Delivery unknown",
-      "bob: Delivery unknown",
-      "ann: No receipt yet",
+      "Agent: Delivery unknown",
+      "Agent: Delivery unknown",
+      "Agent: No receipt yet",
     ]);
     expect(records.textContent).not.toMatch(/delivered|: sent/i);
   });

@@ -229,7 +229,7 @@ describe("comments port: mapping stored rows", () => {
     });
     backend.comments.replyDoorEntry(thread.id, {
       body: "No label captured",
-      author: { type: "agent", id: "bob", label: "" },
+      author: { type: "agent", id: "a_unlabelled", label: "" },
       replyTo: asked.id,
       capabilityId: "capability-secret-2",
     });
@@ -237,7 +237,7 @@ describe("comments port: mapping stored rows", () => {
     expect(page.entries.map((entry) => [entry.body, entry.author, entry.provenance])).toEqual([
       ["Can you check the totals?", { kind: "user", label: "User" }, "local"],
       ["Checked", { kind: "reply_door", label: "Paul", id: "paul" }, "reply_door"],
-      ["No label captured", { kind: "reply_door", label: "bob", id: "bob" }, "reply_door"],
+      ["No label captured", { kind: "reply_door", label: "Agent", id: "a_unlabelled" }, "reply_door"],
     ]);
     // The capability id is a provenance reference, never view data.
     expect(JSON.stringify(page)).not.toContain("capability-secret");
@@ -430,6 +430,7 @@ describe("comments port: mapping stored rows", () => {
         threadRecipientId: added.id,
         recipientLabel: "trisha",
         targetId: "a_trisha",
+        recipient: trisha,
         state: "accepted_by_bus",
         detail: "",
         messageId: "m_42",

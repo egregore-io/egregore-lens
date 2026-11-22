@@ -21,13 +21,15 @@ import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
 import { VimMode, type VimRecovery } from "./features/vimMode";
-import { effectiveVim } from "./vimSettings";
+import { effectivePreview, effectiveVim } from "./vimSettings";
+import { EDITOR_SCOPE_ATTRIBUTE } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import {
   readExperimentalSettings,
   subscribeExperimentalSettings,
 } from "@/stores/workbench/appChrome/experimentalSettings";
 
 const readVimWanted = () => effectiveVim(readExperimentalSettings());
+const readPreviewOn = () => effectivePreview(readExperimentalSettings());
 
 // What the editor says after a failed vim load (editing always keeps working).
 const VIM_RECOVERY: Record<VimRecovery, string> = {
@@ -68,6 +70,9 @@ export default function CodeMirrorViewer({
   const vimMode = useMemo(() => new VimMode(() => onSaveRef.current?.(docRef.current)), []);
   const vimWanted = useSyncExternalStore(subscribeExperimentalSettings, readVimWanted, readVimWanted);
   const vimStatus = useSyncExternalStore(vimMode.subscribe, vimMode.getStatus, vimMode.getStatus);
+  // With the preview on, the editor marks its scope so window-wide listeners
+  // let it handle its keys first (afterEditorKeyHandled).
+  const previewOn = useSyncExternalStore(subscribeExperimentalSettings, readPreviewOn, readPreviewOn);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -247,7 +252,11 @@ export default function CodeMirrorViewer({
         getLineBreak={() => fileLineBreakRef.current}
         getView={() => viewRef.current}
       >
-        <div className="code-editor-viewer" ref={hostRef} />
+        <div
+          className="code-editor-viewer"
+          ref={hostRef}
+          {...(previewOn ? { [EDITOR_SCOPE_ATTRIBUTE]: "" } : {})}
+        />
       </EditorContextMenu>
       {vimStatus.kind === "failed" ? (
         // Local to this editor: ordinary editing keeps working.

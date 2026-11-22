@@ -31,7 +31,6 @@ import httpx
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
-from lens_nexus.transport.http import HttpTransport
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, submission_scope
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -622,14 +621,6 @@ SESSION_STREAM_EVENT = "nexus:session-stream"
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
 
 
-def _message_agent_id(message: dict[str, Any]) -> str | None:
-    for key in ("fromAgentId", "senderAgentId", "agentId"):
-        value = message.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return None
-
-
 class _IntegrationTransport:
     """Adapt existing plugin auth/provenance policy to portable resources.
 
@@ -875,14 +866,7 @@ class NexusBackend:
         credentials for `url` are read here. A reader is reused only for the
         same URL, topics and credentials.
         """
-        # A connected reader receives operator DMs even with the task and DM
-        # panes closed. Recompute the inbox on identity or Gateway changes.
-        scope = self._control_scope
-        identity = self._control_auth.identity(scope) if scope and scope.gateway == url else None
-        inbox = f"sys.dm.{identity[0] if identity else _local_operator_display_name()}"
         desired_topics = topics or self._topics_for(url)
-        if inbox not in desired_topics:
-            desired_topics = (*desired_topics, inbox)
         if auth is None:
             cookie, csrf = self._scoped_pair(url)
             auth = NexusAuth(bearer=self._scoped_bearer(url), human_cookie=cookie,
@@ -900,66 +884,9 @@ class NexusBackend:
 
         async def emit(event: dict[str, Any]) -> None:
             app_handle.emit(FLEET_EVENT, event)
-            if event.get("kind") == "message":
-                await self._receive_project_message(event, url, auth, app_handle)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
         self._fleet_headers = dict(headers)
-
-    async def _receive_project_message(
-        self, event: dict[str, Any], gateway: str, auth: NexusAuth, app_handle: "AppHandle"
-    ) -> None:
-        """Offer ordinary Gateway messages to the bound project integration.
-
-        Some push notifications contain only a message id. Read that message
-        on the reader's captured source; never infer its author from a DM peer.
-        """
-        # The socket has its own asyncio loop. Use its immutable Gateway and
-        # credentials for reads rather than resolving a new ambient connection.
-        transport = HttpTransport(gateway, auth=auth)
-        if event.get("messageId"):
-            await self._offer_gateway_message(event, transport, gateway, app_handle)
-            return
-        # A lane invalidation names only the conversation. Its name locates
-        # a history page; the sender and message id come from each record.
-        for field, resource in (("dm", "dms"), ("thread", "threads")):
-            name = event.get(field)
-            if isinstance(name, str) and name:
-                page = await transport.get(
-                    f"/api/v1/{resource}/{quote(name, safe='')}/history", params={"limit": 100}
-                )
-                rows = page.get("entries") if isinstance(page, dict) else page
-                if isinstance(rows, list):
-                    for row in rows:
-                        if isinstance(row, dict):
-                            await self._offer_gateway_message(row, transport, gateway, app_handle)
-                return
-
-    async def _offer_gateway_message(
-        self, message: dict[str, Any], transport: HttpTransport, gateway: str, app_handle: "AppHandle",
-    ) -> None:
-        message_id = message.get("messageId")
-        if not isinstance(message_id, str) or not 0 < len(message_id) <= 256:
-            return
-        body = message.get("body")
-        sender = _message_agent_id(message)
-        if isinstance(body, str) and not body.lstrip().startswith("{"):
-            return
-        if sender is None or not isinstance(body, str):
-            record = await transport.get(f"/api/v1/messages/{quote(message_id, safe='')}")
-            if (not isinstance(record, dict) or record.get("id", message_id) != message_id
-                    or record.get("messageId", message_id) != message_id):
-                return
-            author = _message_agent_id(record)
-            if sender and author and sender != author:
-                return
-            sender = author or sender
-            body = record.get("body")
-        if sender and isinstance(body, str) and body.lstrip().startswith("{"):
-            await self._host.receive_project_message(
-                "nexus", kind="nexus-agent", source=gateway, sender_id=sender,
-                message_id=message_id, body=body, app_handle=app_handle,
-            )
 
     async def _ensure_conversation_topic(
         self, topic: str, app_handle: "AppHandle"

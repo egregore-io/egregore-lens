@@ -147,90 +147,33 @@ def test_dm_agent_is_registered_as_a_plugin_command():
 
 
 @pytest.mark.asyncio
-async def test_reader_forwards_gateway_message_evidence_without_a_dm_pane(monkeypatch):
+async def test_fleet_message_notification_does_not_fetch_or_file_comment_replies(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
     backend = _backend(monkeypatch)
-    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Operator")
-    host_receive = AsyncMock(return_value=True)
-    monkeypatch.setattr(backend._host, "receive_project_message", host_receive, raising=False)
+    receive = AsyncMock()
+    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
     listener = Mock()
     monkeypatch.setattr(backend_module, "TopicEventReader", listener)
     monkeypatch.setattr(backend, "_ensure_fleet_reader",
                         backend_module.NexusBackend._ensure_fleet_reader.__get__(backend))
-    app = SimpleNamespace(emit=Mock())
-    content = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":1,"content":"Done"}}'
     reads = []
 
     def gateway(request):
-        reads.append(str(request.url))
-        if request.url.path == "/api/v1/members":
-            return httpx.Response(200, json={"members": []})
-        assert request.url.path == "/api/v1/messages/msg"
-        return httpx.Response(200, json={"id": "msg", "from": "Display",
-                                        "fromAgentId": "a_sender", "body": content})
+        reads.append(request.url.path)
+        return httpx.Response(200, json={"members": []})
 
     _mock_async_client(monkeypatch, gateway)
+    app = SimpleNamespace(emit=Mock())
     await backend.members(backend_module.NexusEmptyArgs(), app)
-    gateway_url, _headers, topics, emit = listener.call_args.args
-    assert "sys.dm.Operator" in topics
-    # The socket's URL is authoritative, including when a frame claims another one.
-    event = {"kind": "message", "topic": "sys.dm.Operator", "messageId": "msg",
-             "gatewayUrl": "http://foreign", "from": "Display"}
+    _, _, topics, emit = listener.call_args.args
+    assert not any(topic.startswith("sys.dm.") for topic in topics)
+    event = {"kind": "message", "messageId": "msg"}
     await emit(event)
-    assert reads[-1] == gateway_url + "/api/v1/messages/msg"
-    host_receive.assert_awaited_once_with("nexus", kind="nexus-agent", source=GATEWAY,
-                                          sender_id="a_sender", message_id="msg", body=content, app_handle=app)
-    app.emit.assert_called_with(backend_module.FLEET_EVENT, event)
-
-
-@pytest.mark.asyncio
-async def test_message_without_gateway_agent_id_never_uses_its_name_or_envelope(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    backend = _backend(monkeypatch)
-    receive = AsyncMock()
-    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
-    message = {"id": "msg", "from": "a_spoof", "body": '{"senderAgentId":"a_spoof"}'}
-    _mock_async_client(monkeypatch, lambda _request: httpx.Response(200, json=message))
-    await backend._receive_project_message(
-        {"kind": "message", "topic": "sys.dm.Operator", "messageId": "msg"},
-        GATEWAY, backend_module.NexusAuth(bearer="tok_routes", gateway=GATEWAY), object(),
-    )
+    assert reads == ["/api/v1/members"]
     receive.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_lane_notification_reads_gateway_history_and_uses_only_message_sender_evidence(monkeypatch):
-    from unittest.mock import AsyncMock
-
-    backend = _backend(monkeypatch)
-    receive = AsyncMock()
-    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
-    body = '{"type":"message-thread","source":"action-board","payload":{"id":"T-2/TH-5","type":"task","content":"Hi"}}'
-    requests = []
-
-    def gateway(request):
-        requests.append(request.url.path)
-        if request.url.path == "/api/v1/dms/Alias/history":
-            return httpx.Response(200, json={"entries": [
-                {"from": "Alias", "messageId": "m_1", "body": "ordinary"},
-                {"from": "Alias", "messageId": "m_2", "body": body},
-            ]})
-        assert request.url.path == "/api/v1/messages/m_2"
-        return httpx.Response(200, json={"id": "m_2", "from": "Alias",
-                                        "senderAgentId": "a_stable", "body": body})
-
-    _mock_async_client(monkeypatch, gateway)
-    app = object()
-    await backend._receive_project_message(
-        {"kind": "message", "dm": "Alias", "topic": "sys.dm.Operator"},
-        GATEWAY, backend_module.NexusAuth(bearer="tok_routes", gateway=GATEWAY), app,
-    )
-    assert requests == ["/api/v1/dms/Alias/history", "/api/v1/messages/m_2"]
-    receive.assert_awaited_once_with("nexus", kind="nexus-agent", source=GATEWAY, sender_id="a_stable",
-                                     message_id="m_2", body=body, app_handle=app)
+    app.emit.assert_called_with(backend_module.FLEET_EVENT, event)
 
 
 def test_gateway_move_after_resolving_the_link_never_dispatches_the_dm(monkeypatch, tmp_path):

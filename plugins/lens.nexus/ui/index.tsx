@@ -146,9 +146,9 @@ const plugin: LensPlugin = {
       NEXUS_SIGNAL_KIND,
       makeNexusSignalTurn(
         (mode, target, me) => ui.openSideChat(mode, target, me),
-        (taskRef) => {
+        (taskRef, threadRef) => {
           try {
-            ctx.nav.openSurface("lens.action-board:action-board", { taskRef });
+            ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef, threadRef });
           } catch (error) {
             ctx.fail("Open task", error);
           }

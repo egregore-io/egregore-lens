@@ -1,11 +1,10 @@
 // The D5 signal tile shell, shared by every tile in an agent session lane
-// and ordinary discussion messages. Disclosure tiles defer rendering their
-// bodies until expanded. A linked discussion shows its text immediately.
+// and ordinary discussion messages. A collapsed tile defers its body.
 import { useId, useState, type ReactNode } from "react";
 
 export function SignalTileShell({
   body,
-  onOpen,
+  initiallyExpanded = false,
   glyph,
   summary,
   tag,
@@ -13,14 +12,14 @@ export function SignalTileShell({
   tone,
 }: {
   body: () => ReactNode;
-  onOpen?: () => void;
+  initiallyExpanded?: boolean;
   glyph: ReactNode;
   summary: ReactNode;
-  tag: string;
+  tag: ReactNode;
   toggleLabel: string;
   tone: "dm" | "post";
 }) {
-  const [collapsed, setCollapsed] = useState(true);
+  const [collapsed, setCollapsed] = useState(!initiallyExpanded);
   const bodyId = useId();
   const heading = (
     <>
@@ -28,14 +27,6 @@ export function SignalTileShell({
       <span className="nx-signal-sum">{summary}</span>
       <span className="nx-signal-tag">{tag}</span>
     </>
-  );
-  if (onOpen) return (
-    <div className="nx-signal-tile" data-tone={tone}>
-      <button type="button" className="nx-signal-head" data-clickable="true" aria-label={toggleLabel} onClick={onOpen}>
-        {heading}
-      </button>
-      <div className="nx-signal-body">{body()}</div>
-    </div>
   );
   return (
     <div className="nx-signal-tile" data-tone={tone}>

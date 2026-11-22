@@ -2347,9 +2347,6 @@
   gap: calc(var(--lens-space-1, 4px) * 2);
   padding: calc(var(--lens-space-1, 4px) * 1.25) var(--lens-space-2, 8px);
 }
-button.nx-signal-head {
-  width: 100%;
-}
 .nx-signal-glyph {
   flex: none;
   width: 22px;

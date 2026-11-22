@@ -169,6 +169,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-23 — C40 shows inbound task comments in the Nexus signal tile
+  with their Gateway sender and a link to their exact task discussion.
+
 - 2026-11-23 — C35/C40 add an independently addressed task and comment-thread
   surface beside the chat. Reopening the same pair focuses its tab.
 

@@ -426,12 +426,13 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    show the script speaker and local provenance.
    Historical local reply-door rows keep their original provenance.
 
-In Nexus chat, the plugin opts into the message-thread envelope through its
-notice tile parser. A recognised Action Board message uses the existing
-signal tile shell. Its task and thread refs form a compact task-opening
-control followed by the text from the envelope. Its `reply` and `history`
-commands are agent-facing and stay out of the tile. A malformed or unrelated
-message uses the ordinary text renderer.
+In Nexus chat, an inbound Action Board comment uses the shared Nexus signal
+tile. Its header shows the Nexus mark, the kind “comment”, the Gateway
+sender’s avatar and name, and the task and comment-thread refs. The body
+renders `payload.content` as Markdown. A short comment starts expanded.
+The disclosure and the task chip are separate keyboard controls. The
+envelope and its agent-facing commands stay out of the tile. Malformed or
+unrelated text follows the ordinary message path.
 
 Opening the task chip preserves the originating chat and its draft. The
 task and comment-thread refs together identify the destination. Opening

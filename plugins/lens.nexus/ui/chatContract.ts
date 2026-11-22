@@ -363,7 +363,7 @@ export function buildNexusChatContract(options: {
       const { taskRef, threadRef } = discussion;
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
-        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef } },
+        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef, sender: row.author } },
       };
       messages.push(projected);
       rows.push({ ...projected, kind: "message" });

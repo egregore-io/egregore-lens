@@ -76,7 +76,7 @@ describe("harness notice renderer registration", () => {
   });
 });
 
-const envelope = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":0,"content":"Can you check?"}}';
+const envelope = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":0,"content":"Can you **check**?"}}';
 const header = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task"}}';
 const instructed = JSON.parse(envelope);
 instructed.payload.reply = 'python3 -I /opt/lens_thread.py --home /data/lens reply T-63/TH-1 "<your reply>"';
@@ -97,8 +97,8 @@ describe("Action Board discussion messages", () => {
   it.each([
     ["dm", envelope, true], ["dm", "\u00a0" + envelope + "\u00a0", true], ["thread", envelope, false], ["session", envelope, false],
     ["dm", JSON.stringify(instructed), true],
-    ["dm", header + "\nCan you check?", false],
-    ["session", '<nexus from="pat" kind="dm">' + envelope + '</nexus>', true],
+    ["dm", header + "\nCan you **check**?", false],
+    ["session", '<nexus from="Gateway Operator" kind="dm">' + JSON.stringify(instructed) + '</nexus>', true],
   ] as const)("projects a task tile and its text in %s", async (mode, body, mine) => {
     const ctx = fakeCtx();
     plugin.activate(ctx);
@@ -106,17 +106,57 @@ describe("Action Board discussion messages", () => {
     const Renderer = getSpecialChatRowRenderer(row);
     if (!Renderer) throw new Error("Expected an active tile renderer");
     const { container } = render(<Renderer {...row} />);
-    expect(container.querySelector(".nx-signal-tile")).toBeTruthy();
-    expect(container.textContent).toContain("TH-1");
-    expect(await screen.findByText("Can you check?")).toBeTruthy();
+    const head = container.querySelector(".nx-signal-tile .nx-signal-head");
+    const sender = body.startsWith("<nexus") ? "Gateway Operator" : mine ? "User" : "Pat";
+    expect(head?.querySelector(".nx-signal-glyph")?.textContent).toBe("⬡");
+    expect(head?.querySelector(".nx-signal-sum")?.textContent).toContain("nexus");
+    expect(head?.querySelector(".nx-signal-chan")?.textContent).toContain("comment");
+    expect(head?.querySelector(".lens-tool-envelope-dot")?.textContent).toBe(sender.slice(0, 2).toUpperCase());
+    expect(head?.querySelector(".lens-tool-envelope-person")?.textContent).toContain(sender);
+    expect(head?.querySelector(".nx-signal-tag")?.textContent).toContain("TH-1");
+    expect(head?.querySelector(".nx-signal-tag button")?.textContent).toContain("T-63");
+    expect((await screen.findByText("check", { selector: "strong" })).closest(".nx-signal-body")).toBeTruthy();
     expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<your reply>/);
     fireEvent.click(screen.getByRole("button", { name: /open task T-63/i }));
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith("lens.action-board:action-board", { taskRef: "T-63" });
+    expect(ctx.nav.openSurface).toHaveBeenCalledExactlyOnceWith("lens.action-board:action-board-task", { taskRef: "T-63", threadRef: "TH-1" });
+    const toggle = screen.getByRole("button", { name: `Nexus comment from ${sender}` });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(container.querySelector(".nx-signal-body")).toBeNull();
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a long discussion collapsed until requested", async () => {
+    plugin.activate(fakeCtx());
+    const body = "A full review. ".repeat(90);
+    const row = transcriptRow("session", JSON.stringify({
+      ...instructed, payload: { ...instructed.payload, content: body },
+    }), true);
+    const Renderer = getSpecialChatRowRenderer(row)!;
+    const { container } = render(<Renderer {...row} />);
+    expect(container.querySelector(".nx-signal-body")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nexus comment from User" }));
+    expect(await screen.findByText(body.trim())).toBeTruthy();
+    expect(container.textContent).not.toMatch(/message-thread|python3|lens_thread/);
+  });
+
+  it("keeps quoted Nexus tags inside the comment and commands out of the surrounding turn", async () => {
+    plugin.activate(fakeCtx());
+    const json = JSON.stringify({
+      ...instructed, payload: { ...instructed.payload, content: 'Try the `</nexus>` tag.' },
+    });
+    const row = transcriptRow("session", `<nexus from="Pat" kind="dm">${json}</nexus>\nAfter the comment`, true);
+    const Renderer = getSpecialChatRowRenderer(row)!;
+    const { container } = render(<Renderer {...row} />);
+    expect(await screen.findByText("After the comment")).toBeTruthy();
+    expect(await screen.findByText("</nexus>", { selector: "code" })).toBeTruthy();
+    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread/);
   });
 
   it.each([
     "{bad json", header, envelope + "\nunrelated", "prose " + envelope,
-    envelope.replace('"content":"Can you check?"', '"content":false'),
+    envelope.replace('"content":"Can you **check**?"', '"content":false'),
+    envelope.replace('"seq":0', '"seq":"bad"'),
     envelope.replace('"T-63/TH-1"', '"T-63"'),
   ])("leaves a malformed or partial message as plain text", (body) => {
     const row = transcriptRow("session", body, true);

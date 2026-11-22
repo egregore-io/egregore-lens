@@ -15,6 +15,7 @@ import {
 } from "@/ui/design/primitives";
 import {
   CommentThreads,
+  useProjectCommentDelivery,
   type CommentSubjectInput,
   type ProjectMeta,
 } from "@/ui/extensions/host";
@@ -143,6 +144,12 @@ export function ActionDetail({
   /** No runtime: tracks cannot be read or set here. */
   tracksUnavailable?: boolean;
 }) {
+  // Where this task's comments can be sent: its STORED project's linked
+  // agents; the stored assignee preselects one only by its exact agent id.
+  const commentDelivery = useProjectCommentDelivery({
+    projectId: selected?.egregoreProjectId || null,
+    assigneeId: selected?.assignee.id ?? null,
+  });
   if (!selected) {
     return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
   }
@@ -577,7 +584,7 @@ export function ActionDetail({
           </details>
 
           <section className="lens-board-detail-section lens-board-detail-comments">
-            <CommentThreads label="Task comments" subject={commentSubject} />
+            <CommentThreads label="Task comments" subject={commentSubject} delivery={commentDelivery} />
           </section>
         </div>
         <div className="lens-board-detail-footer">

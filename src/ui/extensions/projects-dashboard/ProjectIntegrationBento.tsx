@@ -22,6 +22,7 @@ export type ProjectIntegrationBentoProps = {
   selection?: "item" | "runtime-link";
   /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
+  headerAction?: ReactNode;
   onSelect(id: string): void;
   /**
    * The host's expand and collapse. Absent: the host's layout fixes the
@@ -65,6 +66,7 @@ export function ProjectIntegrationBento({
   selectedId,
   selection = "item",
   runtimeLinkActions,
+  headerAction,
   onSelect,
   onToggle,
   onNavigate,
@@ -144,6 +146,7 @@ export function ProjectIntegrationBento({
             />
           </RegionErrorBoundary>
         ) : null}
+        {headerAction}
         {state.status === "ready" && (
           <button
             type="button"

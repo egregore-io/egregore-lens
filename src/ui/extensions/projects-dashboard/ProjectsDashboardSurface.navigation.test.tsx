@@ -15,6 +15,7 @@ const {
   extensionRegistry,
   mockAddScopedRuntimeLink,
   mockRemoveScopedRuntimeLink,
+  manager,
   runtimeStub,
   decisionsReader,
   mockLinkFolder,
@@ -34,6 +35,14 @@ const {
   },
   mockAddScopedRuntimeLink: vi.fn(),
   mockRemoveScopedRuntimeLink: vi.fn(),
+  manager: {
+    get: vi.fn(async (project_id: string) => ({
+      project_id, status: "unset", revision: 0, link_set: [] as string[], link: null,
+      vacated_from_row_id: null as string | null,
+    })),
+    set: vi.fn(),
+    clear: vi.fn(),
+  },
   runtimeStub: { current: null as unknown },
   decisionsReader: { current: null as unknown },
   mockLinkFolder: vi.fn(),
@@ -49,6 +58,9 @@ vi.mock("@/runtime", () => ({
         linkFolder: mockLinkFolder,
         addScopedRuntimeLink: mockAddScopedRuntimeLink,
         removeScopedRuntimeLink: mockRemoveScopedRuntimeLink,
+        getManager: manager.get,
+        setManager: manager.set,
+        clearManager: manager.clear,
       },
       windows: { pickFolderPath: vi.fn(async () => undefined) },
     };
@@ -59,7 +71,8 @@ vi.mock("@/runtime", () => ({
   useLensRuntimeOptional: () => null,
 }));
 
-vi.mock("@/ui/design/primitives", () => ({
+vi.mock("@/ui/design/primitives", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/ui/design/primitives")>(),
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
     React.createElement("button", props, children),
   Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
@@ -161,6 +174,7 @@ vi.mock("@/ui/extensions/host", async () => {
     }),
     useOpenExtensionSurface: () => vi.fn(),
     useOpenDecisionsReader: () => decisionsReader.current,
+    useProjectCommentDelivery: () => null,
     surfaceUserActionError: vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),
   };
@@ -1594,12 +1608,63 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     mockTo.mockReset();
     mockAddScopedRuntimeLink.mockReset();
     mockRemoveScopedRuntimeLink.mockReset();
+    manager.get.mockReset();
+    manager.set.mockReset();
+    manager.clear.mockReset();
     storageState.clear();
     projectIntegrations.splice(0);
     seen.nexus.length = 0;
     seen["action-board"].length = 0;
     opens.nexus.mockReset();
     opens["action-board"].mockReset();
+  });
+
+  it("chooses the PM by linked row from the Nexus menu and clears the stale mark after unlink", async () => {
+    const row = { ...link("agent-link", "project-1"), kind: "nexus-agent", target_id: "ada-id",
+      metadata: { label: "Ada" } };
+    const thread = link("thread-link", "project-1");
+    const foreign = { ...row, id: "foreign-link", provider_id: "another.provider", target_id: "other" };
+    let links = [row, thread, foreign];
+    let state = { project_id: "project-1", revision: 1, link_set: links.map(l => l.id),
+      status: "unset", link: null, vacated_from_row_id: null as string | null };
+    mockGetProject.mockImplementation(async () => projectDetail("project-1", links));
+    manager.get.mockImplementation(async () => state);
+    const candidate = { link_row_id: row.id, target_id: row.target_id, source: row.source, kind: row.kind };
+    manager.set.mockResolvedValue({ status: "committed", state: {
+      ...state, status: "set", revision: 2, link: candidate,
+    } });
+    manager.clear.mockImplementation(async () => ({ status: "committed",
+      state: { ...state, status: "unset", revision: 4, vacated_from_row_id: null } }));
+    registerIntegrations();
+    const integration = projectIntegrations.at(-1)!.integration as Record<string, unknown>;
+    const current = vi.fn(() => true);
+    integration.projectManagerDeclaration = { kinds: ["nexus-agent"], capture: () => current };
+    render(surfaceFor("project-1"));
+
+    const openMenu = (name: string | RegExp) =>
+      fireEvent.keyDown(screen.getByRole("button", { name }), { key: "ArrowDown" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose project manager" }).hasAttribute("disabled")).toBe(false));
+    openMenu("Choose project manager");
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
+    current.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Ada" }));
+    expect(manager.set).not.toHaveBeenCalled();
+    openMenu("Choose project manager");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Ada" }));
+    await screen.findByRole("button", { name: "Project manager: Ada" });
+    expect(manager.set).toHaveBeenCalledWith("project-1",
+      { designation_revision: 1, link_set: state.link_set, eligible_kinds: ["nexus-agent"] },
+      { ...candidate, evidence: { source: row.source, observed_at: expect.any(Number) } });
+    expect(current).toHaveBeenCalled();
+
+    links = [thread, foreign];
+    state = { ...state, revision: 3, link_set: links.map(l => l.id), vacated_from_row_id: row.id };
+    act(() => window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } })));
+    await screen.findByRole("button", { name: "Stale project manager" });
+    openMenu("Stale project manager");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clear project manager" }));
+    expect(manager.clear).toHaveBeenCalledWith("project-1", { designation_revision: 3, link_set: state.link_set });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stale project manager" })).toBeNull());
   });
 
   it("writes through the declared integration's scoped door and refreshes its links", async () => {

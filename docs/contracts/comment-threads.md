@@ -1,7 +1,9 @@
 # Comment threads
 
-Status: Implemented in source (backend storage, verbs and runtime types); no
-UI and no sending.
+Status: Implemented in source (backend storage, verbs and runtime types). The
+send side is wire-reachable (admission under the host's authority, receipts)
+and the local reply door listens while Lens runs; the backend itself sends
+nothing (the renderer hands each message to its provider, C40).
 Owner: core Lens (`lens/domains/comments`, wire domain `comments`, runtime
 namespace `comments`). A future core UI under `src/ui/features/comments`
 consumes it through a port.
@@ -162,7 +164,7 @@ allowed only on human `note`/`ask` (each must name the thread's project) and
 on door replies (informational only: a reply's mentions never create
 recipients or capabilities).
 
-## Recipients and delivery shape (no sending)
+## Recipients and delivery shape (the backend sends nothing)
 
 A thread's recipients are an explicit selection stored on the thread
 (`comment_thread_recipients`), each a project runtime-link identity
@@ -172,7 +174,8 @@ live alias. At most 32 are active per thread. Removal is a tombstone
 (`removed_at`); a trigger allows no other change. Adding an active recipient
 again returns it.
 
-At send admission (`admit_comment_for_delivery`, not a wire verb) a comment's
+At send admission (`admit_comment_for_delivery`, reached from the wire only
+through `comments.entry_admit`, below) a comment's
 recipients are frozen into one snapshot (`comment_entry_recipients`) built
 from its defaults (`{thread_recipient_id, label, agent_id?, session_id?}`,
 `origin = 'thread'`) plus its mentions (`origin = 'mention'`, with the
@@ -216,8 +219,8 @@ returns, per recipient, `{snapshot_id, origin, recipient, label, link_id,
 mention_ordinal, request_id, capability_state, expires_at_ms,
 credential_path, credential: present | unavailable}`, never the secret or its
 digest, and emits `admitted` once. Each snapshot row has its own append-only
-receipts (`record_comment_receipt`, not
-a wire verb): `not_sent`, `accepted_by_bus` (needs the bus's `provider_id`
+receipts (`record_comment_receipt`, wire `comments.receipt_record`):
+`not_sent`, `accepted_by_bus` (needs the bus's `provider_id`
 and `message_id`), `failed`, `unknown`; no `delivered` state. A provider
 message id belongs to one snapshot row. Idempotency compares the complete
 evidence `(state, provider_id, message_id, detail)` with that recipient's
@@ -225,9 +228,11 @@ latest receipt inside the transaction (`null` equals only `null`): an
 identical repeat returns the stored row and emits no event. Any other
 evidence, including a changed detail or an older state seen again, is
 appended as a new immutable receipt and becomes the latest (the highest
-per-recipient `number`). There are no replay fields or logic.
+per-recipient `number`). There are no replay fields or logic. A receipt is
+the evidence the renderer recorded from its provider's answer (C40); the
+backend does not verify it with the bus.
 
-## Reply capabilities and the local reply door (no wire verbs)
+## Reply capabilities and the local reply door
 
 Admission mints one reply capability per snapshot row
 (`comment_reply_capabilities`, `lens/domains/comments/capabilities.py`): a
@@ -266,12 +271,14 @@ JSON or caller fields:
   freshly recomputed binding are checked inside the transaction; any other
   kind (including a future grant kind until C34 can verify one) is refused.
 - `ReplyPeer {uid, pid, transport = 'unix_socket', store_identity_id,
-  profile_binding}`, to be built by the slice-2 socket ingress from peer
-  credentials. The uid, store identity and binding must match this process,
-  the database and the capability.
+  profile_binding}`, built by the socket ingress (below) from the
+  connection's kernel peer credentials. The uid, store identity and binding
+  must match this process, the database and the capability.
 
-In this slice no production code constructs either; tests use a fixture
-factory.
+Production code constructs each in exactly one place: `comments.entry_admit`
+builds the `host_local_user` authority itself (`delivery.host_admission_authority`,
+never from caller fields), and the reply door builds the `ReplyPeer`
+(`reply_ingress`). Tests also use a fixture factory.
 
 **Credential files.** `<data home>/comment-reply/credentials/<request_id>`,
 two lines (`lens-comment-reply-v1`, the base64url secret). The configured
@@ -310,7 +317,7 @@ also unlinked after its capability becomes terminal; that is tidying only, and
 no authority depends on a file's absence.
 
 **Local reply admission** (`admit_local_reply(request_id, token, body,
-metadata, peer)`, for the slice-2 ingress only). Before the transaction
+metadata, peer)`, for the socket ingress only). Before the transaction
 (nothing consumed on failure): request-id format, a 32-byte token, the peer
 checks, the body (1 to 8000 characters) and metadata rules, a 64 KiB bound on
 the parts, and `submission_digest = sha256("lens.comment-reply.submission.v1\0"
@@ -368,10 +375,113 @@ reconciliation, and never changes the committed remove or its one
 `thread_closed` (replies), `frozen`, `historical` (admission,
 `CommentAdmissionRefused`). None reveals content.
 
-**Not built in this slice:** any wire verb that issues capabilities, admits
-comments or accepts replies; issuance from the UI or the wire; live sending;
-reply intake (the socket ingress and helper command). These wait for
-bundled-consumer admission (C34) and socket peer validation.
+## Send side (`comments.entry_admit`, `comments.receipt_record`)
+
+`comments.entry_admit {entry_id, recipients: [{thread_recipient_id, label}]}`
+(`lens/domains/comments/delivery.py`; 1 to 32 recipients, `extra="forbid"`,
+so no authority, evidence or mention field can be supplied) is the backend
+acting on the OS user's explicit Send in this Lens. Reachability: the
+`comments` wire namespace is core's; a plugin frontend cannot address it
+(C34 auto-namespaces every plugin backend call), so only core renderer code
+calls it, and only on the user's Send (C40). It:
+
+1. refuses before anything is read or minted when this profile's reply door
+   is not listening (`replies cannot be received right now: the Lens reply
+   door is not running for this profile, so nothing was admitted or sent`),
+   so no message ever names a door that cannot answer;
+2. builds the `host_local_user` authority itself and calls
+   `admit_comment_for_delivery` (all of the admission rules above: frozen
+   digest and replay, every recipient an active thread recipient resolving
+   to exactly one current runtime link of the thread's project, one
+   capability per snapshot row);
+3. returns `{entry_id, entry_ref (TH-<n>#<m>), replayed, recipients:
+   [{snapshot_id, recipient, label, request_id, capability_state,
+   expires_at_ms, credential, reply_ready, delivery_state, message}]}`.
+   Never the secret, its digest or its credential path. `reply_ready` is
+   true only while the capability is `issued`, not expired and its
+   credential `present`; the renderer sends `message` only then.
+   `delivery_state` is the recipient's latest receipt state (or `null`), so
+   a replay after success is never resent.
+
+`message` is plain text, short and self-contained (the recipient needs
+nothing else):
+
+```text
+[lens] Comment on T-12 · Fix the login redirect · project Nexus
+TH-3#1 from User:
+Can you check the query string?
+
+Reply in this thread (one reply, within 24 hours, while Lens is open):
+<python> -I <lens>/domains/comments/lens_reply.py --home <data home> <request id> <<'LENS_REPLY'
+<your reply>
+LENS_REPLY
+```
+
+The first line names the task by alias and title and its project (any other
+subject by its thread alias); titles and names are folded to one line and
+bounded. It carries the public request id only: the reply key stays in its
+private credential file, which the command reads.
+
+`comments.receipt_record {entry_recipient_id, state, provider_id?,
+message_id?, detail?}` (`extra="forbid"`) records the provider's returned
+evidence with `record_comment_receipt` (rules above).
+
+## The local reply door (socket ingress and helper)
+
+`lens/domains/comments/reply_ingress.py`, started by the Electron bridge
+after the command registry is built (`electron_bridge._start_comment_reply_door`;
+optional: when it cannot start, Lens keeps running and admission refuses as
+in step 1).
+
+- Endpoint: `<data home>/comment-reply/reply.sock`, a filesystem Unix socket
+  of mode 0600 in the private 0700 `comment-reply` directory (created if
+  missing, never chmodded or adopted otherwise; the data home itself must be
+  a private directory of this user). Linux only in this slice (it needs
+  `SO_PEERCRED`); elsewhere the door is unavailable and admission refuses.
+- One owner per profile: an exclusive `flock` on `comment-reply/ingress.lock`
+  is held for the door's life. Without it the door does not start and
+  unlinks nothing. With it a leftover socket of this user is stale and
+  replaced; anything else at the path is refused and left in place. Stop
+  unlinks only its own endpoint (same device and inode) while still holding
+  the lock. `listening()` is true only while the door serves the CURRENT
+  profile binding at its own socket inode.
+- Peers: kernel peer credentials (`SO_PEERCRED`); another account is closed
+  without an answer. The `ReplyPeer` carries that uid and pid.
+- One frame each way: a 4-byte big-endian length, then one UTF-8 JSON
+  object of at most 128 KiB. Request `{"v": 1, "request_id", "token"
+  (base64url), "body", "metadata"?}` and nothing else; response `{"v": 1,
+  "ok": true, "reply_ref", "reply_entry_id", "accepted_at_ms"}` or `{"v": 1,
+  "ok": false, "code"}`. Codes are the reply refusal codes plus `invalid`
+  (malformed frame or request), `busy` (more than 4 connections in
+  progress), `store_unavailable` and `failed`. A 5 s read and a 5 s write
+  deadline; a silent peer is dropped. No secret, digest or content is ever
+  returned, logged or put in an error. No queue, no retry, no TCP, no
+  fallback to files or database writes.
+- The helper (the "Lens reply command"), `lens/domains/comments/lens_reply.py`:
+  standard library only, run with `-I` so its own directory is not on
+  `sys.path`. `python3 -I lens_reply.py --home <data home> <request id>`
+  reads the reply (UTF-8, at most 64 KiB, not blank) from stdin and the key
+  from `<home>/comment-reply/credentials/<request id>` (opened
+  `O_NOFOLLOW`, a regular 0600 file of this user in the two-line format),
+  never from the command line or the message, and sends one frame to the
+  socket (a socket of this user, checked before connecting). Exit 0 prints
+  `Reply recorded as TH-<n>#<m>.`; 1 is a refusal (`reply refused: <code>
+  (<plain explanation>)`); 2 is Lens not reachable, an unreadable answer or
+  bad usage (`Lens is not running for this profile; nothing was sent.`, or
+  "may or may not have been recorded; run the same command again" when the
+  answer was lost); 3 is a key that cannot be read. Running the same command
+  with the same text after success recovers the same receipt (consumed-
+  receipt recovery) while the credential file is still there; it is tidied
+  after the reply commits, so a later run exits 3.
+
+The reply is recorded only through `admit_local_reply` with a valid
+capability: `kind = 'reply'`, `source = 'local_reply_door'`, the captured
+recipient as author. A claimed name in the body or the frame grants nothing,
+and a capability never answers another thread (`invalid_capability`).
+
+**Not built in this slice:** relay intake (`source = 'relay'` rows from a
+bus); a second door kind or a non-Linux door; grant-based authority kinds
+(C34); any sending by the backend itself.
 
 ## Verbs
 
@@ -385,6 +495,11 @@ bundled-consumer admission (C34) and socket peer validation.
 | `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients}` |
 | `comments.recipient_add` | `{thread_id, recipient}` | `CommentThreadRecipient` |
 | `comments.recipient_remove` | `{thread_id, recipient_id}` | the tombstoned recipient |
+| `comments.entry_admit` | `{entry_id, recipients: [{thread_recipient_id, label}]}` (1-32) | `{entry_id, entry_ref, replayed, recipients: [{snapshot_id, recipient, label, request_id, capability_state, expires_at_ms, credential, reply_ready, delivery_state, message}]}` |
+| `comments.receipt_record` | `{entry_recipient_id, state, provider_id?, message_id?, detail?}` | `CommentReceipt` (the stored row; identical evidence returns the latest) |
+
+No wire verb edits or deletes a comment, writes a relayed comment, or
+records an agent reply: a reply arrives only through the local reply door.
 
 Deleting a task that is the subject of threads is refused
 (`CommentSubjectHasThreadsError`, code `subject_has_comment_threads`, with the
@@ -423,8 +538,11 @@ threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
 author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
 `CommentMetadata` v1, sent only when given), `closeThread`,
 `reopenThread`, `listRecipients(thread_id, {include_removed?})`,
-`addRecipient(thread_id, recipient)` and `removeRecipient(thread_id,
-recipient_id)`. Omitted options are not sent; list results always carry
+`addRecipient(thread_id, recipient)`, `removeRecipient(thread_id,
+recipient_id)`, `admit(entry_id, [{thread_recipient_id, label}])`
+(`comments.entry_admit`, only those two fields per recipient) and
+`recordReceipt(entry_recipient_id, receipt)` (`comments.receipt_record`, only
+the receipt's own given fields; `CommentReceiptInput`). Omitted options are not sent; list results always carry
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
 snapshot and receipt types are exported from `src/runtime/types/comments.ts`,
 including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
@@ -433,7 +551,8 @@ including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
 `mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.
 Every comments call fails with a message starting `comment store unavailable`
 while the store is unavailable; `isCommentStoreUnavailableError(error)`
-recognises it. No runtime method issues capabilities, admits comments or
-accepts replies.
+recognises it. `admit` is the only runtime method that issues capabilities
+(through the backend's own authority); no runtime method accepts replies.
+`CommentEntryAdmitResult`/`CommentDeliveryRecipient` type its result.
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.

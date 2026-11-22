@@ -163,6 +163,52 @@ async def test_nexus_exposes_typed_resource_clients_over_one_gateway() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_dm_agent_addresses_the_stable_agent_id_and_returns_the_message_id() -> None:
+    import json
+
+    seen: list[tuple[str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(201, json={"messageId": "m_42", "fanout": 1}, request=request)
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(handler),
+    )
+    sent = await nexus.messages.dm_agent(
+        "a_bob", "hello", name="Bob", idempotency_key="lens-comment:s1"
+    )
+
+    assert sent.message_id == "m_42"
+    assert seen == [(
+        "POST",
+        "/api/v1/messages",
+        {
+            "to": {"verb": "dm", "agentId": "a_bob", "name": "Bob"},
+            "body": "hello",
+            "idempotencyKey": "lens-comment:s1",
+        },
+    )]
+
+
+@pytest.mark.asyncio
+async def test_dm_agent_without_a_message_id_is_a_protocol_error() -> None:
+    from lens_nexus.errors import NexusProtocolError
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(
+            lambda request: httpx.Response(201, json={"ok": True}, request=request)
+        ),
+    )
+    with pytest.raises(NexusProtocolError):
+        await nexus.messages.dm_agent("a_bob", "hello")
+
+
 def test_session_binding_is_exact_and_never_name_only() -> None:
     nexus = Nexus(gateway="http://127.0.0.1:4551", bearer="token")
 

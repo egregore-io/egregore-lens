@@ -22,7 +22,9 @@ import { invokeBackend } from "../transports/nativeBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
   addCommentRecipient,
+  admitComment,
   appendComment,
+  recordCommentReceipt,
   closeCommentThread,
   COMMENT_STORE_UNAVAILABLE,
   deleteActionItem,
@@ -214,6 +216,36 @@ describe("comments runtime domain", () => {
     ]);
   });
 
+  it("sends the send-side verbs with exact arguments and no caller authority", async () => {
+    await admitComment("entry-1", [{ thread_recipient_id: "tr-1", label: "trisha" }]);
+    await recordCommentReceipt("snap-1", {
+      state: "accepted_by_bus",
+      provider_id: "lens.nexus",
+      message_id: "m_42",
+    });
+    await recordCommentReceipt("snap-1", { state: "failed", detail: "Nexus is not connected" });
+
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      [
+        "comments.entry_admit",
+        { entry_id: "entry-1", recipients: [{ thread_recipient_id: "tr-1", label: "trisha" }] },
+      ],
+      [
+        "comments.receipt_record",
+        {
+          entry_recipient_id: "snap-1",
+          state: "accepted_by_bus",
+          provider_id: "lens.nexus",
+          message_id: "m_42",
+        },
+      ],
+      [
+        "comments.receipt_record",
+        { entry_recipient_id: "snap-1", state: "failed", detail: "Nexus is not connected" },
+      ],
+    ]);
+  });
+
   it("routes the comments runtime namespace to the comments wires", async () => {
     const comments = createTauriPythonRuntime().comments;
 
@@ -226,6 +258,8 @@ describe("comments runtime domain", () => {
     await comments.listRecipients("thread-1");
     await comments.addRecipient("thread-1", recipient);
     await comments.removeRecipient("thread-1", "recipient-1");
+    await comments.admit("entry-1", [{ thread_recipient_id: "tr-1", label: "trisha" }]);
+    await comments.recordReceipt("snap-1", { state: "unknown", detail: "No answer" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
       "comments.threads_list",
@@ -237,6 +271,8 @@ describe("comments runtime domain", () => {
       "comments.recipients_list",
       "comments.recipient_add",
       "comments.recipient_remove",
+      "comments.entry_admit",
+      "comments.receipt_record",
     ]);
   });
 });

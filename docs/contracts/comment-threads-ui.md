@@ -26,6 +26,8 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
+| `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
+| `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
 | `subjectKey(subject)` | the backend's key: task id, or `"<projectId or empty>:<path>"` |
 | `subscribe(listener)` | the change event below; idempotent unsubscribe |
 
@@ -68,7 +70,24 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   reads it only to recognise the row and never copies it into the view. A
   receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
   maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
-  state.
+  state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
+  (the frozen label, else the target id), targetId, state, detail,
+  messageId}` (`messageId` is the latest receipt's bus message id, else
+  `null`).
+- The send side (both optional, so a read-only or legacy port can omit them
+  and then offers no agent send; the runtime adapter is a
+  `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
+  thread recipients and their labels only and maps the result to
+  `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
+  label, replyReady, replyProblem, deliveryState, message}]}`: `replyReady`
+  is the backend's `reply_ready` (missing or malformed is never ready),
+  `replyProblem` says why not in plain words (withdrawn, already replied,
+  not available in this profile, expired), and neither the request id, the
+  capability state nor any credential is in the view (the request id is in
+  the message, which is what is sent). `recordReceipt` sends only the
+  receipt's own fields: `{state: "accepted_by_bus", providerId, messageId}`
+  or `{state: "failed" | "unknown", detail}`. A refusal because the reply
+  door is not running is `failed` with the backend's words.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
   `store_unavailable | not_found | thread_closed | invalid | unavailable |
@@ -78,8 +97,9 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   "cannot", "not found" or "is closed" included). `unavailable` is a missing
   or failing bridge and `not_found` a missing subject or thread; the three
   never share a code.
-- The port has no send, admit, relay or receipt verb. Appending stores a
-  comment; it never sends one.
+- The port has no send or relay verb. Appending stores a comment; it never
+  sends one. Admission and receipts are records: the sending itself is a
+  provider's, outside this port.
 
 ## Change event
 
@@ -99,8 +119,10 @@ missing field).
 ## Shared UI behaviour
 
 `CommentThreads` (`src/ui/features/comments`) takes `{subject, port?,
-readOnly?, unavailableReason?, label?}`; `port` defaults to the runtime port
-(`useRuntimeCommentsPort`), and `null` means none is available. Its state
+readOnly?, unavailableReason?, label?, delivery?}`; `port` defaults to the
+runtime port (`useRuntimeCommentsPort`), and `null` means none is available.
+`delivery` (a `CommentDelivery`, below) is where comments can be sent;
+absent or `null`, the panel only saves, exactly as before. Its state
 lives in `useCommentThreads(port, subject)`, drafts in `commentDrafts.ts`.
 It must behave as follows; each line is tested.
 
@@ -117,16 +139,21 @@ It must behave as follows; each line is tested.
    the backend refuses an append because the thread was closed elsewhere, the
    refusal is shown and the text is kept.
 4. Append acknowledgement is not delivery. After a successful append the UI
-   says the comment is saved, never sent or delivered. A user comment with no
-   recorded receipt shows "Saved here. Not sent to an agent yet." A recorded
-   receipt shows its own state; `unknown` (or any unrecognised state) is never
-   presented as sent. These delivery states stay as visible words, never
-   folded into an icon.
+   says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
+   sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the
+   row shows the send). A user comment with no delivery record shows "Saved
+   here. Not sent to an agent yet." A recorded receipt shows its own state;
+   `unknown` (or any unrecognised state) is never presented as sent; only a
+   recorded `accepted_by_bus` receipt is. These delivery states stay as
+   visible words, never folded into an icon.
 5. Recipients are shown read-only, as the thread's selection ("Selected for
    this thread"), and only when the thread has some. They are never shown as
-   proof of delivery. There is no recipient picker.
-6. No pending send and no replay: reopening a thread sends nothing and
-   queues nothing; nothing in the UI calls a send, admit or relay verb.
+   proof of delivery. The only choice of recipient is the target picker of
+   "Sending to an agent" (below).
+6. No pending send and no automatic replay: reopening a thread sends nothing
+   and queues nothing; a send happens only on the person's Send (with a
+   target shown) or on a comment's own send or Retry button. Nothing in the
+   UI calls a relay verb.
 7. Provenance is shown by the port's four cases and nothing else, visually:
    every comment shows an avatar and a name, then at most one provenance
    icon, then its time and alias. No provenance phrase or explanation is
@@ -309,6 +336,95 @@ It must behave as follows; each line is tested.
     recipient change that arrives during a read is served by the trailing
     read, and survives a read that failed or was dropped.
 
+## Sending to an agent
+
+The person sends a saved comment to one of the subject's linked agents; the
+agent receives a plain message with the subject, the comment and the exact
+reply command (C39 `comments.entry_admit`), and its reply shows in the same
+thread as a door reply (rule 7). Core comments code never imports a
+provider: the host passes a `CommentDelivery`
+(`src/ports/comments/CommentDeliveryPort.ts`):
+
+- `loading`: true during the first read of the project's links and
+  designation. A composer keeps its draft editable while it waits for a
+  default, including the thread's initial recipient read.
+- `targets`: the subject project's linked agents, each `{linkId, label,
+  recipient (the exact runtime-link identity), state}`; `state` (online,
+  offline, unavailable, unresolved) is shown, never a reason to send or not.
+- `assigneeLinkId`: the target the task's assignee names exactly by its
+  target id (names never match), else `null`.
+- `projectManagerLinkId`: the C41 designation's row id when its project,
+  kind, source and target id match a current delivery target, else `null`.
+- `unavailableReason`: why there is nothing to send to, else `null`.
+- `send(target, {text, key})` → `{status: "accepted", providerId,
+  messageId}` | `{status: "refused" | "unknown", reason}`.
+
+Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
+
+1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
+   and `recordReceipt`), and only on an open thread while comments are
+   writable.
+2. The target is explicit and visible before every send: each composer (a
+   thread's and the new-thread one) shows a "Send to" picker beside Send,
+   first option "Save only", then the targets ("bob (offline)" when not
+   online). Its default, shown in the picker: the thread's one current
+   recipient that is a target, else the linked project manager, else the
+   exact assignee, else "Save only". The thread recipient is matched by
+   project, kind, source and target id. The user can choose another target
+   or "Save only" even when the project has a manager.
+   Never a silent default. Send's accessible name ends "to <label>" when it
+   will send. No targets: no picker, and the reason as a quiet line under
+   the composer.
+3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
+   SAME owner sends it (an operation chained like open plus first comment;
+   the save's result does not wait for the send). A saved, unsent comment
+   offers a one-click "Send to <PM name>" action whenever the PM is a
+   current target, including after "Save only". A different target chosen
+   in the picker has its own send action. When both refer to the same link
+   the row shows one action. Each button addresses only its named target.
+4. A send: add the target as a thread recipient (idempotent), admit the
+   comment for it with the target's label, and send the admitted message
+   with the key `lens-comment:<snapshot id>`; then record the provider's
+   answer as the receipt (`accepted` → `accepted_by_bus` with the provider
+   id and message id; `refused` → `failed` with the reason; `unknown` or any
+   unreadable answer → `unknown`). An admission replayed after acceptance is
+   not resent. No current target for the admitted identity (unlinked) or a
+   reply key that is not ready (`replyProblem`: withdrawn, already replied,
+   unavailable, expired) is recorded `failed` with that reason, and nothing
+   is sent.
+5. The row: "Sending to trisha…" (status) while out; then one line per
+   recipient, "trisha: Accepted by the bus · m_42" (the receipt), "trisha:
+   Not sent: failed · <reason>", "trisha: Delivery unknown · <reason>" or
+   "trisha: No receipt yet" (admitted, send interrupted). A failed, unknown or
+   receipt-less record offers Retry ("Send TH-1#2 to trisha again"): the same
+   admission replays (same snapshot, same message, same key, so the bus never
+   delivers it twice). A refused admission (the reply door not running,
+   frozen, the thread closed) shows "Not sent." with the backend's words
+   under the comment; nothing was sent. A receipt that cannot be recorded
+   after an accepted send says "The provider accepted it (<id>), but Lens
+   could not save the receipt, so it is not shown as sent."; the row stays
+   unsent.
+6. The store-unavailable latch holds: a latched owner sends nothing (checked
+   in the hook), any refusal during a send latches it, and the send and
+   retry buttons are hidden while read-only.
+7. Delivery records show on the user's comments only; a door reply has none.
+
+Host: the Action Board task detail passes `useProjectCommentDelivery({
+projectId: the stored task's project, assigneeId: the stored assignee id})`,
+the extension host's composition (`src/stores/extensions/commentDelivery.ts`,
+re-exported by name from the bundled-extension door `host.ts`). It reads the
+project's runtime links and C41 designation (re-read on `projects_changed`).
+An unavailable or vacated designation supplies no default. The host keeps
+links of a registered integration's declared Fleet kinds
+that the integration can deliver to (C35 `commentDelivery`; a link stamped
+for another owner never goes to another provider; no source: not offered),
+names them by the integration's Fleet rows (else the stored label) and
+refreshes that Fleet once per capture. Its `send` re-finds the current link
+by id and exact identity (else refused) and stamps `providerId` with the
+integration's registered extension id. Reasons: "This task has no project,
+so there is no agent to send it to.", "No agent provider is available in
+this window.", "No agent is linked to this project yet."
+
 ## Tests
 
 - `src/ui/features/comments/CommentThreads.test.tsx`: the panel over the real
@@ -370,6 +486,24 @@ It must behave as follows; each line is tested.
   with its 15.5rem and 7.25rem rules and the narrow alias wrap, the
   measured widths for a "TH-128#12" alias, Lens's ring on script focus and on the
   heading).
+- `src/ui/features/comments/commentDelivery.test.tsx`: sending, over the
+  real port and bindings with the fake backend and a host delivery double:
+  the four picker defaults, cross-source identities, stale PM fallback,
+  explicit agent and "Save only" overrides, the saved-row PM shortcut,
+  presence words, no picker and the quiet reason without targets; sending
+  then the receipt, with the exact wire calls, message and key; a refusal
+  with its reason and Retry replaying the same admission, message and key;
+  an unconfirmed or malformed answer recorded `unknown`; the reply door not
+  running (nothing sent, comment saved); a withdrawn reply key never sent;
+  an accepted send whose receipt cannot be saved, never shown as sent; the
+  latch (nothing sent, actions hidden); the agent's door reply in the same
+  thread with its provenance; no send or retry on a closed thread.
+- `src/stores/extensions/commentDelivery.test.tsx`: the host composition
+  (targets by Fleet kind, owner stamp and source; Fleet names, stored-label
+  fallback; exact-id assignee only; the three reasons and no runtime; the
+  send through the link's own provider with the host-stamped provider id;
+  a gone or changed link refused; a provider throw contained; a failing
+  project read contained).
 - `src/ui/features/comments/commentPopover.test.tsx`: the explanation
   popover opens with a positive collision padding.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
@@ -400,7 +534,15 @@ It must behave as follows; each line is tested.
 - `src/runtime/agui/actionBoardDetailComments.test.tsx`: the real mounted
   consumer (the Action Board detail importing through `host.ts`, the door not
   mocked): the selected task's threads, switching tasks, the editor's draft
-  through comment refreshes, nothing sent, a failing port.
+  through comment refreshes, nothing sent, a failing port. Sending end to end
+  in the renderer: the detail, the host hook, the REAL Nexus project binding
+  over a real `NexusUi` with only its backend invoke faked: an unassigned
+  task sent to its PM, the assignee's agent preselected by exact id,
+  the `nexus.dm_agent` arguments (agent id,
+  name, the link's Gateway, the key, the message's first line, comment and
+  reply command), the receipt, then the agent's door reply in the thread; an
+  assignee that only names the agent not preselected, and a Nexus refusal
+  shown with its words.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
@@ -436,11 +578,23 @@ It must behave as follows; each line is tested.
   manifest plugins get nothing new. Core comments code depends on no host.
   `commentsBoundary.test.ts` guards the door's exact names and both
   directions.
+- The delivery door: `host.ts` also re-exports by name exactly one hook,
+  `useProjectCommentDelivery`, from the extension host's
+  `@/stores/extensions/commentDelivery` (bundled extensions only; not a
+  plugin grant). The Action Board passes its result to `CommentThreads` as
+  `delivery`. Core comments code imports no extension host, project
+  integration or plugin module (also guarded in `commentsBoundary.test.ts`,
+  which now also lists the send-side wire names among those only the
+  adapter may name).
 
 ## Known limits
 
 - Verified by TypeScript tests through a fake Electron backend in jsdom;
-  not in the running app or over Tauri. Visual review (the rows at 117,
+  not in the running app or over Tauri. Sending is not verified against a
+  running Lens, Gateway or agent: the message an agent receives, the reply
+  command run by a real agent, and Nexus's handling of an offline agent's DM
+  are covered by tests of each side only (C39 Python, C35 provider and
+  plugin backend). Visual review (the rows at 117,
   216 and 314 px panels, the rings on the info button and the heading),
   real keyboard and mouse use (Send's focus loss on disable, the second
   Escape reaching the host) and real screen-reader output (one name per

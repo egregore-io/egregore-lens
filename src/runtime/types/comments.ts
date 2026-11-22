@@ -1,4 +1,8 @@
 export type {
+  CommentAdmitRecipient,
+  CommentDeliveryRecipient,
+  CommentEntryAdmitResult,
+  CommentReceiptInput,
   CommentAppendInput,
   CommentAuthor,
   CommentEntriesListResult,

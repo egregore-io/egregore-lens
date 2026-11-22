@@ -38,7 +38,7 @@ CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrat
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
-PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "fleet"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet"))
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(("write",))
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(("kinds", "label"))
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64
@@ -468,6 +468,7 @@ class ProjectIntegrationContribution(_Model):
         default=None, alias="runtimeLinks"
     )
     fleet: ProjectIntegrationFleet | None = None
+    project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
 
 
 class AgentToolContribution(_Model):
@@ -947,6 +948,10 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                             f'duplicate runtime link kind "{kind}"',
                         )
                     seen_kinds.add(kind)
+            if "projectManagerKind" in integration_record:
+                pm_kind = integration_record["projectManagerKind"]
+                if not isinstance(pm_kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(pm_kind):
+                    return _gate(folder, f"{locus}.projectManagerKind", "projectIntegrationRuntimeLinkKindInvalid")
             if "fleet" in integration_record:
                 fleet_locus = f"{locus}.fleet"
                 fleet_record = _record(integration_record["fleet"])

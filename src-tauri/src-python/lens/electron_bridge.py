@@ -302,7 +302,24 @@ async def main() -> None:
 
     construct_services()  # populate the command registry
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
-    await read_stdin(ElectronAppHandle())
+    app_handle = ElectronAppHandle()
+    await _start_comment_reply_door(app_handle)
+    await read_stdin(app_handle)
+
+
+async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
+    """The local reply door (C39): agents answer comment threads through it.
+
+    Optional: when it cannot start (another Lens owns this profile, an unsafe
+    directory, an unsupported platform) Lens keeps running and sending a
+    comment to an agent is refused with that reason."""
+    try:
+        from lens.domains.comments.reply_ingress import start_reply_ingress
+
+        status = await start_reply_ingress(app_handle)
+        logger.info("[electron-bridge] comment reply door: %s %s", status.state, status.reason)
+    except Exception:  # noqa: BLE001 - never take the bridge down
+        logger.warning("[electron-bridge] comment reply door failed to start", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
+from lens_nexus.errors import NexusAuthError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, submission_scope
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -78,6 +79,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageArgs,
     NexusReadMessageResult,
     NexusOkResult,
+    NexusDmAgentArgs,
+    NexusDmAgentResult,
     NexusDmArgs,
     NexusPostArgs,
     NexusCommandArgs,
@@ -1408,6 +1411,51 @@ class NexusBackend:
         await (await self._nexus()).messages.dm(body.name, body.message)
         return NexusOkResult()
 
+    async def dm_agent(
+        self, body: NexusDmAgentArgs, app_handle: "AppHandle"
+    ) -> NexusDmAgentResult:
+        """DM one agent by its stable id as the operator, with a receipt.
+
+        wire: nexus.dm_agent -> POST /api/v1/messages {to: {verb: "dm",
+        agentId, name?}, body, idempotencyKey}. For a Lens comment delivery
+        (C40): the same operator send path as ``dm``, addressed by the linked
+        agent's durable id, sent only while connected to the link's captured
+        Gateway, and answered with a typed outcome instead of an error:
+        ``accepted`` (the Gateway's message id), ``refused`` (nothing was
+        sent) or ``unknown`` (it may have been sent; the idempotency key makes
+        a retry safe)."""
+        try:
+            client = await self._nexus()
+            gateway = client.configured_gateway
+        except PluginCommandError as error:
+            return _dm_refused(f"{error}; nothing was sent")
+        except Exception:  # noqa: BLE001 - not connected: nothing was sent
+            return _dm_refused("Nexus is not connected; nothing was sent")
+        if not isinstance(gateway, str) or body.expected_gateway_url.rstrip("/") != gateway.rstrip("/"):
+            return _dm_refused("the agent is linked on another Gateway; nothing was sent")
+        try:
+            sent = await client.messages.dm_agent(
+                body.agent_id,
+                body.message,
+                name=body.name,
+                idempotency_key=body.idempotency_key,
+            )
+        except PluginCommandError as error:
+            return _dm_outcome_for_error(error)
+        except NexusAuthError as error:
+            return _dm_refused(f"{error}; nothing was sent")
+        except NexusProtocolError:
+            return NexusDmAgentResult(
+                status="unknown",
+                reason="Nexus answered with no message id; it may have been sent. Sending again is safe.",
+            )
+        except Exception:  # noqa: BLE001 - the outcome is not known
+            return NexusDmAgentResult(
+                status="unknown",
+                reason="Nexus did not confirm the message; it may have been sent. Sending again is safe.",
+            )
+        return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
+
     async def members(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
@@ -1683,11 +1731,15 @@ class NexusBackend:
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
         if response.status_code >= 400:
-            raise PluginCommandError(
+            error = PluginCommandError(
                 f"nexus gateway {response.status_code} on {path}:"
                 f" {response.text[:200]}",
                 kind="upstream",
             )
+            # Read by callers that must tell a refusal from a lost answer.
+            error.status_code = response.status_code
+            error.gateway_text = response.text[:200]
+            raise error
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
@@ -2874,6 +2926,43 @@ class NexusBackend:
         return NexusOkResult()
 
 
+def _dm_refused(reason: str) -> NexusDmAgentResult:
+    return NexusDmAgentResult(status="refused", reason=reason)
+
+
+def _dm_outcome_for_error(error: PluginCommandError) -> NexusDmAgentResult:
+    """Refused only when the Gateway was never reached or answered 4xx;
+    anything else may have been sent (a lost answer, a 5xx)."""
+    status = getattr(error, "status_code", None)
+    cause = error.__cause__
+    if isinstance(status, int) and 400 <= status < 500:
+        detail = _gateway_error_words(getattr(error, "gateway_text", ""))
+        words = f"Nexus refused the message ({status})"
+        return _dm_refused(f"{words}: {detail}" if detail else words)
+    if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return _dm_refused("Nexus is not reachable; nothing was sent")
+    if status is None and cause is None:
+        # Refused before any request (auth, CSRF or scope checks).
+        return _dm_refused(f"{error}; nothing was sent")
+    return NexusDmAgentResult(
+        status="unknown",
+        reason="Nexus did not confirm the message; it may have been sent. Sending again is safe.",
+    )
+
+
+def _gateway_error_words(text: str) -> str:
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        for key in ("error", "message"):
+            value = parsed.get(key)
+            if isinstance(value, str) and value.strip():
+                return " ".join(value.split())[:160]
+    return " ".join(str(text or "").split())[:160]
+
+
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
     host.command(backend.status)
@@ -2919,6 +3008,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)
+    host.command(backend.dm_agent)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_input)

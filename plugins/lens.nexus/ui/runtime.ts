@@ -2899,6 +2899,28 @@ export class NexusUi {
       : false;
   }
 
+  /**
+   * The operator's DM to one agent by its stable id, sent only while this
+   * plugin is connected to `gatewayUrl` (the runtime link's captured source),
+   * with an idempotency key; the backend answers with a typed outcome
+   * (`nexus.dm_agent`). Used by Lens comment delivery (C35/C40).
+   */
+  async sendAgentDm(input: {
+    agentId: string;
+    name: string;
+    message: string;
+    idempotencyKey: string;
+    gatewayUrl: string;
+  }): Promise<unknown> {
+    return this.ctx.backend.invoke("dm_agent", {
+      agentId: input.agentId,
+      name: input.name,
+      message: input.message,
+      idempotencyKey: input.idempotencyKey,
+      expectedGatewayUrl: input.gatewayUrl,
+    });
+  }
+
   async send(
     mode: ConversationMode,
     target: string,

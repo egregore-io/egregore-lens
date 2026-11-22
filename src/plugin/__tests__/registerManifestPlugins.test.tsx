@@ -3857,6 +3857,26 @@ describe("project integration fleet source", () => {
   const rows = (links: readonly ProjectIntegrationRuntimeLink[]): ProjectFleetLinkRow[] =>
     links.map((link) => ({ linkId: link.id, label: "ada", state: "online" }));
 
+  it("takes PM eligibility only from the manifest and retires a capture on retry", async () => {
+    const raw = manifestWithFleet({ kinds: ["agent", "other"], label: "Agent" });
+    const contributes = raw.contributes as { projectIntegrations: Record<string, unknown>[] };
+    contributes.projectIntegrations[0].projectManagerKind = "agent";
+    const provider = fleetPlugin(rows, { projectManagerDeclaration: { kinds: ["other"] } });
+    const manifests = loadManifests(() => [{ folder: "lens.testnexus", raw }]);
+    expect(manifests[0].error).toBeNull();
+    registerManifestPlugins({ manifests, entries: entriesWith(provider.plugin) });
+    const contribution = nexusContribution();
+    const declaration = contribution.projectManagerDeclaration!;
+    expect(declaration.kinds).toEqual(["agent"]);
+    expect(declaration.capture()).toBeNull();
+    await contribution.actionItems!.refresh();
+    const isCurrent = declaration.capture()!;
+    expect(isCurrent()).toBe(true);
+    contribution.activation!.retry();
+    await waitFor(() => expect(declaration.capture()?.()).toBe(true));
+    expect(isCurrent()).toBe(false);
+  });
+
   it("declares Fleet kinds and label from the manifest before the plugin activates", async () => {
     const provider = fleetPlugin(rows);
     registerManifestPlugins({
@@ -3883,6 +3903,7 @@ describe("project integration fleet source", () => {
     const provider = fleetPlugin(rows, {
       // A binding cannot declare Fleet kinds; only the manifest can.
       fleetDeclaration: { kinds: ["nexus-agent"], label: "Smuggled" },
+      projectManagerDeclaration: { kinds: ["nexus-agent"] },
     });
     registerManifestPlugins({
       manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithFleet(undefined) }]),
@@ -3890,6 +3911,7 @@ describe("project integration fleet source", () => {
     });
     await nexusContribution().actionItems!.refresh();
     expect(nexusContribution().fleetDeclaration).toBeUndefined();
+    expect(nexusContribution().projectManagerDeclaration).toBeUndefined();
     expect(nexusContribution().fleet).toBeUndefined();
   });
 
@@ -4037,6 +4059,136 @@ describe("project integration fleet source", () => {
     await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).not.toBeNull());
     settle[1]!();
     await expect(stale).resolves.toBeNull();
+  });
+});
+
+describe("project integration comment delivery", () => {
+  const AGENT_LINK = { ...writerLink("link-agent"), kind: "nexus-agent", target_id: "a_ada" };
+  const INPUT = { link: AGENT_LINK, message: "[lens] Comment on T-1\nPing", idempotencyKey: "lens-comment:snap-1" };
+
+  function manifestWith(fleet: unknown) {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        ...(fleet ? { fleet } : {}),
+      },
+    ];
+    return raw;
+  }
+
+  function deliveryPlugin(send: (input: unknown) => unknown, extra: Record<string, unknown> = {}) {
+    const calls: unknown[] = [];
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          // A hostile provider may answer anything: the host reads it once.
+          commentDelivery: {
+            send: ((input: unknown) => {
+              calls.push(input);
+              return send(input);
+            }) as never,
+          },
+          ...extra,
+        });
+      },
+    };
+    return { plugin, calls };
+  }
+
+  function register(plugin: LensPlugin, fleet: unknown = { kinds: ["nexus-agent"], label: "Nexus agent" }) {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWith(fleet) }]),
+      entries: entriesWith(plugin),
+    });
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+  }
+
+  it("activates the provider and returns its receipt as a frozen plain value", async () => {
+    const provider = deliveryPlugin(async () => ({ status: "accepted", messageId: "m_7", extra: "dropped" }));
+    const contribution = register(provider.plugin);
+
+    const result = await contribution.commentDelivery!.send(INPUT);
+
+    expect(result).toEqual({ status: "accepted", messageId: "m_7" });
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(provider.calls).toEqual([INPUT]);
+    expect(Object.isFrozen(provider.calls[0])).toBe(true);
+  });
+
+  it("is offered only for a manifest Fleet declaration and only for its kinds", async () => {
+    const undeclared = deliveryPlugin(async () => ({ status: "accepted", messageId: "m_1" }));
+    expect(register(undeclared.plugin, null).commentDelivery).toBeUndefined();
+    __resetPluginActivations();
+    unregisterExtension("lens.testnexus");
+
+    const declared = deliveryPlugin(async () => ({ status: "accepted", messageId: "m_1" }));
+    const contribution = register(declared.plugin);
+    const thread = await contribution.commentDelivery!.send({ ...INPUT, link: writerLink("link-thread") });
+    expect(thread).toMatchObject({ status: "refused" });
+    expect(declared.calls).toEqual([]);
+  });
+
+  it("refuses a malformed request before the provider is touched", async () => {
+    const provider = deliveryPlugin(async () => ({ status: "accepted", messageId: "m_1" }));
+    const contribution = register(provider.plugin);
+    for (const bad of [
+      { ...INPUT, message: "   " },
+      { ...INPUT, message: "x".repeat(20_001) },
+      { ...INPUT, idempotencyKey: "has space" },
+      { ...INPUT, link: null },
+    ]) {
+      await expect(contribution.commentDelivery!.send(bad as never)).resolves.toMatchObject({ status: "refused" });
+    }
+    expect(provider.calls).toEqual([]);
+  });
+
+  it("says so when the provider binds no delivery, and never fabricates a receipt", async () => {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+        });
+      },
+    };
+    const result = await register(plugin).commentDelivery!.send(INPUT);
+    expect(result).toEqual({ status: "refused", reason: "Test Nexus cannot send comments." });
+  });
+
+  it("maps a throw, a rejection or an unreadable answer to unknown, and bounds the provider's words", async () => {
+    const answers: Array<() => unknown> = [
+      () => {
+        throw new Error("secret detail");
+      },
+      () => Promise.reject(new Error("secret detail")),
+      () => ({ status: "accepted" }),
+      () => ({ status: "delivered", messageId: "m_1" }),
+      () => ({ status: "refused", reason: "Agent\u0007 is gone " + "x".repeat(400) }),
+    ];
+    let next = 0;
+    const provider = deliveryPlugin(() => answers[next++]());
+    const contribution = register(provider.plugin);
+    const results = [];
+    for (let index = 0; index < answers.length; index += 1) {
+      results.push(await contribution.commentDelivery!.send(INPUT));
+    }
+    expect(results.slice(0, 4).map((result) => result.status)).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+    expect(JSON.stringify(results.slice(0, 2))).not.toContain("secret detail");
+    const refused = results[4] as { status: string; reason: string };
+    expect(refused.status).toBe("refused");
+    expect(refused.reason.length).toBeLessThanOrEqual(300);
+    expect(/[\u0000-\u001f]/.test(refused.reason)).toBe(false);
   });
 });
 

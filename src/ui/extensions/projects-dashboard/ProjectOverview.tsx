@@ -36,6 +36,7 @@ import type {
   ProjectStatusDigestResult,
 } from "@/ui/extensions/host";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { ProjectManagerControl } from "./ProjectManagerControl";
 import { NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
 import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
@@ -408,6 +409,13 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
       selectedId={props.selectedThreadId}
       selection="runtime-link"
       runtimeLinkActions={writer}
+      headerAction={props.detail?.runtime_links && (
+        <ProjectManagerControl
+          projectId={projectId}
+          links={props.detail.runtime_links}
+          provider={state.status === "ready" ? state : null}
+        />
+      )}
       onSelect={props.onSelectThread}
       onNavigate={props.onNavigate}
       headerEnd={props.control}

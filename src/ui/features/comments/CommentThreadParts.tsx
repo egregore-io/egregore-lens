@@ -15,6 +15,8 @@ import {
   Info,
   Lock,
   RadioTower,
+  RotateCw,
+  Send,
   SquareTerminal,
   TriangleAlert,
   UserRound,
@@ -27,6 +29,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Select,
   Textarea,
   TooltipContent,
   TooltipProvider,
@@ -35,11 +38,13 @@ import {
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type {
+  CommentDeliveryView,
   CommentEntryView,
   CommentRecipientView,
   CommentSubjectInput,
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import {
   KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
@@ -48,15 +53,19 @@ import {
   REPLY_DOOR_TOOLTIP,
   STORE_DETAILS_LABEL,
   STORE_READ_ONLY_TEXT,
+  SAVE_ONLY_OPTION,
+  SEND_TO_LABEL,
   STORE_UNAVAILABLE_TEXT,
   UNKNOWN_AUTHOR_NAME,
   UNRECOGNISED_SOURCE_TEXT,
-  deliveryWords,
+  deliveryLine,
   fullTime,
   hasRecordedReceipt,
   isoTime,
   lineRangeLabel,
   replyDoorAuthorText,
+  sendingWords,
+  targetStateWord,
 } from "./commentFormat";
 import type { CommentNotice } from "./useCommentThreads";
 
@@ -378,7 +387,14 @@ function CommentProvenanceMark({ author }: { author: CommentEntryView["author"] 
  * agent, a reply for a recipient via the Lens reply command, or an
  * unrecognised source (shown as "Unknown"; no stored label is shown).
  */
-export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
+export function CommentEntryRow({
+  entry,
+  delivery,
+}: {
+  entry: CommentEntryView;
+  /** The host's delivery line for this comment (sending to an agent), else the plain note. */
+  delivery?: ReactNode;
+}) {
   const { author } = entry;
   const kind = author.kind;
   return (
@@ -403,7 +419,7 @@ export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
         </span>
       </div>
       <p className="lens-comments-body">{entry.body}</p>
-      {entry.provenance === "local" ? <CommentDeliveryNote entry={entry} /> : null}
+      {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
   );
 }
@@ -474,18 +490,134 @@ export function CommentKeptDraft({ text }: { text: string }) {
   );
 }
 
-function CommentDeliveryNote({ entry }: { entry: CommentEntryView }) {
-  if (!hasRecordedReceipt(entry.delivery)) {
-    return <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>;
+/** What a host that can send offers on one of the user's comments. */
+export type CommentDeliveryControls = {
+  /** The target's label while a send is out, else `null`. */
+  sendingTo: string | null;
+  /** A send's outcome that is not a receipt. */
+  notice: CommentNotice | null;
+  /** The linked PM and the composer's chosen target, once each. */
+  sendTargets: readonly CommentDeliveryTarget[];
+  /** False when the thread is closed or comments are read-only. */
+  canAct: boolean;
+  onSend: (target: CommentDeliveryTarget) => void;
+  onRetry: (record: CommentDeliveryView) => void;
+};
+
+/** A record that may be sent again: not accepted, and admitted for a thread recipient. */
+function retryable(record: CommentDeliveryView): boolean {
+  return record.state !== "accepted_by_bus" && record.state !== "not_sent" && record.threadRecipientId !== null;
+}
+
+/**
+ * A user comment's delivery, in words (C40 rule 4): saved and not sent, the
+ * send in progress, or each recipient's record with its receipt or reason.
+ * With `controls`, an unsent comment offers "send to the chosen target" and
+ * a failed or unconfirmed record offers Retry; an admitted recipient with no
+ * receipt yet (a send that was interrupted) is listed, never shown as sent.
+ */
+export function CommentDeliveryNote({
+  entry,
+  controls,
+}: {
+  entry: CommentEntryView;
+  controls?: CommentDeliveryControls;
+}) {
+  if (controls?.sendingTo) {
+    return (
+      <p className="lens-comments-delivery" role="status">
+        {sendingWords(controls.sendingTo)}
+      </p>
+    );
+  }
+  const notice = controls?.notice ? <CommentNoticeLine notice={controls.notice} /> : null;
+  const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
+  if (!listed) {
+    return (
+      <>
+        <div className="lens-comments-delivery-row">
+          <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>
+          {controls?.canAct && controls.sendTargets.map((target) => (
+            <Button
+              key={target.linkId}
+              variant="ghost"
+              size="xs"
+              className="lens-comments-delivery-action"
+              aria-label={`Send ${entry.alias} to ${target.label}`}
+              onClick={() => controls.onSend(target)}
+            >
+              <Send aria-hidden="true" className="lens-comments-mark-icon" />
+              Send to {target.label}
+            </Button>
+          ))}
+        </div>
+        {notice}
+      </>
+    );
   }
   return (
-    <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
-      {entry.delivery.map((recipient, index) => (
-        <li key={`${recipient.recipientLabel}-${index}`}>
-          {recipient.recipientLabel}: {deliveryWords(recipient.state)}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+        {entry.delivery.map((recipient, index) => (
+          <li key={`${recipient.snapshotId}-${index}`} className="lens-comments-delivery-record">
+            <span>{deliveryLine(recipient)}</span>
+            {controls?.canAct && retryable(recipient) ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="lens-comments-delivery-action"
+                aria-label={`Send ${entry.alias} to ${recipient.recipientLabel} again`}
+                onClick={() => controls.onRetry(recipient)}
+              >
+                <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
+                Retry
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {notice}
+    </>
+  );
+}
+
+/**
+ * Who Send goes to (C40 "Sending to an agent"): the subject's linked agents,
+ * first "Save only". Shown before every send; never a hidden default.
+ */
+export function CommentTargetPicker({
+  targets,
+  value,
+  onChange,
+}: {
+  targets: readonly CommentDeliveryTarget[];
+  value: string | undefined;
+  onChange: (linkId: string) => void;
+}) {
+  // Link ids cannot contain surrounding whitespace. An unselected picker
+  // must distinguish waiting for its first read from an explicit Save only.
+  const pendingValue = " ";
+  return (
+    <span className="lens-comments-target">
+      <Send aria-hidden="true" className="lens-comments-mark-icon" />
+      <Select
+        className="lens-comments-target-select"
+        aria-label={SEND_TO_LABEL}
+        value={value ?? pendingValue}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {value === undefined && <option value={pendingValue} disabled hidden>…</option>}
+        <option value="">{SAVE_ONLY_OPTION}</option>
+        {targets.map((target) => {
+          const word = targetStateWord(target.state);
+          return (
+            <option key={target.linkId} value={target.linkId}>
+              {word ? `${target.label} (${word})` : target.label}
+            </option>
+          );
+        })}
+      </Select>
+    </span>
   );
 }
 
@@ -523,11 +655,15 @@ export type CommentComposerProps = {
   onChange: (text: string) => void;
   onSend: () => void;
   onCancel?: () => void;
+  /** The target picker, shown beside Send when the host can send to agents. */
+  target?: ReactNode;
+  /** A quiet line under the row (why there is no agent to send to). */
+  note?: string | null;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, value, busy, acknowledgement, onChange, onSend, onCancel },
+    { label, sendLabel, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
     const canSend = Boolean(value.trim()) && !busy;
@@ -555,10 +691,12 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
               Cancel
             </Button>
           ) : null}
+          {target}
           <Button size="xs" disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
             Send
           </Button>
         </div>
+        {note ? <p className="lens-comments-hint">{note}</p> : null}
         <p className="lens-comments-ack" role="status" aria-live="polite">
           {acknowledgement ?? ""}
         </p>
@@ -567,12 +705,22 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
   },
 );
 
-export function CommentEntryList({ entries }: { entries: readonly CommentEntryView[] }) {
+export function CommentEntryList({
+  entries,
+  entryDelivery,
+}: {
+  entries: readonly CommentEntryView[];
+  entryDelivery?: (entry: CommentEntryView) => ReactNode;
+}) {
   if (!entries.length) return <p className="lens-comments-empty">No comments in this thread yet.</p>;
   return (
     <ol className="lens-comments-entries">
       {entries.map((entry) => (
-        <CommentEntryRow key={entry.id} entry={entry} />
+        <CommentEntryRow
+          key={entry.id}
+          entry={entry}
+          delivery={entryDelivery && entry.provenance === "local" ? entryDelivery(entry) : undefined}
+        />
       ))}
     </ol>
   );
@@ -592,6 +740,7 @@ export function CommentThreadCard({
   actions,
   composer,
   earlier,
+  entryDelivery,
 }: {
   thread: CommentThreadView;
   entries: readonly CommentEntryView[];
@@ -601,6 +750,8 @@ export function CommentThreadCard({
   actions?: ReactNode;
   composer?: ReactNode;
   earlier?: ReactNode;
+  /** The host's delivery line for each of the user's comments. */
+  entryDelivery?: (entry: CommentEntryView) => ReactNode;
 }) {
   const head = (
     <div className="lens-comments-thread-head">
@@ -617,7 +768,7 @@ export function CommentThreadCard({
     <>
       <CommentRecipientSelection recipients={recipients} error={recipientsError} />
       {earlier}
-      <CommentEntryList entries={entries} />
+      <CommentEntryList entries={entries} entryDelivery={entryDelivery} />
       {error ? <CommentNoticeLine notice={error} /> : null}
       {composer}
     </>

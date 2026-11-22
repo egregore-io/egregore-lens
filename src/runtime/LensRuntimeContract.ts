@@ -197,6 +197,10 @@ export interface LensCommentsRuntime {
   listRecipients: typeof Domain.listCommentRecipients;
   addRecipient: typeof Domain.addCommentRecipient;
   removeRecipient: typeof Domain.removeCommentRecipient;
+  /** The user's Send: admit a saved comment for explicit thread recipients. */
+  admit: typeof Domain.admitComment;
+  /** Record a provider's returned evidence for one snapshot recipient. */
+  recordReceipt: typeof Domain.recordCommentReceipt;
 }
 
 export interface LensProfilesRuntime {

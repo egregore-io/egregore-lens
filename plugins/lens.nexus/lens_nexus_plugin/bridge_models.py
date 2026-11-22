@@ -232,6 +232,34 @@ class NexusDmArgs(_Camel):
     message: str
 
 
+class NexusDmAgentArgs(_Camel):
+    """One DM to one agent by its stable id, for a Lens comment delivery.
+
+    ``expectedGatewayUrl`` is the runtime link's captured source: the DM is
+    sent only while the plugin is connected to exactly that Gateway.
+    ``idempotencyKey`` makes a retry return the original message."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True, extra="forbid")
+
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    name: StrictStr | None = Field(default=None, max_length=256)
+    message: StrictStr = Field(min_length=1, max_length=20_000)
+    idempotency_key: StrictStr = Field(
+        alias="idempotencyKey", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
+    )
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1, max_length=512)
+
+
+class NexusDmAgentResult(_Camel):
+    """``accepted``: the Gateway acknowledged it with ``messageId``.
+    ``refused``: nothing was sent. ``unknown``: it may have been sent; a
+    retry with the same idempotency key is safe. ``reason`` is plain words."""
+
+    status: Literal["accepted", "refused", "unknown"]
+    message_id: str | None = Field(default=None, alias="messageId")
+    reason: str = ""
+
+
 class NexusFrozenSessionModelSelection(FrozenSessionModelSelection):
     """Exact target authority frozen with one configured prompt."""
 

@@ -6,6 +6,7 @@ import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
   isCommentStoreUnavailableError,
+  type CommentDeliveryRecipient,
   type CommentEntry,
   type CommentEntryRecipient,
   type CommentRecipientIdentity,
@@ -17,10 +18,13 @@ import {
 } from "@/runtime/types/comments";
 import {
   CommentsPortError,
+  type CommentAdmittedRecipientView,
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
   type CommentProvenance,
+  type CommentReceiptStateView,
+  type CommentRecipientInput,
   type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadPageView,
@@ -28,6 +32,7 @@ import {
   type CommentsChange,
   type CommentsPort,
   type CommentsPortErrorCode,
+  type DeliveringCommentsPort,
 } from "./CommentsPort";
 
 type CommentsRuntime = LensRuntimeContract["comments"];
@@ -40,7 +45,7 @@ const ENTRIES_PAGE_MAX = 200;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
-export function createRuntimeCommentsPort(runtime: CommentsRuntime): CommentsPort {
+export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort {
   return {
     subjectKey,
     listThreads: (subject, options = {}) =>
@@ -104,6 +109,34 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): CommentsPor
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
+    // The user's Send: explicit thread recipients with their frozen labels,
+    // no authority, evidence or mention field (the backend builds those).
+    admitForDelivery: (entryId, recipients) =>
+      call(async () => {
+        const result = await runtime.admit(
+          entryId,
+          recipients.map((recipient) => ({
+            thread_recipient_id: recipient.threadRecipientId,
+            label: recipient.label,
+          })),
+        );
+        return {
+          entryId: result.entry_id,
+          entryAlias: result.entry_ref,
+          replayed: result.replayed,
+          recipients: result.recipients.map(admittedView),
+        };
+      }),
+    // Only the fields of the receipt's own state are sent.
+    recordReceipt: (snapshotId, receipt) =>
+      call(async () => {
+        await runtime.recordReceipt(
+          snapshotId,
+          receipt.state === "accepted_by_bus"
+            ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId }
+            : { state: receipt.state, detail: receipt.detail },
+        );
+      }),
     subscribe: subscribeToChanges,
   };
 }
@@ -261,26 +294,72 @@ function present(value: unknown): value is string {
 }
 
 function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
-  const recorded = recipient.delivery?.state;
+  const messageId = recipient.delivery?.message_id;
   return {
-    recipientLabel: recipientLabel(recipient.recipient),
-    state:
-      recorded === undefined || recorded === null
-        ? null
-        : RECEIPT_STATES.has(recorded)
-          ? (recorded as CommentDeliveryView["state"])
-          : "unknown",
+    snapshotId: recipient.id,
+    threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
+    recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
+    targetId: recipient.recipient?.target_id ?? "",
+    state: receiptState(recipient.delivery?.state),
     detail: recipient.delivery?.detail ?? "",
+    messageId: present(messageId) ? messageId : null,
   };
+}
+
+/** A recorded state as the view may show it: never upgraded, unknown when unrecognised. */
+function receiptState(recorded: unknown): CommentReceiptStateView | null {
+  if (recorded === undefined || recorded === null) return null;
+  return typeof recorded === "string" && RECEIPT_STATES.has(recorded)
+    ? (recorded as CommentReceiptStateView)
+    : "unknown";
+}
+
+/**
+ * One admitted recipient. Readiness is the backend's (`reply_ready`); a
+ * missing or malformed value is never ready. The request id is not copied:
+ * it is inside the message, which is what is sent.
+ */
+function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
+  const ready = recipient.reply_ready === true && typeof recipient.message === "string";
+  return {
+    snapshotId: recipient.snapshot_id,
+    recipient: recipientIdentity(recipient.recipient),
+    label: recipient.label,
+    replyReady: ready,
+    replyProblem: ready ? null : replyProblem(recipient),
+    deliveryState: receiptState(recipient.delivery_state),
+    message: typeof recipient.message === "string" ? recipient.message : "",
+  };
+}
+
+function replyProblem(recipient: CommentDeliveryRecipient): string {
+  switch (recipient.capability_state) {
+    case "revoked":
+      return "Its reply key was withdrawn (the thread was closed or the agent was unlinked).";
+    case "consumed":
+      return "The agent already replied with its reply key.";
+    default:
+      break;
+  }
+  if (recipient.credential !== "present") return "Its reply key is not available in this Lens profile.";
+  return "Its reply key has expired.";
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
   return {
     id: recipient.id,
     label: recipientLabel(recipient.recipient),
-    kind: recipient.recipient?.kind ?? "",
-    targetId: recipient.recipient?.target_id ?? "",
+    ...recipientIdentity(recipient.recipient),
     removed: recipient.removed_at !== null && recipient.removed_at !== undefined,
+  };
+}
+
+function recipientIdentity(identity: CommentRecipientIdentity | undefined): CommentRecipientInput {
+  return {
+    projectId: identity?.project_id ?? "",
+    kind: identity?.kind ?? "",
+    source: identity?.source ?? "",
+    targetId: identity?.target_id ?? "",
   };
 }
 
@@ -354,6 +433,8 @@ function classify(message: string): CommentsPortErrorCode {
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
+  // The reply door is a send-side precondition, not a malformed request.
+  if (/reply door is not running/i.test(message)) return "failed";
   if (
     /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
   ) {

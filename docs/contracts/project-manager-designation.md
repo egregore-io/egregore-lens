@@ -1,14 +1,12 @@
 # Project manager designation
 
-Status: In build. Backend storage, trusted verbs, link-removal integration
-and runtime types (slice 1); no UI or plugin door.
+Status: Implemented in source. Projects owns the dashboard control and
+Action Board consumes the designation through the comment delivery host.
 Owner: Projects (storage, verbs, the runtime-link delete integration).
-Providers own eligibility: which of their link kinds can be a project manager
-and whether a candidate resolves now.
+Providers declare which of their link kinds can be a project manager.
 Registry: [00-index.md](./00-index.md) (row C41)
 Plan: `internal/plans/2026-11-21-project-pm-agent-trisha.md` (body and
-Amendment 1; Amendment 1 wins where they differ). This note covers slice (1),
-the isolated backend.
+Amendment 1; Amendment 1 wins where they differ).
 
 A project can designate one of its runtime links ([C35](./project-runtime-link-port.md))
 as its project manager (PM). Core stores a generic reference to a link of the
@@ -89,12 +87,12 @@ but not this column is marked the same way, conservatively.
   - Declaration: `eligible_kinds` is an explicit trusted-host PM-eligibility
     capture. It is NOT derived from `fleet.kinds` (which declares Fleet
     display membership, not PM eligibility) or from any integration
-    category. This slice exercises it with test fixtures only. Production
-    construction waits for a separately reviewed host/provider eligibility
-    declaration, whose host adapter must capture the actual PM declaration
-    and revalidate its registration and activation before dispatch. No
-    plugin manifest permission is added and core has no branch for any
-    provider's kinds.
+    category. An integration declares an optional `projectManagerKind`
+    in its manifest, validated as a C35 kind token. Nexus declares
+    `nexus-agent`. The kernel exposes the declared kind to Projects with
+    a capture of the current activation and binding. The dashboard checks
+    the capture and registration when dispatching an explicit choice.
+    Plugins receive no PM write verb.
 - **Initialisable** (derived on read, never stored): true for a project
   without a row (never initialised) and for `auto` with no reference, no
   vacated record and a known removal history (reset to auto by this store);
@@ -279,9 +277,8 @@ existing owner and not-found rules and before it is deleted,
   properties never reach the backend; `candidate` and `promotion` are sent
   only when given, and `eligible_kinds` only by initialise, set and
   promotion (clear and reset never send one). `removeScopedRuntimeLink` is
-  unchanged and has no promotion parameter. Nothing in the runtime builds a
-  scope: callers pass the trusted host's assertion, and none exists in this
-  slice outside test fixtures.
+  unchanged and has no promotion parameter. Callers pass the trusted
+  host's captured scope.
 - Results are normalised: absent optional fields become `null` and
   `link_set` an array; a committed result is `{status, state}`. A status,
   code, policy, derived status, revision or a non-boolean `initialisable`
@@ -289,12 +286,19 @@ existing owner and not-found rules and before it is deleted,
 - The test runtime marks `projects` unsupported as a whole, so it needs no
   entry.
 
-## Not covered (this slice)
+## Project page and comment defaults
 
-- Any UI, the provider preflight, a plugin-facing PM door or manifest kind.
-- Copying the PM into new comment-thread recipients (deferred to its own
-  boundary), sending and launching.
-- Setting any live project's PM.
+The project page shows a compact avatar marked PM. Its picker offers
+linked agents of the declared kind by runtime-link row id. The source
+and target id are captured from that row, including for an offline agent.
+Setting or clearing uses the current revision and full link set. An unlink
+that vacated the designation, or a dangling stored reference, shows a stale
+PM mark with a clear action. Re-linking an agent creates a new row and
+requires a new selection.
+
+For Action Board comments the current PM supplies a visible recipient
+default and a one-click action on a saved comment. The picker and send
+behavior are defined in [C40](./comment-threads-ui.md#sending-to-an-agent).
 
 ## Enforcement
 

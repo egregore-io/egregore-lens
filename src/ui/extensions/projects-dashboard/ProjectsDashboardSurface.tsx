@@ -53,12 +53,14 @@ import type {
 } from "@/ui/workbench/protocol";
 import { useLensRuntime } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
+import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
@@ -257,11 +259,17 @@ export function ProjectsDashboardSurface({
       return;
     }
     const visit = currentProjectGeneration.current;
-    loadProjectDetail(scope.projectId).catch((err) => {
+    const refresh = () => loadProjectDetail(scope.projectId).catch((err) => {
       if (visit !== null && currentProjectGeneration.current === visit) {
         setError(errorMessage(err, "Could not load project."));
       }
     });
+    void refresh();
+    const changed = (event: Event) => {
+      if (projectRefreshConcerns(event, scope.projectId)) void refresh();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
   }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   // Session changes (the global AG-UI bridge re-dispatches the backend's

@@ -571,4 +571,33 @@
   .lens-comments-recipients-label {
     color: var(--lens-text-secondary);
   }
+
+  /* Sending to an agent (C40): the target beside Send, and each comment's
+     delivery line with its send or retry action. Existing tokens only. */
+  .lens-comments-target {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-target-select {
+    min-height: 24px;
+    max-width: 12rem;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-delivery-row,
+  .lens-comments-delivery-record {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1) var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-delivery-action {
+    gap: var(--lens-space-1);
+  }
 }

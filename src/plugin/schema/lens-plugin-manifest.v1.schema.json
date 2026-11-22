@@ -345,6 +345,7 @@
         "title": { "type": "string", "minLength": 1 },
         "goToLabel": { "type": "string", "minLength": 1 },
         "runtimeLinks": { "$ref": "#/$defs/projectIntegrationRuntimeLinks" },
+        "projectManagerKind": { "$ref": "#/$defs/runtimeLinkKind" },
         "fleet": { "$ref": "#/$defs/projectIntegrationFleet" }
       }
     },

@@ -209,6 +209,40 @@ function revokeResolverLifetime(
   }
 }
 
+// Host-driven plugin code still outstanding from earlier activations, per
+// plugin OBJECT: an activate() still running (with the host cleanup that
+// follows it) or a cleanup in progress. An activation of the SAME plugin
+// object (a reload that returns the same module) calls activate() only after
+// that object's earlier work settles, so its shared deactivate() (module-level
+// "current" disposer, the lens.nexus pattern) can never run after the
+// successor registered. A different plugin object does not wait. Work that
+// never settles keeps the same-object successor loading.
+type PluginWorkRecord = { readonly plugin: LensPlugin; readonly done: Promise<void> };
+const pluginLifecycleWork = new Map<string, Set<PluginWorkRecord>>();
+
+function trackPluginWork(pluginId: string, plugin: LensPlugin, work: Promise<unknown>): void {
+  const records = pluginLifecycleWork.get(pluginId) ?? new Set<PluginWorkRecord>();
+  pluginLifecycleWork.set(pluginId, records);
+  const record: PluginWorkRecord = {
+    plugin,
+    done: work.then(() => undefined, () => undefined),
+  };
+  records.add(record);
+  void record.done.then(() => {
+    records.delete(record);
+    if (records.size === 0 && pluginLifecycleWork.get(pluginId) === records) {
+      pluginLifecycleWork.delete(pluginId);
+    }
+  });
+}
+
+function pendingWorkOfPlugin(pluginId: string, plugin: LensPlugin): Promise<void> | null {
+  const pending = [...(pluginLifecycleWork.get(pluginId) ?? [])]
+    .filter((record) => record.plugin === plugin)
+    .map((record) => record.done);
+  return pending.length > 0 ? Promise.all(pending).then(() => undefined) : null;
+}
+
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
 // SAME object until state changes (fresh objects loop the render).
 const IDLE_ACTIVATION: Activation = { status: "idle" };
@@ -723,11 +757,21 @@ async function ensureActivated(
   const cleanup = (): Promise<void> => {
     cleanupRequested = true;
     if (!moduleSettled || !plugin) return Promise.resolve();
-    return cleanupPromise ??= Promise.resolve().then(() => plugin!.deactivate?.()).catch(error => {
+    if (cleanupPromise) return cleanupPromise;
+    const owner = plugin;
+    cleanupPromise = Promise.resolve().then(() => owner.deactivate?.()).catch(error => {
       surfaceUserActionError(error, { area: "plugins", action: `${manifest.id}:deactivate`, message: "Plugin cleanup failed", toast: false });
     });
+    // A same-object successor waits for this cleanup, whichever path ran it.
+    trackPluginWork(manifest.id, owner, cleanupPromise);
+    return cleanupPromise;
   };
   activationCleanups.set(manifest.id, cleanup);
+  // This run's activation phase (activate + any host cleanup after it).
+  let finishRun: () => void = () => undefined;
+  const runFinished = new Promise<void>((resolve) => {
+    finishRun = resolve;
+  });
   setActivation(manifest.id, { status: "loading" });
   const binds: Binds = {
     surfaces: new Map(),
@@ -745,10 +789,19 @@ async function ensureActivated(
     }
     const module = await loader();
     if (!isCurrent()) { retireResolvers(); return; }
-    plugin = module.default;
+    // Read once; the same object is activated and published as ready.
+    const activePlugin = module.default;
+    // Earlier work of this SAME plugin object finishes before activate().
+    const earlier = pendingWorkOfPlugin(manifest.id, activePlugin);
+    trackPluginWork(manifest.id, activePlugin, runFinished);
+    if (earlier) {
+      await earlier;
+      if (!isCurrent()) { retireResolvers(); return; }
+    }
+    plugin = activePlugin;
     const ctx = buildCtx(manifest, binds, interop, resolverLifetime);
     try {
-      await plugin.activate(ctx);
+      await activePlugin.activate(ctx);
     } finally {
       moduleSettled = true;
       if (cleanupRequested) await cleanup();
@@ -816,7 +869,7 @@ async function ensureActivated(
     if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
-    setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
+    setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
@@ -827,6 +880,8 @@ async function ensureActivated(
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
+  } finally {
+    finishRun();
   }
 }
 
@@ -1510,6 +1565,9 @@ function makeLazyProjectIntegration(
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
       activate: () => void ensureActivated(manifest, entries),
       retry: () => {
+        // C13 §1: the outgoing activation's resolvers stop BEFORE anyone hears
+        // "idle" (listeners run inline and may throw).
+        revokeResolverLifetime(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -1942,6 +2000,7 @@ export function registerManifestPlugins(options?: {
 export function __resetPluginActivations(): void {
   for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
   resolverLifetimes.clear();
+  pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();
   for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);

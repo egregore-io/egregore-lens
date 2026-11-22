@@ -1997,6 +1997,255 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing");
   });
 
+  function readyResolverPlugin(resolve = vi.fn(backing)) {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve });
+          bindRest(ctx);
+        },
+      }),
+    });
+    return resolve;
+  }
+
+  it("retry revokes the outgoing resolver before idle is published, as seen from inside the idle subscriber", async () => {
+    const resolve = readyResolverPlugin();
+    await activateAndWait();
+    resolve.mockClear();
+    const atIdle: unknown[] = [];
+    const unsubscribe = integration().activation!.subscribe(() => {
+      if (integration().activation!.getSnapshot().status !== "idle") return;
+      atIdle.push({
+        resolved: resolveChatPaneBinding(BOUND),
+        registration: getChatPaneBindingResolverRegistration(RESOLVER_ID),
+      });
+    });
+    try {
+      integration().activation!.retry();
+    } finally {
+      unsubscribe();
+    }
+
+    expect(atIdle).toEqual([{ resolved: null, registration: null }]);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("a throwing idle subscriber cannot prevent the outgoing resolver's revocation", async () => {
+    readyResolverPlugin();
+    await activateAndWait();
+    const unsubscribe = integration().activation!.subscribe(() => {
+      if (integration().activation!.getSnapshot().status === "idle") {
+        throw new Error("idle listener boom");
+      }
+    });
+    try {
+      expect(() => integration().activation!.retry()).toThrow("idle listener boom");
+    } finally {
+      unsubscribe();
+    }
+
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBeNull();
+  });
+
+  it("reads the module's default export once; the ready publication uses that captured plugin", async () => {
+    let defaultReads = 0;
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve: backing });
+        bindRest(ctx);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: {
+        "lens.testnexus": async () => ({
+          get default() {
+            defaultReads += 1;
+            return plugin;
+          },
+        }),
+      },
+    });
+    await activateAndWait();
+
+    expect(defaultReads).toBe(1);
+  });
+
+  /**
+   * One module object across activations, like a reload that returns the
+   * same module: the plugin keeps its CURRENT disposer in a module variable
+   * and its deactivate calls that variable (the lens.nexus pattern).
+   */
+  function sharedModulePlugin(options: {
+    holdFirstActivate?: Promise<void>;
+    holdDeactivate?: Promise<void>;
+  }) {
+    const events: string[] = [];
+    let current: (() => void) | null = null;
+    let count = 0;
+    const shared: LensPlugin = {
+      async activate(ctx) {
+        count += 1;
+        const n = count;
+        events.push(`activate#${n}`);
+        current?.();
+        current = ctx.chatPlane!.registerResolver({
+          id: RESOLVER_ID,
+          resolve: (binding) => ({ binding, chatId: `backing#${n}` }),
+        });
+        bindRest(ctx);
+        if (n === 1 && options.holdFirstActivate) await options.holdFirstActivate;
+      },
+      async deactivate() {
+        events.push("deactivate");
+        if (options.holdDeactivate) await options.holdDeactivate;
+        current?.();
+        current = null;
+        events.push("deactivated");
+      },
+    };
+    const moduleObject = { default: shared };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: { "lens.testnexus": async () => moduleObject },
+    });
+    return events;
+  }
+
+  async function settle(turns = 5) {
+    for (let index = 0; index < turns; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  it("a superseded activation's host cleanup runs before the successor activates, so it cannot dispose the successor", async () => {
+    let releaseFirst: () => void = () => undefined;
+    const events = sharedModulePlugin({
+      holdFirstActivate: new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      }),
+    });
+    integration().activation!.activate();
+    await waitFor(() => expect(events).toEqual(["activate#1"]));
+
+    integration().activation!.retry();
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    await settle();
+    // The successor has not started while the predecessor is still in activate().
+    expect(events).toEqual(["activate#1"]);
+
+    releaseFirst();
+    await activateAndWait();
+    expect(events).toEqual(["activate#1", "deactivate", "deactivated", "activate#2"]);
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toMatchObject({
+      owner: { pluginId: "lens.testnexus" },
+      ready: true,
+    });
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
+  });
+
+  it("a held predecessor deactivate keeps the successor loading (not activated) while revocation stays immediate", async () => {
+    let releaseFirst: () => void = () => undefined;
+    let releaseDeactivate: () => void = () => undefined;
+    const events = sharedModulePlugin({
+      holdFirstActivate: new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      }),
+      holdDeactivate: new Promise<void>((resolve) => {
+        releaseDeactivate = resolve;
+      }),
+    });
+    integration().activation!.activate();
+    await waitFor(() => expect(events).toEqual(["activate#1"]));
+    integration().activation!.retry();
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+
+    releaseFirst();
+    await waitFor(() => expect(events).toEqual(["activate#1", "deactivate"]));
+    await settle();
+    expect(events).toEqual(["activate#1", "deactivate"]);
+    expect(integration().activation!.getSnapshot()).toEqual({ status: "loading" });
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBeNull();
+
+    releaseDeactivate();
+    await activateAndWait();
+    expect(events).toEqual(["activate#1", "deactivate", "deactivated", "activate#2"]);
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
+  });
+
+  it("a successor from a DIFFERENT module object does not wait; the late old cleanup still runs and cannot touch it", async () => {
+    const events: string[] = [];
+    let releaseFirst: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let loads = 0;
+    // Each load returns a NEW module object with its own module state.
+    const freshModule = () => {
+      loads += 1;
+      const n = loads;
+      let current: (() => void) | null = null;
+      const plugin: LensPlugin = {
+        async activate(ctx) {
+          events.push(`activate#${n}`);
+          current = ctx.chatPlane!.registerResolver({
+            id: RESOLVER_ID,
+            resolve: (binding) => ({ binding, chatId: `backing#${n}` }),
+          });
+          bindRest(ctx);
+          if (n === 1) await held;
+        },
+        deactivate() {
+          events.push(`deactivate#${n}`);
+          current?.();
+          current = null;
+        },
+      };
+      return { default: plugin };
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: { "lens.testnexus": async () => freshModule() },
+    });
+    integration().activation!.activate();
+    await waitFor(() => expect(events).toEqual(["activate#1"]));
+    integration().activation!.retry();
+    await activateAndWait();
+    expect(events).toEqual(["activate#1", "activate#2"]);
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
+
+    releaseFirst();
+    await waitFor(() => expect(events).toEqual(["activate#1", "activate#2", "deactivate#1"]));
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
+  });
+
+  it("a retry during a held unload waits for that unload's cleanup before activating", async () => {
+    let releaseDeactivate: () => void = () => undefined;
+    const events = sharedModulePlugin({
+      holdDeactivate: new Promise<void>((resolve) => {
+        releaseDeactivate = resolve;
+      }),
+    });
+    await activateAndWait();
+    const retained = integration();
+    const unloading = unregisterExtension("lens.testnexus");
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    await waitFor(() => expect(events).toEqual(["activate#1", "deactivate"]));
+
+    retained.activation!.retry();
+    await settle();
+    expect(events).toEqual(["activate#1", "deactivate"]);
+
+    releaseDeactivate();
+    await unloading;
+    await waitFor(() =>
+      expect(events).toEqual(["activate#1", "deactivate", "deactivated", "activate#2"]),
+    );
+  });
+
   // This shows the real plugin's resolver REGISTRATION through the real host
   // grant. It does not show a successful activation: in jsdom the activation
   // later ends in `error` at the interop step (no interop transport).

@@ -210,13 +210,12 @@ export function ActionBoardProjectIntegrationView({
   // screen), its assignee (avatar: named in a visually hidden label) and age.
   const describedBy = (row: ProjectActionRow, stageId: string) => `${stageId} ${ownerId(row)} ${ageId(row)}`;
   const listRow = (row: ProjectActionRow, grouped: boolean) => {
-    const tracker = actionTrackerLabel(row);
     const stageId = grouped ? stageLabelId(row.stage) : `${baseId}-row-stage-${row.id}`;
     return (
       <button key={row.id} {...cardToggle(row)} aria-describedby={describedBy(row, stageId)}>
         <AssigneeMark row={row} labelId={ownerId(row)} />
-        <span className="lens-project-action-title">{actionDisplayTitle(row)}</span>
-        {tracker ? <span className="lens-project-action-tracker">{tracker}</span> : null}
+        <span className="lens-project-action-title" title={actionDisplayTitle(row)}>{actionDisplayTitle(row)}</span>
+        <ActionTracker row={row} />
         <ActionAge row={row} id={ageId(row)} />
         {grouped ? null : (
           <span id={stageId} className="lens-project-action-stage" data-stage={row.stage}>
@@ -294,9 +293,7 @@ export function ActionBoardProjectIntegrationView({
                       </button>
                       <div className="lens-project-action-card-meta">
                         <ActionAge row={row} id={ageId(row)} />
-                        {actionTrackerLabel(row) ? (
-                          <span className="lens-project-action-tracker">{actionTrackerLabel(row)}</span>
-                        ) : null}
+                        <ActionTracker row={row} />
                         <select
                           aria-label={`Move ${actionDisplayTitle(row)}`}
                           value={row.stage}
@@ -426,9 +423,9 @@ function actionAssignee(row: ActionItem): string {
   return owner && owner.toLowerCase() !== "unassigned" ? owner : "";
 }
 
-/** A linked tracker key (Linear, an issue, an external id), or "" for none. */
-function actionTrackerLabel(row: ActionItem): string {
-  return row.linearKey || row.linkedIssue || row.externalId || "";
+function ActionTracker({ row }: { row: ActionItem }) {
+  const key = row.linearKey || row.linkedIssue || row.externalId;
+  return key ? <span className="lens-project-action-tracker" title={key}>{key}</span> : null;
 }
 
 /**

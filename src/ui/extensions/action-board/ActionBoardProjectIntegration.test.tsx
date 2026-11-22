@@ -105,7 +105,7 @@ describe("Action Board project integration", () => {
     );
 
     expect(screen.getByText("builder")).toBeTruthy();
-    expect(screen.getByText("LENS-42")).toBeTruthy();
+    expect(screen.getByText("LENS-42").title).toBe("LENS-42");
     expect(screen.getByText(/1m/)).toBeTruthy();
   });
 });
@@ -214,7 +214,7 @@ describe("Action Board project integration: the Overview's rows and cards", () =
 
   it("shows a tracker key only when there is one, never a dash", () => {
     renderPanel([action({ id: "a1", title: "Linked", linearKey: "LENS-42" }), action({ id: "a2", title: "Loose" })]);
-    expect(screen.getByText("LENS-42")).toBeTruthy();
+    expect(screen.getByText("LENS-42").title).toBe("LENS-42");
     expect(screen.queryByText("—")).toBeNull();
   });
 });

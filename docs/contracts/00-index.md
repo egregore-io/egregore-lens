@@ -159,6 +159,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C35 side targets and the host acknowledgement (the
+  side-chat unit). A ready provider's `open` may now name its OWN declared
+  right-slot surface with a `chatBinding`. The adapter reads the binding
+  once into bounded plain values (2 KiB UTF-8 serialized, 4 nesting levels,
+  64 values, C13 shape), requires declared restorable params and a resolver
+  host-stamped with the plugin's current activation, then opens it in the
+  right panel through a host door bound by `PluginNavBridge`. The seat
+  returns the host's `{status: "opened" | "refocused", surfaceId}`; refusal
+  stays `null` with one host-owned report. Both callers treat an
+  acknowledgement as done and navigate nothing. Main targets, the four
+  currency checks and the not-ready fallback are unchanged.
+
 - 2026-11-22 — C43 runtime bindings (slice S1, second part).
   `LensActionItemsRuntime` gains `listDecisions`, `createDecision`,
   `answerDecision`, `reopenDecision`, `withdrawDecision` and

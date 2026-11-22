@@ -271,8 +271,9 @@ project. This applies to both `Render` and `open`.
 The kernel adapter (`makeLazyProjectIntegration`) admits a ready provider's
 `open` result before any caller sees it. The provider's own `open`
 (`ProjectIntegrationBinding.open`) still always returns a target. The host's
-seat (`ProjectIntegrationContribution.open`) returns the admitted target or
-`null`. The plugin's port copy is unchanged.
+seat (`ProjectIntegrationContribution.open`) returns the admitted main
+target, the host's acknowledgement of a side open (see "Side targets"), or
+`null`. The plugin's port copy gains only the optional `chatBinding`.
 
 - **Read once into plain values.** The host reads `extensionId`, `surfaceId`,
   `params` and `title` exactly once each, enumerates `params` keys once and
@@ -290,9 +291,10 @@ seat (`ProjectIntegrationContribution.open`) returns the admitted target or
   provider that unloads, retries or re-activates its plugin, or rebinds its
   integration through a retained ctx, at any of those points is refused.
 - **Shape.** `extensionId` must be the provider's own plugin id. `surfaceId`
-  must be one of its declared surfaces and a main surface: this seat feeds
-  canonical navigation, and side targets are refused here until a separately
-  reviewed side-open path exists. `params` is an object of at most 32 own
+  must be one of its declared surfaces. Without a `chatBinding` it must be a
+  main surface: such a target feeds canonical navigation. With a
+  `chatBinding` it is a side target, admitted only as described under "Side
+  targets" below. `params` is an object of at most 32 own
   enumerable entries, each with a name of 1 to 64 and a string value of at
   most 4096 JavaScript string-length units (UTF-16 code units, not code
   points). These are open-time params for this navigation request; they are
@@ -317,6 +319,52 @@ seat (`ProjectIntegrationContribution.open`) returns the admitted target or
 - **Unchanged.** The not-ready fallback (the provider's first declared surface
   with `{projectId}` only) is exactly as before. A valid main target produces
   the same canonical navigation request as before.
+
+## Side targets (the side-chat unit)
+
+A ready provider may answer `open` with a side target: one of its OWN
+declared `right`-slot surfaces plus a `chatBinding` (C13). The host opens
+it in the right panel itself and acknowledges; nothing else is admitted.
+
+- **Extraction.** `chatBinding` is read exactly once with the other fields,
+  before check (4), and copied into new frozen plain values: each own key
+  enumerated once and read once; only plain objects, arrays, strings,
+  finite numbers, booleans and null; at most 4 nesting levels counting the
+  binding itself, at most 64 values, and at most 2048 bytes of UTF-8 for the
+  complete serialized binding. The walk stops as soon as a bound is passed
+  (string and key lengths are counted while walking; a UTF-16 unit is never
+  more than one UTF-8 byte smaller), so oversized input costs bounded work.
+  The copy must then pass the C13 shape rule (`isChatPaneBinding`). This cap
+  applies to this new ingress only; restored C13 bindings are not re-checked
+  against it.
+- **Admission.** The surface's declared slot must be `right`; a binding on a
+  main or bottom surface is refused. Every param name must be in that
+  surface's `restorableParams`, so a restored tab has exactly the params it
+  was opened with. The binding's resolver must be registered, ready, and
+  host-stamped with this plugin and its CURRENT activation (C13 §1), read
+  from the registry and never by calling the resolver. A right-slot surface
+  without a binding is still refused.
+- **Open.** After admission the adapter calls the host door
+  (`openProjectIntegrationSide`, `src/plugin/projectIntegrationSideOpen.ts`),
+  bound by the mounted `PluginNavBridge` to the layout. The door opens the
+  surface with its binding in the right panel as its own tab (identity and
+  dedupe are the binding's, C13 I5), or refocuses the existing right-panel
+  tab of the same binding, which takes the new title, params and
+  `bindingRef`. Side opens are never recorded in navigation and leave the
+  main region as it was.
+- **Acknowledgement.** The seat returns `{status: "opened" | "refocused",
+  surfaceId}` (`ProjectIntegrationSideOpenAck`), created only by the host.
+  Opened versus refocused is read from the last rendered layout. Refusal
+  stays `null` with the one host-owned report, for a fixed reason: no
+  workbench mounted, a surface the workbench cannot place in the right
+  panel, a tab of the same binding that the user moved out of the right
+  panel (floated or elsewhere: refused rather than duplicated, since
+  cross-region reopen is not designed), or a layout that did not open it.
+- **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
+  an acknowledgement as done and navigate nothing; a main target still
+  navigates exactly as before; `null` still opens and reports nothing more.
+- **Not covered.** Moving a side tab to the centre and back is a separate,
+  not yet designed host seam.
 
 ## Open target title
 
@@ -573,12 +621,23 @@ links that providers declare as Fleet members (for example linked agents).
   A Python test pins the kind pattern to the storage rule.
 - Adapter: `src/plugin/registerManifestPlugins.tsx` (`fenceRuntimeLinkActions`,
   `isCurrentActivation`, `makeLazyProjectIntegration`, open admission in
-  `readProviderOpenTarget` and `openReadyProvider`), tested in
+  `readProviderOpenTarget` and `openReadyProvider`; side targets through
+  `resolverOwnedByCurrentActivation` and the door in
+  `src/plugin/projectIntegrationSideOpen.ts`: `copyBoundedChatBinding`,
+  `openProjectIntegrationSide`, `openDeclaredSideSurface`, bound by
+  `PluginNavBridge`), tested in
   `src/plugin/__tests__/registerManifestPlugins.test.tsx` (including both
   callers through the real adapter and real navigation: no navigation, no
   history call, one report and no uncaught click error on refusal; today's
-  request for a valid main open). The callers' `null` handling is in
-  `ProjectIntegrationBento.tsx` and `useProjectLinkedFleet.ts` (+ tests).
+  request for a valid main open; a side target opened, refocused and
+  retitled without a duplicate, another identity in its own tab, the binding
+  read once, the 2048/2049-byte boundary and UTF-8 counting, the depth
+  bound, every side refusal with no tab and no navigation, an unowned
+  built-in resolver never called, retirement during the open, no mounted
+  workbench, a floated tab refused rather than duplicated, and both callers
+  navigating nowhere on an acknowledgement). The callers' `null` and
+  acknowledgement handling is in `ProjectIntegrationBento.tsx` and
+  `useProjectLinkedFleet.ts` (+ tests).
 - Host: `src/ui/extensions/projects-dashboard/projectRuntimeLinkActions.ts`
   (+ test), `ProjectIntegrationBento.tsx` (+ test) and
   `ProjectsDashboardSurface.tsx` (`ProjectVisitFence`,

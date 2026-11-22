@@ -276,6 +276,26 @@ describe("useProjectLinkedFleet", () => {
     expect(open).toHaveBeenCalledOnce();
     expect(mockTo).not.toHaveBeenCalled();
   });
+
+  it.each(["opened", "refocused"] as const)(
+    "navigates nowhere when the host acknowledges a side open (%s)",
+    async (status) => {
+      const source = fakeSource();
+      const open = register(source);
+      const entry = registry.integrations[0] as { integration: { open: (input: unknown) => unknown } };
+      entry.integration.open = (input: unknown) => {
+        open(input);
+        return { status, surfaceId: "extension:lens.nexus:nexus-side-chat:right:chat-x" };
+      };
+      const { result } = renderHook(() => useProjectLinkedFleet({ projectId: "p1", links: [link("l1")] }));
+      await act(async () => {});
+
+      act(() => result.current.open(result.current.members[0]!));
+
+      expect(open).toHaveBeenCalledOnce();
+      expect(mockTo).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("useProjectLinkedFleet: provider isolation and current link values", () => {

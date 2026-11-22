@@ -251,14 +251,15 @@ export function useProjectLinkedFleet({
           owned.integration.id === member.integrationId,
       );
       if (!entry?.links.some((link) => link.id === member.linkId)) return;
-      const target = entry.owned.integration.open({
+      const result = entry.owned.integration.open({
         projectId,
         selectedId: member.linkId,
         runtimeLinks: links.filter((link) => link.project_id === projectId),
       });
-      // null: the host refused and already reported it.
-      if (!target) return;
-      navigation.to(projectIntegrationViewRef(target));
+      // null: the host refused and already reported it. An acknowledgement:
+      // the host opened or refocused a side target itself (no navigation).
+      if (!result || "status" in result) return;
+      navigation.to(projectIntegrationViewRef(result));
     },
     [entries, links, navigation, projectId],
   );

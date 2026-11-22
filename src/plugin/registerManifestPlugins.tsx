@@ -31,8 +31,15 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
   createChatPaneBindingResolverLifetime,
+  getChatPaneBindingResolverRegistration,
   type ChatPaneBindingResolverLifetime,
 } from "@/ui/workbench/protocol/chatPaneBinding";
+import {
+  bindProjectIntegrationSideOpener,
+  copyBoundedChatBinding,
+  openDeclaredSideSurface,
+  openProjectIntegrationSide,
+} from "./projectIntegrationSideOpen";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -65,6 +72,7 @@ import type {
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
+  ProjectIntegrationSideOpenAck,
   ProjectRuntimeLinkActions,
   ProjectRuntimeLinkAddInput,
   ProjectRuntimeLinkRemoveInput,
@@ -387,6 +395,19 @@ export function PluginNavBridge() {
   useLayoutEffect(() => {
     reviewTarget.current = { navigation, openPluginAccessReview };
   }, [navigation, openPluginAccessReview]);
+  // C35 side-chat unit: the adapter's admitted side targets open here, in
+  // the right panel, and never reach navigation.
+  const sideLayout = useRef(layout);
+  useLayoutEffect(() => {
+    sideLayout.current = layout;
+  }, [layout]);
+  useEffect(
+    () =>
+      bindProjectIntegrationSideOpener((request) =>
+        openDeclaredSideSurface(sideLayout.current, request),
+      ),
+    [],
+  );
   // Binding identity belongs to this mounted shell, not its reactive nav value.
   useEffect(() => bindPluginAccessReviewNavigation((pair) => {
     reviewTarget.current.openPluginAccessReview(pair);
@@ -1435,6 +1456,7 @@ function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
   const surfaceId = source.surfaceId;
   const params = source.params;
   const title = source.title;
+  const chatBinding = source.chatBinding;
   if (typeof extensionId !== "string" || typeof surfaceId !== "string") {
     return { ok: false, reason: "returned a target without string extensionId and surfaceId" };
   }
@@ -1461,6 +1483,13 @@ function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
   }
   // The existing title rule (plain, bounded text; unusable means none).
   const boundedTitle = projectIntegrationTitle(title);
+  // Side target: copied once into bounded plain values (C35 side-chat unit).
+  let boundedBinding: ProjectIntegrationOpenTarget["chatBinding"];
+  if (chatBinding !== undefined) {
+    const copied = copyBoundedChatBinding(chatBinding);
+    if (!copied.ok) return { ok: false, reason: copied.reason };
+    boundedBinding = copied.binding;
+  }
   return {
     ok: true,
     target: {
@@ -1468,8 +1497,24 @@ function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
       surfaceId,
       params: Object.fromEntries(entries),
       ...(boundedTitle ? { title: boundedTitle } : {}),
+      ...(boundedBinding ? { chatBinding: boundedBinding } : {}),
     },
   };
+}
+
+/**
+ * The binding's resolver must be registered, ready and stamped by the host
+ * with THIS plugin and its current activation (C13 §1); read from the
+ * registry only, never by calling the resolver.
+ */
+function resolverOwnedByCurrentActivation(pluginId: string, resolverId: string): boolean {
+  const registration = getChatPaneBindingResolverRegistration(resolverId);
+  return (
+    registration !== null &&
+    registration.ready &&
+    registration.owner?.pluginId === pluginId &&
+    registration.owner.activation === activationGenerations.get(pluginId)
+  );
 }
 
 function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
@@ -1487,6 +1532,13 @@ function makeLazyProjectIntegration(
   const declaredSurfaceIds = new Set(declaredSurfaces.map((surface) => surface.id));
   const declaredMainSurfaceIds = new Set(
     declaredSurfaces.filter((surface) => surface.slot === "main").map((surface) => surface.id),
+  );
+  // C35 side-chat unit: the provider's OWN declared right-slot surfaces and
+  // the params each one restores; nothing else is admitted as a side target.
+  const declaredRightSurfaceParams = new Map(
+    declaredSurfaces
+      .filter((surface) => surface.slot === "right")
+      .map((surface) => [surface.id, new Set(surface.restorableParams ?? [])] as const),
   );
   // C35: ONE host-owned, visible report per refused open; the caller gets
   // null and opens, records and reports nothing.
@@ -1509,7 +1561,7 @@ function makeLazyProjectIntegration(
   const openReadyProvider = (
     activation: Activation & { status: "ready" },
     input: ProjectIntegrationOpenInput,
-  ): ProjectIntegrationOpenTarget | null => {
+  ): ProjectIntegrationOpenTarget | ProjectIntegrationSideOpenAck | null => {
     const bindings = activation.binds.projectIntegrations;
     // A host Map read; no provider code runs.
     const binding = bindings.get(integration.id);
@@ -1549,10 +1601,25 @@ function makeLazyProjectIntegration(
     const target = read.target;
     if (target.extensionId !== manifest.id) return refuseOpen("named another extension");
     if (!declaredSurfaceIds.has(target.surfaceId)) return refuseOpen("named an undeclared surface");
+    const { chatBinding, ...openTarget } = target;
+    if (chatBinding) {
+      // Side target: the host opens it in the right panel and acknowledges.
+      const restorable = declaredRightSurfaceParams.get(target.surfaceId);
+      if (!restorable) return refuseOpen("named a chat binding for a surface outside the right panel");
+      if (Object.keys(target.params).some((key) => !restorable.has(key))) {
+        return refuseOpen("named a param its side surface does not restore");
+      }
+      if (!resolverOwnedByCurrentActivation(manifest.id, chatBinding.resolverId)) {
+        return refuseOpen("named a chat resolver its activation does not own");
+      }
+      const outcome = openProjectIntegrationSide({ ...openTarget, chatBinding });
+      if (outcome.status === "refused") return refuseOpen(outcome.reason);
+      return outcome;
+    }
     if (!declaredMainSurfaceIds.has(target.surfaceId)) {
       return refuseOpen("named a surface that is not a main surface");
     }
-    return target;
+    return openTarget;
   };
   // The write capability comes from the validated manifest closure only; a
   // binding cannot add or widen it.

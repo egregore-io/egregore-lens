@@ -4,6 +4,7 @@ import type {
   ProjectRuntimeLink,
   ProjectRuntimeLinkMetadataValue,
 } from "@/runtime/types/projects";
+import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
 export type ProjectIntegrationId = "action-board" | "nexus";
@@ -202,7 +203,25 @@ export type ProjectIntegrationOpenTarget = {
    * absent means the surface's own label, as before.
    */
   title?: string;
+  /**
+   * Side target (C35 side-chat unit): the chat binding of the provider's OWN
+   * declared right-slot surface. The host copies it as bounded plain data
+   * (at most 2 KiB UTF-8 serialized), checks its resolver is registered by
+   * the provider's current activation, opens the surface in the right panel
+   * itself and acknowledges. Never allowed on a main target.
+   */
+  chatBinding?: ChatPaneBinding;
 };
+
+/**
+ * The host's acknowledgement of a side open: the right panel now shows the
+ * target as its active tab, either newly opened or an existing tab of the
+ * same binding refocused. Only the host creates it.
+ */
+export type ProjectIntegrationSideOpenAck = Readonly<{
+  status: "opened" | "refocused";
+  surfaceId: string;
+}>;
 
 export type ProjectIntegrationOpenInput = {
   projectId: string;
@@ -243,11 +262,16 @@ export type ProjectIntegrationContribution = {
   fleet?: ProjectFleetSource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
   /**
-   * The host's open seat. `null` means the host refused the provider's
+   * The host's open seat. A target (no `status`) is a main target: the
+   * caller turns it into canonical navigation. An acknowledgement means the
+   * host itself opened or refocused a side target: the caller navigates
+   * nothing and is done. `null` means the host refused the provider's
    * output and has already reported that failure: the caller opens and
    * records nothing, and reports nothing more.
    */
-  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget | null;
+  open(
+    input: ProjectIntegrationOpenInput,
+  ): ProjectIntegrationOpenTarget | ProjectIntegrationSideOpenAck | null;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 

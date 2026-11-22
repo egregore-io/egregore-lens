@@ -107,9 +107,10 @@ export function ProjectIntegrationBento({
             disabled={openInput === null}
             onClick={() => {
               if (!openInput) return;
-              // null: the host refused and already reported it.
-              const target = state.contract.open(openInput);
-              if (target) onNavigate(target);
+              // null: the host refused and already reported it. An
+              // acknowledgement: the host opened a side target itself.
+              const result = state.contract.open(openInput);
+              if (result && !("status" in result)) onNavigate(result);
             }}
           >
             {state.contract.goToLabel}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // P1-7 — the manifest-fed surface plane: promotion, registration, lazy
 // activation, both-ways bind cross-check, fail-alone isolation.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Calls through unchanged; lets the C35 open tests count host-owned reports.
@@ -39,6 +39,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPo
 import type {
   ProjectActionItemsSource,
   ProjectFleetLinkRow,
+  ProjectIntegrationContribution,
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
@@ -46,6 +47,7 @@ import type {
   RuntimeLinkResult,
 } from "@/ports/extensions/ProjectIntegrationPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
 import {
   getChatPaneBindingResolverRegistration,
   registerChatPaneBindingResolver,
@@ -2832,7 +2834,16 @@ describe("project integration open admission (C35)", () => {
       contributes.surfaces[0]!,
       { id: "conversation", label: "Conversation", slot: "main", chrome: "main", headerInset: "under" },
       contributes.surfaces[1]!,
+      {
+        id: "side-chat",
+        label: "Side chat",
+        slot: "right",
+        chrome: "inspector",
+        listed: false,
+        restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl", "projectId"],
+      },
     ];
+    raw.capabilities = ["storage", "kernel:chat-plane"];
     contributes.projectIntegrations = [
       {
         id: "nexus",
@@ -2853,8 +2864,10 @@ describe("project integration open admission (C35)", () => {
         ctx.surfaces.bind("home", () => <div>home</div>);
         ctx.surfaces.bind("conversation", () => <div>conversation-surface</div>);
         ctx.surfaces.bind("pane", () => <div />);
+        ctx.surfaces.bind("side-chat", () => <div>side-chat-surface</div>);
         ctx.rail.bind("home-section", () => <div />);
         ctx.commands.bind("open-home", () => undefined);
+        ctx.chatPlane!.registerResolver({ id: `${ctx.manifest.id}.chat`, resolve: () => null });
         ctx.projectIntegrations.bind(
           "nexus",
           (customBinding?.() ?? {
@@ -2903,6 +2916,12 @@ describe("project integration open admission (C35)", () => {
     title: "hugo",
   });
 
+  /** A main open result: a target, not an acknowledgement or a refusal. */
+  function mainTarget(result: ReturnType<ProjectIntegrationContribution["open"]>) {
+    if (!result || "status" in result) throw new Error("expected a main target");
+    return result;
+  }
+
   beforeEach(() => {
     vi.mocked(surfaceUserActionError).mockClear();
     providerOpen = () => null;
@@ -2915,14 +2934,14 @@ describe("project integration open admission (C35)", () => {
     await readyProvider();
     const raw = valid();
     providerOpen = () => raw;
-    const result = contribution().open(INPUT);
+    const result = mainTarget(contribution().open(INPUT));
 
     expect(result).toEqual(raw);
     expect(result).not.toBe(raw);
-    expect(result!.params).not.toBe(raw.params);
+    expect(result.params).not.toBe(raw.params);
     expect(openReports()).toHaveLength(0);
     // Today's navigation request, computed from the provider's own object.
-    expect(projectIntegrationViewRef(result!)).toStrictEqual(projectIntegrationViewRef(raw));
+    expect(projectIntegrationViewRef(result)).toStrictEqual(projectIntegrationViewRef(raw));
   });
 
   it("keeps the genuine not-ready home fallback exactly", () => {
@@ -3270,9 +3289,9 @@ describe("project integration open admission (C35)", () => {
   it("bounds the title with the existing rule and drops a non-string title", async () => {
     await readyProvider();
     providerOpen = () => ({ ...valid(), title: `  ${"a".repeat(200)}\u0007 ` });
-    expect(contribution().open(INPUT)?.title).toBe("a".repeat(120));
+    expect(mainTarget(contribution().open(INPUT)).title).toBe("a".repeat(120));
     providerOpen = () => ({ ...valid(), title: "  Hugo\u0000\u0007  ops " });
-    expect(contribution().open(INPUT)?.title).toBe("Hugo ops");
+    expect(mainTarget(contribution().open(INPUT)).title).toBe("Hugo ops");
     providerOpen = () => ({ ...valid(), title: 42 });
     expect(contribution().open(INPUT)).not.toHaveProperty("title");
     expect(openReports()).toHaveLength(0);
@@ -3501,6 +3520,285 @@ describe("project integration open admission (C35)", () => {
       extensionSurfaceId: "home",
       params: { projectId: "project-7" },
     });
+    expect(openReports("lens.nexus:projectIntegrations.open")).toHaveLength(0);
+  });
+
+  // --- C35 side-chat unit: the provider's own right-slot surface ----------
+  const SIDE_GATEWAY = "http://127.0.0.1:8765";
+  const sideBinding = (agentId = "a_hugo", label = "hugo", extra: Record<string, unknown> = {}) => ({
+    resolverId: "lens.testnexus.chat",
+    target: { mode: "session", gatewayUrl: SIDE_GATEWAY, agentId, sessionId: "s_1" },
+    bindingRef: { subject: { kind: "lens.plugins.test.agent", id: agentId, label }, title: label },
+    ...extra,
+  });
+  const sideTarget = (overrides: Record<string, unknown> = {}) => ({
+    extensionId: "lens.testnexus",
+    surfaceId: "side-chat",
+    params: {
+      mode: "session",
+      target: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_1",
+      gatewayUrl: SIDE_GATEWAY,
+      projectId: "project-7",
+    },
+    title: "hugo",
+    chatBinding: sideBinding(),
+    ...overrides,
+  });
+
+  async function mountedSide() {
+    await readyProvider();
+    const mounted = await mountWithNavigation(null);
+    const layout = () => mounted.current().layout.state;
+    const rightIds = () => surfaceIdsInTree(layout().regions.right.tree);
+    const open = () => {
+      let result: ReturnType<ProjectIntegrationContribution["open"]> = null;
+      act(() => {
+        result = contribution().open(INPUT);
+      });
+      return result as ReturnType<ProjectIntegrationContribution["open"]>;
+    };
+    return { mounted, layout, rightIds, open };
+  }
+
+  it("opens the provider's own right-slot side target as its own tab and acknowledges it", async () => {
+    const side = await mountedSide();
+    const mainBefore = side.layout().regions.main.activeSurfaceId;
+    providerOpen = () => sideTarget();
+
+    const result = side.open();
+
+    expect(result).toEqual({ status: "opened", surfaceId: expect.any(String) });
+    const surfaceId = (result as { surfaceId: string }).surfaceId;
+    await waitFor(() => expect(side.rightIds()).toEqual([surfaceId]));
+    const surface = side.layout().surfaces[surfaceId]!;
+    expect(surface).toMatchObject({
+      extensionId: "lens.testnexus",
+      extensionSurfaceId: "side-chat",
+      title: "hugo",
+      params: sideTarget().params,
+      chatBinding: sideBinding(),
+    });
+    expect(side.layout().regions.right.activeSurfaceId).toBe(surfaceId);
+    // The dashboard (whatever main shows) stays; nothing reaches navigation.
+    expect(side.layout().regions.main.activeSurfaceId).toBe(mainBefore);
+    expect(side.mounted.spies.to).not.toHaveBeenCalled();
+    expect(side.mounted.spies.record).not.toHaveBeenCalled();
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it("refocuses the same binding instead of duplicating it, retitled; another identity opens another tab", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const first = side.open() as { surfaceId: string };
+    await waitFor(() => expect(side.rightIds()).toEqual([first.surfaceId]));
+
+    // Renamed: same exact identity, new label and title.
+    providerOpen = () =>
+      sideTarget({
+        title: "hugo-renamed",
+        params: { ...sideTarget().params, target: "hugo-renamed" },
+        chatBinding: sideBinding("a_hugo", "hugo-renamed"),
+      });
+    const again = side.open();
+    expect(again).toEqual({ status: "refocused", surfaceId: first.surfaceId });
+    await waitFor(() =>
+      expect(side.layout().surfaces[first.surfaceId]?.title).toBe("hugo-renamed"),
+    );
+    expect(side.rightIds()).toEqual([first.surfaceId]);
+
+    providerOpen = () =>
+      sideTarget({
+        params: { ...sideTarget().params, agentId: "a_ada", target: "ada" },
+        title: "ada",
+        chatBinding: sideBinding("a_ada", "ada"),
+      });
+    const other = side.open() as { status: string; surfaceId: string };
+    expect(other.status).toBe("opened");
+    expect(other.surfaceId).not.toBe(first.surfaceId);
+    await waitFor(() => expect(side.rightIds().sort()).toEqual([first.surfaceId, other.surfaceId].sort()));
+    expect(side.mounted.spies.to).not.toHaveBeenCalled();
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it("reads the binding once: a changing getter cannot swap it", async () => {
+    const side = await mountedSide();
+    let reads = 0;
+    providerOpen = () =>
+      Object.defineProperty(sideTarget(), "chatBinding", {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? sideBinding() : sideBinding("a_other");
+        },
+      });
+    const result = side.open() as { surfaceId: string };
+    expect(reads).toBe(1);
+    await waitFor(() =>
+      expect(side.layout().surfaces[result.surfaceId]?.chatBinding).toEqual(sideBinding()),
+    );
+  });
+
+  function sizedBinding(bytes: number) {
+    const base = sideBinding("a_hugo", "hugo", { metadata: { pad: "" } });
+    const baseBytes = new TextEncoder().encode(JSON.stringify(base)).length;
+    const pad = "x".repeat(bytes - baseBytes);
+    const binding = sideBinding("a_hugo", "hugo", { metadata: { pad } });
+    expect(new TextEncoder().encode(JSON.stringify(binding)).length).toBe(bytes);
+    return binding;
+  }
+
+  it("admits a binding of exactly 2 KiB UTF-8 and refuses one byte more", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget({ chatBinding: sizedBinding(2048) });
+    expect(side.open()).toMatchObject({ status: "opened" });
+    providerOpen = () => sideTarget({ chatBinding: sizedBinding(2049) });
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  it("counts UTF-8 bytes, not UTF-16 units", async () => {
+    const side = await mountedSide();
+    // 2-byte characters: well under 2048 UTF-16 units, over 2048 UTF-8 bytes.
+    const binding = sideBinding("a_hugo", "hugo", { metadata: { pad: "é".repeat(1100) } });
+    expect(JSON.stringify(binding).length).toBeLessThan(2048);
+    expect(new TextEncoder().encode(JSON.stringify(binding)).length).toBeGreaterThan(2048);
+    providerOpen = () => sideTarget({ chatBinding: binding });
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  it.each([
+    ["a main surface carrying a binding", () => sideTarget({ surfaceId: "conversation" })],
+    ["a right surface without a binding", () => sideTarget({ chatBinding: undefined })],
+    ["a param the side surface does not restore", () =>
+      sideTarget({ params: { ...sideTarget().params, extra: "x" } })],
+    ["an unregistered resolver", () =>
+      sideTarget({ chatBinding: { ...sideBinding(), resolverId: "lens.testnexus.missing" } })],
+    ["another plugin's namespace", () =>
+      sideTarget({ chatBinding: { ...sideBinding(), resolverId: "lens.other.chat" } })],
+    ["an invalid binding shape", () => sideTarget({ chatBinding: { target: {} } })],
+    ["a binding with a function", () =>
+      sideTarget({ chatBinding: { ...sideBinding(), metadata: { run: () => undefined } } })],
+    ["a binding with undefined", () =>
+      sideTarget({ chatBinding: { ...sideBinding(), metadata: { gone: undefined } } })],
+    ["a binding that is a class instance", () =>
+      sideTarget({ chatBinding: new (class Binding { resolverId = "lens.testnexus.chat"; target = {}; })() })],
+    ["a binding nested too deeply", () =>
+      sideTarget({ chatBinding: { ...sideBinding(), metadata: { a: { b: { c: {} } } } } })],
+    ["a binding with too many values", () =>
+      sideTarget({
+        chatBinding: {
+          ...sideBinding(),
+          metadata: Object.fromEntries(Array.from({ length: 70 }, (_, index) => [`k${index}`, 1])),
+        },
+      })],
+    ["a throwing binding getter", () =>
+      Object.defineProperty(sideTarget(), "chatBinding", {
+        enumerable: true,
+        get() {
+          throw new Error("binding getter boom");
+        },
+      })],
+  ])("refuses %s once, loudly, with null, no tab and no navigation", async (_label, make) => {
+    const side = await mountedSide();
+    const before = side.mounted.surfaceIds();
+    providerOpen = make as RawOpen;
+
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+    expect(side.mounted.surfaceIds()).toEqual(before);
+    expect(side.mounted.spies.to).not.toHaveBeenCalled();
+    expect(side.mounted.spies.record).not.toHaveBeenCalled();
+  });
+
+  it("admits a binding nested to the depth bound", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget({ chatBinding: { ...sideBinding(), metadata: { a: { b: {} } } } });
+    expect(side.open()).toMatchObject({ status: "opened" });
+  });
+
+  it("refuses a resolver registered without an owner (built-in), without calling it", async () => {
+    const resolve = vi.fn(() => null);
+    const dispose = registerChatPaneBindingResolver({ id: "lens.testnexus.builtin", resolve });
+    try {
+      const side = await mountedSide();
+      providerOpen = () =>
+        sideTarget({ chatBinding: { ...sideBinding(), resolverId: "lens.testnexus.builtin" } });
+      expect(side.open()).toBeNull();
+      expectOneLoudRefusal();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("refuses a side target whose own open retires the provider, before any tab opens", async () => {
+    const side = await mountedSide();
+    const before = side.mounted.surfaceIds();
+    providerOpen = () => {
+      contribution().activation!.retry();
+      return sideTarget();
+    };
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+    expect(side.mounted.surfaceIds()).toEqual(before);
+  });
+
+  it("refuses when no workbench is mounted to open it", async () => {
+    await readyProvider();
+    providerOpen = () => sideTarget();
+    expect(contribution().open(INPUT)).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  it("refuses rather than duplicates a tab the user moved out of the right panel", async () => {
+    const side = await mountedSide();
+    providerOpen = () => sideTarget();
+    const first = side.open() as { surfaceId: string };
+    await waitFor(() => expect(side.rightIds()).toEqual([first.surfaceId]));
+    act(() => side.mounted.current().layout.floatSurface(first.surfaceId));
+    await waitFor(() => expect(side.rightIds()).toEqual([]));
+
+    expect(side.open()).toBeNull();
+    expectOneLoudRefusal();
+    expect(side.rightIds()).toEqual([]);
+    expect(side.layout().floating.map((overlay) => overlay.ref.surfaceId)).toEqual([first.surfaceId]);
+  });
+
+  it("Bento: Open on a side target opens the tab and navigates nowhere", async () => {
+    await readyProvider();
+    providerOpen = () => sideTarget();
+    let navigation: NavProbe["navigation"] | null = null;
+    const mounted = await mountWithNavigation(
+      <BentoFor onNavigate={(target) => navigation!.to(projectIntegrationViewRef(target))} />,
+    );
+    navigation = mounted.current().navigation;
+    fireEvent.click(await screen.findByRole("button", { name: /Go to thread/ }));
+
+    await waitFor(() =>
+      expect(surfaceIdsInTree(mounted.current().layout.state.regions.right.tree)).toHaveLength(1),
+    );
+    expect(mounted.spies.to).not.toHaveBeenCalled();
+    expect(mounted.spies.record).not.toHaveBeenCalled();
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it("Fleet: a side target opens the tab and navigates nowhere", async () => {
+    await readyProvider("lens.nexus");
+    providerOpen = () =>
+      sideTarget({
+        extensionId: "lens.nexus",
+        chatBinding: { ...sideBinding(), resolverId: "lens.nexus.chat" },
+      });
+    const mounted = await mountWithNavigation(<FleetOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: "open-member" }));
+
+    await waitFor(() =>
+      expect(surfaceIdsInTree(mounted.current().layout.state.regions.right.tree)).toHaveLength(1),
+    );
+    expect(mounted.spies.to).not.toHaveBeenCalled();
     expect(openReports("lens.nexus:projectIntegrations.open")).toHaveLength(0);
   });
 });

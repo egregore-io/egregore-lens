@@ -89,6 +89,42 @@ describe("CodeMirrorViewer Find and Replace", () => {
     expect(viewOf(container).state.doc.toString()).toBe("cat dog cat");
   });
 
+  it("toggling Edit while Find is open updates Replace at once, both ways, keeping Find and its query", () => {
+    const onChange = vi.fn();
+    const original = "cat dog cat";
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents={original} editable onChange={onChange} path={PATH} />,
+    );
+    const view = viewOf(container);
+    openFind(container);
+    typeQuery(field(container, "search")!, "cat");
+    const staleReplaceAll = container.querySelector<HTMLButtonElement>(".cm-search button[name=replaceAll]")!;
+    expect(staleReplaceAll).not.toBeNull();
+
+    rerender(<CodeMirrorViewer contents={original} path={PATH} />);
+    expect(panel(container)).not.toBeNull();
+    expect(field(container, "search")!.value).toBe("cat");
+    expect(field(container, "replace")).toBeNull();
+    expect(container.querySelector(".cm-search button[name=replaceAll]")).toBeNull();
+    // The execution-time guard still holds for a control kept from before.
+    act(() => {
+      staleReplaceAll.click();
+    });
+    expect(view.state.doc.toString()).toBe(original);
+
+    rerender(<CodeMirrorViewer contents={original} editable onChange={onChange} path={PATH} />);
+    expect(viewOf(container)).toBe(view);
+    expect(field(container, "search")!.value).toBe("cat");
+    expect(field(container, "replace")).not.toBeNull();
+    typeQuery(field(container, "replace")!, "cow");
+    act(() => {
+      fireEvent.click(container.querySelector(".cm-search button[name=replaceAll]")!);
+    });
+    expect(onChange).toHaveBeenLastCalledWith("cow dog cow");
+    key(editorContent(container), { key: "z", code: "KeyZ", ctrlKey: true });
+    expect(onChange).toHaveBeenLastCalledWith(original);
+  });
+
   it("Escape closes Find and is consumed; with Find closed, Escape is left to the host", () => {
     const { container } = render(
       <CodeMirrorViewer contents={"cat dog"} editable onChange={() => {}} path={PATH} />,

@@ -1,0 +1,149 @@
+// The Nexus provider's comment delivery (C35/C40) through the REAL plugin
+// send path: `createProjectNexusIntegrationBinding(new NexusUi(ctx))`, with
+// only the lowest TypeScript level faked (`ctx.backend.invoke`, the IPC to the
+// plugin's Python backend, whose `dm_agent` verb has its own HTTP tests).
+import { describe, expect, it, vi } from "vitest";
+import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
+
+const GATEWAY = "http://127.0.0.1:4100";
+
+function fakeCtx(responses: Record<string, unknown>) {
+  const invoke = vi.fn(async (verb: string, args?: unknown) => {
+    const canned = responses[verb];
+    if (canned instanceof Error) throw canned;
+    if (typeof canned === "function") return (canned as (args: unknown) => unknown)(args);
+    if (canned !== undefined) return canned;
+    if (verb === "session_transcript") return { events: [], total: 0 };
+    throw new Error(`unexpected verb ${verb}`);
+  });
+  const kv = new Map<string, unknown>();
+  const ctx = {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    backend: { invoke },
+    nav: { openSurface: vi.fn() },
+    storage: {
+      has: (key: string) => kv.has(key),
+      get: <T>(key: string, fallback?: T): T | undefined => (kv.has(key) ? (kv.get(key) as T) : fallback),
+      set: async (key: string, value: unknown) => void kv.set(key, value),
+      delete: async (key: string) => void kv.delete(key),
+      keys: () => [...kv.keys()],
+      clear: async () => kv.clear(),
+    },
+    events: { on: () => () => undefined },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  return { ctx, invoke };
+}
+
+function connected(extra: Record<string, unknown> = {}) {
+  return {
+    status: { configured: true, connected: true, gatewayUrl: GATEWAY, recordingMode: "gateway" },
+    threads: { threads: [] },
+    members: {
+      members: [
+        { agentId: "a_trisha", name: "trisha", sessionId: "s_t", agent: "claude", role: null, presence: "online", currentWork: null },
+        { agentId: "a_bob", name: "bob", sessionId: null, agent: "codex", role: null, presence: "offline", currentWork: null },
+      ],
+    },
+    ...extra,
+  };
+}
+
+function link(fields: Partial<ProjectIntegrationRuntimeLink> = {}): ProjectIntegrationRuntimeLink {
+  return {
+    id: "link-1",
+    project_id: "p1",
+    kind: "nexus-agent",
+    source: GATEWAY,
+    target_id: "a_trisha",
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: { label: "trisha" },
+    provider_id: "lens.nexus",
+    integration_id: "nexus",
+    ...fields,
+  } as ProjectIntegrationRuntimeLink;
+}
+
+const MESSAGE = "[lens] Comment on T-1 · Fix it\nTH-1#1 from User:\nCheck the redirect";
+
+async function deliver(responses: Record<string, unknown>, target = link()) {
+  const { ctx, invoke } = fakeCtx(responses);
+  const ui = new NexusUi(ctx);
+  const binding = createProjectNexusIntegrationBinding(ui);
+  const result = await binding.commentDelivery!.send({
+    link: target,
+    message: MESSAGE,
+    idempotencyKey: "lens-comment:snap-1",
+  });
+  const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
+  return { result, dms };
+}
+
+describe("Nexus comment delivery", () => {
+  it("DMs the linked agent by its stable id on the link's Gateway and returns the receipt", async () => {
+    const { result, dms } = await deliver(
+      connected({ dm_agent: { status: "accepted", messageId: "m_42", reason: "" } }),
+    );
+    expect(result).toEqual({ status: "accepted", messageId: "m_42" });
+    expect(dms).toEqual([
+      [
+        "dm_agent",
+        {
+          agentId: "a_trisha",
+          name: "trisha",
+          message: MESSAGE,
+          idempotencyKey: "lens-comment:snap-1",
+          expectedGatewayUrl: GATEWAY,
+        },
+      ],
+    ]);
+  });
+
+  it("sends to an offline agent too: the bus holds it; presence is shown, not enforced", async () => {
+    const { result, dms } = await deliver(
+      connected({ dm_agent: { status: "accepted", messageId: "m_43", reason: "" } }),
+      link({ target_id: "a_bob" }),
+    );
+    expect(result).toEqual({ status: "accepted", messageId: "m_43" });
+    expect(dms[0][1]).toMatchObject({ agentId: "a_bob", name: "bob" });
+  });
+
+  it.each([
+    ["Nexus is not connected", { status: { configured: true, connected: false } }, link()],
+    ["Linked on another Gateway", {}, link({ source: "http://127.0.0.1:9999" })],
+    ["Not on this Gateway", {}, link({ target_id: "a_gone" })],
+    ["Unresolved source — relink required", {}, link({ source: null as unknown as string })],
+    ["Only linked agents receive comments", {}, link({ kind: "nexus-thread", target_id: "ops" })],
+  ])("refuses before sending: %s", async (reason, overrides, target) => {
+    const { result, dms } = await deliver(
+      { ...connected(), ...overrides, dm_agent: { status: "accepted", messageId: "m_x" } },
+      target,
+    );
+    expect(result).toEqual({ status: "refused", reason });
+    expect(dms).toEqual([]);
+  });
+
+  it("passes on the backend's refusal and its unknown outcome in its own words", async () => {
+    const refused = await deliver(
+      connected({ dm_agent: { status: "refused", messageId: null, reason: "Nexus refused the message (404): unknown agent" } }),
+    );
+    expect(refused.result).toEqual({ status: "refused", reason: "Nexus refused the message (404): unknown agent" });
+    const unknown = await deliver(
+      connected({ dm_agent: { status: "unknown", messageId: null, reason: "Nexus did not confirm the message" } }),
+    );
+    expect(unknown.result).toEqual({ status: "unknown", reason: "Nexus did not confirm the message" });
+  });
+
+  it("never reports a receipt it did not get", async () => {
+    const thrown = await deliver(connected({ dm_agent: new Error("IPC lost") }));
+    expect(thrown.result).toMatchObject({ status: "unknown" });
+    const empty = await deliver(connected({ dm_agent: { status: "accepted" } }));
+    expect(empty.result).toMatchObject({ status: "unknown" });
+    const odd = await deliver(connected({ dm_agent: "ok" }));
+    expect(odd.result).toMatchObject({ status: "unknown" });
+  });
+});

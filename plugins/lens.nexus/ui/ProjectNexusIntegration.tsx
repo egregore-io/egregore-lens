@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
+  ProjectCommentDeliveryInput,
+  ProjectCommentDeliveryResult,
   ProjectFleetLinkRow,
   ProjectIntegrationBinding,
   ProjectIntegrationOpenInput,
@@ -64,6 +66,17 @@ export type ProjectNexusUi = {
     mode: "thread",
     target: string,
   ): Promise<readonly ProjectThreadMessage[]>;
+  /**
+   * The operator's DM to one agent by its stable id, with the Gateway's
+   * receipt (`nexus.dm_agent`). Absent on a UI that cannot send comments.
+   */
+  sendAgentDm?(input: {
+    agentId: string;
+    name: string;
+    message: string;
+    idempotencyKey: string;
+    gatewayUrl: string;
+  }): Promise<unknown>;
 };
 
 export type NexusLinkResolution =
@@ -245,6 +258,80 @@ export function projectNexusFleetRows(
     });
 }
 
+const DM_LOST = "Nexus did not confirm the message; it may have been sent. Sending again is safe.";
+
+function deliveryRefused(reason: string): ProjectCommentDeliveryResult {
+  return { status: "refused", reason };
+}
+
+/**
+ * The agent a comment goes to: the link's exact agentId in the roster of
+ * the link's own connected Gateway (any presence: the bus holds a DM for an
+ * offline agent). Names are labels only and never matched. Returns the
+ * member, or the refusal in the Fleet's own words.
+ */
+function commentRecipient(
+  link: ProjectIntegrationRuntimeLink,
+  snapshot: NexusSnapshot,
+): { member: NexusMember } | { refused: string } {
+  if (link.kind !== NEXUS_AGENT_LINK_KIND) return { refused: "Only linked agents receive comments" };
+  if (link.source === null || link.source === undefined) return { refused: UNRESOLVED_COPY };
+  const status = snapshot.status;
+  const gatewayUrl = status?.connected ? status.gatewayUrl : null;
+  if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) return { refused: "Nexus is not connected" };
+  if (link.source !== gatewayUrl) return { refused: "Linked on another Gateway" };
+  const matches = visibleMembers(snapshot.members).filter((member) => member.agentId === link.target_id);
+  if (matches.length === 0) return { refused: "Not on this Gateway" };
+  return { member: matches[0]! };
+}
+
+/**
+ * One comment delivery (C35/C40): resolve the link against the store (one
+ * refresh when it does not resolve yet), then the operator's DM through the
+ * backend. The backend's typed outcome passes through; a throw or an
+ * unreadable answer may have sent, so it is `unknown`, never a receipt.
+ */
+export async function sendProjectNexusComment(
+  ui: ProjectNexusUi,
+  input: ProjectCommentDeliveryInput,
+): Promise<ProjectCommentDeliveryResult> {
+  if (!ui.sendAgentDm) return deliveryRefused("This Nexus build cannot send comments");
+  let resolved = commentRecipient(input.link, ui.store.getSnapshot());
+  if ("refused" in resolved && input.link.kind === NEXUS_AGENT_LINK_KIND && input.link.source) {
+    try {
+      await ui.store.refresh();
+    } catch {
+      // The re-read below decides with whatever the store now holds.
+    }
+    resolved = commentRecipient(input.link, ui.store.getSnapshot());
+  }
+  if ("refused" in resolved) return deliveryRefused(resolved.refused);
+  let raw: unknown;
+  try {
+    raw = await ui.sendAgentDm({
+      agentId: input.link.target_id,
+      name: resolved.member.name,
+      message: input.message,
+      idempotencyKey: input.idempotencyKey,
+      gatewayUrl: input.link.source!,
+    });
+  } catch {
+    return { status: "unknown", reason: DM_LOST };
+  }
+  const answer = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (answer.status === "accepted") {
+    return typeof answer.messageId === "string" && answer.messageId.trim()
+      ? { status: "accepted", messageId: answer.messageId }
+      : { status: "unknown", reason: DM_LOST };
+  }
+  if (answer.status === "refused" || answer.status === "unknown") {
+    const reason = typeof answer.reason === "string" && answer.reason.trim() ? answer.reason : null;
+    if (answer.status === "refused") return deliveryRefused(reason ?? "Nexus did not send the message");
+    return { status: "unknown", reason: reason ?? DM_LOST };
+  }
+  return { status: "unknown", reason: DM_LOST };
+}
+
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
@@ -264,6 +351,10 @@ export function createProjectNexusIntegrationBinding(
     },
     sessionProvenance: (sessionIds) =>
       nexusSessionProvenance(ui.store.getSnapshot().members, sessionIds),
+    // Lens comments to linked agents, as the operator (C35/C40).
+    commentDelivery: {
+      send: (input) => sendProjectNexusComment(ui, input),
+    },
   };
 }
 

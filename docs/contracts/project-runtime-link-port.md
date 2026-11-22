@@ -621,6 +621,54 @@ links that providers declare as Fleet members (for example linked agents).
   online or busy); a row that does not resolve, or whose roster was not read
   from the link's source, has no mark.
 
+## Comment delivery (operator send to a linked agent)
+
+The send half of comment threads ([C39](./comment-threads.md),
+[C40](./comment-threads-ui.md)): a provider that links agents also delivers
+a Lens comment to one of them, as the operator, and answers with a receipt.
+It is a provider port on the existing project integration seam; nothing new
+is declared in the manifest.
+
+- **Binding.** `ProjectIntegrationBinding.commentDelivery?: {send(input)}`
+  with `input = {link, message, idempotencyKey}` (frozen plain data) and a
+  `ProjectCommentDeliveryResult`: `{status: "accepted", messageId}` (the
+  bus's receipt), `{status: "refused", reason}` (nothing was sent) or
+  `{status: "unknown", reason}` (it may have been sent; a retry with the same
+  key is safe).
+- **Host adapter** (`makeLazyCommentDelivery` in `registerManifestPlugins.tsx`).
+  Offered on the contribution only for an integration with a manifest Fleet
+  declaration, and only for its Fleet kinds (the linked agents; a binding
+  cannot widen it). Before the provider is touched it refuses a link of
+  another kind, a blank or over-long message (20,000 characters) and a key
+  outside `^[A-Za-z0-9._:-]{1,128}$`. Sending activates the plugin (as a
+  Fleet refresh does), then calls the current activation's bound send with a
+  frozen copy of the request. Not ready, no bound delivery, or replaced before
+  the call: refused with a fixed host reason naming the plugin ("<name> is
+  not connected.", "<name> cannot send comments.", "<name> was restarted;
+  nothing was sent."). A throw or rejection after the call is `unknown` with a
+  fixed reason (no provider value kept). The answer is read once: only
+  `accepted` with a message id (≤ 256, no control characters) is a receipt;
+  any other shape is `unknown`; a provider's reason is folded to one line and
+  bounded to 300 characters.
+- **Nexus provider** (`sendProjectNexusComment`, `ProjectNexusIntegration.tsx`).
+  A `nexus-agent` link resolves by its exact `agentId` in the roster of the
+  link's own connected Gateway (names never match; any presence: the bus
+  holds a DM for an offline agent, and presence stays a display state). It
+  refuses in the Fleet's words: "Only linked agents receive comments",
+  "Unresolved source — relink required", "Nexus is not connected", "Linked
+  on another Gateway", "Not on this Gateway" (the store is refreshed once
+  before a refusal). Then `NexusUi.sendAgentDm` invokes the plugin backend's
+  `nexus.dm_agent {agentId, name, message, idempotencyKey,
+  expectedGatewayUrl: link.source}`: the existing operator send path
+  (portable client, `_IntegrationTransport`, `_post_json`, the plugin's
+  operator auth) as `POST /api/v1/messages {to: {verb: "dm", agentId, name},
+  body, idempotencyKey}`, sent only while connected to exactly that Gateway.
+  The Gateway's `messageId` is the receipt. 4xx or a refused connection is
+  `refused` (the Gateway's error words kept); a lost answer, a timeout, a
+  5xx or an acknowledgement without a message id is `unknown`. No Nexus
+  daemon or Gateway change: the route, `agentId` addressing and idempotency
+  keys are the Gateway's documented REST write path.
+
 ## Decisions source (Needs you)
 
 The Projects dashboard shows the user's OPEN decisions
@@ -798,3 +846,15 @@ listens to the change event itself.
   opened target through the real side chat and conversation surface;
   `exactAgentSideChat.test.tsx` pins the identity, the 2 KiB fit, manifest
   parity, tuple agreement on restore, retitle and the inspect scope).
+- Comment delivery: adapter `makeLazyCommentDelivery` and
+  `readCommentDeliveryResult` (`registerManifestPlugins.test.tsx`, "project
+  integration comment delivery": activation and a frozen receipt, offered
+  only with a Fleet declaration and only for its kinds, malformed requests
+  refused before the provider, a missing bound delivery, a throw, a
+  rejection and unreadable answers as `unknown`, bounded reasons); Nexus
+  provider `sendProjectNexusComment` and `NexusUi.sendAgentDm`
+  (`plugins/lens.nexus/ui/projectNexusCommentDelivery.test.ts`, through the
+  real `NexusUi` with only `ctx.backend.invoke` faked); backend verb
+  `nexus.dm_agent` (`lens_nexus_plugin/tests/test_comment_dm.py`, through
+  the real `_IntegrationTransport` and `_post_json` with only the HTTP client
+  faked) and SDK `messages.dm_agent` (`tests/test_resources.py`).

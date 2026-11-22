@@ -4,7 +4,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..errors import NexusProtocolError
-from ..models import HistoryEntry, HistoryPage, Message, Ok, SearchPage
+from ..models import HistoryEntry, HistoryPage, Message, MessageSent, Ok, SearchPage
 from .base import Resource
 
 
@@ -44,6 +44,31 @@ class MessagesResource(Resource):
             {"to": {"verb": "dm", "name": name}, "body": body},
         )
         return Ok()
+
+    async def dm_agent(
+        self,
+        agent_id: str,
+        body: str,
+        *,
+        name: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> MessageSent:
+        """DM one member by its stable ``agentId`` (``name`` is display
+        metadata only) and return the Gateway's message id. With an
+        idempotency key, a retry returns the original message instead of a
+        second bus write."""
+        transport = await self._transport()
+        to: dict[str, str] = {"verb": "dm", "agentId": agent_id}
+        if name:
+            to["name"] = name
+        payload: dict[str, Any] = {"to": to, "body": body}
+        if idempotency_key:
+            payload["idempotencyKey"] = idempotency_key
+        answer = await transport.post("/api/v1/messages", payload)
+        message_id = answer.get("messageId") if isinstance(answer, dict) else None
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise NexusProtocolError("the Gateway acknowledged the DM without a message id")
+        return MessageSent.model_validate(answer)
 
     async def dm_history(
         self,

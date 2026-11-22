@@ -247,12 +247,30 @@ export type ProjectActionItemsSource = {
   refresh(): Promise<readonly PersistedActionItem[]>;
 };
 
+/** Copy of the host's comment delivery request (C35/C40): frozen plain data. */
+export type ProjectCommentDeliveryInput = Readonly<{
+  link: ProjectIntegrationRuntimeLink;
+  message: string;
+  idempotencyKey: string;
+}>;
+
+/** `accepted` carries the bus receipt; `refused` sent nothing; `unknown` may have sent. */
+export type ProjectCommentDeliveryResult =
+  | Readonly<{ status: "accepted"; messageId: string }>
+  | Readonly<{ status: "refused" | "unknown"; reason: string }>;
+
+export type ProjectCommentDeliverySource = {
+  send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
+};
+
 /** What a plugin binds; identity, labels and declared capabilities come from the manifest. */
 export type ProjectIntegrationBinding = {
   Render: ComponentType<ProjectIntegrationRenderProps>;
   actionItems?: ProjectActionItemsSource;
   /** Fleet projection; its kinds and label are declared in the manifest. */
   fleet?: ProjectFleetSource;
+  /** Operator sends of Lens comments to the declared Fleet kinds. */
+  commentDelivery?: ProjectCommentDeliverySource;
   open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };

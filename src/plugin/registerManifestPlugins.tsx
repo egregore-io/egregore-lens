@@ -67,6 +67,9 @@ import type {
   ProjectIntegrationBinding,
   ProjectActionItemsReadStatus,
   ProjectActionItemsSource,
+  ProjectCommentDeliveryInput,
+  ProjectCommentDeliveryResult,
+  ProjectCommentDeliverySource,
   ProjectFleetSource,
   ProjectIntegrationContribution,
   ProjectIntegrationOpenInput,
@@ -1688,7 +1691,12 @@ function makeLazyProjectIntegration(
     },
     actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
     ...(fleetDeclaration
-      ? { fleetDeclaration, fleet: makeLazyProjectFleet(manifest, integration.id, entries) }
+      ? {
+          fleetDeclaration,
+          fleet: makeLazyProjectFleet(manifest, integration.id, entries),
+          // Comment delivery goes only to the declared Fleet kinds.
+          commentDelivery: makeLazyCommentDelivery(manifest, integration.id, entries, fleetDeclaration.kinds),
+        }
       : {}),
     Render: ManifestProjectIntegration,
     open: (input) => {
@@ -1816,6 +1824,133 @@ function makeLazyProjectActionItems(
       };
     },
   };
+}
+
+// C35/C40 comment delivery: bounds of the host's request and of a provider answer.
+const COMMENT_MESSAGE_MAX = 20_000;
+const COMMENT_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const DELIVERY_REASON_MAX = 300;
+const DELIVERY_MESSAGE_ID_MAX = 256;
+// Unicode category Cc.
+const DELIVERY_CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function deliveryOutcome(
+  status: "refused" | "unknown",
+  reason: string,
+): ProjectCommentDeliveryResult {
+  return Object.freeze({ status, reason });
+}
+
+/**
+ * The provider's answer, read once into plain values. Only `accepted` with a
+ * bounded message id is a receipt; `refused` and `unknown` keep the
+ * provider's words, single-line and bounded (else a fixed reason). Anything
+ * else may have been sent, so it is `unknown`; nothing is ever fabricated.
+ */
+function readCommentDeliveryResult(raw: unknown, name: string): ProjectCommentDeliveryResult {
+  const lost = deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+  if (!raw || typeof raw !== "object") return lost;
+  const status: unknown = (raw as { status?: unknown }).status;
+  if (status === "accepted") {
+    const messageId: unknown = (raw as { messageId?: unknown }).messageId;
+    if (
+      typeof messageId === "string" &&
+      messageId.trim() &&
+      messageId.length <= DELIVERY_MESSAGE_ID_MAX &&
+      !messageId.match(DELIVERY_CONTROL)
+    ) {
+      return Object.freeze({ status: "accepted", messageId });
+    }
+    return lost;
+  }
+  if (status === "refused" || status === "unknown") {
+    const reason: unknown = (raw as { reason?: unknown }).reason;
+    const words =
+      typeof reason === "string" ? reason.replace(DELIVERY_CONTROL, " ").replace(/\s+/g, " ").trim() : "";
+    if (!words) {
+      return status === "refused" ? deliveryOutcome("refused", `${name} did not send the message.`) : lost;
+    }
+    return deliveryOutcome(
+      status,
+      words.length > DELIVERY_REASON_MAX ? `${words.slice(0, DELIVERY_REASON_MAX - 1)}…` : words,
+    );
+  }
+  return lost;
+}
+
+/**
+ * The provider's comment delivery, reachable before activation (C35, C40).
+ * Host checks run before the provider is touched: the link kind must be one
+ * of the manifest's Fleet kinds, the message non-blank and bounded, the key
+ * bounded. Sending activates the plugin (as a Fleet refresh does), then calls
+ * the CURRENT activation's bound `commentDelivery.send` with a frozen copy of
+ * the request. A provider that is not ready, binds no delivery, or is
+ * replaced before the call is refused with a fixed host reason (nothing was
+ * sent). A throw or rejection after the call may have sent: `unknown`, with
+ * no provider value kept. The answer is read once (`readCommentDeliveryResult`).
+ */
+function makeLazyCommentDelivery(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+  kinds: readonly string[],
+): ProjectCommentDeliverySource {
+  const declared = new Set(kinds);
+  const name = manifest.name || manifest.id;
+  return Object.freeze({
+    send: async (input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult> => {
+      let request: ProjectCommentDeliveryInput;
+      try {
+        const link = input?.link;
+        const message = input?.message;
+        const idempotencyKey = input?.idempotencyKey;
+        if (!link || typeof link !== "object" || typeof link.kind !== "string" || !declared.has(link.kind)) {
+          return deliveryOutcome("refused", `${name} does not deliver comments to this link.`);
+        }
+        if (typeof message !== "string" || !message.trim() || message.length > COMMENT_MESSAGE_MAX) {
+          return deliveryOutcome("refused", "The message is empty or too long.");
+        }
+        if (typeof idempotencyKey !== "string" || !COMMENT_KEY.test(idempotencyKey)) {
+          return deliveryOutcome("refused", "The delivery key is not valid.");
+        }
+        request = Object.freeze({ link: Object.freeze({ ...link }), message, idempotencyKey });
+      } catch {
+        return deliveryOutcome("refused", "The delivery request could not be read.");
+      }
+      try {
+        await ensureActivated(manifest, entries);
+      } catch {
+        return deliveryOutcome("refused", `${name} is not connected.`);
+      }
+      const activation = getActivation(manifest.id);
+      if (activation.status !== "ready") return deliveryOutcome("refused", `${name} is not connected.`);
+      const bindings = activation.binds.projectIntegrations;
+      const binding = bindings.get(integrationId);
+      const live = () =>
+        isCurrentActivation(manifest.id, activation) && bindings.get(integrationId) === binding;
+      let source: unknown;
+      let send: unknown;
+      try {
+        source = binding?.commentDelivery;
+        send = source && typeof source === "object" ? (source as { send?: unknown }).send : undefined;
+      } catch {
+        return deliveryOutcome("refused", `${name} cannot send comments.`);
+      }
+      if (typeof send !== "function") return deliveryOutcome("refused", `${name} cannot send comments.`);
+      if (!live()) return deliveryOutcome("refused", `${name} was restarted; nothing was sent.`);
+      let raw: unknown;
+      try {
+        raw = await Reflect.apply(send, source, [request]);
+      } catch {
+        return deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+      }
+      try {
+        return readCommentDeliveryResult(raw, name);
+      } catch {
+        return deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+      }
+    },
+  });
 }
 
 function boundProjectFleet(

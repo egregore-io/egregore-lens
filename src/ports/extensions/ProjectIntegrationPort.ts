@@ -239,6 +239,35 @@ export type ProjectFleetDeclaration = Readonly<{
   label: string;
 }>;
 
+/**
+ * One comment delivery (C40) to one linked agent: `link` is one of the
+ * captured project's current runtime links of the integration's declared
+ * Fleet kinds; `message` is the exact plain text the comments backend
+ * composed (C39); `idempotencyKey` is stable per admitted recipient, so a
+ * retry never sends twice. Frozen plain data.
+ */
+export type ProjectCommentDeliveryInput = Readonly<{
+  link: ProjectIntegrationRuntimeLink;
+  message: string;
+  idempotencyKey: string;
+}>;
+
+/**
+ * - `accepted`: the provider's bus acknowledged it; `messageId` is the receipt.
+ * - `refused`: nothing was sent; `reason` says why, in plain words.
+ * - `unknown`: it may have been sent; a retry with the same key is safe.
+ * The host reads the provider's answer once into this frozen shape; anything
+ * else (a throw, a rejection, no message id) is `unknown`.
+ */
+export type ProjectCommentDeliveryResult =
+  | Readonly<{ status: "accepted"; messageId: string }>
+  | Readonly<{ status: "refused" | "unknown"; reason: string }>;
+
+/** A provider's operator send to the agents it links (comment deliveries). */
+export type ProjectCommentDeliverySource = {
+  send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
+};
+
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
@@ -320,6 +349,12 @@ export type ProjectIntegrationContribution = {
   fleetDeclaration?: ProjectFleetDeclaration;
   /** Provider's Fleet projection for the declared kinds. */
   fleet?: ProjectFleetSource;
+  /**
+   * Comment delivery to the declared Fleet kinds (C35, C40). On a
+   * contribution it is host-adapted: present only with a manifest Fleet
+   * declaration, fenced by kind, request and activation, answers read once.
+   */
+  commentDelivery?: ProjectCommentDeliverySource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
   /**
    * The host's open seat. A target (no `status`) is a main target: the

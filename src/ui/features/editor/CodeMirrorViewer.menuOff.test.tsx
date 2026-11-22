@@ -4,6 +4,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import CodeMirrorViewer from "./CodeMirrorViewer";
 
+// The menu turned off (not the default): the native menu must stay untouched.
+vi.mock("./features/defaults", () => ({ editorMenuEnabled: false, editorFindEnabled: false }));
+
 beforeAll(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () =>
@@ -11,7 +14,7 @@ beforeAll(() => {
 });
 afterEach(() => cleanup());
 
-describe("CodeMirrorViewer right-click with the editor menu off (the default)", () => {
+describe("CodeMirrorViewer right-click with the editor menu turned off", () => {
   it("keeps the native menu: no editor menu, nothing prevented, no caret moved", () => {
     const onChange = vi.fn();
     const { container } = render(<CodeMirrorViewer contents="cat dog" editable onChange={onChange} path="/w/a.md" />);

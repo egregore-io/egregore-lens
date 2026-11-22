@@ -4,6 +4,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import CodeMirrorViewer from "./CodeMirrorViewer";
 
+// Find is off by default until its default is decided; these tests cover it on.
+vi.mock("./features/defaults", () => ({ editorMenuEnabled: true, editorFindEnabled: true }));
+
 beforeAll(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () =>

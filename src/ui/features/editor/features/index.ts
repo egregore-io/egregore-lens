@@ -1,5 +1,5 @@
 import type { Extension } from "@codemirror/state";
-import { editorMenuEnabled } from "./defaults";
+import { editorFindEnabled, editorMenuEnabled } from "./defaults";
 import { findFeature } from "./find";
 import { menuFeature } from "./menu";
 
@@ -10,5 +10,5 @@ import { menuFeature } from "./menu";
 // Listed before the default keymap so a feature's keys win (Escape closes
 // Find before it would collapse a selection).
 export function editorFeatures(): Extension[] {
-  return [findFeature(), ...(editorMenuEnabled ? [menuFeature()] : [])];
+  return [...(editorFindEnabled ? [findFeature()] : []), ...(editorMenuEnabled ? [menuFeature()] : [])];
 }

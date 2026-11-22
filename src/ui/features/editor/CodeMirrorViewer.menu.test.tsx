@@ -6,8 +6,9 @@ import CodeMirrorViewer from "./CodeMirrorViewer";
 
 const toastMock = vi.hoisted(() => vi.fn());
 vi.mock("@/stores/toasts", () => ({ toast: toastMock }));
-// The menu's product default is off (native menu); these tests turn it on.
-vi.mock("./features/defaults", () => ({ editorMenuEnabled: true }));
+// The menu is on by default; Find is off until its default is decided, so
+// these tests turn Find on to cover the menu's Find item.
+vi.mock("./features/defaults", () => ({ editorMenuEnabled: true, editorFindEnabled: true }));
 
 beforeAll(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
@@ -295,5 +296,73 @@ describe("CodeMirrorViewer right-click menu: commands", () => {
     expect(isDisabled(item("Cut"))).toBe(true);
     expect(isDisabled(item("Copy"))).toBe(true);
     expect(isDisabled(item("Paste"))).toBe(false);
+  });
+});
+
+describe("CodeMirrorViewer right-click menu: owner and live state", () => {
+  for (const action of ["Cut", "Paste"]) {
+    it(`no clipboard access after Edit turns off with the menu open: ${action}`, async () => {
+      const view = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);
+      select(view.container, 0, 3);
+      openMenu(view.container);
+      view.rerender(<CodeMirrorViewer contents="cat" path={PATH} />);
+      expect(isDisabled(item(action))).toBe(true);
+      await choose(action);
+      expect(action === "Cut" ? writeText.mock.calls.length : readText.mock.calls.length).toBe(0);
+      expect(textOf(view.container)).toBe("cat");
+    });
+  }
+
+  it("Select all keeps keyboard focus on the editor after the menu closes", async () => {
+    const { container } = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);
+    viewOf(container).focus();
+    openMenu(container);
+    await choose("Select all");
+    await settle();
+    expect(viewOf(container).state.selection.main.to).toBe(3);
+    expect(document.activeElement).toBe(viewOf(container).contentDOM);
+  });
+
+  it("a touch long-press on the Find field cannot open the editor menu or paste into the document", async () => {
+    clipboardText = "dog";
+    const { container } = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);
+    select(container, 0, 3);
+    openMenu(container);
+    await choose("Find");
+    await settle();
+    const findField = container.querySelector('input[name="search"]')!;
+    act(() => {
+      const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 1, clientY: 1 });
+      Object.defineProperty(down, "pointerType", { value: "touch" });
+      findField.dispatchEvent(down);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 760));
+    });
+    expect(screen.queryByRole("menuitem", { name: "Paste" })).toBeNull();
+    expect(textOf(container)).toBe("cat");
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("a clipboard refusal that arrives after the editor closed shows nothing", async () => {
+    let reject: (error: Error) => void = () => {};
+    readText.mockImplementationOnce(() => new Promise<string>((_, no) => { reject = no; }));
+    const view = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);
+    openMenu(view.container);
+    await choose("Paste");
+    view.unmount();
+    await act(async () => reject(new Error("denied")));
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it("a current refusal is still reported after the text changed (the owner is live)", async () => {
+    let reject: (error: Error) => void = () => {};
+    readText.mockImplementationOnce(() => new Promise<string>((_, no) => { reject = no; }));
+    const { container } = render(<CodeMirrorViewer contents="cat" editable onChange={() => {}} path={PATH} />);
+    openMenu(container);
+    await choose("Paste");
+    act(() => viewOf(container).dispatch({ changes: { from: 0, insert: "a " }, userEvent: "input.type" }));
+    await act(async () => reject(new Error("denied")));
+    expect(toastMock).toHaveBeenCalledTimes(1);
   });
 });

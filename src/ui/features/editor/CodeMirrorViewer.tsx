@@ -18,7 +18,7 @@ import { lensCursorPosition } from "./core/cursor";
 import { languageForPath, languageSupport } from "./core/language";
 import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
-import { editorMenuEnabled } from "./features/defaults";
+import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
 
 export default function CodeMirrorViewer({
@@ -205,7 +205,9 @@ export default function CodeMirrorViewer({
 
   return (
     <EditorContextMenu
+      editable={editable}
       enabled={editorMenuEnabled}
+      findEnabled={editorFindEnabled}
       getLineBreak={() => fileLineBreakRef.current}
       getView={() => viewRef.current}
     >

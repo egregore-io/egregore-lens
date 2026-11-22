@@ -17,6 +17,7 @@ import {
 import { lensCursorPosition } from "./core/cursor";
 import { languageForPath, languageSupport } from "./core/language";
 import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
+import { editorFeatures } from "./features";
 
 export default function CodeMirrorViewer({
   contents,
@@ -79,6 +80,7 @@ export default function CodeMirrorViewer({
       foldGutter(),
       drawSelection(),
       history(),
+      ...editorFeatures(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
       indentOnInput(),

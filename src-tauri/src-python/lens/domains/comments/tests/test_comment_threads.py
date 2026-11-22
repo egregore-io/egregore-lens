@@ -296,6 +296,7 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     assert names == {
         "comments.threads_list",
         "comments.task_summaries",
+        "comments.latest_entry_id",
         "comments.reply_status",
         "comments.entries_list",
         "comments.thread_open",
@@ -528,7 +529,7 @@ def test_comments_cannot_be_edited_in_storage(tmp_path, events):
 
 def test_local_append_cannot_record_agent_authorship_or_relay(tmp_path, events):
     thread = _open_task()
-    with pytest.raises(RuntimeError, match="reply comments come only from a relay"):
+    with pytest.raises(RuntimeError, match="use the thread script for agent replies"):
         _append(thread.id, "reply", "I am an agent")
     with pytest.raises(RuntimeError, match="invalid comment kind"):
         _append(thread.id, "decision", "x")
@@ -875,13 +876,17 @@ def test_relay_reply_shape_is_stored_and_read_honestly(tmp_path, events):
     _insert_comment(tmp_path, thread.id, 1)
     reply = _entries(thread.id).entries[0]
     assert (reply.kind, reply.author.type, reply.source, reply.relay.message_id) == ("reply", "agent", "relay", "m-1")
+    # A provider name alone cannot reclassify a pre-existing remote receipt.
+    _insert_comment(tmp_path, thread.id, 2, relay_provider_id="lens.thread-script", relay_message_id="old-message")
+    older_provider = _entries(thread.id).entries[1]
+    assert (older_provider.source, older_provider.relay.message_id) == ("relay", "old-message")
     for columns in (
         {"source": "local_user", "relay_provider_id": None, "relay_message_id": None},
         {"relay_message_id": None},
         {"relay_message_id": "m-1"},
     ):
         with pytest.raises(sqlite3.IntegrityError):
-            _insert_comment(tmp_path, thread.id, 2, **columns)
+            _insert_comment(tmp_path, thread.id, 3, **columns)
 
 
 # ---------------------------------------------------------------------------

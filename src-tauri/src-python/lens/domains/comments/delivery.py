@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import json
 import os
-import time
-import uuid
 from typing import TYPE_CHECKING, Any
 
+from lens import appspace
 from lens.domains.comments import threads
 from lens.domains.comments.lens_thread import encode_message, lookup_thread
 from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
+from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
     CommentAdmissionArgs,
     CommentDeliveryRecipient,
@@ -52,7 +52,10 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         number, content = conn.execute(
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)
         ).fetchone()
-        message = encode_message(f"{thread.subject_ref}/{thread.ref}", thread.subject_kind, number - 1, content)
+        message = encode_message(
+            f"{thread.subject_ref}/{thread.ref}", thread.subject_kind, number - 1, content,
+            home=appspace.LENS_DATA_HOME,
+        )
         recipients = [
             CommentDeliveryRecipient(
                 snapshot_id=snapshot.id,
@@ -146,17 +149,8 @@ async def file_thread_reply(
         if target is None:
             return False
         thread = threads._require_thread(conn, thread_id)
-        entry_id = uuid.uuid4().hex
-        # The existing unique relay-message index guards all threads, including on replay.
-        appended = conn.execute(
-            f"""
-            INSERT INTO comment_entries ({threads._ENTRY_COLUMNS})
-            VALUES (?, ?, ?, 'reply', 'agent', ?, ?, 'relay', ?, ?, ?, ?)
-            ON CONFLICT(relay_provider_id, relay_message_id) WHERE relay_message_id IS NOT NULL DO NOTHING
-            """,
-            (entry_id, thread.id, thread.entry_count + 1, sender_id, target[0] or sender_id,
-             provider_id, message_id, content, time.time()),
-        ).rowcount
-    if appended:
+        entry_id = append_agent_reply(conn, thread.id, sender_id, target[0] or sender_id, content,
+                                      provider_id=provider_id, message_id=message_id)
+    if entry_id:
         threads.emit_change(app_handle, threads._CHANGE_CHANNEL, threads._event(thread, "reply", entryId=entry_id))
-    return bool(appended)
+    return bool(entry_id)

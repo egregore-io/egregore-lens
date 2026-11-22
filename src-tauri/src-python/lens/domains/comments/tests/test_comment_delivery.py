@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 -
     store,
     task,
     thread_recipients,
+    use_data_home,
 )
 
 
@@ -61,25 +63,36 @@ def _admit(body):
     return run(comment_entry_admit_impl(body, _FakeHandle()))
 
 
-def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(store):
+def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(store, monkeypatch):
+    monkeypatch.chdir(store["tmp"])
+    home = Path("owner's Lens $profile")
+    db = use_data_home(home, monkeypatch)
+    script = Path(__file__).resolve().parents[1] / "lens_thread.py"
+    command = ["python3", "-I", str(script), "--home", str(home.resolve())]
+    reply = shlex.join([*command, "reply", "T-1/TH-1"]) + ' "<your reply>"'
+    history = shlex.join([*command, "history", "T-1/TH-1"])
     s = _setup()
     result = _admit(_admit_args(s))
     assert (result.entry_id, result.entry_ref, result.replayed) == (s["entry"].id, "TH-1#1", False)
     (recipient,) = result.recipients
     assert recipient.label == "trisha" and recipient.recipient.target_id == "a_trisha"
     assert recipient.delivery_state is None
-    assert recipient.message == (
-        '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1",'
-        '"type":"task","seq":0,"content":"Can you check the query string?"}}'
-    )
-    assert "host_local_user" in db_rows(store["db"], "comment_entry_admissions")[0]
-    assert db_rows(store["db"], "comment_reply_capabilities") == []
-    assert not (store["home"] / "comment-reply" / "credentials").exists()
+    expected = {"type": "message-thread", "source": "action-board", "payload": {
+        "id": "T-1/TH-1", "type": "task", "seq": 0, "content": "Can you check the query string?",
+        "reply": reply, "history": history,
+    }}
+    assert recipient.message == json.dumps(expected, ensure_ascii=False, separators=(",", ":"))
+    payload = json.loads(recipient.message)["payload"]
+    assert shlex.split(payload["reply"]) == [*command, "reply", "T-1/TH-1", "<your reply>"]
+    assert shlex.split(payload["history"]) == [*command, "history", "T-1/TH-1"]
+    assert "host_local_user" in db_rows(db, "comment_entry_admissions")[0]
+    assert db_rows(db, "comment_reply_capabilities") == []
+    assert not (home / "comment-reply" / "credentials").exists()
 
     s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
-    assert _admit(_admit_args(s)).recipients[0].message == (
-        '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1",'
-        '"type":"task","seq":1,"content":"line 1\\n\\"line 2\\" \\\\ ✓"}}'
+    expected["payload"].update(seq=1, content=s["entry"].body)
+    assert _admit(_admit_args(s)).recipients[0].message == json.dumps(
+        expected, ensure_ascii=False, separators=(",", ":"),
     )
 
 

@@ -1,4 +1,4 @@
-"""Exercise the isolated agent CLI against the same sqlite store Lens uses."""
+"""Exercise the isolated agent CLI against the same SQLite store Lens uses."""
 from __future__ import annotations
 
 import json
@@ -6,84 +6,172 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 
-from lens.domains.comments.tests.test_comment_admission import append, open_thread, store, task
+import pytest
 
+from lens.domains.comments.service import CommentsService
+from lens.domains.comments.tests.test_comment_admission import _FakeHandle, append, open_thread, run, store, task
+from lens.domains.comments.tests.test_comment_threads import _close, _entries
+from lens.domains.comments.threads import comment_task_summaries
+from lens.schemas import CommentTaskSummariesArgs
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lens_thread.py"
 
 
-def cli(home: Path, command: str, thread_ref: str, text: str = "") -> subprocess.CompletedProcess:
+def cli(home: Path, *args: str, stdin: str = "", who: str = "", guard_bus: bool = False):
+    command = [sys.executable, "-I"]
+    if guard_bus:
+        # Fail on any network/IPC socket or attempt to launch an external bus client.
+        command += ["-c", """
+import runpy, sys
+def guard(event, args):
+    if event.startswith(('socket.', 'subprocess.', 'os.spawn', 'os.exec', 'os.posix_spawn', 'os.system')):
+        raise AssertionError(event)
+sys.addaudithook(guard)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""]
     return subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), command, thread_ref],
-        input=text, text=True, capture_output=True, check=False,
-        env={**os.environ, "LENS_DATA_HOME": str(home)},
+        [*command, str(SCRIPT), "--home", str(home), *args], input=stdin,
+        text=True, capture_output=True, timeout=20, check=False,
+        env={**os.environ, "NEXUS_NAME": who},
     )
 
 
-def test_history_orders_thread_messages_and_reply_only_prints_next_envelope(store):
+def test_script_reply_is_visible_to_running_reader_and_in_timestamp_free_history(store):
     work = task()
     thread = open_thread(work.id)
     other = open_thread(work.id)
     append(other.id, "Separate discussion")
-    append(thread.id, 'Check "history"\nagain')
+    first = append(thread.id, 'Check "history"\nagain')
     discussion = f"{work.ref}/{thread.ref}"
+    service = CommentsService()
+    handle = _FakeHandle()
+    assert run(service.latest_entry_id(handle)).id == first.id
+    start_ms = int(time.time() * 1000)
+    body = '  café "yes"\nsecond line\n'
+    reply = cli(store["home"], "reply", discussion, stdin=body, who="bea", guard_bus=True)
+    assert reply.returncode == 0, reply.stderr
+    assert reply.stdout.splitlines() == [f"Replied on {discussion}."]
+    assert reply.stderr == ""
+    entries = _entries(thread.id).entries
+    assert len(entries) == 2
+    entry = entries[-1]
+    assert (entry.number, entry.kind, entry.source, entry.body) == (2, "reply", "local_script", body)
+    assert entry.author.model_dump() == {"type": "agent", "id": "bea", "label": "bea"}
+    assert entry.relay is None and entry.recipients == []
+    assert entry.reply_capability_id is None
+    assert start_ms <= entry.created_at <= int(time.time() * 1000)
+    assert run(service.latest_entry_id(handle)).id == entry.id
+    summary, = comment_task_summaries(CommentTaskSummariesArgs(task_ids=[work.id])).summaries
+    assert summary.count == 3
+    assert (summary.latest.id, summary.latest.source, summary.latest.relay) == (entry.id, "local_script", None)
+    assert summary.latest.author == entry.author
+    history = cli(store["home"], "history", discussion)
+    assert history.returncode == 0, history.stderr
+    assert [json.loads(line) for line in history.stdout.splitlines()] == [
+        {"type": "message-thread", "source": "action-board", "payload": {
+            "id": discussion, "type": "task", "seq": 0, "content": first.body,
+        }, "speaker": "user"},
+        {"type": "message-thread", "source": "action-board", "payload": {
+            "id": discussion, "type": "task", "seq": 1, "content": body,
+        }, "speaker": "bea"},
+    ]
 
-    # Keep a writer open: previously committed replies can still be in the WAL.
+
+def test_concurrent_writers_allocate_consecutive_numbers_inside_the_writer_lock(store):
+    work = task()
+    thread = open_thread(work.id)
+    discussion = f"{work.ref}/{thread.ref}"
+    ready = Barrier(3)
+
+    def write(who):
+        ready.wait(timeout=10)
+        return cli(store["home"], "reply", discussion, f"body from {who}", "--who", who, who="ignored")
+
+    with closing(sqlite3.connect(store["db"])) as writer, ThreadPoolExecutor(max_workers=2) as pool:
+        writer.execute("BEGIN IMMEDIATE")
+        futures = [pool.submit(write, who) for who in ("ada", "bea")]
+        ready.wait(timeout=10)
+        writer.execute(
+            "INSERT INTO comment_entries (id, thread_id, number, kind, author_type, author_id,"
+            " author_label, source, body, created_at) VALUES ('first', ?, 1, 'note', 'user',"
+            " 'user', 'User', 'local_user', 'question', ?)", (thread.id, time.time()),
+        )
+        time.sleep(0.2)  # Give the two external processes time to contend for Lens's lock.
+        writer.commit()
+        for future in futures:
+            result = future.result()
+            assert result.returncode == 0, result.stderr
+        assert writer.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    entries = _entries(thread.id).entries
+    assert [entry.number for entry in entries] == [1, 2, 3]
+    assert {(e.author.id, e.body) for e in entries[1:]} == {("ada", "body from ada"), ("bea", "body from bea")}
+
+
+def test_history_includes_committed_wal_entries_from_before_the_script(store):
+    work = task()
+    thread = open_thread(work.id)
+    discussion = f"{work.ref}/{thread.ref}"
+    history = cli(store["home"], "history", discussion)
+    assert history.returncode == 0 and history.stdout == ""
     with closing(sqlite3.connect(store["db"])) as writer:
         writer.execute(
             """INSERT INTO comment_entries
                  (id, thread_id, number, kind, author_type, author_id, author_label,
                   source, relay_provider_id, relay_message_id, body, created_at)
-               VALUES ('reply', ?, 2, 'reply', 'agent', 'a_bea', 'Bea',
+               VALUES ('old-reply', ?, 1, 'reply', 'agent', 'a_bea', 'Bea',
                        'relay', 'nexus', 'm_reply', 'All clear', 123456.5)""",
             (thread.id,),
         )
         writer.commit()
         history = cli(store["home"], "history", discussion)
         assert history.returncode == 0, history.stderr
-        assert [json.loads(line) for line in history.stdout.splitlines()] == [
-            {"type": "message-thread", "source": "action-board", "payload": {
-                "id": discussion, "type": "task", "seq": 0, "content": 'Check "history"\nagain',
-            }, "speaker": "user"},
-            {"type": "message-thread", "source": "action-board", "payload": {
-                "id": discussion, "type": "task", "seq": 1, "content": "All clear",
-            }, "speaker": "a_bea"},
-        ]
-        assert writer.execute(
-            "SELECT relay_message_id, created_at FROM comment_entries WHERE id = 'reply'"
-        ).fetchone() == ("m_reply", 123456.5)
-
-    reply = cli(store["home"], "reply", discussion, '  café "yes"\nsecond line\n')
-    assert reply.returncode == 0, reply.stderr
-    assert reply.stdout == (
-        '{"type":"message-thread","source":"action-board","payload":'
-        f'{{"id":"{discussion}","type":"task","seq":2,'
-        '"content":"  café \\"yes\\"\\nsecond line\\n"}}\n'
-    )
-    assert cli(store["home"], "history", discussion).stdout == history.stdout
+        assert json.loads(history.stdout) == {
+            "type": "message-thread", "source": "action-board", "speaker": "a_bea",
+            "payload": {"id": discussion, "type": "task", "seq": 0, "content": "All clear"},
+        }
+        entry, = _entries(thread.id).entries
+        assert (entry.source, entry.relay.message_id, entry.created_at) == ("relay", "m_reply", 123456500)
 
 
-def test_empty_thread_starts_at_zero_and_mismatched_task_ref_is_unknown(store):
+def test_missing_identity_unknown_id_and_closed_thread_refuse_without_an_append(store):
     work = task()
     thread = open_thread(work.id)
     discussion = f"{work.ref}/{thread.ref}"
-    history = cli(store["home"], "history", discussion)
-    assert history.returncode == 0, history.stderr
-    assert history.stdout == ""
-    assert json.loads(cli(store["home"], "reply", discussion, "hello").stdout)["payload"]["seq"] == 0
-    wrong = cli(store["home"], "reply", f"{task().ref}/{thread.ref}", "hello")
-    assert wrong.returncode != 0
-    assert wrong.stdout == ""
-    assert len(wrong.stderr.splitlines()) == 1
+    missing = cli(store["home"], "reply", discussion, "hello")
+    assert missing.returncode != 0 and missing.stdout == ""
+    assert "--who" in missing.stderr
+    wrong = cli(store["home"], "reply", f"{task().ref}/{thread.ref}", "hello", who="bea")
+    assert wrong.returncode != 0 and wrong.stdout == ""
+    assert wrong.stderr.splitlines() == ["Unknown Action Board thread."]
+    _close(thread.id)
+    closed = cli(store["home"], "reply", discussion, "hello", who="bea")
+    assert closed.returncode != 0 and closed.stdout == ""
+    assert "closed" in closed.stderr
+    assert _entries(thread.id).entries == []
 
 
-def test_unreadable_store_fails_on_one_line_without_creating_it(tmp_path):
+def test_partial_comment_store_is_left_untouched(store):
+    work = task()
+    thread = open_thread(work.id)
+    with closing(sqlite3.connect(store["db"])) as conn:
+        conn.execute("DROP TRIGGER trg_comment_entries_append_only")
+        bad = cli(store["home"], "reply", f"{work.ref}/{thread.ref}", "hello", who="bea")
+        assert bad.returncode != 0 and bad.stdout == "" and len(bad.stderr.splitlines()) == 1
+        assert conn.execute("SELECT COUNT(*) FROM comment_entries").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("args", [("history", "T-1/TH-1"), ("reply", "T-1/TH-1", "hello")])
+def test_unreadable_store_fails_on_one_line_without_creating_it(tmp_path, args):
     cache = tmp_path / "cache"
     cache.mkdir()
-    result = cli(tmp_path, "history", "T-1/TH-1")
+    result = cli(tmp_path, *args, who="bea")
     assert result.returncode != 0
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1

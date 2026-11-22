@@ -12,8 +12,8 @@ Rules:
   or deletes one, and a storage trigger refuses ``UPDATE``.
 - The local append verb records only comments typed in this Lens:
   ``note``/``ask`` (and ``system``), user-authored, ``source == "local_user"``.
-  Agent ``reply`` comments are a relay storage shape (``source == "relay"``
-  with the provider message ids); the provider ingress writes them.
+  Agent ``reply`` comments use the relay storage shape. The board script
+  has its own local provider namespace, exposed to readers as ``local_script``.
 - Recipients are an explicit selection stored on the thread (a caller may
   copy a default in at open; never a live alias). Removal is a tombstone.
 - Admission freezes each comment's deduplicated recipients and their agent/session
@@ -31,10 +31,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
@@ -80,6 +81,7 @@ from lens.schemas import (
     CommentThreadStateArgs,
 )
 from lens.stores.ref_counters import allocate_ref_number
+from lens.stores.comment_replies import SCRIPT_PROVIDER_ID
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -288,6 +290,16 @@ def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRe
     return out
 
 
+def _provenance(
+    entry_id: str, source: str, provider_id: str | None, message_id: str | None,
+) -> tuple[str, CommentRelayRef | None]:
+    if source == "relay" and provider_id == SCRIPT_PROVIDER_ID and message_id == entry_id:
+        return "local_script", None
+    if provider_id is not None and message_id is not None:
+        return source, CommentRelayRef(provider_id=provider_id, message_id=message_id)
+    return source, None
+
+
 def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> list[CommentEntry]:
     snapshots = _snapshots(conn, [str(row[0]) for row in rows])
     entries = []
@@ -297,6 +309,7 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
             source, relay_provider_id, relay_message_id, body, created_at,
             metadata_json, reply_to_entry_id, reply_capability_id,
         ) = row
+        source, relay = _provenance(entry_id, source, relay_provider_id, relay_message_id)
         entries.append(
             CommentEntry(
                 id=str(entry_id),
@@ -306,11 +319,7 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
                 kind=str(kind),
                 author=CommentAuthor(type=str(author_type), id=str(author_id), label=str(author_label)),
                 source=str(source),
-                relay=(
-                    CommentRelayRef(provider_id=str(relay_provider_id), message_id=str(relay_message_id))
-                    if relay_provider_id is not None and relay_message_id is not None
-                    else None
-                ),
+                relay=relay,
                 body=str(body),
                 created_at=_project_ms(created_at),
                 metadata=parse_stored_metadata(metadata_json),
@@ -469,6 +478,17 @@ def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, 
 # Reads
 # ---------------------------------------------------------------------------
 
+def latest_entry_id() -> str | None:
+    """A single rowid-index seek, skipping store initialization on each poll."""
+    from lens.stores.scaffold_cache import UI_CACHE_DB_PATH
+
+    uri = UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+        require_available(conn)
+        row = conn.execute("SELECT id FROM comment_entries ORDER BY rowid DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
 def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummariesResult:
     ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
     marks = ", ".join("?" for _ in ids)
@@ -495,11 +515,11 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummari
          source, provider_id, message_id, reply_to, capability_id) in rows:
         latest = None
         if entry_id is not None:
+            source, relay = _provenance(entry_id, source, provider_id, message_id)
             latest = CommentEntryPreview(
                 id=entry_id, preview=preview, created_at=_project_ms(created_at), kind=kind,
                 author=CommentAuthor(type=author_type, id=author_id, label=label), source=source,
-                relay=CommentRelayRef(provider_id=provider_id, message_id=message_id)
-                if provider_id is not None and message_id is not None else None,
+                relay=relay,
                 reply_to_entry_id=reply_to, reply_capability_id=capability_id,
             )
         summaries.append(CommentTaskSummary(task_id=task_id, count=count, latest=latest))
@@ -647,12 +667,11 @@ async def comment_entry_append_impl(
     """Append a locally typed, user-authored comment.
 
     ``note``/``ask`` need an open thread; ``system`` may go on a closed one.
-    ``reply`` is refused: replies arrive only through a relay. Appending
-    sends nothing.
+    Agent replies use the board script. Appending sends nothing.
     """
     thread_id = entity_id(body.thread_id, "thread id")
     if body.kind == "reply":
-        raise RuntimeError("reply comments come only from a relay; append accepts note, ask or system")
+        raise RuntimeError("use the thread script for agent replies")
     if body.kind not in _LOCAL_KINDS:
         raise RuntimeError("invalid comment kind: must be note, ask or system")
     text = multiline_text(body.body, "comment body", max_len=_BODY_MAX)

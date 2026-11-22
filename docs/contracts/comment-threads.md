@@ -1,7 +1,7 @@
 # Comment threads
 
 Status: Implemented in source. Lens stores comments, prepares messages, records
-delivery receipts and files replies. The renderer sends through the linked
+delivery receipts and accepts direct script replies. The renderer sends through the linked
 agent's project integration (C35/C40).
 Owner: core Lens (`lens/domains/comments`, wire domain `comments`, runtime
 namespace `comments`). The shared UI consumes it through `CommentsPort`.
@@ -146,7 +146,7 @@ and label come from the capability's captured recipient (host state), never
 from the caller, and it is never described as broker-authenticated proof of
 authorship. `comments.entry_append` accepts only `note`, `ask` and `system`,
 forbids extra fields, and defaults the author to `{id: "user", label:
-"User"}`: no local verb can record an agent reply. `note`/`ask` need an open
+"User"}`. The script records agent replies directly in the store. `note`/`ask` need an open
 thread; `system` may go on a closed one. Body: 1 to 8000 characters, not
 blank, plain text, newline and tab the only control characters allowed.
 
@@ -383,14 +383,15 @@ calls it on an explicit Send (C40). The backend builds the
 A task comment travels as one compact JSON object in an ordinary Nexus DM.
 
 ```json
-{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":0,"content":"Can you check the query string?"}}
+{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":0,"content":"Can you check the query string?","reply":"python3 -I /opt/lens/lens_thread.py --home /data/lens reply T-63/TH-1 \"<your reply>\"","history":"python3 -I /opt/lens/lens_thread.py --home /data/lens history T-63/TH-1"}}
 ```
 
 The encoder writes keys in the order shown. The ID pairs the task's stable
 ref with the thread's stable ref. The subject type is an open string.
 Sequence starts at zero and follows the entry's position in the thread.
 The entire text, including line breaks, is encoded in `payload.content`.
-The renderer passes this message to the target's ordinary message provider.
+The encoder resolves the installed script and active data home to absolute paths
+at send time and shell-quotes each command argument. The renderer passes this message to the target's ordinary message provider.
 Admission and sending work independently of the legacy reply listener and
 credentials.
 
@@ -398,40 +399,30 @@ credentials.
 message_id?, detail?}` records the provider's returned evidence. Accepted
 receipts retain the Nexus message ID and recorded timestamp.
 
-## Filing an agent's message
-
-The project integration supplies the receiving Gateway, its sender agent ID,
-the Nexus message ID and the received body. The normal form is a complete
-envelope after trimming surrounding whitespace. A first line containing the
-envelope with `content` omitted can also introduce the text on subsequent
-lines. Both forms identify the same discussion.
-
-The store resolves both refs, matches the subject type, and requires a
-current link on that Gateway for that sender plus an accepted send to the
-same agent in that thread. A matching reply becomes an append-only agent
-entry with `source = 'relay'`, the incoming message ID and a timestamp.
-The store assigns the next local sequence, including when the sender omits
-or misnumbers it. The unique provider/message ID makes reconnect and replay
-idempotent. Nonmatching messages continue as ordinary chat. Arrival order
-between different threads has no bearing on routing.
-
 ## Agent-side thread helper
 
-`lens/domains/comments/lens_thread.py` runs with the standard library in
-isolated Python. It opens the comments database read-only using the Lens
-data-home resolution, including the XDG and home-directory defaults.
-Both commands work with Lens closed.
+The agent runs the command in `payload.reply` with its reply as one argument,
+or supplies UTF-8 text on stdin. `--who NAME` supplies the stored speaker
+and defaults to `NEXUS_NAME`. A name is required. Both commands work with
+Lens running or closed.
 
-- `python3 -I lens_thread.py history T-63/TH-1` writes one JSON object per
-  entry in ascending sequence order. Each object is the envelope plus a
-  top-level `speaker` containing the stored author ID.
-- `python3 -I lens_thread.py reply T-63/TH-1` reads UTF-8 text from stdin
-  and prints the complete envelope with the next sequence, ready to send.
-  This command only reads the thread. An unreadable store gives a nonzero
-  exit and one diagnostic line.
+`lens_thread.py` opens the existing SQLite store under the specified data
+home. Reply takes the same immediate write transaction as Lens, with a busy
+timeout. It resolves both readable refs, requires an open thread and appends
+one timestamped agent reply at the next ordinal. Success prints one
+confirmation after commit. An unknown ID gives one diagnostic and a nonzero
+exit. Each successful invocation posts a distinct comment.
 
-Timestamps and provider message IDs belong to storage. The message and
-history projections carry only the fields described above.
+The frozen v2 schema stores the reply in its existing agent row shape with
+provider ID `lens.thread-script` and the entry's UUID as its local message ID.
+The domain projects this as `source: "local_script"`, with the named agent
+and `relay: null`, for both full entries and card summaries. Posting a reply
+requires only local access to the store and creates no delivery receipt or
+credential. The script sends no bus message.
+
+`payload.history` reads the same thread in ascending order, one JSON object
+per entry, with its zero-based sequence, body and top-level `speaker`.
+Timestamps stay in storage. History omits the outgoing command fields.
 
 ## Legacy local reply door (socket ingress and helper)
 
@@ -496,6 +487,7 @@ and a capability never answers another thread (`invalid_capability`).
 
 | Wire | Arguments | Result |
 |---|---|---|
+| `comments.latest_entry_id` | `{}` | `{id}` with the last inserted comment's ID, or `{id: null}` for an empty store |
 | `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, latest}]}` for tasks with at least one thread |
 | `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
@@ -516,7 +508,7 @@ insertion order and projects its ID, creation time, first 160 Unicode code
 points and the authorship evidence used by C40.
 
 No wire verb edits or deletes a comment, writes a relayed comment, or
-records an agent reply. Agent messages arrive through the project integration.
+records an agent reply. The agent reply script writes to the local store.
 Legacy socket replies have their original provenance.
 
 Deleting a task that is the subject of threads is refused
@@ -539,18 +531,20 @@ triggers, and nothing in TEMP holds, shadows or watches it. Anything else,
 such as a view named like the table or a TEMP table shadowing it, is
 unknown, and the operation that needed the proof is refused.
 
-Writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
+In-process writes emit `comment_threads_changed` after commit: `{threadId, subjectKind,
 subjectKey, change: opened | appended | closed | reopened | recipient_added |
 recipient_removed | admitted | receipt | reply, entryId?, recipientId?}`; a task
 deleted with its threads emits `{threadId: null, subjectKind: "task",
 subjectKey, change: "subject_deleted", threadCount}`. The renderer receives
 it through the global AG-UI bridge as `LENS_COMMENT_THREADS_REFRESH_EVENT`;
 the core comments port is its listener ([C40](./comment-threads-ui.md)).
+External appends are visible through `comments.latest_entry_id`, a read-only
+lookup of the last entry by SQLite rowid.
 
 ## Runtime contract
 
 `LensRuntimeContract.comments` (`LensCommentsRuntime`) binds the verbs as
-`getReplyStatus()`, `listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
+`latestEntryId()`, `getReplyStatus()`, `listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
 threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
 `openThread(subject, {title?, recipients?})`, `append(thread_id, {kind, body,
 author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
@@ -564,7 +558,7 @@ the receipt's own given fields; `CommentReceiptInput`). Omitted options are not 
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
 snapshot and receipt types are exported from `src/runtime/types/comments.ts`,
 including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
-(`local_user | relay | local_reply_door`), the reply fields
+(`local_user | relay | local_reply_door | local_script`), the reply fields
 (`reply_to_entry_id`, `reply_capability_id`), the snapshot's `origin`,
 `mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.
 Calls that require the comment store fail with a message starting `comment store unavailable`

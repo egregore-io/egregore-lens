@@ -1,7 +1,7 @@
-"""Read an Action Board discussion or format a reply from stdin.
+"""Read an Action Board discussion or append an agent's reply.
 
     python3 -I lens_thread.py history T-63/TH-1
-    python3 -I lens_thread.py reply T-63/TH-1 < reply.txt
+    python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who bea < reply.txt
 """
 from __future__ import annotations
 
@@ -9,32 +9,40 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
 
+# -I excludes the script directory. Load only the installed tree's stdlib
+# storage modules, even when the caller's cwd or PYTHONPATH points elsewhere.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from lens.appspace import resolve_lens_data_home
+from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
+from lens.stores.comment_threads_v2_migration import recognise_state
+
+MAX_BODY_CHARS = 8000
+
 
 def encode_message(discussion_id: str, subject_type: str, seq: int, content: str,
-                   *, speaker: str | None = None) -> str:
+                   *, speaker: str | None = None, home: Path | None = None) -> str:
+    payload = {"id": discussion_id, "type": subject_type, "seq": seq, "content": content}
+    if home is not None:
+        command = ["python3", "-I", str(Path(__file__).resolve()), "--home", str(home.resolve())]
+        payload["reply"] = shlex.join([*command, "reply", discussion_id]) + ' "<your reply>"'
+        payload["history"] = shlex.join([*command, "history", discussion_id])
     message = {
         "type": "message-thread",
         "source": "action-board",
-        "payload": {"id": discussion_id, "type": subject_type, "seq": seq, "content": content},
+        "payload": payload,
     }
     if speaker is not None:
         message["speaker"] = speaker
     return json.dumps(message, ensure_ascii=False, separators=(",", ":"))
-
-
-def _data_home() -> Path:
-    # Match lens.appspace.resolve_lens_data_home without importing Lens under -I.
-    override = os.environ.get("LENS_DATA_HOME") or os.environ.get("EGREGORE_LENS_DATA_HOME")
-    if override:
-        return Path(override).expanduser()
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
-    return base / "egregore-lens"
 
 
 def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, str] | None:
@@ -51,37 +59,57 @@ def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--home", type=Path, help="Lens data home")
+    parser.add_argument("--who", help="replying agent (default: NEXUS_NAME)")
     parser.add_argument("command", choices=("history", "reply"))
     parser.add_argument("id")
-    args = parser.parse_args()
+    parser.add_argument("text", nargs="?", help="reply text (default: UTF-8 stdin)")
+    args = parser.parse_intermixed_args()
+    replying = args.command == "reply"
+    if not replying and (args.text is not None or args.who is not None):
+        parser.error("text and --who are for reply only")
     try:
-        path = _data_home() / "cache" / "ui-cache.sqlite3"
-        uri = path.absolute().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as conn:
-            conn.execute("BEGIN")
+        if replying:
+            who = (args.who if args.who is not None else os.environ.get("NEXUS_NAME", "")).strip()
+            if not who or len(who) > 120 or re.search(r"[\x00-\x1f\x7f-\x9f]", who):
+                raise ValueError("Provide an agent name with --who or NEXUS_NAME.")
+            # Collect stdin before taking the same writer lock Lens uses.
+            body = args.text
+            if body is None:
+                body = sys.stdin.buffer.read(4 * MAX_BODY_CHARS + 1).decode("utf-8")
+            if not body.strip() or len(body) > MAX_BODY_CHARS or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", body):
+                raise ValueError("Reply text must be 1 to 8000 characters of nonblank plain text.")
+        path = (args.home or resolve_lens_data_home()).expanduser() / "cache" / "ui-cache.sqlite3"
+        uri = path.absolute().as_uri() + ("?mode=rw" if replying else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn, conn:
+            # Match projects.action_items._write_transaction; lock before resolving refs/number.
+            conn.execute("BEGIN IMMEDIATE" if replying else "BEGIN")
+            if replying and recognise_state(conn).state != "v2":
+                raise ValueError("Action Board comment store unavailable.")
             thread = lookup_thread(conn, args.id)
             if thread is None:
-                print("Unknown Action Board thread.", file=sys.stderr)
-                return 1
+                raise ValueError("Unknown Action Board thread.")
             thread_id, subject_type = thread
-            if args.command == "history":
+            if not replying:
                 rows = conn.execute(
                     """SELECT number - 1, author_id, body FROM comment_entries
                        WHERE thread_id = ? ORDER BY number""", (thread_id,),
-                ).fetchall()
+                )
                 for seq, speaker, content in rows:
                     print(encode_message(args.id, subject_type, seq, content, speaker=speaker))
                 return 0
-            # Store numbers start at one. The highest number is the next wire seq.
-            seq, = conn.execute(
-                "SELECT COALESCE(MAX(number), 0) FROM comment_entries WHERE thread_id = ?",
-                (thread_id,),
-            ).fetchone()
-        content = sys.stdin.buffer.read().decode("utf-8")
-        print(encode_message(args.id, subject_type, seq, content))
+            state, = conn.execute("SELECT state FROM comment_threads WHERE id = ?", (thread_id,)).fetchone()
+            if state != "open":
+                raise ValueError("Action Board thread is closed.")
+            if not append_agent_reply(conn, thread_id, who, who, body, provider_id=SCRIPT_PROVIDER_ID):
+                raise ValueError("Could not append the Action Board reply.")
+        print(f"Replied on {args.id}.")
         return 0
     except (sqlite3.Error, OSError, UnicodeError, RuntimeError):
-        print("Could not read the Action Board discussion or reply text.", file=sys.stderr)
+        print("Could not access the Action Board discussion or reply text.", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 1
 
 

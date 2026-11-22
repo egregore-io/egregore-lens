@@ -11,6 +11,7 @@ from lens.schemas import (
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
     CommentEntryAppendArgs,
+    CommentLatestEntry,
     CommentReceipt,
     CommentReceiptArgs,
     CommentRecipientAddArgs,
@@ -36,10 +37,16 @@ class CommentsService(CommandService):
     """Typed-subject comment threads. No verb edits or deletes a comment or
     writes a relayed or agent-authored comment. ``entry_admit`` admits a saved
     comment for delivery under the host's own authority and ``receipt_record``
-    records returned evidence. Agent replies arrive through the provider's
-    project integration or a previously issued local reply capability."""
+    records returned evidence. The agent reply script appends directly to
+    the same store read by this service."""
 
     name = "comments"
+
+    @register_command
+    async def latest_entry_id(self, app_handle: "AppHandle") -> CommentLatestEntry:
+        """wire: comments.latest_entry_id"""
+        from lens.domains.comments.threads import latest_entry_id
+        return CommentLatestEntry(id=latest_entry_id())
 
     @register_command
     async def reply_status(self, app_handle: "AppHandle") -> CommentReplyStatus:

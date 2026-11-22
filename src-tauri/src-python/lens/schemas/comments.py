@@ -3,10 +3,9 @@
 A comment thread hangs off a typed SUBJECT (a task, a range of a file, later
 other kinds). Its comments are append-only. Its recipients are an explicit
 selection stored on the thread. Delivery is a frozen per-comment recipient
-snapshot (admitted under the host's authority, one reply capability per
-recipient) plus append-only receipts per snapshot row; the backend never sends
-anything itself. Storing or listing a thread never reads files, sends
-messages or edits anything.
+snapshot (admitted under the host's authority) plus append-only receipts
+per snapshot row. The backend never sends anything itself. Storing or
+listing a thread never reads files, sends messages or edits anything.
 """
 
 from __future__ import annotations
@@ -14,6 +13,12 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class CommentLatestEntry(BaseModel):
+    """ID at the tail of the append-only store, or None for an empty store."""
+
+    id: str | None
 
 
 class CommentReplyStatus(BaseModel):
@@ -110,7 +115,8 @@ class CommentEntry(BaseModel):
     display alias unique within this Lens data root only. ``source`` is the
     authorship provenance: ``local_user`` (typed in this Lens; always
     ``author.type == "user"``), ``relay`` (arrived through a provider;
-    carries ``relay``) or ``local_reply_door`` (a valid local reply capability
+    carries ``relay``), ``local_script`` (the named agent appended using the
+    local board script, with no bus receipt), or ``local_reply_door`` (a valid local reply capability
     presented by a same-user peer under this data home: the author is the
     capability's captured recipient, never caller-supplied, and this is not
     broker-authenticated proof of authorship). ``recipients`` is the frozen

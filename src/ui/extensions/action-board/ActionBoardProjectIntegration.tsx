@@ -14,6 +14,7 @@ import {
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
 } from "@/ui/extensions/host";
+import type { ProjectIntegrationHeaderControlsProps } from "@/ports";
 import {
   actionDisplayTitle,
   assigneeLabel,
@@ -21,18 +22,28 @@ import {
   type ActionStatus,
 } from "./actionBoardModel";
 import {
+  overviewPanelView,
   projectPanelSelection,
   readActionBoardItems,
   readActionBoardReadStatus,
   readDashboardDecisions,
+  readOverviewPanelView,
   refreshActionBoardItems,
   refreshDashboardDecisions,
   subscribeActionBoardItems,
   subscribeDashboardDecisions,
+  subscribeOverviewPanelView,
   updateActionBoardItem,
+  writeOverviewPanelView,
+  type OverviewPanelView,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ActionBoardDetailPanel, ActionBoardProjectView } from "./ActionBoardSurface";
+import {
+  ActionBoardDetailPanel,
+  ActionBoardProjectView,
+  ActionBoardViewToggles,
+  VIEW_TOGGLES,
+} from "./ActionBoardSurface";
 
 export type ProjectActionStage = "staged" | "doing" | "blocked" | "done";
 
@@ -86,6 +97,8 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     // Host-only (C35): the full board of one project for the project page's
     // tab, with its own per-instance state (C37/C38).
     ProjectView: ActionBoardProjectView,
+    // Host-only (C35 "Panel views"): the panel's view switch in its header.
+    HeaderControls: ActionBoardPanelHeaderControls,
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({
       extensionId: "lens.action-board",
@@ -185,6 +198,19 @@ export function ActionBoardProjectIntegrationView({
     };
   };
 
+  const view = usePanelView();
+  const listRow = (row: ProjectActionRow) => (
+    <button key={row.id} {...cardToggle(row)}>
+      <span className="lens-project-action-title">
+        {actionDisplayTitle(row)}
+      </span>
+      <span>{actionOwnerLabel(row)}</span>
+      <span>{actionTrackerLabel(row)}</span>
+      <span>{formatRelativeTime(row.updatedAt)}</span>
+      <span>{STAGE_LABEL[row.stage]}</span>
+    </button>
+  );
+
   let cards;
   if (rows.length === 0) {
     cards = <div className="lens-project-integration-empty">No actions in this project.</div>;
@@ -200,20 +226,13 @@ export function ActionBoardProjectIntegrationView({
           ))}
         </div>
         <div className="lens-project-action-rows">
-          {open.slice(0, 5).map((row) => (
-            <button key={row.id} {...cardToggle(row)}>
-              <span className="lens-project-action-title">
-                {actionDisplayTitle(row)}
-              </span>
-              <span>{actionOwnerLabel(row)}</span>
-              <span>{actionTrackerLabel(row)}</span>
-              <span>{formatRelativeTime(row.updatedAt)}</span>
-              <span>{STAGE_LABEL[row.stage]}</span>
-            </button>
-          ))}
+          {open.slice(0, 5).map(listRow)}
         </div>
       </div>
     );
+  } else if (view === "list") {
+    // Every task of the panel in the same compact rows, scrolling inside the panel.
+    cards = <div className="lens-project-action-rows lens-project-action-list">{rows.map(listRow)}</div>;
   } else {
     cards = (
       <div className="lens-project-action-board">
@@ -364,4 +383,30 @@ function statusForStage(stage: ProjectActionStage): ActionStatus {
   if (stage === "blocked") return "blocked";
   if (stage === "done") return "done";
   return "todo";
+}
+
+const PANEL_VIEW_TOGGLES = VIEW_TOGGLES.filter((toggle) => toggle.id === "list" || toggle.id === "kanban");
+
+/**
+ * The Overview panel's own view (List or Board), stored by the store for
+ * every project's panel: never the project tab's or the surface's view.
+ * Calendar stays on the Action Board tab (Go to Action Board).
+ */
+function usePanelView(): OverviewPanelView {
+  return useSyncExternalStore(subscribeOverviewPanelView, readOverviewPanelView, readOverviewPanelView);
+}
+
+/** The panel header's view switch (C35 "Panel views"); the expanded panel only. */
+function ActionBoardPanelHeaderControls({ mode }: ProjectIntegrationHeaderControlsProps) {
+  const view = usePanelView();
+  if (mode !== "expanded") return null;
+  return (
+    <ActionBoardViewToggles
+      compact
+      className="lens-project-action-view-switch"
+      toggles={PANEL_VIEW_TOGGLES}
+      view={view}
+      onChoose={(id) => writeOverviewPanelView(overviewPanelView(id))}
+    />
+  );
 }

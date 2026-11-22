@@ -261,6 +261,16 @@ export type ProjectIntegrationProjectViewProps = {
   openItemId?: string | null;
 };
 
+/**
+ * Props of a provider's controls in its Overview panel's header (C35
+ * "Panel views"), drawn by the host between the expand control and Go to.
+ * `mode` is the panel's current form.
+ */
+export type ProjectIntegrationHeaderControlsProps = {
+  projectId: string;
+  mode: "summary" | "expanded";
+};
+
 export type ProjectIntegrationOpenTarget = {
   extensionId: string;
   surfaceId: string;
@@ -332,6 +342,11 @@ export type ProjectIntegrationContribution = {
    * Board supplies it; with it, the page's "Go to" selects that tab.
    */
   ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>;
+  /**
+   * Host-only: the provider's controls in its Overview panel's header (the
+   * Action Board's view switch). Only the bundled Action Board supplies it.
+   */
+  HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
@@ -364,6 +379,7 @@ export type ProjectIntegrationBinding = Omit<
   | "fleetDeclaration"
   | "decisions"
   | "ProjectView"
+  | "HeaderControls"
   | "open"
 > & {
   /** The provider's own open always returns a target; only the host refuses. */

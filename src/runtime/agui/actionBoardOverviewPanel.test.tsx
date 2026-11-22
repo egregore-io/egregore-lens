@@ -6,17 +6,20 @@
 // same detail panel the project tab mounts (details and comment threads,
 // over the same comments port), below the cards in a bounded panel. Its
 // open task is the panel's own in-memory state per project: never the
-// project tab's scope, never the global `selected` key. Only workbench
-// chrome is stubbed.
+// project tab's scope, never the global `selected` key. Its view (List or
+// Board) is the panel's own stored choice, apart from the tab's and the
+// global board's views. Only workbench chrome is stubbed.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
 import {
   ActionBoardDetailSurface,
+  ActionBoardHeaderControls,
   ActionBoardProjectView,
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
@@ -45,6 +48,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 
 const backend = createFakeActionItemsBackend();
 const GLOBAL_SELECTED = "lens:extension:action-board:selected";
+const PANEL_VIEW = "lens:extension:action-board:overview-panel:view:v1";
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
@@ -97,6 +101,8 @@ function GlobalBoard() {
   };
   return (
     <div data-testid="global-board">
+      {/* The pane header's controls, on the same pane params. */}
+      <ActionBoardHeaderControls {...(props as unknown as Parameters<typeof ActionBoardHeaderControls>[0])} />
       <ActionBoardSurface {...(props as unknown as Parameters<typeof ActionBoardSurface>[0])} />
     </div>
   );
@@ -159,9 +165,14 @@ afterEach(async () => {
 });
 
 describe("Overview Action Board panel: a card expands its task in place", () => {
-  it.each([false, true])(
-    "shows the task's details and comment thread with its composer, and leaves the page where it is (expanded panel: %s)",
-    async (initiallyExpanded) => {
+  it.each([
+    ["collapsed rows", false],
+    ["Board", true],
+    ["List", true],
+  ] as const)(
+    "shows the task's details and comment thread with its composer, and leaves the page where it is (%s)",
+    async (view, initiallyExpanded) => {
+      if (view === "List") window.localStorage.setItem(PANEL_VIEW, "list");
       const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a2" });
       await domain.appendComment(thread.id, { kind: "note", body: "About shipping" });
       const onGoTo = vi.fn();
@@ -170,6 +181,9 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
           <Panel initiallyExpanded={initiallyExpanded} onGoTo={onGoTo} />
         </Bridge>,
       );
+      if (initiallyExpanded) {
+        expect(panel().getByRole("button", { name: `${view} view` }).getAttribute("aria-pressed")).toBe("true");
+      }
       fireEvent.click(await panel().findByRole("button", { name: "Open Ship it" }));
 
       const region = panelDetail()!;
@@ -266,5 +280,83 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     expect(titleValue(tab())).toBe("Ship it");
     // Nothing is stored for the panel.
     expect(Object.keys(window.localStorage).filter((key) => /panel|:p1/.test(key))).toEqual([]);
+  });
+});
+
+describe("Overview Action Board panel: its own view", () => {
+  const panelHeader = () => within(screen.getByTestId("overview-panel").querySelector("header")!);
+  const toolbarView = (root: ReturnType<typeof within>, name: string) =>
+    root.getByRole("button", { name }).getAttribute("aria-pressed");
+
+  it("never changes the project tab's or the global board's view, nor they it", async () => {
+    render(
+      <Bridge>
+        <GlobalBoard />
+        <Tab />
+        <Panel initiallyExpanded />
+      </Bridge>,
+    );
+    await waitFor(() => expect(panel().getByRole("button", { name: "Open Wire it" })).toBeTruthy());
+    await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
+    const global = within(screen.getByTestId("global-board"));
+    expect(toolbarView(tab(), "List")).toBe("true");
+    expect(toolbarView(global, "List")).toBe("true");
+    expect(toolbarView(panelHeader(), "Board view")).toBe("true");
+
+    // The panel's List leaves the tab and the global board where they are.
+    fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
+    expect(toolbarView(panelHeader(), "List view")).toBe("true");
+    expect(window.localStorage.getItem(PANEL_VIEW)).toBe("list");
+    // Its own key: never the global `selected` key, nothing per project.
+    expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBeNull();
+    expect(Object.keys(window.localStorage).filter((key) => /view|panel|:p1/.test(key))).toEqual([PANEL_VIEW]);
+    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    expect(toolbarView(tab(), "Board")).toBe("true");
+    expect(toolbarView(global, "List")).toBe("true");
+    // The tab's Board did not move the panel; the global board's Calendar moves neither.
+    expect(toolbarView(panelHeader(), "List view")).toBe("true");
+    fireEvent.click(global.getByRole("button", { name: "Calendar" }));
+    expect(toolbarView(global, "Calendar")).toBe("true");
+    expect(toolbarView(tab(), "Board")).toBe("true");
+    expect(toolbarView(panelHeader(), "List view")).toBe("true");
+    expect(window.localStorage.getItem(PANEL_VIEW)).toBe("list");
+    // The panel's Board leaves the tab's Board and the global Calendar.
+    fireEvent.click(panelHeader().getByRole("button", { name: "Board view" }));
+    expect(toolbarView(tab(), "Board")).toBe("true");
+    expect(toolbarView(global, "Calendar")).toBe("true");
+    fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
+    // Opening a task works in the panel's List view.
+    fireEvent.click(panel().getByRole("button", { name: "Open Ship it" }));
+    await waitFor(() => expect(titleValue(within(panelDetail()!))).toBe("Ship it"));
+  });
+
+  it("adds no window listener: the store's one items listener is shared, and the view notifies in memory", async () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const active = () =>
+      add.mock.calls.filter(([name]) => name === LENS_ACTION_ITEMS_REFRESH_EVENT).length -
+      remove.mock.calls.filter(([name]) => name === LENS_ACTION_ITEMS_REFRESH_EVENT).length;
+    const view = render(
+      <Bridge>
+        <GlobalBoard />
+        <Panel initiallyExpanded />
+      </Bridge>,
+    );
+    await waitFor(() => expect(panel().getByRole("button", { name: "Open Wire it" })).toBeTruthy());
+    await flush();
+    expect(active()).toBe(1);
+    // Net window listeners (React's dev build adds and removes a transient
+    // `error` listener per dispatched event).
+    const net = () => add.mock.calls.length - remove.mock.calls.length;
+    const before = net();
+    fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
+    fireEvent.click(panelHeader().getByRole("button", { name: "Board view" }));
+    fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
+    await flush();
+    expect(net()).toBe(before);
+    expect(active()).toBe(1);
+    expect(add.mock.calls.filter(([name]) => String(name).includes("overview-panel"))).toEqual([]);
+    view.unmount();
+    expect(active()).toBe(0);
   });
 });

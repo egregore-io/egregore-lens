@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -17,9 +17,13 @@ import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 
+/** Where the Action Board keeps the Overview panel's view (its own extension storage). */
+const PANEL_VIEW_KEY = "lens:extension:action-board:overview-panel:view:v1";
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 describe("ProjectIntegrationBento", () => {
@@ -490,10 +494,18 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
   const detail = () => screen.queryByRole("region", { name: "Task detail" });
   const panelRoot = () => screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-panel")!;
 
-  it.each(["expanded", "summary"] as const)(
+  it.each([
+    ["Board", "expanded"],
+    ["List", "expanded"],
+    ["collapsed rows", "summary"],
+  ] as const)(
     "expands the task of a card in place, without leaving the Overview (%s)",
-    (mode) => {
+    (view, mode) => {
+      if (view === "List") window.localStorage.setItem(PANEL_VIEW_KEY, "list");
       const { open, onSelect, onNavigate, onGoTo } = renderCards(mode);
+      if (mode === "expanded") {
+        expect(screen.getByRole("button", { name: `${view} view` }).getAttribute("aria-pressed")).toBe("true");
+      }
       expect(detail()).toBeNull();
       expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(false);
       const title = screen.getByRole("button", { name: "Open Ship it" });
@@ -599,6 +611,147 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     // Another project's panel has its own (none).
     renderCards("summary", { projectId: "project-8" });
     expect(detail()).toBeNull();
+  });
+});
+
+describe("ProjectIntegrationBento: the Action Board panel's views", () => {
+  const items: ActionItem[] = [
+    task("a1", "Wire it", "todo", 3),
+    task("a2", "Ship it", "in_progress", 2),
+    task("a3", "Shipped", "done", 1),
+  ];
+
+  beforeEach(() => installLensRuntime(createTestRuntime()));
+  afterEach(() => resetProjectTabBoardScopesForTest());
+
+  function renderPanel(mode: "summary" | "expanded", projectId = "project-7") {
+    const contract: ProjectIntegrationContribution = {
+      ...createActionBoardProjectIntegration(),
+      Render: (renderProps) => <ActionBoardProjectIntegrationView {...renderProps} items={items} />,
+    };
+    return render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+        expanded={mode === "expanded"}
+        projectId={projectId}
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={() => undefined}
+        onGoTo={() => undefined}
+      />,
+    );
+  }
+
+  const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
+  const pressed = (name: string) => header().getByRole("button", { name }).getAttribute("aria-pressed");
+  const columns = () => screen.queryAllByRole("heading", { level: 4 }).map((node) => node.textContent);
+
+  it("is supplied by the contribution as host-only header controls", () => {
+    expect(typeof createActionBoardProjectIntegration().HeaderControls).toBe("function");
+  });
+
+  it("offers List and Board in the expanded panel's header, Board first chosen, and switches the content", () => {
+    renderPanel("expanded");
+    // In the header between the expand control and Go to, in tab order.
+    expect(header().getAllByRole("button").map((node) => node.getAttribute("aria-label") ?? node.textContent)).toEqual([
+      "Collapse Action Board",
+      "List view",
+      "Board view",
+      "Go to Action Board",
+    ]);
+    expect(pressed("Board view")).toBe("true");
+    expect(pressed("List view")).toBe("false");
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(header().queryByRole("button", { name: "Calendar view" })).toBeNull();
+
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(pressed("List view")).toBe("true");
+    expect(pressed("Board view")).toBe("false");
+    expect(columns()).toEqual([]);
+    // Every task of the panel, done included, in the compact rows with their own scroller.
+    const list = screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-list")!;
+    expect(list).toBeTruthy();
+    expect(within(list as HTMLElement).getAllByRole("button").map((node) => node.getAttribute("aria-label"))).toEqual([
+      "Open Wire it",
+      "Open Ship it",
+      "Open Shipped",
+    ]);
+
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+  });
+
+  it("shows no view switch while the panel is collapsed", () => {
+    renderPanel("summary");
+    expect(header().queryByRole("button", { name: "List view" })).toBeNull();
+    expect(header().queryByRole("button", { name: "Board view" })).toBeNull();
+  });
+
+  it("keeps cards openable in both views, and the open task across a switch", () => {
+    renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Shipped" }));
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    const card = screen.getByRole("button", { name: "Close Shipped" });
+    expect(card.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(card);
+    expect(screen.queryByRole("region", { name: "Task detail" })).toBeNull();
+  });
+
+  it("stores the view as the panel's own, so it is back on the next visit, in every project's panel", () => {
+    const view = renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBe("list");
+    view.unmount();
+    // A later visit (or a restart): the in-memory panel state is gone, the stored view is read.
+    resetProjectTabBoardScopesForTest();
+    const again = renderPanel("expanded");
+    expect(pressed("List view")).toBe("true");
+    expect(columns()).toEqual([]);
+    again.unmount();
+    const other = renderPanel("expanded", "project-8");
+    expect(pressed("List view")).toBe("true");
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBe("kanban");
+    other.unmount();
+    // Only the view is stored: never the open task, nor the global `selected` key.
+    expect(Object.keys(window.localStorage)).toEqual([PANEL_VIEW_KEY]);
+  });
+
+  it("reads a stored value it does not know, or a storage it cannot read, as Board", () => {
+    for (const unknown of ["calendar", "projects", "kanban ", "", "LIST", '"list"', '{"view":"list"}']) {
+      window.localStorage.setItem(PANEL_VIEW_KEY, unknown);
+      const shown = renderPanel("expanded");
+      expect(pressed("Board view")).toBe("true");
+      expect(pressed("List view")).toBe("false");
+      expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+      shown.unmount();
+    }
+    window.localStorage.setItem(PANEL_VIEW_KEY, "list");
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+    renderPanel("expanded");
+    expect(pressed("Board view")).toBe("true");
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+  });
+
+  it("keeps a choice the storage refused for this session and logs it", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage full");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(pressed("List view")).toBe("true");
+    expect(columns()).toEqual([]);
+    expect(warn).toHaveBeenCalledOnce();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBeNull();
   });
 });
 

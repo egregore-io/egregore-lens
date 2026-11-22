@@ -4394,6 +4394,37 @@ describe("project integration decisions source is host-only", () => {
     expect("ProjectView" in contribution()).toBe(false);
     expect(ProjectView).not.toHaveBeenCalled();
   });
+
+  it("never carries a manifest binding's HeaderControls (the Overview panel's header controls) onto the contribution", async () => {
+    const HeaderControls = vi.fn(() => <div>smuggled controls</div>);
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      { id: "nexus", contract: "lens.project-nexus", version: 1, title: "Project threads", goToLabel: "Go to thread" },
+    ];
+    const extra: Record<string, unknown> = { HeaderControls };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          ...extra,
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = () =>
+      listRegisteredExtensions()
+        .find((extension) => extension.id === "lens.testnexus")!
+        .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    await contribution().actionItems!.refresh();
+    expect(contribution().activation!.getSnapshot()).toEqual({ status: "ready" });
+    expect("HeaderControls" in contribution()).toBe(false);
+    expect(HeaderControls).not.toHaveBeenCalled();
+  });
 });
 
 describe("dev proof seam (window.__lensPluginProof)", () => {

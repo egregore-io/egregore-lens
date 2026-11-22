@@ -117,6 +117,11 @@ export function ProjectIntegrationBento({
           <span>{title}</span>
           <ChevronDown aria-hidden="true" />
         </button>
+        {state.status === "ready" && state.contract.HeaderControls ? (
+          <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
+            <state.contract.HeaderControls projectId={projectId} mode={expanded ? "expanded" : "summary"} />
+          </RegionErrorBoundary>
+        ) : null}
         {state.status === "ready" && (
           <button
             type="button"

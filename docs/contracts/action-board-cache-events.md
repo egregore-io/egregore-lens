@@ -70,6 +70,13 @@ keeps the user's typing, and which callers still go around the store.
   one coalesced refresh per event; its per-instance UI state is in memory and
   writes no cache key.
 
+- The project page's Overview Action Board panel reads the same item cache
+  under the same listener, and a task it expands is the same detail panel
+  (its own reads only, as anywhere it opens). Its List or Board view is a
+  view-state key (`overview-panel:view:v1`, C37 "Board instances"), not a
+  cache key: only the panel's switch writes it and its subscribers are
+  notified in memory, so the panel adds no window listener.
+
 ## Dashboard decision owners
 
 - One state per host-made owner OBJECT (identity is the generation),
@@ -306,6 +313,9 @@ explicit and never inferred from equal values.
 - `src/runtime/agui/actionBoardProjectTab.test.tsx`: the board in a project
   tab beside the global board (isolated selection, inline detail, one
   listener, burst coalescing).
+- `src/runtime/agui/actionBoardOverviewPanel.test.tsx`: the Overview panel
+  beside the global board and the tab (a task expanded in place, its own
+  selection and view, one listener, no window listener for the view).
 - `src/runtime/agui/dashboardDecisionsSource.test.ts`: dashboard decision
   owners on the real store (first page and true total, the shared listener,
   burst coalescing, released and replaced owners, failed and stale reads,

@@ -1970,4 +1970,22 @@
     outline: 2px solid var(--lens-accent);
     outline-offset: -2px;
   }
+
+  /* The panel's view switch, in the bento header between expand and Go to:
+     kept beside Go to at the header's end. */
+  .lens-project-action-view-switch {
+    margin-inline: auto var(--lens-space-2);
+  }
+
+  /* List view: every task in the compact rows, scrolling inside the panel
+     (with a task open, the cards box already scrolls). */
+  .lens-project-action-list {
+    max-height: 22rem;
+    overflow: auto;
+  }
+
+  .lens-project-action-panel-open .lens-project-action-list {
+    max-height: none;
+    overflow: visible;
+  }
 }

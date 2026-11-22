@@ -257,7 +257,15 @@ an instance differs only in where its UI state lives.
   (C35 "Cards expand in place"), bound to the panel's own in-memory
   selection per project (`projectPanelSelection`): nothing is stored, and
   it never reads or writes the tab's scope or the `selected` key, nor do
-  they move it.
+  they move it. The panel's List or Board view (C35 "Panel views") is its
+  own stored choice, one for every project's panel: the text key
+  `overview-panel:view:v1` (`readOverviewPanelView`,
+  `writeOverviewPanelView`), read validated (`list` or `kanban`; any other
+  value, or a storage that cannot be read, is Board) and written only by
+  the panel's switch; a write the storage refuses keeps the choice for the
+  session and is logged. Its subscribers are notified in memory (no window
+  listener). It is never the surface's pane params nor a tab's scope, and
+  neither moves it.
 - **Data** is shared: every instance reads the one item and track cache
   under the store's one window listener (C38).
 

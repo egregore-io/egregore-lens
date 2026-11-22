@@ -728,26 +728,28 @@ describe("ProjectsDashboardSurface navigation", () => {
       ...patch,
     });
 
-    function renderProject() {
+    function projectSurface(projectId = "project-1") {
       const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
-      return render(
+      return (
         <Surface
           contract={{
             actions: { updateParams: mockUpdateParams },
             bus: { subscribe: vi.fn(() => vi.fn()) },
             capabilities: {
               layout: { available: true, openSurface: mockOpenSurface },
-              project: { available: true, projectId: "project-1" },
+              project: { available: true, projectId },
               session: { available: false },
             },
-            params: { projectId: "project-1" },
+            params: { projectId },
           } as any}
           extension={{ id: "lens.projects" } as any}
-          pane={{ params: { projectId: "project-1" } } as any}
+          pane={{ params: { projectId } } as any}
           updateParams={mockUpdateParams}
-        />,
+        />
       );
     }
+
+    const renderProject = () => render(projectSurface());
 
     const pairs = (region: HTMLElement) =>
       Array.from(region.querySelectorAll("dl > div")).map((cell) => [
@@ -920,6 +922,173 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(metrics.querySelector("[role=meter], svg")).toBeNull();
       expect(metrics.textContent).not.toContain("999");
       expect(metrics.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+    });
+
+    // Reading and focus order: top, main, rail, below.
+    const WIDGET_TITLES = [
+      "Stats",
+      "Action Board",
+      "Needs you",
+      "Agents and threads",
+      "Repos",
+      "Metrics",
+      "Trackers",
+      "Activity",
+    ];
+    const removeButtons = () =>
+      screen.queryAllByRole("button", { name: /^Remove .* widget$/ }).map((button) => button.getAttribute("aria-label"));
+
+    it("shows every widget by default and offers Edit widgets only on the Overview tab", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      expect(removeButtons()).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      expect(screen.queryByRole("button", { name: "Edit widgets" })).toBeNull();
+    });
+
+    it("edit mode puts a Remove control on every widget and the Add widget tray; Done editing hides them", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(removeButtons()).toEqual(WIDGET_TITLES.map((title) => `Remove ${title} widget`));
+      // Each control sits in its own widget.
+      for (const title of WIDGET_TITLES) {
+        expect(within(screen.getByRole("region", { name: title })).getByRole("button", { name: `Remove ${title} widget` })).toBeTruthy();
+      }
+      const tray = screen.getByRole("region", { name: "Add widget" });
+      expect(within(tray).queryAllByRole("button")).toEqual([]);
+      expect(tray.textContent).toContain("All shown");
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      expect(removeButtons()).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
+    });
+
+    it("removes a widget into the tray and adds it back, moving focus to the control that brings it back", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      projectIntegrations.push(
+        actionBoardIntegration({ getSnapshot: () => [], subscribe: () => () => undefined, refresh: async () => [] }),
+      );
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Trackers widget" }));
+      expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+      const tray = screen.getByRole("region", { name: "Add widget" });
+      const add = within(tray).getByRole("button", { name: "Add Trackers widget" });
+      expect(document.activeElement).toBe(add);
+
+      // A contributed widget is removed the same way, from its own header.
+      fireEvent.click(screen.getByRole("button", { name: "Remove Action Board widget" }));
+      expect(screen.queryByRole("region", { name: "Action Board" })).toBeNull();
+      expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Add Action Board widget",
+        "Add Trackers widget",
+      ]);
+
+      fireEvent.click(within(tray).getByRole("button", { name: "Add Trackers widget" }));
+      const trackers = screen.getByRole("region", { name: "Trackers" });
+      expect(trackers.closest("[data-slot]")?.getAttribute("data-slot")).toBe("below");
+      expect(document.activeElement).toBe(within(trackers).getByRole("button", { name: "Remove Trackers widget" }));
+      expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Add Action Board widget",
+      ]);
+
+      // Leaving edit mode keeps the layout: the removed widget stays away.
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      expect(screen.queryByRole("region", { name: "Action Board" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Trackers" })).toBeTruthy();
+    });
+
+    it("keeps a separate widget layout for each project and restores additions after a remount", async () => {
+      mockGetProject.mockImplementation(async (id) => ({
+        project: { ...project, id, name: id }, resources: [], runtime_links: [], sessions: [],
+      }));
+      const view = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
+
+      view.rerender(projectSurface("project-2"));
+      await screen.findByRole("heading", { level: 1, name: "project-2" });
+      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Metrics widget" }));
+
+      view.unmount();
+      const restored = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Metrics" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+
+      restored.rerender(projectSurface("project-2"));
+      await screen.findByRole("heading", { level: 1, name: "project-2" });
+      expect(screen.queryByRole("region", { name: "Metrics" })).toBeNull();
+      restored.rerender(projectSurface("project-1"));
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+    });
+
+    it("renders the default widgets and allows editing when storage reads and writes fail", async () => {
+      const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
+        if (key.startsWith("overview:hidden:")) throw new Error("Storage denied");
+        return false;
+      });
+      const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
+      try {
+        mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+        renderProject();
+        await screen.findByRole("heading", { level: 1, name: "Nexus" });
+        for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+        expect(read).toHaveBeenCalledWith("overview:hidden:v1:project-1");
+        fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+        fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
+        expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+        expect(write).toHaveBeenCalledWith("overview:hidden:v1:project-1", ["repos"]);
+        fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+        expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+      }
+    });
+
+    it("ignores malformed layouts and restores known widgets from older saved preferences", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const key = "overview:hidden:v1:project-1";
+      storageState.set(key, { invalid: true });
+      const view = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+
+      view.unmount();
+      storageState.set(key, ["retired-widget", "repos", null, "repos"]);
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(within(screen.getByRole("region", { name: "Add widget" })).getAllByRole("button")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+      expect(storageState.get(key)).toEqual([]);
+    });
+
+    it("lets the main area take the page when every rail widget is removed", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      for (const title of ["Needs you", "Agents and threads", "Repos", "Metrics"]) {
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
+      }
+      expect(document.querySelector("[data-slot=rail]")).toBeNull();
+      expect(document.querySelector(".lens-projects-overview-grid")?.getAttribute("data-rail")).toBe("none");
     });
 
     it("puts Needs you in the rail with its open count, reusing the Decisions tab's cards", async () => {
@@ -1722,6 +1891,29 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       initial.resolve(projectDetail("project-1"));
     });
     expect(latest("nexus").runtimeLinks).toHaveLength(1);
+  });
+
+  it("removes the previous project's trackers and runtime links while the next project loads", async () => {
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1", [link("first-link", "project-1")]))
+      .mockReturnValueOnce(deferred<ReturnType<typeof projectDetail>>().promise);
+    const digest = {
+      project_id: "project-1", project_name: "First", summary: "", updated_at: 1,
+      running_sessions: 0, idle_sessions: 0, open_actions: 0, in_progress_actions: 0,
+      waiting_on_user: 0, draft_plans: 1, open_plan_comments: 0, sessions: [], actions: [],
+      docs: [{ kind: "plans", slug: "first-plan", title: "First project plan" }],
+    };
+    vi.mocked(projectStatusDigest)
+      .mockResolvedValueOnce(digest)
+      .mockReturnValueOnce(deferred<typeof digest>().promise);
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await screen.findByRole("button", { name: "First project plan" });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+
+    view.rerender(surfaceFor("project-2"));
+    expect(screen.queryByRole("button", { name: "First project plan" })).toBeNull();
+    expect(latest("nexus").runtimeLinks).toEqual([]);
   });
 
   it("drops a project read that resolves after the project switched", async () => {

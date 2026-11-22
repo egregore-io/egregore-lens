@@ -62,6 +62,8 @@ import type {
   ProjectActionItemsSource,
   ProjectFleetSource,
   ProjectIntegrationContribution,
+  ProjectIntegrationOpenInput,
+  ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectRuntimeLinkActions,
   ProjectRuntimeLinkAddInput,
@@ -77,6 +79,7 @@ import {
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { projectIntegrationTitle } from "@/ui/extensions/projects-dashboard/projectIntegrationNavigation";
 import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
@@ -1325,6 +1328,66 @@ function snapshotAddInput(raw: unknown): ProjectRuntimeLinkAddInput {
   }) as unknown as ProjectRuntimeLinkAddInput;
 }
 
+// C35 open seat: bounds on a provider's open target params.
+const MAX_OPEN_TARGET_PARAMS = 32;
+const MAX_OPEN_TARGET_PARAM_KEY_LENGTH = 64;
+const MAX_OPEN_TARGET_PARAM_VALUE_LENGTH = 4096;
+
+type ProviderOpenRead =
+  | { ok: true; target: ProjectIntegrationOpenTarget }
+  | { ok: false; reason: string };
+
+/**
+ * Reads a provider's open result into host-owned plain values: each field
+ * exactly once, params by one key enumeration and one read per key. The
+ * provider's object is not kept. Throws propagate to the caller's containment.
+ */
+function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, reason: "returned no target" };
+  }
+  const source = raw as Record<string, unknown>;
+  const extensionId = source.extensionId;
+  const surfaceId = source.surfaceId;
+  const params = source.params;
+  const title = source.title;
+  if (typeof extensionId !== "string" || typeof surfaceId !== "string") {
+    return { ok: false, reason: "returned a target without string extensionId and surfaceId" };
+  }
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    return { ok: false, reason: "returned a target whose params are not an object" };
+  }
+  const keys = Object.keys(params);
+  if (keys.length > MAX_OPEN_TARGET_PARAMS) {
+    return { ok: false, reason: `returned more than ${MAX_OPEN_TARGET_PARAMS} params` };
+  }
+  const entries: Array<[string, string]> = [];
+  for (const key of keys) {
+    if (!key || key.length > MAX_OPEN_TARGET_PARAM_KEY_LENGTH) {
+      return { ok: false, reason: "returned a param with an empty or over-long name" };
+    }
+    const value = (params as Record<string, unknown>)[key];
+    if (typeof value !== "string") {
+      return { ok: false, reason: `returned a non-string param ${JSON.stringify(key)}` };
+    }
+    if (value.length > MAX_OPEN_TARGET_PARAM_VALUE_LENGTH) {
+      return { ok: false, reason: `returned an over-long param ${JSON.stringify(key)}` };
+    }
+    entries.push([key, value]);
+  }
+  // The existing title rule (plain, bounded text; unusable means none).
+  const boundedTitle = projectIntegrationTitle(title);
+  return {
+    ok: true,
+    target: {
+      extensionId,
+      surfaceId,
+      params: Object.fromEntries(entries),
+      ...(boundedTitle ? { title: boundedTitle } : {}),
+    },
+  };
+}
+
 function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
   if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkRemoveInput;
   return Object.freeze({ id: (raw as Record<string, unknown>).id }) as ProjectRuntimeLinkRemoveInput;
@@ -1336,6 +1399,60 @@ function makeLazyProjectIntegration(
   entries: PluginEntries,
 ): ProjectIntegrationContribution {
   const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+  const declaredSurfaces = manifest.contributes?.surfaces ?? [];
+  const declaredSurfaceIds = new Set(declaredSurfaces.map((surface) => surface.id));
+  const declaredMainSurfaceIds = new Set(
+    declaredSurfaces.filter((surface) => surface.slot === "main").map((surface) => surface.id),
+  );
+  // C35: ONE host-owned, visible report per refused open; the caller gets
+  // null and opens, records and reports nothing.
+  const refuseOpen = (reason: string, cause?: unknown): null => {
+    surfaceUserActionError(
+      cause ?? new Error(`[plugin-gate] ${manifest.id}: project integration "${integration.id}" open ${reason}.`),
+      {
+        area: "plugins",
+        action: `${manifest.id}:projectIntegrations.open`,
+        message: `${manifest.name}: could not open ${integration.title}`,
+        details: { integrationId: integration.id, reason },
+      },
+    );
+    return null;
+  };
+  const openReadyProvider = (
+    activation: Activation & { status: "ready" },
+    input: ProjectIntegrationOpenInput,
+  ): ProjectIntegrationOpenTarget | null => {
+    const bindings = activation.binds.projectIntegrations;
+    let binding: ProjectIntegrationBinding | undefined;
+    let read: ProviderOpenRead;
+    try {
+      binding = bindings.get(integration.id);
+      const open: unknown = binding?.open;
+      read =
+        typeof open === "function"
+          ? readProviderOpenTarget(Reflect.apply(open, binding, [input]))
+          : { ok: false, reason: "has no bound open" };
+    } catch (error) {
+      return refuseOpen("threw", error);
+    }
+    // Host state only from here: the exact activation and binding the call
+    // started with must still be current after every provider read.
+    if (!isCurrentActivation(manifest.id, activation) || bindings.get(integration.id) !== binding) {
+      return refuseOpen("returned after its activation was retired or replaced");
+    }
+    if (!read.ok) return refuseOpen(read.reason);
+    const target = read.target;
+    if (target.extensionId !== manifest.id) {
+      return refuseOpen(`named another extension (${JSON.stringify(target.extensionId)})`);
+    }
+    if (!declaredSurfaceIds.has(target.surfaceId)) {
+      return refuseOpen(`named an undeclared surface (${JSON.stringify(target.surfaceId)})`);
+    }
+    if (!declaredMainSurfaceIds.has(target.surfaceId)) {
+      return refuseOpen(`named a surface that is not a main surface (${JSON.stringify(target.surfaceId)})`);
+    }
+    return target;
+  };
   // The write capability comes from the validated manifest closure only; a
   // binding cannot add or widen it.
   const declaredWriteKinds = integration.runtimeLinks?.write;
@@ -1405,12 +1522,9 @@ function makeLazyProjectIntegration(
     Render: ManifestProjectIntegration,
     open: (input) => {
       const activation = getActivation(manifest.id);
-      if (activation.status === "ready") {
-        const target = activation.binds.projectIntegrations
-          .get(integration.id)
-          ?.open(input);
-        if (target) return target;
-      }
+      // A ready provider's output is admitted or refused; it never falls
+      // back to the provider's home.
+      if (activation.status === "ready") return openReadyProvider(activation, input);
       // Not ready: open the provider's own home. The opaque selectedId is
       // never forwarded as a target, so nothing substitutes for the provider.
       return {

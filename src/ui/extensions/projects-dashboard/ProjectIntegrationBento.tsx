@@ -106,7 +106,10 @@ export function ProjectIntegrationBento({
             className="lens-project-integration-goto"
             disabled={openInput === null}
             onClick={() => {
-              if (openInput) onNavigate(state.contract.open(openInput));
+              if (!openInput) return;
+              // null: the host refused and already reported it.
+              const target = state.contract.open(openInput);
+              if (target) onNavigate(target);
             }}
           >
             {state.contract.goToLabel}

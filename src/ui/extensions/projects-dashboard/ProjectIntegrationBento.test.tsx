@@ -277,6 +277,17 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     });
   });
 
+  it("navigates nowhere when the host refuses the open (null)", () => {
+    const open = vi.fn(() => null);
+    const onNavigate = vi.fn();
+    renderBento({ ...nexusIntegration, open }, { onNavigate });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    expect(open).toHaveBeenCalledOnce();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it("does not open a runtime link selection that is not a link of this project", () => {
     const open = vi.fn(nexusIntegration.open);
     const onNavigate = vi.fn();

@@ -242,7 +242,12 @@ export type ProjectIntegrationContribution = {
   /** Provider's Fleet projection for the declared kinds. */
   fleet?: ProjectFleetSource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
-  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
+  /**
+   * The host's open seat. `null` means the host refused the provider's
+   * output and has already reported that failure: the caller opens and
+   * records nothing, and reports nothing more.
+   */
+  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget | null;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 
@@ -255,7 +260,11 @@ export type ProjectIntegrationBinding = Omit<
   | "goToLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
->;
+  | "open"
+> & {
+  /** The provider's own open always returns a target; only the host refuses. */
+  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
+};
 
 export type ProjectIntegrationRegistry =
   ExtensionCapabilityRegistry<ProjectIntegrationContribution>;

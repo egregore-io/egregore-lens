@@ -3,6 +3,18 @@
 // activation, both-ways bind cross-check, fail-alone isolation.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Calls through unchanged; lets the C35 open tests count host-owned reports.
+vi.mock("@/stores/userActions/userActionErrors", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/userActions/userActionErrors")>();
+  return { ...actual, surfaceUserActionError: vi.fn(actual.surfaceUserActionError) };
+});
+import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { projectIntegrationViewRef } from "@/ui/extensions/projects-dashboard/projectIntegrationNavigation";
+import { useProjectLinkedFleet } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import {
   listRegisteredExtensions,
   unregisterExtension,
@@ -26,6 +38,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPo
 import type {
   ProjectActionItemsSource,
   ProjectFleetLinkRow,
+  ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
@@ -2385,6 +2398,468 @@ describe("project integration runtime link write door", () => {
     contribution("nexus").open(input);
 
     expect(open).toHaveBeenCalledWith(input);
+  });
+});
+
+describe("project integration open admission (C35)", () => {
+  const OPEN_ACTION = "lens.testnexus:projectIntegrations.open";
+  const INPUT = { projectId: "project-7", selectedId: null, runtimeLinks: [] };
+  type RawOpen = (input: unknown) => unknown;
+  let providerOpen: RawOpen = () => null;
+  let retainedCtx: PluginContext | null = null;
+
+  function openManifest(pluginId = "lens.testnexus") {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.id = pluginId;
+    const contributes = raw.contributes as { surfaces: Array<Record<string, unknown>> } & Record<string, unknown>;
+    contributes.surfaces = [
+      contributes.surfaces[0]!,
+      { id: "conversation", label: "Conversation", slot: "main", chrome: "main", headerInset: "under" },
+      contributes.surfaces[1]!,
+    ];
+    contributes.projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        fleet: { kinds: ["nexus-agent"], label: "Linked agent" },
+      },
+    ];
+    return raw;
+  }
+
+  function openPlugin(): LensPlugin {
+    return {
+      activate(ctx) {
+        retainedCtx = ctx;
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("conversation", () => <div>conversation-surface</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+        ctx.commands.bind("open-home", () => undefined);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>provider-render</div>,
+          open: (input) => providerOpen(input) as ProjectIntegrationOpenTarget,
+        });
+      },
+    };
+  }
+
+  function contribution(pluginId = "lens.testnexus") {
+    return listRegisteredExtensions()
+      .find((extension) => extension.id === pluginId)!
+      .projectIntegrations.find((candidate) => candidate.id === "nexus")!;
+  }
+
+  async function readyProvider(pluginId = "lens.testnexus") {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: pluginId, raw: openManifest(pluginId) }]),
+      entries: { [pluginId]: async () => ({ default: openPlugin() }) },
+    });
+    contribution(pluginId).activation!.activate();
+    await waitFor(() =>
+      expect(contribution(pluginId).activation!.getSnapshot()).toEqual({ status: "ready" }),
+    );
+  }
+
+  function openReports(action = OPEN_ACTION) {
+    return vi
+      .mocked(surfaceUserActionError)
+      .mock.calls.filter(([, options]) => options.action === action);
+  }
+
+  function expectOneLoudRefusal(action = OPEN_ACTION) {
+    const reports = openReports(action);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]![1].toast).not.toBe(false);
+  }
+
+  const valid = () => ({
+    extensionId: "lens.testnexus",
+    surfaceId: "conversation",
+    params: { mode: "session", target: "hugo", projectId: "project-7" },
+    title: "hugo",
+  });
+
+  beforeEach(() => {
+    vi.mocked(surfaceUserActionError).mockClear();
+    providerOpen = () => null;
+    retainedCtx = null;
+  });
+
+  it("passes a valid main open through as plain values equal to the provider's target", async () => {
+    await readyProvider();
+    const raw = valid();
+    providerOpen = () => raw;
+    const result = contribution().open(INPUT);
+
+    expect(result).toEqual(raw);
+    expect(result).not.toBe(raw);
+    expect(result!.params).not.toBe(raw.params);
+    expect(openReports()).toHaveLength(0);
+    // Today's navigation request, computed from the provider's own object.
+    expect(projectIntegrationViewRef(result!)).toStrictEqual(projectIntegrationViewRef(raw));
+  });
+
+  it("keeps the genuine not-ready home fallback exactly", () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: openManifest() }]),
+      entries: { "lens.testnexus": () => new Promise(() => undefined) },
+    });
+    expect(contribution().open({ ...INPUT, selectedId: "link-1" })).toEqual({
+      extensionId: "lens.testnexus",
+      surfaceId: "home",
+      params: { projectId: "project-7" },
+    });
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it.each([
+    ["null", () => null],
+    ["undefined", () => undefined],
+    ["a string", () => "lens.testnexus:home"],
+    ["a throw", () => {
+      throw new Error("provider open boom");
+    }],
+    ["a foreign extension", () => ({ ...valid(), extensionId: "lens.other" })],
+    ["an undeclared surface", () => ({ ...valid(), surfaceId: "nowhere" })],
+    ["a declared surface that is not main", () => ({ ...valid(), surfaceId: "pane" })],
+    ["a non-string extension id", () => ({ ...valid(), extensionId: 7 })],
+    ["missing params", () => ({ extensionId: "lens.testnexus", surfaceId: "conversation" })],
+    ["array params", () => ({ ...valid(), params: ["x"] })],
+    ["a number param", () => ({ ...valid(), params: { projectId: 7 } })],
+    ["an undefined param", () => ({ ...valid(), params: { projectId: undefined } })],
+    ["an object param", () => ({ ...valid(), params: { projectId: { id: "x" } } })],
+    ["too many params", () => ({
+      ...valid(),
+      params: Object.fromEntries(Array.from({ length: 33 }, (_, index) => [`k${index}`, "v"])),
+    })],
+    ["an over-long param value", () => ({ ...valid(), params: { target: "x".repeat(4097) } })],
+    ["an over-long param key", () => ({ ...valid(), params: { ["k".repeat(65)]: "v" } })],
+  ])("refuses %s once, loudly, with null and no provider-home fallback", async (_label, make) => {
+    await readyProvider();
+    providerOpen = make as RawOpen;
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  it.each(["extensionId", "surfaceId", "params", "title"] as const)(
+    "contains a throwing %s getter as one refusal",
+    async (field) => {
+      await readyProvider();
+      providerOpen = () => {
+        const target: Record<string, unknown> = valid();
+        Object.defineProperty(target, field, {
+          enumerable: true,
+          get() {
+            throw new Error(`${field} getter boom`);
+          },
+        });
+        return target;
+      };
+
+      expect(contribution().open(INPUT)).toBeNull();
+      expectOneLoudRefusal();
+    },
+  );
+
+  it("contains a throwing param getter and a throwing params key enumeration", async () => {
+    await readyProvider();
+    providerOpen = () => ({
+      ...valid(),
+      params: Object.defineProperty({}, "projectId", {
+        enumerable: true,
+        get() {
+          throw new Error("param boom");
+        },
+      }),
+    });
+    expect(contribution().open(INPUT)).toBeNull();
+    providerOpen = () => ({
+      ...valid(),
+      params: new Proxy({}, { ownKeys() { throw new Error("keys boom"); } }),
+    });
+    expect(contribution().open(INPUT)).toBeNull();
+    expect(openReports()).toHaveLength(2);
+  });
+
+  it("reads each field once: a getter that changes between reads cannot swap the opened target", async () => {
+    await readyProvider();
+    const reads: Record<string, number> = {};
+    const changing = (field: string, first: unknown, later: unknown) => ({
+      enumerable: true,
+      get() {
+        reads[field] = (reads[field] ?? 0) + 1;
+        return reads[field] === 1 ? first : later;
+      },
+    });
+    providerOpen = () =>
+      Object.defineProperties(
+        {},
+        {
+          extensionId: changing("extensionId", "lens.testnexus", "lens.other"),
+          surfaceId: changing("surfaceId", "conversation", "pane"),
+          params: changing("params", { target: "hugo" }, { target: 9 }),
+          title: changing("title", "hugo", "x".repeat(500)),
+        },
+      );
+
+    const result = contribution().open(INPUT);
+    expect(result).toEqual({
+      extensionId: "lens.testnexus",
+      surfaceId: "conversation",
+      params: { target: "hugo" },
+      title: "hugo",
+    });
+    expect(reads).toEqual({ extensionId: 1, surfaceId: 1, params: 1, title: 1 });
+
+    // A getter whose FIRST value is foreign is refused.
+    providerOpen = () =>
+      Object.defineProperties(valid(), {
+        extensionId: { enumerable: true, get: () => "lens.other" },
+      });
+    expect(contribution().open(INPUT)).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  it("bounds the title with the existing rule and drops a non-string title", async () => {
+    await readyProvider();
+    providerOpen = () => ({ ...valid(), title: `  ${"a".repeat(200)}\u0007 ` });
+    expect(contribution().open(INPUT)?.title).toBe("a".repeat(120));
+    providerOpen = () => ({ ...valid(), title: "  Hugo\u0000\u0007  ops " });
+    expect(contribution().open(INPUT)?.title).toBe("Hugo ops");
+    providerOpen = () => ({ ...valid(), title: 42 });
+    expect(contribution().open(INPUT)).not.toHaveProperty("title");
+    expect(openReports()).toHaveLength(0);
+  });
+
+  it.each([
+    ["unloads the plugin", () => void unregisterExtension("lens.testnexus")],
+    ["retries the activation", () => contribution().activation!.retry()],
+    ["rebinds the integration through a retained ctx", () =>
+      retainedCtx!.projectIntegrations.bind("nexus", {
+        Render: () => null,
+        open: () => valid(),
+      })],
+  ])("refuses a target whose own open call %s", async (_label, retire) => {
+    await readyProvider();
+    providerOpen = () => {
+      retire();
+      return valid();
+    };
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expectOneLoudRefusal();
+  });
+
+  // --- both callers through the real adapter and real navigation ----------
+  // Every navigation value the tree sees is wrapped (it can be re-created
+  // between renders), so a call from either caller is recorded.
+  async function mountWithNavigation(children: React.ReactNode) {
+    let probe: NavProbe | null = null;
+    const spies = { to: vi.fn(), record: vi.fn() };
+    const wrapped = new WeakSet<object>();
+    const wrap = (navigation: NavProbe["navigation"]) => {
+      if (wrapped.has(navigation)) return;
+      wrapped.add(navigation);
+      const to = navigation.to.bind(navigation);
+      const record = navigation.record.bind(navigation);
+      Object.assign(navigation, {
+        to: (ref: Parameters<typeof to>[0]) => {
+          spies.to(ref);
+          to(ref);
+        },
+        record: (ref: Parameters<typeof record>[0]) => {
+          spies.record(ref);
+          record(ref);
+        },
+      });
+    };
+    render(
+      <PluginNavWrapper
+        onProbe={(next) => {
+          wrap(next.navigation);
+          probe = next;
+        }}
+      >
+        {children}
+      </PluginNavWrapper>,
+    );
+    await waitFor(() => expect(probe).not.toBeNull());
+    const current = () => probe!;
+    const surfaceIds = () => Object.keys(current().layout.state.surfaces).sort();
+    return { current, spies, surfaceIds };
+  }
+
+  function watchUncaught() {
+    const uncaught = vi.fn();
+    window.addEventListener("error", uncaught);
+    return { uncaught, stop: () => window.removeEventListener("error", uncaught) };
+  }
+
+  function BentoFor({ onNavigate }: { onNavigate: (target: ProjectIntegrationOpenTarget) => void }) {
+    return (
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.testnexus", version: "0.0.1", contract: contribution() }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={onNavigate}
+      />
+    );
+  }
+
+  it("Bento: a refused open navigates nowhere, records nothing, reports once and throws nothing", async () => {
+    await readyProvider();
+    providerOpen = () => ({ ...valid(), extensionId: "lens.other" });
+    let navigation: NavProbe["navigation"] | null = null;
+    const mounted = await mountWithNavigation(
+      <BentoFor onNavigate={(target) => navigation!.to(projectIntegrationViewRef(target))} />,
+    );
+    navigation = mounted.current().navigation;
+    const before = mounted.surfaceIds();
+    const { uncaught, stop } = watchUncaught();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Go to thread/ }));
+    } finally {
+      stop();
+    }
+
+    expect(mounted.spies.to).not.toHaveBeenCalled();
+    expect(mounted.spies.record).not.toHaveBeenCalled();
+    expect(mounted.surfaceIds()).toEqual(before);
+    expect(uncaught).not.toHaveBeenCalled();
+    expectOneLoudRefusal();
+  });
+
+  it("Bento: a throwing provider open is contained the same way", async () => {
+    await readyProvider();
+    providerOpen = () => {
+      throw new Error("provider open boom");
+    };
+    let navigation: NavProbe["navigation"] | null = null;
+    const mounted = await mountWithNavigation(
+      <BentoFor onNavigate={(target) => navigation!.to(projectIntegrationViewRef(target))} />,
+    );
+    navigation = mounted.current().navigation;
+    const { uncaught, stop } = watchUncaught();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Go to thread/ }));
+    } finally {
+      stop();
+    }
+
+    expect(mounted.spies.to).not.toHaveBeenCalled();
+    expect(uncaught).not.toHaveBeenCalled();
+    expectOneLoudRefusal();
+  });
+
+  it("Bento: a valid main open sends today's navigation request exactly once", async () => {
+    await readyProvider();
+    const raw = valid();
+    providerOpen = () => raw;
+    let navigation: NavProbe["navigation"] | null = null;
+    const mounted = await mountWithNavigation(
+      <BentoFor onNavigate={(target) => navigation!.to(projectIntegrationViewRef(target))} />,
+    );
+    navigation = mounted.current().navigation;
+    fireEvent.click(await screen.findByRole("button", { name: /Go to thread/ }));
+
+    expect(mounted.spies.to).toHaveBeenCalledOnce();
+    expect(mounted.spies.to.mock.calls[0]![0]).toStrictEqual({
+      kind: "extension-surface",
+      extensionId: "lens.testnexus",
+      extensionSurfaceId: "conversation",
+      params: { mode: "session", target: "hugo", projectId: "project-7" },
+      title: "hugo",
+    });
+    expect(mounted.spies.to.mock.calls[0]![0]).toStrictEqual(projectIntegrationViewRef(raw));
+    await waitFor(() => {
+      const main = mounted.current().layout.state.regions.main.activeSurfaceId;
+      expect(main ? mounted.current().layout.state.surfaces[main]?.params : null).toEqual(raw.params);
+    });
+    expect(openReports()).toHaveLength(0);
+  });
+
+  const FLEET_LINK: ProjectRuntimeLink = {
+    id: "link-1",
+    project_id: "project-7",
+    kind: "nexus-agent",
+    source: "http://127.0.0.1:8765",
+    target_id: "a_hugo",
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: { label: "hugo" },
+    provider_id: "lens.nexus",
+    integration_id: "nexus",
+  };
+
+  function FleetOpen() {
+    const fleet = useProjectLinkedFleet({ projectId: "project-7", links: [FLEET_LINK] });
+    const member = fleet.members[0];
+    return member ? (
+      <button type="button" onClick={() => fleet.open(member)}>
+        open-member
+      </button>
+    ) : null;
+  }
+
+  const nexusTarget = () => ({ ...valid(), extensionId: "lens.nexus" });
+
+  it("Fleet: a refused open navigates nowhere, records nothing, reports once and throws nothing", async () => {
+    await readyProvider("lens.nexus");
+    providerOpen = () => ({ ...nexusTarget(), surfaceId: "pane" });
+    const mounted = await mountWithNavigation(<FleetOpen />);
+    const before = mounted.surfaceIds();
+    const { uncaught, stop } = watchUncaught();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "open-member" }));
+    } finally {
+      stop();
+    }
+
+    expect(mounted.spies.to).not.toHaveBeenCalled();
+    expect(mounted.spies.record).not.toHaveBeenCalled();
+    expect(mounted.surfaceIds()).toEqual(before);
+    expect(uncaught).not.toHaveBeenCalled();
+    expectOneLoudRefusal("lens.nexus:projectIntegrations.open");
+  });
+
+  it("Fleet: a valid main open sends today's navigation request exactly once", async () => {
+    await readyProvider("lens.nexus");
+    const raw = nexusTarget();
+    providerOpen = () => raw;
+    const mounted = await mountWithNavigation(<FleetOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: "open-member" }));
+
+    expect(mounted.spies.to).toHaveBeenCalledOnce();
+    expect(mounted.spies.to.mock.calls[0]![0]).toStrictEqual(projectIntegrationViewRef(raw));
+    expect(openReports("lens.nexus:projectIntegrations.open")).toHaveLength(0);
+  });
+
+  it("Fleet: the genuine not-ready fallback still opens the provider's home", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.nexus", raw: openManifest("lens.nexus") }]),
+      entries: { "lens.nexus": () => new Promise(() => undefined) },
+    });
+    const mounted = await mountWithNavigation(<FleetOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: "open-member" }));
+
+    expect(mounted.spies.to).toHaveBeenCalledOnce();
+    expect(mounted.spies.to.mock.calls[0]![0]).toStrictEqual({
+      kind: "extension-surface",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "home",
+      params: { projectId: "project-7" },
+    });
+    expect(openReports("lens.nexus:projectIntegrations.open")).toHaveLength(0);
   });
 });
 

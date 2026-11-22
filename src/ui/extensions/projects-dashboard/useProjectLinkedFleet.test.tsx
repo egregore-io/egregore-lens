@@ -259,6 +259,23 @@ describe("useProjectLinkedFleet", () => {
     expect(open).not.toHaveBeenCalled();
     expect(mockTo).not.toHaveBeenCalled();
   });
+
+  it("navigates nowhere when the host refuses the open (null)", async () => {
+    const source = fakeSource();
+    const open = register(source);
+    const entry = registry.integrations[0] as { integration: { open: (input: unknown) => unknown } };
+    entry.integration.open = (input: unknown) => {
+      open(input);
+      return null;
+    };
+    const { result } = renderHook(() => useProjectLinkedFleet({ projectId: "p1", links: [link("l1")] }));
+    await act(async () => {});
+
+    act(() => result.current.open(result.current.members[0]!));
+
+    expect(open).toHaveBeenCalledOnce();
+    expect(mockTo).not.toHaveBeenCalled();
+  });
 });
 
 describe("useProjectLinkedFleet: provider isolation and current link values", () => {

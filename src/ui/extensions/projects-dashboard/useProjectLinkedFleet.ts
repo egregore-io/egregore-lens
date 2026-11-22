@@ -256,6 +256,8 @@ export function useProjectLinkedFleet({
         selectedId: member.linkId,
         runtimeLinks: links.filter((link) => link.project_id === projectId),
       });
+      // null: the host refused and already reported it.
+      if (!target) return;
       navigation.to(projectIntegrationViewRef(target));
     },
     [entries, links, navigation, projectId],

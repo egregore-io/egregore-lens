@@ -94,23 +94,26 @@ describe("vim in the Lens editor: opt-in and lazy", () => {
     expect(onChange).toHaveBeenLastCalledWith("a\r\nb\r\nc");
   });
 
-  it("turning vim off and on keeps the same view, text and history", async () => {
+  it("turning vim off and on keeps the same view, text, selection and history", async () => {
     const props = { editable: true, onChange: () => {}, path: "/w/a.md" } as const;
     const { container, rerender } = render(<CodeMirrorViewer contents="abc" {...props} />);
     await settle();
     const view = viewOf(container);
-    keys(view, "x");
+    keys(view, "x", "l");
     const depth = undoDepth(view.state);
+    expect(view.state.selection.main.head).toBe(1);
     prefs.editorVim = false;
     rerender(<CodeMirrorViewer contents="bc" {...props} />);
     await settle();
     expect(getCM(viewOf(container))).toBeNull();
+    expect(view.state.selection.main.head).toBe(1);
     prefs.editorVim = true;
     rerender(<CodeMirrorViewer contents="bc" {...props} />);
     await settle();
     expect(viewOf(container)).toBe(view);
     expect(getCM(view)).not.toBeNull();
     expect(view.state.doc.toString()).toBe("bc");
+    expect(view.state.selection.main.head).toBe(1);
     expect(undoDepth(view.state)).toBe(depth);
   });
 });

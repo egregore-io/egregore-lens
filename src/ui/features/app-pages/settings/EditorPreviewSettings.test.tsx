@@ -41,27 +41,23 @@ afterEach(() => {
 const page = () => render(<ExperimentalPage />);
 
 describe("editor preview settings", () => {
-  it("a preview build offers both switches, off, and Vim needs editor preview first", () => {
+  it("a preview build offers both switches, named and off, and Vim needs editor preview first", () => {
     page();
-    // ToggleRow's switch has no accessible name of its own (a pre-existing gap
-    // in the shared control), so the rows are located by their test ids.
-    expect(screen.getByText("Editor preview features")).toBeTruthy();
-    expect(screen.getByText("Vim keys in the editor")).toBeTruthy();
-    const preview = screen.getByTestId("editor-preview-switch");
-    const vim = screen.getByTestId("editor-vim-switch");
+    const preview = screen.getByRole("switch", { name: "Editor preview features" });
+    const vim = screen.getByRole("switch", { name: "Vim keys in the editor" });
     expect(preview.getAttribute("aria-checked")).toBe("false");
     expect(vim.getAttribute("aria-checked")).toBe("false");
     expect((vim as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(preview);
-    expect(screen.getByTestId("editor-preview-switch").getAttribute("aria-checked")).toBe("true");
-    expect((screen.getByTestId("editor-vim-switch") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("switch", { name: "Editor preview features" }).getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByRole("switch", { name: "Vim keys in the editor" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("a release build shows no editor preview switches", () => {
     flavor.preview = false;
     page();
-    expect(screen.queryByTestId("editor-preview-switch")).toBeNull();
-    expect(screen.queryByTestId("editor-vim-switch")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Editor preview features" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Vim keys in the editor" })).toBeNull();
     expect(screen.queryByText("Vim keys in the editor")).toBeNull();
   });
 });

@@ -20,8 +20,14 @@ export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   editorVim: false,
 };
 
+// The last write that could not be saved: until a save succeeds, it is what
+// readers see, so a change (an opt-out) takes effect in this window at once
+// instead of readers going back to the older stored value.
+let unsaved: ExperimentalSettings | null = null;
+
 export function readExperimentalSettings(): ExperimentalSettings {
   if (typeof window === "undefined") return DEFAULT_EXPERIMENTAL_SETTINGS;
+  if (unsaved) return unsaved;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_EXPERIMENTAL_SETTINGS;
@@ -45,8 +51,10 @@ export function writeExperimentalSettings(settings: ExperimentalSettings): void 
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    unsaved = null;
   } catch {
-    // Keep the in-memory setting alive if storage is unavailable.
+    // Storage is unavailable: keep the new setting in memory for this window.
+    unsaved = normalizeExperimentalSettings(settings);
   }
   for (const listener of listeners) listener();
 }

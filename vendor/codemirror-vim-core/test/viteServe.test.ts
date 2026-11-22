@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { describe, expect, it } from "vitest";
-import { VIM_PACKAGES, installedAdapterEntry, vimCoreGuard, vimUnavailableFallback } from "../../../vite/vimCoreGuard";
+import { VIM_PACKAGES, installedAdapterEntry, refusalModule, vimCoreGuard, vimUnavailableFallback } from "../../../vite/vimCoreGuard";
 import { provenance } from "../verifier.mjs";
 import { REPO, fixtureTree } from "./fixtureTree";
 
@@ -183,6 +183,11 @@ describe("the Vite vim core guard (real dev server)", () => {
       expect(refused!.code).toMatch(/not installed in this tree/);
     });
   }, 120000);
+
+  it("the editor's refusal fixture is exactly what the guard serves", () => {
+    const fixture = readFileSync(path.join(REPO, "src/ui/features/editor/__fixtures__/vimRefused.js"), "utf8");
+    expect(fixture).toBe(refusalModule("vim core: node_modules has .pnpm: not an npm install; the supported install is npm ci"));
+  });
 
   it("the test-runner fallback (no guard) also turns a missing vim into the refusal module", async () => {
     const bare = mkdtempSync(path.join(tmpdir(), "lens-vim-missing-"));

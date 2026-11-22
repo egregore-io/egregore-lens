@@ -19,9 +19,10 @@ const fileOf = (id: string) => id.split("?", 1)[0];
 const UNAVAILABLE = "\0lens-vim-unavailable:";
 const inside = (file: string, dir: string) => dir !== "" && (file === dir || file.startsWith(dir + path.sep));
 // What the browser gets instead of vim when vim cannot be verified: a module
-// that fails its own import with the reason (the editor shows it and offers a
-// retry). Never the vim code, never a stock fallback.
-const refusalModule = (reason: string) =>
+// that throws as it runs, with the reason, so only the importer's own failure
+// handling sees it (the editor shows the reason and how to recover). Never
+// the vim code, never a stock fallback.
+export const refusalModule = (reason: string) =>
   `throw new Error(${JSON.stringify(`Vim keys are unavailable: ${reason}`)});\nexport {};\n`;
 
 type Resolver = {

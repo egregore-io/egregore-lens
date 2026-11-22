@@ -158,21 +158,21 @@ describe("vim loading is fenced to the live editor and the latest request", () =
     expect(getCM(second)).not.toBeNull();
   });
 
-  it("a failed load leaves ordinary editing usable, shows the reason here, and retries on request", async () => {
-    loader.fail = new Error("chunk refused");
+  it("a failed load leaves ordinary editing usable and says here how to recover; no Retry, nothing reloads", async () => {
+    loader.fail = new TypeError("Failed to fetch dynamically imported module: x.js");
     const onChange = vi.fn();
     const { container } = render(<CodeMirrorViewer contents="abc" editable onChange={onChange} path="/w/a.md" />);
     await settle();
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("chunk refused");
+    expect(alert.textContent).toContain("Failed to fetch dynamically imported module: x.js");
+    expect(alert.textContent).toMatch(/save your work, then reload Lens/);
+    expect(alert.querySelector("button")).toBeNull();
     const view = viewOf(container);
     expect(getCM(view)).toBeNull();
     act(() => view.dispatch({ changes: { from: 3, insert: "d" }, userEvent: "input.type" }));
     expect(onChange).toHaveBeenLastCalledWith("abcd");
-    loader.fail = null;
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); await new Promise((r) => setTimeout(r, 0)); });
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(getCM(view)).not.toBeNull();
+    // The same editor and draft: nothing reloaded or replaced it.
+    expect(viewOf(container)).toBe(view);
   });
 
   it("a failure that arrives after vim was turned off is not shown", async () => {
@@ -204,16 +204,6 @@ describe("vim behaviour inside Lens", () => {
     expect(vb.state.doc.toString()).toBe("alpha\nbeta\nalpha");
   });
 
-  it("read-only means motions only", async () => {
-    const { container } = render(<CodeMirrorViewer contents={"one\ntwo"} path="/w/a.md" />);
-    await settle();
-    const view = viewOf(container);
-    keys(view, "l", "l");
-    expect(view.state.selection.main.head).toBe(2);
-    keys(view, "x", "d", "d", "p", "i");
-    expect(view.state.doc.toString()).toBe("one\ntwo");
-  });
-
   it(":w saves the requesting editor once through its own save path, and no other", async () => {
     const saveA = vi.fn();
     const saveB = vi.fn();
@@ -237,6 +227,69 @@ describe("vim behaviour inside Lens", () => {
     keys(viewOf(container), '"', "+", "y", "y");
     expect(writeText).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Register "+ is not available');
+  });
+});
+
+describe("read-only: motions only, with no vim command machinery", () => {
+  const dom = (container: HTMLElement, ...sequence: Array<string | KeyboardEventInit>) => {
+    const content = container.querySelector(".cm-content") as HTMLElement;
+    for (const key of sequence) fireEvent.keyDown(content, typeof key === "string" ? { key } : key);
+  };
+
+  it("a read-only pane is keyboard-reachable and moves with vim motions; nothing edits, yanks, records or saves", async () => {
+    const onSave = vi.fn();
+    const { container } = render(<CodeMirrorViewer contents={"one two\nthree"} onSave={onSave} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    expect(getCM(view)).toBeNull();
+    const content = container.querySelector(".cm-content") as HTMLElement;
+    expect(content.getAttribute("tabindex")).toBe("0");
+    act(() => content.focus());
+    expect(document.activeElement).toBe(content);
+    dom(container, "l", "l");
+    expect(view.state.selection.main.head).toBe(2);
+    dom(container, "j");
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(2);
+    Vim.getRegisterController().pushText("a", "yank", "ordinary", false, false);
+    dom(container, "x", "d", "d", "p", '"', "a", "y", "y", "q", "a", "i", ":", "w", "Enter");
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+    expect(Vim.getRegisterController().getRegister("a").toString()).toBe("ordinary");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("a read-only pane leaves an editable pane's registers alone", async () => {
+    const editable = render(<CodeMirrorViewer contents="kept" editable onChange={() => {}} path="/w/b.md" />);
+    const viewer = render(<CodeMirrorViewer contents="viewed" path="/w/a.md" />);
+    await settle();
+    keys(viewOf(editable.container), '"', "a", "y", "y");
+    expect(Vim.getRegisterController().getRegister("a").toString()).toBe("kept\n");
+    dom(viewer.container, '"', "a", "y", "y");
+    expect(Vim.getRegisterController().getRegister("a").toString()).toBe("kept\n");
+  });
+
+  it("switching editable -> read-only -> editable swaps vim for motions and back", async () => {
+    const props = { onChange: () => {}, path: "/w/a.md" } as const;
+    const { container, rerender } = render(<CodeMirrorViewer contents="abc def" editable {...props} />);
+    await settle();
+    const view = viewOf(container);
+    expect(getCM(view)).not.toBeNull();
+    rerender(<CodeMirrorViewer contents="abc def" {...props} />);
+    await settle();
+    expect(getCM(view)).toBeNull();
+    dom(container, "w");
+    expect(view.state.selection.main.head).toBeGreaterThan(0);
+    dom(container, "x");
+    expect(view.state.doc.toString()).toBe("abc def");
+    rerender(<CodeMirrorViewer contents="abc def" editable {...props} />);
+    await settle();
+    expect(getCM(view)).not.toBeNull();
+  });
+
+  it("external refreshes still reach a read-only pane", async () => {
+    const { container, rerender } = render(<CodeMirrorViewer contents="old" path="/w/a.md" />);
+    await settle();
+    rerender(<CodeMirrorViewer contents="new text" path="/w/a.md" />);
+    expect(viewOf(container).state.doc.toString()).toBe("new text");
   });
 });
 
@@ -284,14 +337,34 @@ describe("vim and Lens's keys (real propagation)", () => {
     expect(container.querySelector(".cm-search")).not.toBeNull();
   });
 
-  it("no shortcut fires during IME composition", async () => {
+  it("IME: composing keys reach neither vim nor Lens's shortcuts, and are NOT canceled", async () => {
     const onSave = vi.fn();
-    const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} onSave={onSave} path="/w/a.md" />);
+    const onChange = vi.fn();
+    const { container } = render(<><Palette /><CodeMirrorViewer contents="one" editable onChange={onChange} onSave={onSave} path="/w/a.md" /></>);
     await settle();
     const view = viewOf(container);
-    fireEvent.keyDown(container.querySelector(".cm-content")!, { key: "s", ctrlKey: true, isComposing: true });
-    fireEvent.keyDown(container.querySelector(".cm-content")!, { key: "x", isComposing: true });
-    expect(onSave).not.toHaveBeenCalled();
+    const content = view.contentDOM;
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      act(() => { content.dispatchEvent(event); });
+      return event;
+    };
+    expect(press({ key: "x", isComposing: true }).defaultPrevented).toBe(false);
     expect(view.state.doc.toString()).toBe("one");
+    expect(press({ key: "s", ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(press({ key: "k", ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false);
+    expect(overlays.opened).toBe(0);
+    // Ordinary composed text arrives as editor input and is kept as text.
+    act(() => view.dispatch({ changes: { from: 0, insert: "あ" }, userEvent: "input.type.compose" }));
+    expect(onChange).toHaveBeenLastCalledWith("あone");
+    // Positive controls, not composing: vim acts, save and palette fire once.
+    press({ key: "x" });
+    expect(view.state.doc.toString()).toBe("one");
+    press({ key: "s", ctrlKey: true });
+    expect(onSave).toHaveBeenCalledTimes(1);
+    press({ key: "k", ctrlKey: true });
+    expect(overlays.opened).toBe(1);
   });
+
 });

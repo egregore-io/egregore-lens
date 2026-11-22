@@ -20,7 +20,7 @@ import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
-import { VimMode, lensExternalChange } from "./features/vimMode";
+import { VimMode, type VimRecovery } from "./features/vimMode";
 import { effectiveVim } from "./vimSettings";
 import {
   readExperimentalSettings,
@@ -28,6 +28,13 @@ import {
 } from "@/stores/workbench/appChrome/experimentalSettings";
 
 const readVimWanted = () => effectiveVim(readExperimentalSettings());
+
+// What the editor says after a failed vim load (editing always keeps working).
+const VIM_RECOVERY: Record<VimRecovery, string> = {
+  reload: "Editing works as usual. To try again, save your work, then reload Lens.",
+  restart:
+    "Editing works as usual. To use Vim keys, fix the install (npm ci), restart the dev server, then save your work and reload Lens.",
+};
 
 export default function CodeMirrorViewer({
   contents,
@@ -149,6 +156,10 @@ export default function CodeMirrorViewer({
   }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
 
   useEffect(() => {
+    vimMode.setEditable(editable);
+  }, [vimMode, editable]);
+
+  useEffect(() => {
     vimMode.setEnabled(vimWanted);
   }, [vimMode, vimWanted]);
 
@@ -206,7 +217,7 @@ export default function CodeMirrorViewer({
     try {
       view.dispatch({
         changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
-        annotations: [Transaction.addToHistory.of(false), lensExternalChange.of(true)],
+        annotations: Transaction.addToHistory.of(false),
       });
     } finally {
       applyingExternalContentRef.current = false;
@@ -241,10 +252,7 @@ export default function CodeMirrorViewer({
       {vimStatus.kind === "failed" ? (
         // Local to this editor: ordinary editing keeps working.
         <div className="code-editor-vim-status" role="alert">
-          Vim keys couldn&apos;t load: {vimStatus.reason}{" "}
-          <button type="button" className="lens-button" onClick={() => vimMode.retry()}>
-            Retry
-          </button>
+          <span>Vim keys couldn&apos;t load: {vimStatus.reason}</span> <span>{VIM_RECOVERY[vimStatus.recovery]}</span>
         </div>
       ) : null}
     </>

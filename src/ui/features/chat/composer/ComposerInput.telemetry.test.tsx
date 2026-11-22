@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import postcss from "postcss";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
@@ -85,6 +87,21 @@ function contract(
   };
 }
 
+function modelComposer(profile: Partial<ChatProfileAddOnCapability>, chatId = "model-test", submit = vi.fn()) {
+  const chat = createChatPlaneContract().buildConversation({
+    identity: { chatId, scope: "primary" },
+    transcript: { messages: [], rows: [] },
+    composer: { submit },
+    addOns: { profile: {
+      activeModel: { provider: "opaque/current", reasoningEffort: "auto" },
+      activeProfile: null, apiMode: "stream", listModelGroups: async () => [],
+      refreshProfiles() {}, setApiMode() {}, setModel() {}, switchProfile() {},
+      ...profile,
+    } },
+  });
+  return <ChatContractProvider contract={chat}><ComposerInput value="Unsent draft" /></ChatContractProvider>;
+}
+
 describe("ComposerInput context and usage affordance", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -140,6 +157,73 @@ describe("ComposerInput context and usage affordance", () => {
       },
     } }}><ComposerInput /></ChatContractProvider>);
     expect(screen.getByRole("button", { name: "next-model" }).querySelector("svg[width='14']")).toBeNull();
+  });
+
+  it.each([
+    ["configured", "Configured Current Model."],
+    ["response-reported", "Running Current Model (response-reported)."],
+  ])("keeps %s evidence in the next-turn choice's tooltip and accessible text", (_evidence, current) => {
+    const title = `Selected Next Model for the next turn. ${current}`;
+    render(modelComposer({
+      desiredModel: { provider: "opaque/next", reasoningEffort: "auto" },
+      presentation: { label: "Next Model", title, readOnly: false },
+    }));
+    const chip = screen.getByText("Next Model").closest("button")!;
+    expect(chip.title).toBe(title);
+    expect(screen.queryByRole("button", { description: title }) ??
+      screen.getByRole("button", { name: title })).toBe(chip);
+  });
+
+  it("shows a read-only model label and provider title without a switch action", () => {
+    const title = "Configured Current Model. Model selection is read-only here.";
+    const listModelGroups = vi.fn(async () => []);
+    render(modelComposer({
+      activeModel: null, listModelGroups,
+      presentation: { label: "Current Model", title, readOnly: true },
+    }));
+    const chip = screen.getByTitle(title);
+    expect(chip.textContent).toContain("Current Model");
+    expect(chip.closest("button, [role=button], [aria-haspopup]")).toBeNull();
+    expect(chip.querySelector(".lucide-chevron-down")).toBeNull();
+    fireEvent.click(chip);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(listModelGroups).not.toHaveBeenCalled();
+    expect(providerPort.listProviders).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["focus", "recovery", "owner-a"], ["hover", "owner change", "owner-b"],
+  ])("explains a closed catalog failure on %s and clears its warning on %s", async (interaction, _change, nextOwner) => {
+    const reason = "Model catalog unavailable.";
+    const submit = vi.fn();
+    const setModel = vi.fn();
+    const listModelGroups = vi.fn(async () => []);
+    const profile = { setModel, listModelGroups, presentation: {
+      label: "Current Model", title: "Configured Current Model.", readOnly: true,
+    } };
+    const view = render(modelComposer({
+      ...profile, presentation: { ...profile.presentation, catalogWarning: reason },
+    }, "owner-a", submit));
+    expect(screen.getByText("Current Model")).toBeTruthy();
+    const warning = screen.getByRole("img", { name: /catalog/i });
+    expect(warning.tabIndex).toBe(0);
+    if (interaction === "focus") {
+      act(() => warning.focus());
+      expect(document.activeElement).toBe(warning);
+    } else {
+      fireEvent.pointerMove(warning);
+    }
+    expect((await screen.findByRole("tooltip", { hidden: true }, { timeout: 2000 })).textContent).toContain(reason);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    expect(listModelGroups).not.toHaveBeenCalled();
+    expect(providerPort.listProviders).not.toHaveBeenCalled();
+
+    view.rerender(modelComposer(profile, nextOwner, submit));
+    expect(screen.getByText("Current Model")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /catalog/i })).toBeNull();
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
   });
 
   it("shows the reported model in the dropdown trigger independently of catalog availability", async () => {

@@ -39,7 +39,8 @@ desired choice, and reported active choice. State is never migrated by name.
 
 For each exact key Lens may store:
 
-- `catalog`: latest target-returned catalog and revision;
+- `catalog`: validated July configured-prompt catalog, or `null`;
+- `acpCatalog`: display projection from a valid v1 catalog, when supplied;
 - `desired`: the user's current choice for a future submit;
 - `reportedActive`: the last selection reported in a completed Nexus receipt
   from native acknowledgement.
@@ -48,6 +49,29 @@ Lens does not persist a server-side selection revision or infer native active
 state from the requested value.
 
 ## Catalog and picker
+
+### Closed model chip
+
+`ChatProfileAddOnCapability` accepts an optional provider-neutral field:
+
+```ts
+presentation?: { label?: string; title: string; readOnly: boolean; catalogWarning?: string };
+```
+
+`ModelChip` displays the supplied human label and keeps the opaque ID for
+selection. The provider's title describes the evidence. When the next-turn
+choice differs, the title identifies both that choice and the available
+current evidence. Only a response-reported observation from the bound live
+runtime supports “Running”. Configuration, turn selection, and an applied
+receipt each describe a different fact.
+
+`readOnly` renders a label with the supplied title and no dropdown or
+switch action. A failed catalog read preserves any independently known
+model label. The closed chip shows a warning icon whose safe, provider-supplied
+reason is available on hover and keyboard focus. The warning belongs to the
+current owner and clears on recovery. Loading and an absent model report
+do not by themselves produce warnings. Providers omitting `presentation`
+retain their existing chip and picker behavior.
 
 ### Installed Gateway v1
 
@@ -100,6 +124,11 @@ native config ID and value. `session/set_mode` changes mode and
 `session/cancel` cancels. Legacy native models are read-only. The Gateway
 requires configure authority for a setter. See `docs/rest-api.md:128`,
 `:147`, and `:162` in Nexus.
+
+At this pin Lens stores `catalog: null` for v1. Its `setModel` consumes
+only a selectable July catalog. The v1 chip therefore stays read-only
+even when the Gateway advertises a setter and choices. It never opens the
+workspace picker as a fallback.
 
 Headed Claude inherits the default native state with revision 0, null native
 session, and no methods. Its model projection has empty configuration arrays

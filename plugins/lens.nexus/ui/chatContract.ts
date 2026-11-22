@@ -509,14 +509,49 @@ export function createNexusSessionModelProfile(options: {
     ? catalog.current : null;
   const reportedActive = reported ?? (configured ? { modelId: configured.id }
     : options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null);
-  const effort = configured && configured.id === reportedActive?.modelId &&
-    (!reported || options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId)
-    ? catalog?.effort : null;
+  const reportCatalog = reported && options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId
+    ? catalog : undefined;
+  const matchesConfigured = configured && configured.id === reportedActive?.modelId && (!reported || !!reportCatalog);
+  const effort = matchesConfigured ? catalog?.effort : null;
   const desired = options.snapshot.desired;
+  const julyCatalog = options.snapshot.catalog;
+  const readOnly = julyCatalog?.availability !== "selectable";
+  const catalogError = options.snapshot.catalogError;
+  // Only the local validation diagnostic has known safe contents. Transport
+  // errors can include URLs, credentials or whole response bodies.
+  const catalogWarning = catalogError === undefined ? undefined
+    : catalogError === "Nexus returned an invalid exact-session model catalog"
+      ? "The session returned an invalid model catalog."
+      : "The session model catalog request failed.";
+  const julyLabel = (id: string) => julyCatalog?.models?.find(model => model.id === id)?.displayName ?? id;
+  const currentLabel = matchesConfigured ? configured.label : reportedActive &&
+    (reportCatalog?.choices.find(choice => choice.id === reportedActive.modelId)?.label ?? julyLabel(reportedActive.modelId));
+  const desiredLabel = desired && julyLabel(desired.modelId);
+  const modelWithEffort = effort ? `${currentLabel} · ${effort.label}` : currentLabel;
+  let currentTitle: string;
+  if (reported && modelWithEffort) currentTitle = reported.title(modelWithEffort);
+  else if (configured) currentTitle = `Configured ${modelWithEffort}.`;
+  else if (modelWithEffort) currentTitle = `Acknowledged ${modelWithEffort}.`;
+  else if (desired) currentTitle = "No model is reported as running.";
+  else currentTitle = readOnly ? "No model reported." : "No model selected.";
+  const selectedTitle = desired
+    ? `Selected ${currentLabel ? desiredLabel : desired.modelId} for the next turn. `
+    : "";
+  let actionTitle: string;
+  if (catalogWarning) actionTitle = catalogWarning;
+  else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
+  else if (readOnly) actionTitle = catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
+  else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
   const refresh = async () => {
     await options.refreshCatalog();
   };
   return {
+    presentation: {
+      label: desiredLabel ?? currentLabel ?? undefined,
+      title: `${selectedTitle}${currentTitle} ${actionTitle}`,
+      readOnly,
+      ...(catalogWarning && { catalogWarning }),
+    },
     activeModel: reportedActive
       ? { provider: reportedActive.modelId, reasoningEffort: profileEffort(effort?.id) }
       : null,
@@ -587,16 +622,21 @@ function profileEffort(value: string | undefined): ReasoningEffort {
 }
 
 function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined) {
-  if (!snapshot || snapshot.phase !== "ready" || snapshot.report.invalid) return null;
+  if (!snapshot || snapshot.phase !== "ready" || snapshot.closed || snapshot.report.invalid) return null;
   const runtime = snapshot.runtime;
   const binding = snapshot.report.binding;
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
     || !runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || !report?.observerActive) return null;
-  for (const [slot, description] of [[report.responseReported, "response"], [report.turnSelected, "turn selection"], [report.configured, "configured"]] as const) {
+  for (const [slot, description, title] of [
+    [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
+    [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],
+    [report.configured, "configured", (label: string) => `Configured ${label}.`],
+  ] as const) {
     if (slot.status === "observed") return {
       modelId: slot.observation.modelId,
       description,
+      title,
       brand: slot.observation.providerId ?? runtime.harness,
     };
   }

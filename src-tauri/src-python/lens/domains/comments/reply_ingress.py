@@ -1,0 +1,388 @@
+"""The local reply door's socket ingress (C39, slice 2).
+
+A user-only filesystem Unix socket into the LIVE Lens backend, for one profile
+(data home): ``<data home>/comment-reply/reply.sock``. The helper command
+(``lens_reply.py``, stdlib only) reads a reply capability from its 0600
+credential file, takes the reply body on stdin and hands both to this socket;
+the backend admits the reply with ``capabilities.admit_local_reply`` under a
+``ReplyPeer`` built here from the connection's kernel peer credentials.
+
+Rules:
+
+- One owner per profile: an exclusive ``flock`` on ``comment-reply/ingress.lock``
+  is held for the door's whole life. Without it the door does not start and
+  never unlinks anything (another live Lens owns the endpoint). With it, a
+  leftover socket of this user is stale and is replaced; anything else at the
+  path is refused and left in place.
+- The parent ``comment-reply`` directory is a private 0700 directory of this
+  user (created if missing, never chmodded or adopted otherwise), and the
+  socket is 0600. Peers are checked with ``SO_PEERCRED``: another account is
+  closed without an answer. Linux only in this slice; elsewhere the door is
+  unavailable and admission refuses.
+- One frame each way: a 4-byte big-endian length, then one UTF-8 JSON object.
+  Request ``{"v": 1, "request_id", "token" (base64url), "body", "metadata"?}``,
+  nothing else. Response ``{"v": 1, "ok": true, "reply_ref", "reply_entry_id",
+  "accepted_at_ms"}`` or ``{"v": 1, "ok": false, "code"}``. Codes only: no
+  secret, digest or content is ever returned, logged or put in an error.
+- Bounded: frames at most ``FRAME_MAX`` bytes, a read and a write deadline,
+  at most ``MAX_CONNECTIONS`` in progress (then ``busy``). No queue, no
+  retry, no TCP, no fallback to files or direct database writes: when Lens is
+  closed the helper fails explicitly.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import fcntl
+import json
+import logging
+import os
+import socket
+import stat
+import struct
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SOCKET_NAME = "reply.sock"
+LOCK_NAME = "ingress.lock"
+PROTOCOL_VERSION = 1
+FRAME_MAX = 128 * 1024
+READ_DEADLINE_S = 5.0
+WRITE_DEADLINE_S = 5.0
+MAX_CONNECTIONS = 4
+#: Linux ``sun_path`` holds 108 bytes including the terminating NUL.
+SUN_PATH_MAX = 107
+HELPER_PATH = Path(__file__).resolve().with_name("lens_reply.py")
+_REQUEST_KEYS = {"v", "request_id", "token", "body"}
+_OPTIONAL_KEYS = {"metadata"}
+
+
+@dataclass(frozen=True)
+class IngressStatus:
+    state: str  # "listening" | "unavailable" | "stopped"
+    reason: str = ""
+    socket_path: str = ""
+
+
+def _data_home() -> Path:
+    from lens.domains.comments.authority import _data_home as home
+
+    return Path(os.path.abspath(home()))
+
+
+def socket_path() -> Path:
+    """Where this profile's door listens (under the CONFIGURED data home)."""
+    return _data_home() / "comment-reply" / SOCKET_NAME
+
+
+def _this_uid() -> int:
+    return os.geteuid()
+
+
+def _private(st: os.stat_result) -> bool:
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not stat.S_IMODE(st.st_mode) & 0o077
+
+
+def _open_reply_dir() -> int:
+    """The private ``comment-reply`` directory, created 0700 if missing.
+
+    The configured data home and ``comment-reply`` must be real directories
+    (never symlinks) owned by this user with no group or other bits.
+    """
+    home = _data_home()
+    try:
+        if not _private(os.lstat(home)):
+            raise RuntimeError("the data home must be a private directory owned by this user")
+    except FileNotFoundError as exc:
+        raise RuntimeError("the data home is missing") from exc
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.mkdir("comment-reply", 0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        if not _private(os.stat("comment-reply", dir_fd=fd, follow_symlinks=False)):
+            raise RuntimeError("the reply directory must be a private directory owned by this user")
+        child = os.open("comment-reply", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+    if not _private(os.fstat(child)):
+        os.close(child)
+        raise RuntimeError("the reply directory must be a private directory owned by this user")
+    return child
+
+
+class _FrameError(Exception):
+    pass
+
+
+async def _read_frame(reader: asyncio.StreamReader) -> Any:
+    header = await reader.readexactly(4)
+    (size,) = struct.unpack(">I", header)
+    if size < 2 or size > FRAME_MAX:
+        raise _FrameError
+    data = await reader.readexactly(size)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise _FrameError from exc
+
+
+def _frame(value: dict[str, Any]) -> bytes:
+    data = json.dumps({"v": PROTOCOL_VERSION, **value}, separators=(",", ":")).encode("utf-8")
+    return struct.pack(">I", len(data)) + data
+
+
+def _refusal(code: str) -> dict[str, Any]:
+    return {"ok": False, "code": code}
+
+
+def _peer_credentials(sock: Any) -> tuple[int, int]:
+    """``(pid, uid)`` of the connected peer, from the kernel (``SO_PEERCRED``)."""
+    raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid, uid, _gid = struct.unpack("3i", raw)
+    return pid, uid
+
+
+def _token(value: Any) -> bytes | None:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        return None
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (binascii.Error, ValueError):
+        return None
+
+
+class ReplyIngress:
+    """One profile's reply door. ``start`` never raises: it reports a status."""
+
+    def __init__(self, app_handle: Any) -> None:
+        self._app_handle = app_handle
+        self._server: asyncio.base_events.Server | None = None
+        self._lock_fd: int | None = None
+        self._dir_fd: int | None = None
+        self._inode: tuple[int, int] | None = None
+        self._binding: str | None = None
+        self._path: Path | None = None
+        self._active = 0
+        self.status = IngressStatus("stopped")
+
+    def listening(self) -> bool:
+        """True while this door serves the CURRENT profile at its own socket."""
+        from lens.domains.comments.authority import profile_binding_or_unavailable
+
+        if self._server is None or self._path is None or self._inode is None:
+            return False
+        if self._binding != profile_binding_or_unavailable() or self._path != socket_path():
+            return False
+        try:
+            st = os.lstat(self._path)
+        except OSError:
+            return False
+        return (st.st_dev, st.st_ino) == self._inode
+
+    async def start(self) -> IngressStatus:
+        try:
+            self.status = await self._start()
+        except Exception as exc:  # noqa: BLE001 - the door is optional; Lens keeps running
+            logger.warning("[comments] the reply door did not start (%s)", type(exc).__name__)
+            self._release()
+            self.status = IngressStatus("unavailable", "the reply door could not start")
+        return self.status
+
+    async def _start(self) -> IngressStatus:
+        from lens.domains.comments.authority import profile_binding
+
+        if not hasattr(socket, "SO_PEERCRED") or not sys.platform.startswith("linux"):
+            return IngressStatus("unavailable", "the reply door needs Linux peer credentials")
+        path = socket_path()
+        if len(os.fsencode(path)) > SUN_PATH_MAX:
+            return IngressStatus("unavailable", "the data home path is too long for a socket")
+        binding = profile_binding()
+        self._dir_fd = _open_reply_dir()
+        lock_fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                          dir_fd=self._dir_fd)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lock_fd)
+            self._release()
+            return IngressStatus("unavailable", "another Lens owns this profile's reply door")
+        self._lock_fd = lock_fd
+        # Holding the lock, a leftover socket of ours is stale; anything else stays.
+        try:
+            st = os.stat(SOCKET_NAME, dir_fd=self._dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid():
+                self._release()
+                return IngressStatus("unavailable", "something else is at the reply door's path")
+            os.unlink(SOCKET_NAME, dir_fd=self._dir_fd)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(path))
+            os.chmod(path, 0o600)
+            bound = os.lstat(path)
+            sock.listen(8)
+            sock.setblocking(False)
+            self._server = await asyncio.start_unix_server(self._serve, sock=sock)
+        except BaseException:
+            sock.close()
+            self._release()
+            raise
+        self._inode = (bound.st_dev, bound.st_ino)
+        self._binding = binding
+        self._path = path
+        logger.info("[comments] reply door listening for this profile")
+        return IngressStatus("listening", "", str(path))
+
+    async def stop(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+            try:
+                await asyncio.wait_for(server.wait_closed(), 2)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                pass
+        # Unlink only our own endpoint, and only while we still hold the lock.
+        if self._path is not None and self._inode is not None and self._lock_fd is not None:
+            try:
+                st = os.lstat(self._path)
+                if (st.st_dev, st.st_ino) == self._inode:
+                    os.unlink(self._path)
+            except OSError:
+                pass
+        self._release()
+        self.status = IngressStatus("stopped")
+
+    def _release(self) -> None:
+        if self._lock_fd is not None:
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._lock_fd)
+            self._lock_fd = None
+        if self._dir_fd is not None:
+            os.close(self._dir_fd)
+            self._dir_fd = None
+        self._inode = None
+        self._path = None
+        self._binding = None
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            try:
+                pid, uid = _peer_credentials(writer.get_extra_info("socket"))
+            except (OSError, struct.error, AttributeError):
+                return
+            if uid != _this_uid():
+                return  # another account: closed without an answer
+            if self._active >= MAX_CONNECTIONS:
+                await self._answer(writer, _refusal("busy"))
+                return
+            self._active += 1
+            try:
+                try:
+                    request = await asyncio.wait_for(_read_frame(reader), READ_DEADLINE_S)
+                except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+                    return
+                except _FrameError:
+                    await self._answer(writer, _refusal("invalid"))
+                    return
+                await self._answer(writer, await self._admit(request, pid, uid))
+            finally:
+                self._active -= 1
+        finally:
+            writer.close()
+
+    async def _answer(self, writer: asyncio.StreamWriter, value: dict[str, Any]) -> None:
+        try:
+            writer.write(_frame(value))
+            await asyncio.wait_for(writer.drain(), WRITE_DEADLINE_S)
+        except (asyncio.TimeoutError, OSError):
+            pass
+
+    async def _admit(self, request: Any, pid: int, uid: int) -> dict[str, Any]:
+        from lens.domains.comments import capabilities
+        from lens.domains.comments.authority import (
+            _HOST,
+            ProfileBindingUnavailable,
+            ReplyPeer,
+            profile_binding,
+            read_store_identity,
+        )
+        from lens.domains.comments.availability import CommentStoreUnavailable
+        from lens.domains.comments.threads import _comment_read
+
+        if not isinstance(request, dict) or request.get("v") != PROTOCOL_VERSION:
+            return _refusal("invalid")
+        keys = set(request)
+        if not _REQUEST_KEYS <= keys or keys - _REQUEST_KEYS - _OPTIONAL_KEYS:
+            return _refusal("invalid")
+        if not isinstance(request["body"], str) or not isinstance(request["request_id"], str):
+            return _refusal("invalid")
+        token = _token(request["token"])
+        if token is None:
+            return _refusal("invalid_capability")
+        try:
+            with _comment_read() as conn:
+                store_id = read_store_identity(conn)
+            peer = ReplyPeer(
+                uid=uid, pid=pid, transport="unix_socket", store_identity_id=store_id,
+                profile_binding=profile_binding(), _token=_HOST,
+            )
+            receipt = await capabilities.admit_local_reply(
+                request["request_id"], token, request["body"], request.get("metadata"), peer,
+                self._app_handle,
+            )
+        except capabilities.ReplyRefused as refused:
+            return _refusal(refused.code)
+        except CommentStoreUnavailable:
+            return _refusal("store_unavailable")
+        except ProfileBindingUnavailable:
+            return _refusal("invalid_capability")
+        except RuntimeError:
+            return _refusal("invalid")
+        except Exception as exc:  # noqa: BLE001 - one connection never takes the door down
+            logger.warning("[comments] a reply could not be admitted (%s)", type(exc).__name__)
+            return _refusal("failed")
+        return {
+            "ok": True,
+            "reply_ref": receipt.reply_ref,
+            "reply_entry_id": receipt.reply_entry_id,
+            "accepted_at_ms": receipt.accepted_at_ms,
+        }
+
+
+_DOOR: ReplyIngress | None = None
+
+
+async def start_reply_ingress(app_handle: Any) -> IngressStatus:
+    """Start this process's door for the configured profile (idempotent)."""
+    global _DOOR
+    if _DOOR is not None and _DOOR.listening():
+        return _DOOR.status
+    if _DOOR is not None:
+        await _DOOR.stop()
+    _DOOR = ReplyIngress(app_handle)
+    return await _DOOR.start()
+
+
+async def stop_reply_ingress() -> None:
+    global _DOOR
+    door, _DOOR = _DOOR, None
+    if door is not None:
+        await door.stop()
+
+
+def listening_door() -> Path | None:
+    """This profile's socket path while this process's door serves it, else None."""
+    if _DOOR is None or not _DOOR.listening():
+        return None
+    return socket_path()

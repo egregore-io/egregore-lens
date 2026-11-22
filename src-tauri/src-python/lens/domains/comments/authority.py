@@ -61,10 +61,10 @@ def profile_binding_or_unavailable() -> str:
 
 # ---------------------------------------------------------------------------
 # Trusted inputs. Constructed only by host code holding ``_HOST``; never from
-# wire data, JSON or caller fields. In this slice no production code path
-# constructs either (tests use a fixture factory): issuance from the UI or the
-# wire, live sending and reply intake wait for bundled-consumer admission (C34)
-# and socket peer validation (slice 2).
+# wire data, JSON or caller fields. Production code builds each in one place:
+# ``delivery.host_admission_authority`` (the OS user's Send, for
+# ``comments.entry_admit``) and the socket ingress (``reply_ingress``, from
+# kernel peer credentials). Tests also use a fixture factory.
 # ---------------------------------------------------------------------------
 
 _HOST = object()

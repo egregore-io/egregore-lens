@@ -303,7 +303,12 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.recipients_list",
         "comments.recipient_add",
         "comments.recipient_remove",
-    }, "no edit, delete, relay, admission or receipt wire exists"
+        # The send side (delivery slice): admission under the host's own
+        # authority, and receipts of returned evidence. Still no edit, delete
+        # or relay verb, and no wire verb records an agent reply.
+        "comments.entry_admit",
+        "comments.receipt_record",
+    }, "no edit, delete, relay or agent-reply wire exists"
 
 
 # ---------------------------------------------------------------------------

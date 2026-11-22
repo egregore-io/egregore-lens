@@ -2,17 +2,18 @@
 
 A comment thread hangs off a typed SUBJECT (a task, a range of a file, later
 other kinds). Its comments are append-only. Its recipients are an explicit
-selection stored on the thread. Delivery (not built) is shaped as a frozen
-per-comment recipient snapshot plus append-only receipts per snapshot row.
-Storing or listing a thread never reads files, sends messages or edits
-anything.
+selection stored on the thread. Delivery is a frozen per-comment recipient
+snapshot (admitted under the host's authority, one reply capability per
+recipient) plus append-only receipts per snapshot row; the backend never sends
+anything itself. Storing or listing a thread never reads files, sends
+messages or edits anything.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CommentRecipientIdentity(BaseModel):
@@ -335,8 +336,61 @@ class CommentReplyReceipt(BaseModel):
     accepted_at_ms: int
 
 
+class CommentEntryAdmitRecipient(BaseModel):
+    """One active thread recipient to admit, with the label replies are filed under."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_recipient_id: str
+    label: str
+
+
+class CommentEntryAdmitArgs(BaseModel):
+    """``comments.entry_admit``: admit a saved local comment for delivery to
+    1 to 32 explicit thread recipients, under the host's own authority (the
+    caller supplies no authority, evidence or mention fields)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: str
+    recipients: list[CommentEntryAdmitRecipient] = Field(min_length=1, max_length=32)
+
+
+class CommentDeliveryRecipient(BaseModel):
+    """One admitted recipient: its capability state, latest receipt and the
+    exact message to send it. Never the secret, its digest or its path."""
+
+    snapshot_id: str
+    recipient: CommentRecipientIdentity
+    label: str
+    request_id: str
+    capability_state: str
+    expires_at_ms: int
+    #: ``present`` or ``unavailable``: a reply cannot be accepted without it.
+    credential: str
+    #: True only while the reply key can answer: ``issued``, not expired and
+    #: its credential present. The renderer sends the message only then.
+    reply_ready: bool = False
+    #: The recipient's latest receipt state, or None when none was recorded.
+    delivery_state: str | None = None
+    #: Plain text: the task, the comment and the exact reply command.
+    message: str
+
+
+class CommentEntryAdmitResult(BaseModel):
+    entry_id: str
+    #: The comment's display alias ``TH-<n>#<m>``.
+    entry_ref: str
+    #: True when an identical earlier admission was returned unchanged.
+    replayed: bool = False
+    recipients: list[CommentDeliveryRecipient] = []
+
+
 class CommentReceiptArgs(BaseModel):
-    """Record delivery evidence for one snapshot recipient (send-side; not a wire verb)."""
+    """``comments.receipt_record``: record the provider's returned delivery
+    evidence for one snapshot recipient."""
+
+    model_config = ConfigDict(extra="forbid")
 
     entry_recipient_id: str
     state: str

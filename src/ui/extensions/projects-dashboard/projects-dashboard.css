@@ -193,6 +193,30 @@
   }
 
   /* --- REPOS card (C44): linked repos and folders, and Link repo --------- */
+  /* A path copied, not printed (C44): icon button, tooltip, short status. */
+  .lens-projects-copy-path {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-projects-copy-path-button[data-copied="copied"] {
+    color: var(--lens-good);
+  }
+
+  .lens-projects-copy-status {
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-copy-status[data-state="failed"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-projects-copy-status:empty {
+    display: none;
+  }
+
   .lens-projects-repos-head {
     display: flex;
     align-items: center;
@@ -1038,14 +1062,6 @@
     padding: var(--lens-space-2) var(--lens-space-3);
     font-size: var(--lens-text-xs);
     color: var(--lens-text-faint);
-  }
-
-  .lens-projects-nerve-path {
-    min-width: 0;
-    flex: 1 1 16rem;
-    overflow-wrap: anywhere;
-    font-family: var(--lens-font-code, monospace);
-    color: var(--lens-text-muted);
   }
 
   .lens-projects-nerve > button {

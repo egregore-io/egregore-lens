@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Folder, FolderGit2, Info, Plus } from "lucide-react";
 import { Button, Input, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import type { ProjectDetail } from "@/ui/extensions/host";
+import { CopyPathButton } from "./copyPathButton";
 
 export type WorkspaceResource = ProjectDetail["resources"][number];
 
@@ -49,6 +50,10 @@ function linkedAt(workspaces: readonly WorkspaceResource[], path: string): Works
   return workspaces.find((workspace) => workspace.path && comparablePath(workspace.path) === wanted) ?? null;
 }
 
+function lastSegment(path: string): string {
+  return path.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "";
+}
+
 function trustLabel(level: string): { label: string; tone: "read-only" | "trusted" | "ask" } {
   if (/^(read[-_ ]?only|ro)$/i.test(level)) return { label: "read-only", tone: "read-only" };
   if (level === "trusted") return { label: "trusted", tone: "trusted" };
@@ -56,8 +61,9 @@ function trustLabel(level: string): { label: string; tone: "read-only" | "truste
 }
 
 /**
- * One linked repo or folder: its kind by icon (named), its name, its trust
- * and detach. The header strip and the REPOS panel both use this row.
+ * One linked repo or folder: its kind by icon (named), its name (never the
+ * whole path: the path is in the copy button's tooltip), copy path, its
+ * trust and detach. The header strip and the REPOS panel both use this row.
  */
 export function WorkspaceChip({
   workspace,
@@ -66,17 +72,19 @@ export function WorkspaceChip({
   workspace: WorkspaceResource;
   onDetach(resourceId: string): void;
 }) {
-  const name = workspace.label || workspace.path || workspace.uri;
+  const path = workspace.path || workspace.uri;
+  const name = workspace.label || lastSegment(path) || "folder";
   const trust = trustLabel(workspace.trust_level || "");
   const Icon = workspace.kind === "repo" ? FolderGit2 : Folder;
   return (
-    <span className="lens-projects-repo-chip" title={workspace.path || workspace.uri}>
+    <span className="lens-projects-repo-chip">
       <Icon
         role="img"
         aria-label={workspace.kind === "repo" ? "Repository" : "Folder"}
         className="lens-projects-repo-glyph"
       />
       <span className="lens-projects-repo-name">{name}</span>
+      {path ? <CopyPathButton path={path} name={name} /> : null}
       <span className="lens-projects-trust" data-trust={trust.tone}>
         {trust.label}
       </span>

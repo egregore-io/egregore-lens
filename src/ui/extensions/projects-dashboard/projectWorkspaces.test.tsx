@@ -164,7 +164,7 @@ describe("ProjectReposPanel", () => {
     const row = screen.getByText("lens").closest("li")!;
     expect(row.getAttribute("data-highlight")).toBe("true");
     expect(document.activeElement).toBe(row);
-    expect(screen.getByRole("status").textContent).toBe("Already linked: lens");
+    expect(screen.getByText("Already linked: lens").getAttribute("role")).toBe("status");
   });
 
   it("highlights the row the host says is already linked (another spelling of the same folder)", async () => {

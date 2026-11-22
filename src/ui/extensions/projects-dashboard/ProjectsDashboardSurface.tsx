@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -90,6 +91,7 @@ import {
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
 import type { DashboardWidgetId } from "./dashboardLayout";
+import { CopyPathButton } from "./copyPathButton";
 import {
   isWorkspaceResource,
   ProjectReposPanel,
@@ -1116,6 +1118,8 @@ function openProjectWikiSurface({
   });
 }
 
+const NERVE_CENTER_NOTE = "Shared by the fleet and every session's .internal";
+
 function NerveCenterStrip({
   nerveRoot,
   onOpenFolder,
@@ -1123,12 +1127,16 @@ function NerveCenterStrip({
   nerveRoot: string;
   onOpenFolder: () => void;
 }) {
+  const noteId = useId();
+  // One compact line: the label, a copy of the path (shown in its tooltip,
+  // never printed) and Open folder; the explanation is the label's hover and
+  // the copy button's description.
   return (
     <section className="lens-projects-nerve">
-      <span>Nerve center</span>
-      <span className="lens-projects-nerve-path">{nerveRoot}</span>
-      <span className="lens-projects-muted">
-        shared by the fleet and every session's .internal
+      <span title={NERVE_CENTER_NOTE}>Nerve center</span>
+      <CopyPathButton path={nerveRoot} name="nerve center" describedBy={noteId} />
+      <span id={noteId} hidden>
+        {NERVE_CENTER_NOTE}
       </span>
       <Button size="sm" variant="ghost" onClick={onOpenFolder}>
         <FolderOpen className="lens-projects-button-icon" />

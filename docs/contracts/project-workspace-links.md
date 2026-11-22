@@ -91,6 +91,23 @@ workspace link path for the product UI.
   the field's alert in its own words (transport prefixes removed), and the
   text stays. An `already_linked` answer highlights the existing row.
 
+## Paths on the project page
+
+The project page prints no raw absolute path as body text (the manual link
+field's own text excepted). A path it needs is behind `CopyPathButton`
+(`copyPathButton.tsx`): an icon button named "Copy <name> path", the full
+path in its tooltip (hover and focus), copying through
+`navigator.clipboard.writeText` as the other copy controls in Lens do, then
+"Copied" (a check icon) or "Copy failed" (no clipboard, or the clipboard
+refused) in its status for about 1.5 s.
+
+- A workspace chip shows the directory name (the label, else the last path
+  segment) and a copy of its path; the whole path is never printed.
+- The Nerve center row is one compact line: "Nerve center", a copy of its
+  path ("Copy nerve center path") and Open folder. Its sentence "Shared by
+  the fleet and every session's .internal" is the label's hover and the
+  copy button's description, not visible text.
+
 ## Not covered
 
 - Linking by remote URL or cloning; branch, dirty state or last commit;
@@ -112,4 +129,7 @@ workspace link path for the product UI.
   duplicates, host refusals, Browse.
 - `ProjectsDashboardSurface.navigation.test.tsx`: the card and the header
   strip show the same rows; Link and "+ attach folder" go through the host
-  link only.
+  link only; the Nerve center row copies its path and prints neither the
+  path nor its sentence.
+- `copyPathButton.test.tsx`: name, tooltip, the exact path copied, the
+  confirmation and its reset, failure without a clipboard and on refusal.

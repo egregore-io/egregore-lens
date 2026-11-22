@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Compartment, EditorState, Transaction, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
@@ -204,6 +204,7 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
+  const lineEndingCompartment = useMemo(() => new Compartment(), []);
   const language = useMemo(() => languageForPath(path), [path]);
 
   useEffect(() => {
@@ -244,9 +245,10 @@ export default function CodeMirrorViewer({
       lensCodeTheme,
       EditorView.lineWrapping,
       language,
+      lineEndingCompartment.of(lineEndingExtension(contents)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          const next = update.state.doc.toString();
+          const next = serialize(update.state);
           docRef.current = next;
           if (!applyingExternalContentRef.current) {
             onChangeRef.current?.(next);
@@ -281,7 +283,7 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, lineEndingCompartment, language]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -312,8 +314,7 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
-    const current = view.state.doc.toString();
-    if (current === nextContents) {
+    if (serialize(view.state) === nextContents) {
       docRef.current = nextContents;
       return;
     }
@@ -321,10 +322,27 @@ export default function CodeMirrorViewer({
     // differs, outside the undo history. The user's own earlier edits stay on
     // the stack (mapped through the refresh), so Undo removes them and never
     // brings back text the refresh replaced.
+    //
+    // Both sides are compared in document coordinates: lines joined with
+    // "\n", one position per line break, whatever the file's endings. The
+    // inserted part is passed as already-split lines, so no separator setting
+    // can turn it into extra or missing breaks. If the file's line-ending kind
+    // changed, the separator switches in the same transaction.
+    const nextLines = splitLines(nextContents);
+    const change = externalDifference(view.state.doc.toString(), nextLines.join("\n"));
+    const separatorChanged =
+      (view.state.facet(EditorState.lineSeparator) ?? null) !== lineSeparatorFor(nextContents);
+    if (change.from === change.to && change.insert === "" && !separatorChanged) {
+      docRef.current = nextContents;
+      return;
+    }
     applyingExternalContentRef.current = true;
     try {
       view.dispatch({
-        changes: externalDifference(current, nextContents),
+        changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
+        effects: separatorChanged
+          ? lineEndingCompartment.reconfigure(lineEndingExtension(nextContents))
+          : [],
         annotations: Transaction.addToHistory.of(false),
       });
     } finally {
@@ -332,7 +350,7 @@ export default function CodeMirrorViewer({
     }
     docRef.current = nextContents;
     onCursorChangeRef.current?.(cursorPosition(view));
-  }, [contents]);
+  }, [contents, lineEndingCompartment]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -347,6 +365,38 @@ export default function CodeMirrorViewer({
   }, [editable, editableCompartment, path]);
 
   return <div className="code-editor-viewer" ref={hostRef} />;
+}
+
+// The text as the file holds it: lines joined with the document's own
+// separator (state.lineBreak), never doc.toString(), which always uses "\n".
+function serialize(state: EditorState): string {
+  return state.sliceDoc(0, state.doc.length);
+}
+
+function splitLines(text: string): string[] {
+  return text.split(/\r\n|\r|\n/);
+}
+
+// A file that uses only CRLF, or only CR, keeps that separator: CodeMirror
+// then splits on it alone and joins with it, Enter inserts it, and pasted or
+// dropped text is converted to it. LF files, files with no line breaks and
+// files that mix kinds keep CodeMirror's default (split on any, join with LF).
+function lineSeparatorFor(text: string): "\r\n" | "\r" | null {
+  const crlf = /\r\n/.test(text);
+  const lf = /(^|[^\r])\n/.test(text);
+  const cr = /\r(?!\n)/.test(text);
+  if (crlf && !lf && !cr) return "\r\n";
+  if (cr && !lf && !crlf) return "\r";
+  return null;
+}
+
+function lineEndingExtension(text: string): Extension {
+  const separator = lineSeparatorFor(text);
+  if (!separator) return [];
+  return [
+    EditorState.lineSeparator.of(separator),
+    EditorView.clipboardInputFilter.of((input) => input.replace(/\r\n|\r|\n/g, separator)),
+  ];
 }
 
 // The smallest single replacement that turns `current` into `next`: the

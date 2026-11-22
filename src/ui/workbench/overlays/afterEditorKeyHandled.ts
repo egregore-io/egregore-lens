@@ -28,7 +28,9 @@ export function afterEditorKeyHandled(event: KeyboardEvent, action: () => void):
   // handlers (inside it) and before any window listener.
   const afterEditor = (seen: Event) => {
     scope.removeEventListener("keydown", afterEditor);
-    if (seen !== event || event.defaultPrevented) return;
+    // A key the editor consumed, or one an input method is composing with,
+    // is not the caller's to act on.
+    if (seen !== event || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     action();

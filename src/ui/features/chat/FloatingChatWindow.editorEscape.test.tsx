@@ -179,6 +179,23 @@ describe("floating chat + vim editor + Escape coordinator (preview on)", () => {
   });
 });
 
+describe("composition keys never reach the host actions (preview on, vim off or not yet loaded)", () => {
+  it("a composing Escape, no selection: not canceled, the chat stays, the takeover stays", async () => {
+    prefs(true, false);
+    const { content } = await mount();
+    expect(escape(content, { isComposing: true })).toBe(true);
+    expect(escape(content, { keyCode: 229 })).toBe(true);
+    expect(floatOpen()).toBe(true);
+    expect(closes).toBe(0);
+    expect(takeover.exits).toBe(0);
+    await settle();
+    // An ordinary Escape afterwards still closes the chat once.
+    escape(content);
+    expect(closes).toBe(1);
+    expect(takeover.exits).toBe(0);
+  });
+});
+
 describe("preview off: the existing behaviour", () => {
   it("the chat's capture listener still pre-empts the editor and closes the chat", async () => {
     prefs(false, false);

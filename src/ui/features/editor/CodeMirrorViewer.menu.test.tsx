@@ -323,6 +323,25 @@ describe("CodeMirrorViewer right-click menu: owner and live state", () => {
     expect(document.activeElement).toBe(viewOf(container).contentDOM);
   });
 
+  it("Select all leaves focus alone when the user focused the Find query before the menu finished closing", async () => {
+    const { container } = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);
+    act(() => {
+      fireEvent.keyDown(container.querySelector(".cm-content")!, { key: "f", code: "KeyF", ctrlKey: true });
+    });
+    const query = container.querySelector<HTMLInputElement>('input[name="search"]')!;
+    expect(query).not.toBeNull();
+    openMenu(container);
+    // The click closes the menu; its focus handoff runs on a later timer.
+    // Focus the query before that timer, as a user would.
+    act(() => {
+      fireEvent.click(item("Select all"));
+    });
+    act(() => query.focus());
+    await settle();
+    expect(viewOf(container).state.selection.main.to).toBe(3);
+    expect(document.activeElement).toBe(query);
+  });
+
   it("a touch long-press on the Find field cannot open the editor menu or paste into the document", async () => {
     clipboardText = "dog";
     const { container } = render(<CodeMirrorViewer contents="cat" editable path={PATH} />);

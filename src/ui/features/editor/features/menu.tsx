@@ -253,7 +253,9 @@ export function EditorContextMenu({
             closing.current = null;
             if (!plan || !ownerLive(plan.taken) || plan.windowLeft) return;
             const active = document.activeElement;
-            const unclaimed = !active || active === document.body || plan.taken.view.dom.contains(active);
+            // Only the editing surface counts as the editor's own focus; a
+            // panel control the user focused (the Find query) is theirs.
+            const unclaimed = !active || active === document.body || plan.taken.view.contentDOM.contains(active);
             if (!unclaimed) return;
             if (plan.focus === "find") openSearchPanel(plan.taken.view);
             else plan.taken.view.focus();

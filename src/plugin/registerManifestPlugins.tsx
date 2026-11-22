@@ -79,7 +79,7 @@ import {
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
-import { projectIntegrationTitle } from "@/ui/extensions/projects-dashboard/projectIntegrationNavigation";
+import { projectIntegrationTitle } from "@/ports/extensions/projectIntegrationTitle";
 import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
@@ -1461,9 +1461,12 @@ function makeLazyProjectIntegration(
   );
   // C35: ONE host-owned, visible report per refused open; the caller gets
   // null and opens, records and reports nothing.
-  const refuseOpen = (reason: string, cause?: unknown): null => {
+  // The report carries only host-owned, bounded text: a fixed reason and the
+  // manifest's own ids. No provider value (a thrown value, an id it named) is
+  // passed to the reporter, formatted, logged or kept.
+  const refuseOpen = (reason: string): null => {
     surfaceUserActionError(
-      cause ?? new Error(`[plugin-gate] ${manifest.id}: project integration "${integration.id}" open ${reason}.`),
+      new Error(`[plugin-gate] ${manifest.id}: project integration "${integration.id}" open ${reason}.`),
       {
         area: "plugins",
         action: `${manifest.id}:projectIntegrations.open`,
@@ -1473,38 +1476,52 @@ function makeLazyProjectIntegration(
     );
     return null;
   };
+  const RETIRED = "was retired or replaced";
   const openReadyProvider = (
     activation: Activation & { status: "ready" },
     input: ProjectIntegrationOpenInput,
   ): ProjectIntegrationOpenTarget | null => {
     const bindings = activation.binds.projectIntegrations;
-    let binding: ProjectIntegrationBinding | undefined;
+    // A host Map read; no provider code runs.
+    const binding = bindings.get(integration.id);
+    // The exact activation and binding, from host state only.
+    const live = () =>
+      isCurrentActivation(manifest.id, activation) && bindings.get(integration.id) === binding;
+    // (1) Before touching the provider at all (a held unload keeps the
+    // activation published as ready after its generation is gone).
+    if (!live()) return refuseOpen(RETIRED);
+    if (!binding) return refuseOpen("has no bound integration");
+    let open: unknown;
+    try {
+      open = binding.open;
+    } catch {
+      return refuseOpen("could not be read");
+    }
+    // (2) After acquiring the method, before invoking it.
+    if (!live()) return refuseOpen(RETIRED);
+    if (typeof open !== "function") return refuseOpen("has no bound open");
+    let raw: unknown;
+    try {
+      raw = Reflect.apply(open, binding, [input]);
+    } catch {
+      return refuseOpen("threw");
+    }
+    // (3) After the call, before its result is inspected.
+    if (!live()) return refuseOpen(RETIRED);
     let read: ProviderOpenRead;
     try {
-      binding = bindings.get(integration.id);
-      const open: unknown = binding?.open;
-      read =
-        typeof open === "function"
-          ? readProviderOpenTarget(Reflect.apply(open, binding, [input]))
-          : { ok: false, reason: "has no bound open" };
-    } catch (error) {
-      return refuseOpen("threw", error);
+      read = readProviderOpenTarget(raw);
+    } catch {
+      return refuseOpen("returned a target that could not be read");
     }
-    // Host state only from here: the exact activation and binding the call
-    // started with must still be current after every provider read.
-    if (!isCurrentActivation(manifest.id, activation) || bindings.get(integration.id) !== binding) {
-      return refuseOpen("returned after its activation was retired or replaced");
-    }
+    // (4) After every read of the target.
+    if (!live()) return refuseOpen(RETIRED);
     if (!read.ok) return refuseOpen(read.reason);
     const target = read.target;
-    if (target.extensionId !== manifest.id) {
-      return refuseOpen(`named another extension (${JSON.stringify(target.extensionId)})`);
-    }
-    if (!declaredSurfaceIds.has(target.surfaceId)) {
-      return refuseOpen(`named an undeclared surface (${JSON.stringify(target.surfaceId)})`);
-    }
+    if (target.extensionId !== manifest.id) return refuseOpen("named another extension");
+    if (!declaredSurfaceIds.has(target.surfaceId)) return refuseOpen("named an undeclared surface");
     if (!declaredMainSurfaceIds.has(target.surfaceId)) {
-      return refuseOpen(`named a surface that is not a main surface (${JSON.stringify(target.surfaceId)})`);
+      return refuseOpen("named a surface that is not a main surface");
     }
     return target;
   };

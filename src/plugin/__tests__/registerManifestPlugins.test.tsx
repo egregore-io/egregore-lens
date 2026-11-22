@@ -2656,6 +2656,9 @@ describe("project integration open admission (C35)", () => {
   type RawOpen = (input: unknown) => unknown;
   let providerOpen: RawOpen = () => null;
   let retainedCtx: PluginContext | null = null;
+  /** When set, bound instead of the default binding (for getter-shaped bindings). */
+  let customBinding: (() => unknown) | null = null;
+  let providerDeactivate: (() => void | Promise<void>) | undefined;
 
   function openManifest(pluginId = "lens.testnexus") {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
@@ -2688,11 +2691,15 @@ describe("project integration open admission (C35)", () => {
         ctx.surfaces.bind("pane", () => <div />);
         ctx.rail.bind("home-section", () => <div />);
         ctx.commands.bind("open-home", () => undefined);
-        ctx.projectIntegrations.bind("nexus", {
-          Render: () => <div>provider-render</div>,
-          open: (input) => providerOpen(input) as ProjectIntegrationOpenTarget,
-        });
+        ctx.projectIntegrations.bind(
+          "nexus",
+          (customBinding?.() ?? {
+            Render: () => <div>provider-render</div>,
+            open: (input: unknown) => providerOpen(input) as ProjectIntegrationOpenTarget,
+          }) as Parameters<typeof ctx.projectIntegrations.bind>[1],
+        );
       },
+      deactivate: () => providerDeactivate?.(),
     };
   }
 
@@ -2736,6 +2743,8 @@ describe("project integration open admission (C35)", () => {
     vi.mocked(surfaceUserActionError).mockClear();
     providerOpen = () => null;
     retainedCtx = null;
+    customBinding = null;
+    providerDeactivate = undefined;
   });
 
   it("passes a valid main open through as plain values equal to the provider's target", async () => {
@@ -2872,6 +2881,201 @@ describe("project integration open admission (C35)", () => {
       });
     expect(contribution().open(INPUT)).toBeNull();
     expectOneLoudRefusal();
+  });
+
+  // --- Part B correction: host-owned reports and currency at each step -----
+  function revokedProxy() {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  }
+  function hostileError() {
+    return {
+      get message(): string {
+        throw new Error("message getter boom");
+      },
+      toString(): string {
+        throw new Error("toString boom");
+      },
+    };
+  }
+
+  it.each([
+    ["a revoked Proxy", revokedProxy],
+    ["an object whose message getter and toString throw", hostileError],
+    ["a Symbol", () => Symbol("provider")],
+  ])("reports a thrown %s with a host-owned Error, never the provider's value", async (_label, make) => {
+    await readyProvider();
+    providerOpen = () => {
+      throw make();
+    };
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expectOneLoudRefusal();
+    const [reported] = openReports()[0]!;
+    expect(reported).toBeInstanceOf(Error);
+    expect((reported as Error).message).toMatch(/^\[plugin-gate\] lens\.testnexus: project integration "nexus" open threw\.$/);
+  });
+
+  it("Bento: a non-formattable thrown value still gives one report, null, no navigation and no uncaught error", async () => {
+    await readyProvider();
+    providerOpen = () => {
+      throw revokedProxy();
+    };
+    let navigation: NavProbe["navigation"] | null = null;
+    const mounted = await mountWithNavigation(
+      <BentoFor onNavigate={(target) => navigation!.to(projectIntegrationViewRef(target))} />,
+    );
+    navigation = mounted.current().navigation;
+    const { uncaught, stop } = watchUncaught();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: /Go to thread/ }));
+    } finally {
+      stop();
+    }
+
+    expect(mounted.spies.to).not.toHaveBeenCalled();
+    expect(mounted.spies.record).not.toHaveBeenCalled();
+    expect(uncaught).not.toHaveBeenCalled();
+    expectOneLoudRefusal();
+  });
+
+  it("never reflects provider-supplied ids in a refusal", async () => {
+    await readyProvider();
+    const long = `lens.other.${"x".repeat(10_000)}`;
+    for (const target of [
+      { ...valid(), extensionId: long },
+      { ...valid(), surfaceId: long },
+    ]) {
+      providerOpen = () => target;
+      expect(contribution().open(INPUT)).toBeNull();
+    }
+    const reports = openReports();
+    expect(reports).toHaveLength(2);
+    for (const [error, options] of reports) {
+      expect((error as Error).message).not.toContain("xxxx");
+      expect((error as Error).message.length).toBeLessThan(200);
+      expect(JSON.stringify(options.details)).not.toContain("xxxx");
+    }
+  });
+
+  /** A binding whose `open` is a getter, so acquiring the method is observable. */
+  function countingBinding(onAcquire: () => void, call: RawOpen) {
+    const counts = { acquire: 0, call: 0 };
+    customBinding = () => ({
+      Render: () => <div>provider-render</div>,
+      get open() {
+        counts.acquire += 1;
+        onAcquire();
+        return (input: unknown) => {
+          counts.call += 1;
+          return call(input);
+        };
+      },
+    });
+    return counts;
+  }
+
+  /** A target whose fields are getters, so inspecting the result is observable. */
+  function countingTarget(onRead: () => void = () => undefined) {
+    const reads = { count: 0 };
+    const target = valid();
+    const shaped = {};
+    for (const [key, value] of Object.entries(target)) {
+      Object.defineProperty(shaped, key, {
+        enumerable: true,
+        get() {
+          reads.count += 1;
+          onRead();
+          return value;
+        },
+      });
+    }
+    return { shaped, reads };
+  }
+
+  it("retired before the provider is touched (a held unload): no acquire, no call, one refusal", async () => {
+    let release: (() => void) | null = null;
+    providerDeactivate = () => new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const counts = countingBinding(() => undefined, () => valid());
+    await readyProvider();
+    const seat = contribution();
+    counts.acquire = 0;
+    const unloading = unregisterExtension("lens.testnexus");
+    try {
+      // The plugin's cleanup is held: the host still reports ready, but the
+      // generation is gone.
+      await waitFor(() => expect(release).not.toBeNull());
+      expect(seat.activation!.getSnapshot()).toEqual({ status: "ready" });
+      expect(seat.open(INPUT)).toBeNull();
+      expect(counts).toEqual({ acquire: 0, call: 0 });
+      expectOneLoudRefusal();
+    } finally {
+      await waitFor(() => expect(release).not.toBeNull());
+      release!();
+      await unloading;
+    }
+  });
+
+  it("retired between acquiring open and invoking it: no call, one refusal", async () => {
+    let retireOnAcquire = false;
+    const counts = countingBinding(
+      () => {
+        if (retireOnAcquire) contribution().activation!.retry();
+      },
+      () => valid(),
+    );
+    await readyProvider();
+    counts.acquire = 0;
+    retireOnAcquire = true;
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expect(counts).toEqual({ acquire: 1, call: 0 });
+    expectOneLoudRefusal();
+  });
+
+  it("retired during the call: the result is never inspected, one refusal", async () => {
+    const { shaped, reads } = countingTarget();
+    countingBinding(() => undefined, () => {
+      contribution().activation!.retry();
+      return shaped;
+    });
+    await readyProvider();
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expect(reads.count).toBe(0);
+    expectOneLoudRefusal();
+  });
+
+  it("retired while the result is read: refused at the final fence, one refusal", async () => {
+    let retired = false;
+    const { shaped, reads } = countingTarget(() => {
+      if (!retired) {
+        retired = true;
+        contribution().activation!.retry();
+      }
+    });
+    countingBinding(() => undefined, () => shaped);
+    await readyProvider();
+
+    expect(contribution().open(INPUT)).toBeNull();
+    expect(reads.count).toBe(4);
+    expectOneLoudRefusal();
+  });
+
+  it("shares one title rule: the dashboard's export is the neutral port module's", async () => {
+    const neutralModules = import.meta.glob<{
+      projectIntegrationTitle: unknown;
+      PROJECT_INTEGRATION_TITLE_MAX: unknown;
+    }>("../../ports/extensions/projectIntegrationTitle.ts");
+    const load = neutralModules["../../ports/extensions/projectIntegrationTitle.ts"];
+    expect(load).toBeTypeOf("function");
+    const neutral = await load!();
+    const dashboard = await import("@/ui/extensions/projects-dashboard/projectIntegrationNavigation");
+    expect(dashboard.projectIntegrationTitle).toBe(neutral.projectIntegrationTitle);
+    expect(dashboard.PROJECT_INTEGRATION_TITLE_MAX).toBe(neutral.PROJECT_INTEGRATION_TITLE_MAX);
   });
 
   it("bounds the title with the existing rule and drops a non-string title", async () => {

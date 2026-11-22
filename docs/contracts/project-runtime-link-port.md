@@ -280,25 +280,39 @@ seat (`ProjectIntegrationContribution.open`) returns the admitted target or
   provider's object. A getter that throws, or a throwing key enumeration, is
   contained. A getter that changes between reads cannot change the result,
   because there is no second read.
-- **Activation recheck.** After every provider read, from host state only, the
-  exact activation and binding the call started with must still be current. A
+- **Currency at every step.** From host state only, the exact activation and
+  binding the call started with are checked four times: (1) before the
+  provider is touched at all (during a held unload the activation is still
+  published as ready although its generation is gone, so the provider is
+  neither read nor called), (2) after the `open` method is acquired and
+  before it is invoked, (3) after the call returns and before its result is
+  inspected, and (4) after every field of the target has been read. A
   provider that unloads, retries or re-activates its plugin, or rebinds its
-  integration through a retained ctx, during its own `open` is refused.
+  integration through a retained ctx, at any of those points is refused.
 - **Shape.** `extensionId` must be the provider's own plugin id. `surfaceId`
   must be one of its declared surfaces and a main surface: this seat feeds
-  canonical navigation, and side targets are not supported here yet. `params`
-  is an object of at most 32 entries, each with a name of 1 to 64 characters
-  and a string value of at most 4096 characters. The title follows the
-  existing title rule below; an unusable title (not a string, or blank) is
+  canonical navigation, and side targets are refused here until a separately
+  reviewed side-open path exists. `params` is an object of at most 32 own
+  enumerable entries, each with a name of 1 to 64 and a string value of at
+  most 4096 JavaScript string-length units (UTF-16 code units, not code
+  points). These are open-time params for this navigation request; they are
+  not the surface's persistence allowlist (`restorableParams`), which this
+  seat neither checks nor changes. The title follows the existing title rule
+  below; an unusable title (not a string, or blank) is display-only and is
   dropped, not refused.
-- **Refusal.** A ready provider whose binding has no `open`, whose `open`
-  throws or returns nothing (null, undefined, a non-object), or whose target
-  fails any rule above gets exactly one host-owned visible failure through the
-  failure-surfacing path (`surfaceUserActionError`, area `plugins`, action
-  `<pluginId>:projectIntegrations.open`), and the seat returns `null`. Both
-  callers, the dashboard Bento and the Fleet, then open nothing, record no
-  history and report nothing more. A ready provider's output never falls back
-  to the provider's home.
+- **Refusal.** A ready provider that is retired at any check, whose binding
+  or `open` cannot be read or is missing, whose `open` throws or returns
+  nothing (null, undefined, a non-object), or whose target cannot be read or
+  fails any rule above gets exactly one host-owned visible failure through
+  the failure-surfacing path (`surfaceUserActionError`, area `plugins`,
+  action `<pluginId>:projectIntegrations.open`), and the seat returns `null`.
+  The report is a host-created `Error` with a fixed reason and the manifest's
+  own ids only: a thrown value is never passed on, formatted, logged or kept
+  (so a revoked Proxy, a Symbol or an object whose `message` or `toString`
+  throws cannot break reporting), and provider-supplied extension or surface
+  ids are never echoed. Both callers, the dashboard Bento and the Fleet, then
+  open nothing, record no history and report nothing more. A ready
+  provider's output never falls back to the provider's home.
 - **Unchanged.** The not-ready fallback (the provider's first declared surface
   with `{projectId}` only) is exactly as before. A valid main target produces
   the same canonical navigation request as before.
@@ -312,8 +326,12 @@ open consumers, the dashboard panel and the Fleet click, turn an `open`
 result into the canonical navigation request through
 `projectIntegrationViewRef`. The host bounds the title to plain text:
 control characters become spaces, whitespace collapses, and it is capped at
-120 code points. The adapter applies the same rule when it admits the target,
-and applying it again in `projectIntegrationViewRef` changes nothing. A blank or absent title adds nothing, so the surface keeps
+120 code points. The rule lives in the neutral module
+`src/ports/extensions/projectIntegrationTitle.ts`, shared by the plugin host
+and the dashboard (`projectIntegrationNavigation.ts` re-exports it); the host
+does not depend on the dashboard. The adapter applies the rule when it admits
+the target, and applying it again in `projectIntegrationViewRef` changes
+nothing. A blank or absent title adds nothing, so the surface keeps
 its own label exactly as before. Action Board supplies none. Canonical
 navigation keeps the title out of `viewRefKey`. Like any opened pane title
 it is kept in the pane's layout state, and nothing new stores it. The

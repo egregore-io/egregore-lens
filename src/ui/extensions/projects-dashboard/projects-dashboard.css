@@ -186,8 +186,7 @@
     color: var(--lens-good);
   }
 
-  .lens-projects-trust[data-trust="read-only"],
-  .lens-projects-trust[data-trust="ask"] {
+  .lens-projects-trust[data-trust="read-only"] {
     border-color: var(--lens-border-subtle);
     color: var(--lens-text-muted);
   }

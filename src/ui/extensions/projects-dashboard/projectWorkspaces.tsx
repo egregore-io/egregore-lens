@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Folder, FolderGit2, Info, Plus } from "lucide-react";
-import { Button, Input, Tooltip, TooltipProvider } from "@/ui/design/primitives";
+import { Folder, FolderGit2, Plus } from "lucide-react";
+import { Button, Input, TooltipProvider } from "@/ui/design/primitives";
 import type { ProjectDetail } from "@/ui/extensions/host";
 import { CopyPathButton } from "./copyPathButton";
 
@@ -54,16 +54,15 @@ function lastSegment(path: string): string {
   return path.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "";
 }
 
-function trustLabel(level: string): { label: string; tone: "read-only" | "trusted" | "ask" } {
-  if (/^(read[-_ ]?only|ro)$/i.test(level)) return { label: "read-only", tone: "read-only" };
-  if (level === "trusted") return { label: "trusted", tone: "trusted" };
-  return { label: "ask first", tone: "ask" };
+/** Only a read-only folder changes behaviour (Coding mode opens it read-only), so only it is marked. */
+function isReadOnlyTrust(level: string): boolean {
+  return /^(read[-_ ]?only|readonly|ro|untrusted)$/i.test(level);
 }
 
 /**
  * One linked repo or folder: its kind by icon (named), its name (never the
- * whole path: the path is in the copy button's tooltip), copy path, its
- * trust and detach. The header strip and the REPOS panel both use this row.
+ * whole path: the path is in the copy button's tooltip), copy path, a
+ * read-only mark when it applies, and detach. The header strip and the REPOS panel both use this row.
  */
 export function WorkspaceChip({
   workspace,
@@ -74,7 +73,7 @@ export function WorkspaceChip({
 }) {
   const path = workspace.path || workspace.uri;
   const name = workspace.label || lastSegment(path) || "folder";
-  const trust = trustLabel(workspace.trust_level || "");
+  const readOnly = isReadOnlyTrust(workspace.trust_level || "");
   const Icon = workspace.kind === "repo" ? FolderGit2 : Folder;
   return (
     <span className="lens-projects-repo-chip">
@@ -85,9 +84,11 @@ export function WorkspaceChip({
       />
       <span className="lens-projects-repo-name">{name}</span>
       {path ? <CopyPathButton path={path} name={name} /> : null}
-      <span className="lens-projects-trust" data-trust={trust.tone}>
-        {trust.label}
-      </span>
+      {readOnly ? (
+        <span className="lens-projects-trust" data-trust="read-only">
+          read-only
+        </span>
+      ) : null}
       <button
         type="button"
         className="lens-projects-repo-remove"
@@ -101,7 +102,6 @@ export function WorkspaceChip({
   );
 }
 
-const TRUST_NOTE = "Repository and folder trust remains controlled by Projects.";
 
 /**
  * The Overview's REPOS card (C44): the project's linked repos and folders,
@@ -215,11 +215,6 @@ export function ProjectReposPanel({
           <span className="lens-projects-kicker" id={kickerId}>
             Repos
           </span>
-          <Tooltip label={TRUST_NOTE}>
-            <Button variant="ghost" size="icon-xs" aria-label="About trust">
-              <Info aria-hidden="true" className="lens-projects-button-icon" />
-            </Button>
-          </Tooltip>
         </div>
         <h3>{workspaces.length} linked</h3>
         {workspaces.length > 0 ? (

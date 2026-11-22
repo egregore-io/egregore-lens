@@ -76,11 +76,11 @@ workspace link path for the product UI.
 - One source of truth: the header strip and the Overview's REPOS card both
   render `isWorkspaceResource` rows of the project detail with the same
   `WorkspaceChip` (kind by icon, named "Repository" or "Folder"; the
-  directory name; trust as "trusted", "ask first" or "read-only"; Detach).
+  directory name; a "read-only" mark only when the folder is read-only, since
+  "trusted" and "ask" change no behaviour and are not shown; Detach).
   Both re-read the project detail after a link or a detach.
 - The REPOS card says "N linked", lists the rows (a list named "Linked
-  repos and folders"), keeps the trust sentence behind an "About trust"
-  info button, and says "No repos or folders linked." in one quiet line when
+  repos and folders"), shows no trust sentence or trust button, and says "No repos or folders linked." in one quiet line when
   there are none.
 - "Link repo" opens a form: a "Folder path" field (Enter links; Escape or
   Cancel closes and returns focus to Link repo), Link and Browse… (the

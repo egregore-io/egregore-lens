@@ -160,6 +160,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C44 no trust label on linked repos and folders. The chip
+  showed "trusted" or "ask first", but neither value changes any behaviour
+  (only a read-only folder does: Coding mode opens it read-only). The chip
+  now shows a "read-only" mark only when that applies, and the REPOS card
+  drops its "About trust" button. Stored trust values are unchanged.
+
 - 2026-11-22 — C44 paths on the project page. No raw absolute path is
   printed as body text: a linked repo or folder chip shows its name and the
   Nerve center row is one compact line (label, copy, Open folder), each path

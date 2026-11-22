@@ -36,12 +36,11 @@ import {
   type InteractiveElementType,
 } from "./interactiveElementRegistry";
 import {
-  interactiveElementDismissals,
   interactiveElementKey,
-  interactiveElementModes,
   setInteractiveElementPinned,
   useInteractiveElementPinned,
 } from "./interactiveElementPins";
+import { interactiveElementPreferences, updateInteractiveElementPreferences } from "./interactiveElementPreferences";
 import { useBoundedLocalRecord } from "./boundedLocalRecords";
 
 /** Transcript rows carry this metadata key to name their element. */
@@ -91,23 +90,12 @@ function useInteractiveElements(): InteractiveElementsContextValue | null {
   return useContext(InteractiveElementsContext);
 }
 
-/** Collapsed/expanded: follows `active` until the user chooses, and again
- * whenever `active` changes (an answered element folds to its summary). */
-function useExpanded(active: boolean): [boolean, (next: boolean) => void] {
-  const [state, setState] = useState<{ active: boolean; override: boolean | null }>({ active, override: null });
-  if (state.active !== active) setState({ active, override: null });
-  const override = state.active === active ? state.override : null;
-  return [override ?? active, (next) => setState({ active, override: next })];
-}
-
 function FrameView({
   instance,
   type,
   description,
   placement,
   pinned,
-  expanded,
-  setExpanded,
   pager,
   onShowInDock,
 }: {
@@ -116,16 +104,17 @@ function FrameView({
   description: InteractiveElementDescription;
   placement: InteractiveElementPlacement;
   pinned: boolean;
-  expanded: boolean;
-  setExpanded(next: boolean): void;
   pager?: ReactNode;
   onShowInDock?: () => void;
 }) {
   const { reveal } = useChatRowReveal();
   const key = interactiveElementKey(instance.ownerKey, instance.id);
-  const override = useBoundedLocalRecord(interactiveElementModes, key);
+  const preferences = useBoundedLocalRecord(interactiveElementPreferences, key);
+  const expansionKey = description.active ? "expanded" : "expandedAfterCompletion";
+  const expanded = preferences?.[expansionKey] ?? description.active;
+  const setExpanded = (next: boolean) => updateInteractiveElementPreferences(key, { [expansionKey]: next });
   const canSend = Boolean(description.active && description.canSend && instance.host.sendPrompt);
-  const mode = canSend ? (override ?? instance.mode ?? "interactive") : "sterile";
+  const mode = canSend ? (preferences?.mode ?? instance.mode ?? "interactive") : "sterile";
   const sender = mode === "interactive" ? instance.host.sendPrompt : undefined;
   // A handler retained across a mode change, placement change or unmount
   // loses its capability too.
@@ -165,7 +154,7 @@ function FrameView({
 
   const dismiss = description.dismiss ?? {
     label: `Dismiss ${description.title}`,
-    run: () => interactiveElementDismissals.set(key, true),
+    run: () => updateInteractiveElementPreferences(key, { dismissed: true }),
   };
   return (
     <div
@@ -232,7 +221,7 @@ function FrameView({
               disabled={!canSend}
               aria-pressed={mode === "interactive"}
               title={mode === "interactive" ? "Interactive · allow posting to the agent" : "Sterile · display only"}
-              onClick={() => interactiveElementModes.set(key, mode === "interactive" ? "sterile" : "interactive")}
+              onClick={() => updateInteractiveElementPreferences(key, { mode: mode === "interactive" ? "sterile" : "interactive" })}
             >
               {mode === "interactive" ? "Interactive" : "Sterile"}
             </Button>
@@ -298,14 +287,14 @@ function useFrameDescription(instance: InteractiveElementInstance, type: Interac
   // Description hooks can describe a local dismiss action. Only the live
   // body ever receives a transport capability, after applying the user mode.
   const description = type.useDescription({ ...instance, host: { ownerLabel: instance.host.ownerLabel } });
-  const dismissed = useBoundedLocalRecord(interactiveElementDismissals, interactiveElementKey(instance.ownerKey, instance.id));
+  const preferences = useBoundedLocalRecord(interactiveElementPreferences, interactiveElementKey(instance.ownerKey, instance.id));
+  const dismissed = preferences?.dismissed;
   const pinned = useInteractiveElementPinned(instance.ownerKey, instance.id, description.defaultPinned, description.active);
   return { description, dismissed, pinned: !dismissed && pinned };
 }
 
 function TypedInlineFrame({ instance, type }: { instance: InteractiveElementInstance; type: InteractiveElementType }) {
   const { description, dismissed, pinned } = useFrameDescription(instance, type);
-  const [expanded, setExpanded] = useExpanded(description.active);
   const context = useInteractiveElements();
   if (dismissed) {
     return <p className="lens-interactive-fallback">{description.title} · Dismissed</p>;
@@ -317,8 +306,6 @@ function TypedInlineFrame({ instance, type }: { instance: InteractiveElementInst
       description={description}
       placement="inline"
       pinned={pinned}
-      expanded={expanded}
-      setExpanded={setExpanded}
       onShowInDock={() => context?.showInDock(instance.id)}
     />
   );
@@ -389,7 +376,6 @@ function TypedDockSlot({
   pager: ReactNode;
 }) {
   const { description, pinned } = useFrameDescription(instance, type);
-  const [expanded, setExpanded] = useExpanded(description.active);
   useLayoutEffect(() => {
     report(instance.id, pinned);
   }, [instance.id, pinned, report]);
@@ -402,8 +388,6 @@ function TypedDockSlot({
       description={description}
       placement="dock"
       pinned
-      expanded={expanded}
-      setExpanded={setExpanded}
       pager={pager}
     />
   );

@@ -15,7 +15,8 @@ import {
   type InteractiveElementInstance,
   type InteractiveElementType,
 } from "./interactiveElementRegistry";
-import { interactiveElementDismissals, interactiveElementModes, interactiveElementPins } from "./interactiveElementPins";
+import { interactiveElementPins } from "./interactiveElementPins";
+import { interactiveElementPreferences } from "./interactiveElementPreferences";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 
 type CounterPayload = { label: string; active: boolean; pinned: boolean; canSend?: boolean; onDismiss?: () => void };
@@ -102,8 +103,7 @@ beforeEach(() => {
   host.sendPrompt.mockClear();
   localStorage.clear();
   interactiveElementPins.reload();
-  interactiveElementModes.reload();
-  interactiveElementDismissals.reload();
+  interactiveElementPreferences.reload();
   unregister = registerInteractiveElementType("test.counter", counterType);
 });
 
@@ -196,6 +196,16 @@ describe("interactive element frame", () => {
     expect(document.activeElement).toBe(within(frame).getByRole("button", { name: "Counter a" }));
   });
 
+  it("keeps the collapse choice when moving an element between the transcript and dock", () => {
+    render(<Chat elements={[counter("fold")]} />);
+    fireEvent.click(within(transcript()).getByRole("button", { name: "Collapse Counter fold" }));
+    fireEvent.click(within(transcript()).getByRole("button", { name: "Pin Counter fold" }));
+    expect(within(dock()).queryByText("Counter fold count 0")).toBeNull();
+    fireEvent.click(within(dock()).getByRole("button", { name: "Expand Counter fold" }));
+    fireEvent.click(within(dock()).getByRole("button", { name: "Pin Counter fold" }));
+    expect(within(transcript()).getByText("Counter fold count 0")).toBeTruthy();
+  });
+
   it("jumps to the source row from the dock", () => {
     const seen: string[] = [];
     render(<Chat elements={[counter("a", { pinned: true })]} onReveal={(rowId) => seen.push(rowId)} />);
@@ -230,7 +240,7 @@ describe("interactive element frame", () => {
     fireEvent.click(pinned().getByRole("button", { name: "Post counter" }));
     expect(host.sendPrompt.mock.calls).toEqual([["mode-a"]]);
     view.unmount();
-    interactiveElementModes.reload();
+    interactiveElementPreferences.reload();
     render(<Chat elements={[a, b]} />);
     fireEvent.click(pinned().getByRole("button", { name: "Interactive" }));
     expect(pinned().getByText("Display only")).toBeTruthy();

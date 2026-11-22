@@ -2,7 +2,6 @@
 // across restarts. Only an explicit user choice is stored; without one the
 // element type's default applies (e.g. pending questions start pinned).
 import { createBoundedLocalRecords, useBoundedLocalRecord } from "./boundedLocalRecords";
-import type { InteractiveElementMode } from "./interactiveElementRegistry";
 
 export const INTERACTIVE_ELEMENT_PINS_STORAGE_KEY = "lens.interactive-elements.pins.v1";
 
@@ -10,18 +9,6 @@ export const interactiveElementPins = createBoundedLocalRecords<boolean>({
   storageKey: INTERACTIVE_ELEMENT_PINS_STORAGE_KEY,
   maxRecords: 200,
   read: (value) => (typeof value === "boolean" ? value : null),
-});
-
-export const interactiveElementModes = createBoundedLocalRecords<InteractiveElementMode>({
-  storageKey: "lens.interactive-elements.modes.v1",
-  maxRecords: 200,
-  read: (value) => value === "interactive" || value === "sterile" ? value : null,
-});
-
-export const interactiveElementDismissals = createBoundedLocalRecords<true>({
-  storageKey: "lens.interactive-elements.dismissals.v1",
-  maxRecords: 200,
-  read: (value) => value === true ? true : null,
 });
 
 export function interactiveElementKey(ownerKey: string, elementId: string): string {

@@ -1,0 +1,2 @@
+# Patch context lines must match upstream byte for byte, including its trailing whitespace.
+*.patch -whitespace

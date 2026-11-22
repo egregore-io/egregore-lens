@@ -122,6 +122,7 @@ class FindPanel implements Panel {
   }
 
   mount() {
+    this.searchField.focus();
     this.searchField.select();
   }
 

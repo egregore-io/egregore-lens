@@ -1,5 +1,7 @@
 import type { Extension } from "@codemirror/state";
+import { editorMenuEnabled } from "./defaults";
 import { findFeature } from "./find";
+import { menuFeature } from "./menu";
 
 // The one place the editor's optional features are composed. Each feature is
 // an editor-local module that supplies CodeMirror extensions (and, later, the
@@ -8,5 +10,5 @@ import { findFeature } from "./find";
 // Listed before the default keymap so a feature's keys win (Escape closes
 // Find before it would collapse a selection).
 export function editorFeatures(): Extension[] {
-  return [findFeature()];
+  return [findFeature(), ...(editorMenuEnabled ? [menuFeature()] : [])];
 }

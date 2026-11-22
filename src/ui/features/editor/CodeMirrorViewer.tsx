@@ -18,6 +18,8 @@ import { lensCursorPosition } from "./core/cursor";
 import { languageForPath, languageSupport } from "./core/language";
 import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
+import { editorMenuEnabled } from "./features/defaults";
+import { EditorContextMenu } from "./features/menu";
 
 export default function CodeMirrorViewer({
   contents,
@@ -201,7 +203,15 @@ export default function CodeMirrorViewer({
     });
   }, [editable, editableCompartment, path]);
 
-  return <div className="code-editor-viewer" ref={hostRef} />;
+  return (
+    <EditorContextMenu
+      enabled={editorMenuEnabled}
+      getLineBreak={() => fileLineBreakRef.current}
+      getView={() => viewRef.current}
+    >
+      <div className="code-editor-viewer" ref={hostRef} />
+    </EditorContextMenu>
+  );
 }
 
 // The text as the file holds it: the editor's canonical lines joined with the

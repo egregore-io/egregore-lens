@@ -107,12 +107,35 @@ def sandbox_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
 # --- network ----------------------------------------------------------------
 
 
+NETWORK_MODE_ENV = "LENS_PYTEST_NETWORK_MODE"
+CALLER_UID_ENV = "LENS_PYTEST_CALLER_UID"
+CALLER_GID_ENV = "LENS_PYTEST_CALLER_GID"
+NETWORK_MODES = ("none", "loopback")
+_IPV6_LOOPBACK = "0" * 31 + "1"
+
+
 def network_problems_from(
-    *, netns_inode: int, outer_inode: int | None, dev: str, route: str, ipv6_route: str
+    *,
+    netns_inode: int,
+    outer_inode: int | None,
+    dev: str,
+    route: str,
+    ipv6_route: str,
+    mode: str = "none",
+    lo_up: bool | None = None,
 ) -> list[str]:
-    """Judge a network namespace from what /proc says about it."""
+    """Judge a network namespace from what /proc says about it.
+
+    ``mode="none"`` (the default run): no interface but lo and no usable
+    route at all. ``mode="loopback"``: lo must be up, still no other
+    interface, no usable IPv4 route in the main table (the kernel's own
+    127.0.0.0/8 routes live in the local table) and no usable IPv6 route but
+    ::1 on lo.
+    """
 
     problems: list[str] = []
+    if mode not in NETWORK_MODES:
+        return [f"{NETWORK_MODE_ENV}={mode!r} is not a known network mode"]
     if outer_inode is None:
         problems.append(f"{OUTER_NETNS_ENV} is not set, so the namespace cannot be compared with its caller's")
     elif netns_inode == outer_inode:
@@ -121,15 +144,77 @@ def network_problems_from(
     extra = [name for name in interfaces if name != "lo"]
     if extra:
         problems.append(f"network interfaces present besides lo: {extra}")
+    if mode == "loopback" and lo_up is not True:
+        problems.append("lo is down (or unreadable), so loopback mode has no loopback")
     # A fresh namespace still lists the kernel's built-in IPv6 reject routes on
     # lo (RTF_REJECT); they cannot carry traffic. Anything unparseable counts.
     ipv4 = [line for line in route.splitlines()[1:] if line.strip() and _usable(line.split(), flags_at=3)]
     if ipv4:
         problems.append(f"{len(ipv4)} usable IPv4 route(s) present")
     ipv6 = [line for line in ipv6_route.splitlines() if line.strip() and _usable(line.split(), flags_at=8)]
-    if ipv6:
+    if mode == "loopback":
+        ipv6 = [line for line in ipv6 if not _ipv6_loopback_route(line.split())]
+        if ipv6:
+            problems.append(f"{len(ipv6)} usable IPv6 route(s) besides ::1 on lo present")
+    elif ipv6:
         problems.append(f"{len(ipv6)} usable IPv6 route(s) present")
     return problems
+
+
+def _ipv6_loopback_route(fields: list[str]) -> bool:
+    return len(fields) >= 10 and fields[0] == _IPV6_LOOPBACK and fields[1] == "80" and fields[9] == "lo"
+
+
+def _lo_is_up() -> bool | None:
+    """lo's IFF_UP flag in this namespace (SIOCGIFFLAGS); None if unreadable."""
+
+    import fcntl
+    import socket
+    import struct
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            ifreq = fcntl.ioctl(sock.fileno(), 0x8913, struct.pack("16sh22x", b"lo", 0))
+    except OSError:
+        return None
+    return bool(struct.unpack("16sh22x", ifreq)[1] & 0x1)
+
+
+def identity_problems_from(status: str, *, uid: int | None, gid: int | None) -> list[str]:
+    """Loopback mode's drop: the caller's numeric ids and no capabilities.
+
+    Reads /proc/self/status text: every Uid and Gid field (real, effective,
+    saved, filesystem) must be the caller's, and CapInh, CapPrm, CapEff and
+    CapAmb must all be empty.
+    """
+
+    fields: dict[str, list[str]] = {}
+    for line in status.splitlines():
+        key, _, rest = line.partition(":")
+        fields[key] = rest.split()
+    problems: list[str] = []
+    for name in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+        value = (fields.get(name) or ["missing"])[0]
+        if value.strip("0") or value == "missing":
+            problems.append(f"{name}={value}: a capability remains")
+    for name, want, label in (("Uid", uid, "uid"), ("Gid", gid, "gid")):
+        got = fields.get(name, [])
+        if want is None:
+            problems.append(f"the caller's {label} is not known, so the drop cannot be checked")
+        elif len(got) != 4 or any(value != str(want) for value in got):
+            problems.append(f"{label} is {' '.join(got) or 'missing'}, not the caller's {label} {want}")
+    return problems
+
+
+def identity_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
+    try:
+        status = Path("/proc/self/status").read_text()
+    except OSError as err:
+        return [f"cannot read /proc/self/status ({err}); the drop to the caller's ids is unverifiable"]
+    uid, gid = env.get(CALLER_UID_ENV, ""), env.get(CALLER_GID_ENV, "")
+    return identity_problems_from(
+        status, uid=int(uid) if uid.isdigit() else None, gid=int(gid) if gid.isdigit() else None
+    )
 
 
 _RTF_REJECT = 0x0200
@@ -143,7 +228,11 @@ def _usable(fields: list[str], *, flags_at: int) -> bool:
 
 
 def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
-    """Measure this process's network namespace: new, no interfaces but lo, no routes."""
+    """Measure this process's network namespace against its mode.
+
+    The mode comes from the launcher, but nothing here trusts it: each mode
+    is checked against what /proc and the kernel report.
+    """
 
     try:
         netns_inode = os.stat("/proc/self/ns/net").st_ino
@@ -156,13 +245,46 @@ def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
     except FileNotFoundError:
         ipv6_route = ""  # IPv6 disabled in this namespace
     outer = env.get(OUTER_NETNS_ENV, "")
+    mode = env.get(NETWORK_MODE_ENV, "none")
     return network_problems_from(
         netns_inode=netns_inode,
         outer_inode=int(outer) if outer.isdigit() else None,
         dev=dev,
         route=route,
         ipv6_route=ipv6_route,
+        mode=mode,
+        lo_up=_lo_is_up() if mode == "loopback" else None,
     )
+
+
+# --- loopback-marked tests ----------------------------------------------------
+
+LOOPBACK_MARKER = "loopback"
+
+
+def loopback_marker_problems(items, env: os._Environ[str] | dict[str, str] | None = None) -> list[str]:
+    """Tests marked loopback need loopback: outside that mode they fail the session."""
+
+    env = os.environ if env is None else env
+    if env.get(NETWORK_MODE_ENV) == "loopback":
+        return []
+    marked = [item.nodeid for item in items if item.get_closest_marker(LOOPBACK_MARKER) is not None]
+    if not marked:
+        return []
+    return [
+        f"{len(marked)} selected test(s) are marked {LOOPBACK_MARKER} but this run has no network: "
+        + ", ".join(marked[:5]) + (" ..." if len(marked) > 5 else "")
+        + f". Deselect them with -m 'not {LOOPBACK_MARKER}', or run them with "
+        f"LENS_TEST_NETWORK=loopback scripts/test-python -m {LOOPBACK_MARKER} ..."
+    ]
+
+
+def refuse_marked_loopback_tests(session) -> None:
+    found = loopback_marker_problems(session.items)
+    if found:
+        import pytest
+
+        raise pytest.UsageError("lens: refusing to run: " + "; ".join(found))
 
 
 # --- models catalog ---------------------------------------------------------
@@ -375,12 +497,20 @@ def pytest_sessionstart(session):
     refuse_unowned_basetemp(session.config)
 
 
+def pytest_collection_finish(session):
+    # After -m and every other deselection: exactly what would run.
+    refuse_marked_loopback_tests(session)
+
+
 # --- enforcement ------------------------------------------------------------
 
 
 def problems(tree: str | os.PathLike[str], env: os._Environ[str] | dict[str, str] | None = None) -> list[str]:
     env = os.environ if env is None else env
-    return sandbox_problems(env) + network_problems(env) + source_problems(tree)
+    found = sandbox_problems(env) + network_problems(env) + source_problems(tree)
+    if env.get(NETWORK_MODE_ENV) == "loopback":
+        found += identity_problems(env)
+    return found
 
 
 def refusal_message(tree: str | os.PathLike[str], found: list[str]) -> str:

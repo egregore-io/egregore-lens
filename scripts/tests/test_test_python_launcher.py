@@ -17,7 +17,12 @@ They prove that:
   worktree's Lens source (not the editable install's), and leaves the caller's
   HOME untouched even when the test imports Egregore;
 * the sandbox is deleted on success, failure and interrupt, and kept only on
-  request.
+  request;
+* LENS_TEST_NETWORK=loopback is the only other network mode: lo comes up in a
+  fresh namespace, the process drops back to the caller's uid and gid with no
+  capabilities through a nested user namespace, every step is verified before
+  Python starts and refuses on failure, nothing outside 127.0.0.0/8 and ::1 is
+  reachable, and loopback-marked tests fail any session outside that mode.
 """
 
 from __future__ import annotations
@@ -786,3 +791,277 @@ def test_sandbox_is_kept_only_on_request(tmp_path, caller):
     finally:
         for path in _sandboxes(tmp):
             subprocess.run(["rm", "-rf", "--", str(path)], check=True)
+
+
+# --- LENS_TEST_NETWORK=loopback ----------------------------------------------
+
+_REAL_UNSHARE = "/usr/bin/unshare"
+_REAL_IP = "/usr/bin/ip"
+_MEASURED = "test-python: loopback namespace:"
+
+
+def _loopback_env(home: Path, tmp: Path, **extra: str) -> dict[str, str]:
+    return _caller_env(home, tmp, LENS_TEST_NETWORK="loopback", **extra)
+
+
+def _stub_path(tmp_path: Path, scripts: dict[str, str], *, links: tuple[str, ...] = ()) -> Path:
+    """A directory of bash stubs (each wrapping the real tool) plus real-tool symlinks."""
+
+    stub = tmp_path / "stub-tools"
+    stub.mkdir()
+    for tool in links:
+        (stub / tool).symlink_to(Path("/usr/bin") / tool)
+    for name, body in scripts.items():
+        (stub / name).write_text("#!/bin/bash\nset -euo pipefail\n" + body)
+        (stub / name).chmod(0o755)
+    return stub
+
+
+# Each wraps the real unshare or ip and breaks exactly one setup or drop step.
+_REWRITE_MAPPING = """
+args=()
+for a in "$@"; do
+  case $a in
+    {cases}
+    *) args+=("$a");;
+  esac
+done
+exec {real} "${{args[@]}}"
+"""
+_FAILURE_STUBS = {
+    "no-root-mapping": ("unshare", f"""
+for a in "$@"; do [[ $a == --map-root-user ]] && {{ echo "unshare: write failed /proc/self/uid_map: Operation not permitted" >&2; exit 1; }}; done
+exec {_REAL_UNSHARE} "$@"
+""", "root of a user and network namespace"),
+    "nested-mapping-fails": ("unshare", f"""
+for a in "$@"; do [[ $a == --map-user=* ]] && {{ echo "unshare: write failed /proc/self/uid_map: Operation not permitted" >&2; exit 1; }}; done
+exec {_REAL_UNSHARE} "$@"
+""", "nested user namespace"),
+    "capability-remains": ("unshare", _REWRITE_MAPPING.format(
+        real=_REAL_UNSHARE, cases='--map-user=*) args=(--map-root-user "${args[@]}");; --map-group=*) ;;'), "capabilit"),
+    "uid-mismatch": ("unshare", _REWRITE_MAPPING.format(
+        real=_REAL_UNSHARE, cases='--map-user=*) args+=("--map-user=$(( ${a#--map-user=} + 1 ))");;'), "uid"),
+    "gid-mismatch": ("unshare", _REWRITE_MAPPING.format(
+        real=_REAL_UNSHARE, cases='--map-group=*) args+=("--map-group=$(( ${a#--map-group=} + 1 ))");;'), "gid"),
+    "lo-fails": ("ip", f"""
+[[ "$*" == "link set lo up" ]] && {{ echo "RTNETLINK answers: Operation not permitted" >&2; exit 2; }}
+exec {_REAL_IP} "$@"
+""", "bring lo up"),
+    "extra-interface": ("ip", f"""
+if [[ "$*" == "link set lo up" ]]; then {_REAL_IP} link set lo up; exec {_REAL_IP} link add d0 type dummy; fi
+exec {_REAL_IP} "$@"
+""", "d0"),
+    "default-route": ("ip", f"""
+if [[ "$*" == "link set lo up" ]]; then {_REAL_IP} link set lo up; exec {_REAL_IP} route add default dev lo; fi
+exec {_REAL_IP} "$@"
+""", "default"),
+}
+
+
+@pytest.mark.parametrize("value", ["", "none", "host", "LOOPBACK", "loopback "])
+def test_launcher_refuses_any_other_network_mode(tmp_path, caller, value):
+    home, tmp = caller
+    ran = tmp_path / "probe-ran"
+    probe = _write_probe(tmp_path / "probe", f"from pathlib import Path\n\ndef test_ran():\n    Path({str(ran)!r}).write_text('ran')\n")
+    proc = _launch([str(probe)], cwd=tmp_path, env=_caller_env(home, tmp, LENS_TEST_NETWORK=value))
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert "LENS_TEST_NETWORK" in proc.stderr
+    assert not ran.exists()
+    assert _sandboxes(tmp) == []
+
+
+_LOOPBACK_PROBE = """
+import errno, json, os, socket
+from pathlib import Path
+import pytest
+
+@pytest.mark.loopback
+def test_loopback_only(tmp_path):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    client = socket.create_connection(server.getsockname(), timeout=5)
+    conn, _ = server.accept()
+    conn.sendall(b"ok")
+    local = client.recv(2).decode()
+    try:
+        socket.create_connection(("1.1.1.1", 443), timeout=2).close()
+        external = "reachable"
+    except OSError as err:
+        external = errno.errorcode.get(err.errno, str(err.errno))
+    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
+    Path({report!r}).write_text(json.dumps({{
+        "local": local,
+        "external": external,
+        "uid": status["Uid"].split(),
+        "gid": status["Gid"].split(),
+        "caps": {{k: status[k].strip() for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")}},
+        "netns": os.stat("/proc/self/ns/net").st_ino,
+        "home": os.environ["HOME"],
+        "sandbox": os.environ["LENS_PYTEST_SANDBOX"],
+        "tmp_path": str(tmp_path),
+    }}))
+"""
+
+
+def test_loopback_mode_has_only_loopback_and_the_callers_identity(tmp_path, caller):
+    home, tmp = caller
+    report = tmp_path / "report.json"
+    probe = _write_probe(tmp_path / "probe", _LOOPBACK_PROBE.format(report=str(report)))
+    before = _state(home)
+
+    proc = _launch([str(probe), "-q", "-p", "no:warnings"], cwd=tmp_path, env=_loopback_env(home, tmp))
+
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    seen = json.loads(report.read_text())
+    assert seen["local"] == "ok"  # loopback works
+    assert seen["external"] in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")  # nothing else does
+    assert seen["uid"] == [str(os.getuid())] * 4 and seen["gid"] == [str(os.getgid())] * 4
+    assert set(seen["caps"].values()) == {"0000000000000000"}
+    assert seen["netns"] != os.stat("/proc/self/ns/net").st_ino
+    sandbox = Path(seen["sandbox"])
+    assert Path(seen["home"]).is_relative_to(sandbox) and Path(seen["tmp_path"]).is_relative_to(sandbox / "p")
+    measured = [line for line in proc.stderr.splitlines() if line.startswith(_MEASURED)]
+    assert len(measured) == 1  # printed once, from inside, before Python started
+    for item in (f"uid={os.getuid()}", f"gid={os.getgid()}", "CapInh=0", "CapPrm=0", "CapEff=0", "CapAmb=0",
+                 "interfaces=lo<", "UP"):
+        assert item in measured[0], (item, measured[0])
+    assert _state(home) == before
+    assert _sandboxes(tmp) == []
+
+
+@pytest.mark.parametrize("case", list(_FAILURE_STUBS) + ["missing-ip"])
+def test_every_loopback_setup_and_drop_step_refuses_on_failure(tmp_path, caller, case):
+    home, tmp = caller
+    ran = tmp_path / "probe-ran"
+    probe = _write_probe(tmp_path / "probe", f"from pathlib import Path\n\ndef test_ran():\n    Path({str(ran)!r}).write_text('ran')\n")
+    env = _loopback_env(home, tmp)
+    if case == "missing-ip":
+        tools = ("readlink", "uname", "mktemp", "rm", "env", "stat", "cat", "dirname", "id", "unshare")
+        env["PATH"] = str(_stub_path(tmp_path, {}, links=tools))
+        expect = "'ip'"
+    else:
+        tool, body, expect = _FAILURE_STUBS[case]
+        env["PATH"] = f"{_stub_path(tmp_path, {tool: body})}:{env['PATH']}"
+    before = _state(home)
+
+    proc = _launch([str(probe)], cwd=tmp_path, env=env)
+
+    assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert "test-python: refusing" in proc.stderr and expect in proc.stderr, proc.stderr[-3000:]
+    assert not any(line.startswith(_MEASURED) for line in proc.stderr.splitlines())
+    assert not ran.exists()  # Python never started
+    assert _state(home) == before
+    assert _sandboxes(tmp) == []
+
+
+def test_marked_tests_outside_loopback_mode_fail_the_session(tmp_path, caller):
+    home, tmp = caller
+    ran = tmp_path / "ran"
+    probe = _write_probe(tmp_path / "probe", (
+        "import pytest\nfrom pathlib import Path\n\n"
+        f"@pytest.mark.loopback\ndef test_marked():\n    Path({str(ran)!r}).write_text('marked')\n\n"
+        "def test_plain():\n    pass\n"
+    ))
+    refused = _launch([str(probe), "-q", "-p", "no:warnings"], cwd=tmp_path, env=_caller_env(home, tmp))
+    assert refused.returncode == GUARD_REFUSED, refused.stdout[-2000:] + refused.stderr[-3000:]
+    assert "loopback" in refused.stdout + refused.stderr
+    assert not ran.exists()
+
+    deselected = _launch([str(probe), "-q", "-p", "no:warnings", "-m", "not loopback"], cwd=tmp_path, env=_caller_env(home, tmp))
+    assert deselected.returncode == 0, deselected.stdout[-2000:] + deselected.stderr[-3000:]
+    assert "1 passed, 1 deselected" in deselected.stdout
+    assert not ran.exists()
+    assert _sandboxes(tmp) == []
+
+
+def test_unmarked_tests_in_loopback_mode_keep_every_sandbox_rule(tmp_path, caller):
+    home, tmp = caller
+    report = tmp_path / "report.json"
+    probe = _write_probe(tmp_path / "probe", f"""
+import json, os
+from pathlib import Path
+
+def test_plain(tmp_path):
+    Path({str(report)!r}).write_text(json.dumps({{k: os.environ.get(k) for k in (
+        "HOME", "TMPDIR", "LENS_DATA_HOME", "EGREGORE_DEBUG_LOG", "PYTHON_DOTENV_DISABLED",
+        "EGREGORE_MODELS_URL", "LENS_PYTEST_SANDBOX", "PYTEST_ADDOPTS")}} | {{"tmp_path": str(tmp_path)}}))
+""")
+    proc = _launch([str(probe), "-q"], cwd=tmp_path, env=_loopback_env(home, tmp, PYTEST_ADDOPTS="-p no:randomly"))
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
+    seen = json.loads(report.read_text())
+    sandbox = Path(seen["LENS_PYTEST_SANDBOX"])
+    for key in ("HOME", "TMPDIR", "LENS_DATA_HOME", "EGREGORE_DEBUG_LOG"):
+        assert Path(seen[key]).is_relative_to(sandbox), key
+    assert Path(seen["tmp_path"]).is_relative_to(sandbox / "p")
+    assert seen["PYTHON_DOTENV_DISABLED"] == "1" and seen["PYTEST_ADDOPTS"] is None
+    assert seen["EGREGORE_MODELS_URL"] == "http://127.0.0.1:9"
+
+    victim = _user_basetemp(tmp_path)
+    before = _state(victim)
+    refused = _launch([str(probe), "--basetemp", str(victim)], cwd=tmp_path, env=_loopback_env(home, tmp))
+    assert refused.returncode == LAUNCHER_REFUSED and _state(victim) == before
+
+
+_LOOPBACK_DEV = "Inter-|\n face |\n    lo: 0 0\n"
+_LOOPBACK_IPV6 = _FRESH_IPV6 + (
+    "00000000000000000000000000000001 80 00000000000000000000000000000000 00 "
+    "00000000000000000000000000000000 00000000 00000002 00000000 80200001       lo\n"
+)
+_ROUTE_HEADER = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+
+
+def test_guard_loopback_check_accepts_only_loopback():
+    guard = _load_guard()
+
+    def check(**overrides):
+        args = dict(netns_inode=11, outer_inode=10, dev=_LOOPBACK_DEV, route=_ROUTE_HEADER,
+                    ipv6_route=_LOOPBACK_IPV6, mode="loopback", lo_up=True)
+        args.update(overrides)
+        return guard.network_problems_from(**args)
+
+    assert check() == []
+    assert any("lo is down" in p for p in check(lo_up=False))
+    assert any("d0" in p for p in check(dev=_LOOPBACK_DEV + "    d0: 0 0\n"))
+    assert any("IPv4 route" in p for p in check(route=_ROUTE_HEADER + "lo\t00000000\t00000000\t0001\t0\t0\t0\t00000000\n"))
+    assert any("IPv6 route" in p for p in check(ipv6_route=_LOOPBACK_IPV6 + _HOST_IPV6))
+    assert any("same network namespace" in p for p in check(netns_inode=10))
+    # The default mode is unchanged: with lo up its ::1 route counts as a route.
+    assert any("IPv6 route" in p for p in check(mode="none"))
+
+
+def test_guard_identity_check_reads_proc_status():
+    guard = _load_guard()
+    status = (
+        "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"
+        "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n"
+        "CapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\n"
+    )
+    assert guard.identity_problems_from(status, uid=1000, gid=1000) == []
+    assert any("CapEff" in p for p in guard.identity_problems_from(status.replace("CapEff:\t0000000000000000", "CapEff:\t000001ffffffffff"), uid=1000, gid=1000))
+    assert any("CapAmb" in p for p in guard.identity_problems_from(status.replace("CapAmb:\t0000000000000000", "CapAmb:\t0000000000001000"), uid=1000, gid=1000))
+    assert any("uid" in p for p in guard.identity_problems_from(status, uid=1001, gid=1000))
+    assert any("gid" in p for p in guard.identity_problems_from(status, uid=1000, gid=1001))
+
+
+@pytest.mark.parametrize("fault", ["default-route", "extra-interface"])
+def test_guard_measures_a_real_namespace_not_a_marker(tmp_path, fault):
+    # A real user+net namespace with lo up plus one fault, and the launcher's
+    # loopback markers: the guard's own /proc and ioctl measurement refuses it.
+    add = "route add default dev lo" if fault == "default-route" else "link add d0 type dummy"
+    script = (
+        "import importlib.util, json, sys;"
+        f"spec = importlib.util.spec_from_file_location('g', {str(TREE / 'scripts' / 'pytest_sandbox_guard.py')!r});"
+        "g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g);"
+        "print(json.dumps(g.network_problems({'LENS_PYTEST_NETWORK_MODE': 'loopback', 'LENS_PYTEST_OUTER_NETNS': sys.argv[1]})))"
+    )
+    outer = str(os.stat("/proc/self/ns/net").st_ino)
+    proc = subprocess.run(
+        [_REAL_UNSHARE, "--user", "--net", "--map-root-user", "/bin/bash", "-c",
+         f'{_REAL_IP} link set lo up && {_REAL_IP} {add} && exec "$@"', "fault",
+         sys.executable, "-I", "-S", "-c", script, outer],
+        capture_output=True, text=True, timeout=60, env=_minimal_env(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    problems = json.loads(proc.stdout)
+    assert problems and any(("IPv4 route" if fault == "default-route" else "d0") in p for p in problems), problems

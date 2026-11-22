@@ -29,6 +29,16 @@
 #      @file or conftest moved the effective basetemp out of the sandbox;
 #   5. deletes the sandbox when it exits: success, failure, Ctrl-C, TERM or
 #      HUP. Its path is printed at start. LENS_TEST_KEEP_SANDBOX=1 keeps it.
+#   6. LENS_TEST_NETWORK=loopback (the only accepted value; unset is the
+#      default, network-off run) gives the tests a working lo and nothing
+#      else: a fresh user+network namespace whose root exists only to bring lo
+#      up, then a nested user namespace mapping back to the caller's numeric
+#      uid and gid. Before Python starts it verifies, and prints once: every
+#      uid and gid is the caller's, CapInh, CapPrm, CapEff and CapAmb are
+#      empty, the network namespace is not the caller's, lo is the only
+#      interface and is up, and every route is loopback-local. Any missing tool
+#      or failed step refuses; there is no fallback to the default mode or the
+#      host network. Tests marked loopback fail any session outside this mode.
 #
 # Interpreter: LENS_TEST_PYTHON (absolute, executable), else the main
 # checkout's .venv/bin/python. Exit status: pytest's, or 3 when the launcher
@@ -89,6 +99,25 @@ fi
 [[ "$inner_netns" != "$outer_netns" ]] \
   || refuse "unshare did not create a new network namespace (inode $inner_netns is the caller's)"
 
+# --- network mode: off unless LENS_TEST_NETWORK=loopback ----------------------
+network=none
+if [[ -v LENS_TEST_NETWORK ]]; then
+  [[ "$LENS_TEST_NETWORK" == loopback ]] \
+    || refuse "LENS_TEST_NETWORK='$LENS_TEST_NETWORK' is not a supported network mode: leave it unset for the default run with no network, or set it to exactly loopback"
+  network=loopback
+fi
+if [[ "$network" == loopback ]]; then
+  ip_bin=$(command -v ip) \
+    || refuse "'ip' (iproute2) was not found on PATH; loopback mode needs it to bring lo up. There is no fallback to the default mode or the host network."
+  caller_uid=$(id -u)
+  caller_gid=$(id -g)
+  if ! root_netns=$("$unshare_bin" --user --net --map-root-user stat -L -c %i /proc/self/ns/net 2>&1); then
+    refuse "loopback mode needs to be root of a user and network namespace to bring lo up, and 'unshare --user --net --map-root-user' failed (${root_netns}). There is no fallback."
+  fi
+  [[ "$root_netns" =~ ^[0-9]+$ && "$root_netns" != "$outer_netns" ]] \
+    || refuse "loopback mode: unshare --map-root-user did not create a new network namespace ($root_netns)"
+fi
+
 # --- the sandbox, deleted on every exit ---------------------------------------
 sandbox=""
 cleanup() {
@@ -111,6 +140,84 @@ printf 'test-python: sandbox %s (deleted on exit)\n' "$sandbox" >&2
 mkdir -m 700 "$sandbox/home" "$sandbox/tmp" "$sandbox/roots" "$sandbox/lib"
 # The guard, loaded as a pytest plugin from a private copy of this checkout's file.
 cp -- "$guard" "$sandbox/lib/lens_test_sandbox_guard.py"
+if [[ "$network" == loopback ]]; then
+  # Loopback mode's two in-namespace steps, written into the private sandbox
+  # for this run only. Arguments: stage uid gid caller-netns ip unshare self -- command...
+  stage="$sandbox/lib/loopback-stage.bash"
+  cat > "$stage" <<'STAGE'
+set -euo pipefail
+refuse() { printf 'test-python: refusing to run: loopback mode: %s\n' "$*" >&2; exit 3; }
+step=$1 uid=$2 gid=$3 caller_netns=$4 ip=$5 unshare=$6 self=$7
+shift 7
+[[ "${1:-}" == -- ]] || refuse "malformed stage arguments"
+shift
+netns=$(stat -L -c %i /proc/self/ns/net)
+case "$step" in
+  raise)
+    # Root of a fresh user+network namespace, used only to bring lo up.
+    [[ "$(id -u)" == 0 ]] || refuse "the setup step is not root of its user namespace"
+    [[ "$netns" != "$caller_netns" ]] || refuse "the setup step shares the caller's network namespace"
+    "$ip" link set lo up || refuse "could not bring lo up"
+    # Drop through a nested user namespace whose only mapping is the caller's
+    # uid and gid onto this namespace's root, which is the caller on the host.
+    if ! err=$("$unshare" --user --map-user="$uid" --map-group="$gid" -- /bin/true 2>&1); then
+      refuse "the nested user namespace mapping back to uid $uid gid $gid failed ($err)"
+    fi
+    exec "$unshare" --user --map-user="$uid" --map-group="$gid" -- "$BASH" "$self" verify "$uid" "$gid" "$caller_netns" "$ip" "$unshare" "$self" -- "$@"
+    ;;
+  verify)
+    # Everything here is measured, before Python starts.
+    declare -A cap=()
+    uids=() gids=()
+    while IFS= read -r line; do
+      key=${line%%:*}
+      read -r -a value <<<"${line#*:}"
+      case "$key" in
+        Uid) uids=("${value[@]}") ;;
+        Gid) gids=("${value[@]}") ;;
+        CapInh | CapPrm | CapEff | CapAmb) cap[$key]=${value[0]:-} ;;
+      esac
+    done </proc/self/status
+    for name in CapInh CapPrm CapEff CapAmb; do
+      [[ "${cap[$name]:-}" =~ ^0+$ ]] \
+        || refuse "a capability remains: $name=${cap[$name]:-missing} (CapInh, CapPrm, CapEff and CapAmb must all be empty)"
+    done
+    [[ ${#uids[@]} == 4 && "${uids[*]}" == "$uid $uid $uid $uid" ]] \
+      || refuse "uid is ${uids[*]:-missing}, not the caller's uid $uid"
+    [[ ${#gids[@]} == 4 && "${gids[*]}" == "$gid $gid $gid $gid" ]] \
+      || refuse "gid is ${gids[*]:-missing}, not the caller's gid $gid"
+    [[ "$netns" != "$caller_netns" ]] || refuse "the tests would share the caller's network namespace"
+    links=$("$ip" -o link show) || refuse "could not list the network interfaces"
+    names=() lo_flags=""
+    while IFS= read -r link; do
+      [[ -n "$link" ]] || continue
+      [[ "$link" =~ ^[0-9]+:\ ([^:@\ ]+)[^:]*:\ [\<]([^\>]*)[\>] ]] || refuse "unreadable interface line: $link"
+      names+=("${BASH_REMATCH[1]}")
+      if [[ "${BASH_REMATCH[1]}" == lo ]]; then lo_flags=${BASH_REMATCH[2]}; fi
+    done <<<"$links"
+    [[ "${names[*]}" == lo ]] || refuse "interfaces other than lo are present: ${names[*]}"
+    [[ ",$lo_flags," == *,UP,* ]] || refuse "lo is not up (flags <$lo_flags>)"
+    routes4=$("$ip" -4 route show table all) || refuse "could not list the IPv4 routes"
+    routes6=$("$ip" -6 route show table all) || refuse "could not list the IPv6 routes"
+    while IFS= read -r route; do
+      [[ -n "$route" ]] || continue
+      [[ "$route" =~ ^(local|broadcast)\ 127\.[0-9.]+(/[0-9]+)?\ dev\ lo\ table\ local\  ]] \
+        || refuse "a route is not loopback-local: $route"
+    done <<<"$routes4"
+    while IFS= read -r route; do
+      [[ -n "$route" ]] || continue
+      [[ "$route" =~ ^(local\ )?::1\ dev\ lo\  ]] || refuse "a route is not loopback-local: $route"
+    done <<<"$routes6"
+    all_routes="$routes4"$'\n'"$routes6"
+    all_routes=${all_routes//$'\n'/; }
+    printf 'test-python: loopback namespace: uid=%s gid=%s CapInh=0 CapPrm=0 CapEff=0 CapAmb=0 netns=%s (caller %s) interfaces=lo<%s> routes: %s\n' \
+      "$uid" "$gid" "$netns" "$caller_netns" "$lo_flags" "${all_routes%; }" >&2
+    exec "$@"
+    ;;
+  *) refuse "unknown step $step" ;;
+esac
+STAGE
+fi
 roots="$sandbox/roots"
 lens_data="$roots/lens-data"
 
@@ -155,8 +262,15 @@ fi
 # addopts from any config, -o or PYTEST_ADDOPTS (all applied before the
 # command line); a short path also keeps tmp_path-based AF_UNIX socket paths
 # under 108 bytes. The guard plugin checks the effective value regardless.
+run=("${ns[@]}")
+mode_env=()
+if [[ "$network" == loopback ]]; then
+  run=("$unshare_bin" --user --net --map-root-user -- "$BASH" "$stage" raise
+       "$caller_uid" "$caller_gid" "$outer_netns" "$ip_bin" "$unshare_bin" "$stage" --)
+  mode_env=(LENS_PYTEST_NETWORK_MODE=loopback LENS_PYTEST_CALLER_UID="$caller_uid" LENS_PYTEST_CALLER_GID="$caller_gid")
+fi
 set +e
-"${ns[@]}" env -i "${safe_env[@]}" EGREGORE_MODELS_PATH="$models" \
+"${run[@]}" env -i "${safe_env[@]}" "${mode_env[@]}" EGREGORE_MODELS_PATH="$models" \
   "$python" -P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard --basetemp "$sandbox/p" "$@"
 status=$?
 set -e

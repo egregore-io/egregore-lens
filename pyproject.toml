@@ -14,12 +14,15 @@ members = ["src-tauri"]
 egregore-lens = { workspace = true }
 
 [tool.pytest.ini_options]
-# Deliberately empty. Its presence makes this file pytest's config, and this
+# Holds only marker registrations. Its presence makes this file pytest's config, and this
 # directory its rootdir and confcutdir, for every invocation in the repository
 # (the root, src-tauri, src-tauri/src-python, a test directory, an absolute
 # path), so the root conftest.py always loads and refuses runs that were not
 # started by scripts/test-python. Keep pytest settings out of
 # src-tauri/pyproject.toml: a pytest table there would stop discovery early.
+markers = [
+    "loopback: needs a working loopback interface; runs only under LENS_TEST_NETWORK=loopback scripts/test-python -m loopback, and fails any other session that selects it",
+]
 
 [tool.pyright]
 exclude = [

@@ -50,10 +50,9 @@ const TASK_SUMMARIES_MAX = 200;
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries" | "getReplyStatus">> {
+  Required<Pick<CommentsPort, "listTaskSummaries">> {
   return {
     subjectKey,
-    getReplyStatus: () => call(() => runtime.getReplyStatus()),
     listTaskSummaries: (taskIds) =>
       call(async () => {
         const ids = [...new Set(taskIds)];
@@ -347,35 +346,14 @@ function receiptState(recorded: unknown): CommentReceiptStateView | null {
     : "unknown";
 }
 
-/**
- * One admitted recipient. Readiness is the backend's (`reply_ready`); a
- * missing or malformed value is never ready. The request id is not copied:
- * it is inside the message, which is what is sent.
- */
 function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
-  const ready = recipient.reply_ready === true && typeof recipient.message === "string";
   return {
     snapshotId: recipient.snapshot_id,
     recipient: recipientIdentity(recipient.recipient),
     label: recipient.label,
-    replyReady: ready,
-    replyProblem: ready ? null : replyProblem(recipient),
     deliveryState: receiptState(recipient.delivery_state),
-    message: typeof recipient.message === "string" ? recipient.message : "",
+    message: recipient.message,
   };
-}
-
-function replyProblem(recipient: CommentDeliveryRecipient): string {
-  switch (recipient.capability_state) {
-    case "revoked":
-      return "Its reply key was withdrawn (the thread was closed or the agent was unlinked).";
-    case "consumed":
-      return "The agent already replied with its reply key.";
-    default:
-      break;
-  }
-  if (recipient.credential !== "present") return "Its reply key is not available in this Lens profile.";
-  return "Its reply key has expired.";
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
@@ -466,8 +444,6 @@ function classify(message: string): CommentsPortErrorCode {
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
-  // The reply door is a send-side precondition, not a malformed request.
-  if (/reply door is not running/i.test(message)) return "failed";
   if (
     /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
   ) {

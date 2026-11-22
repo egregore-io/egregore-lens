@@ -144,12 +144,13 @@ export function ActionBoardSurface({
     [contract, updateParams],
   );
   const detailRequested = surfaceParams.detail === "1";
+  const requestedTaskRef = typeof surfaceParams.taskRef === "string" ? surfaceParams.taskRef : null;
 
   useEffect(() => {
     if (initialSidePolicyAppliedRef.current) return;
     initialSidePolicyAppliedRef.current = true;
-    if (!detailRequested) setSlotOpen("right", false);
-  }, [detailRequested, setSlotOpen]);
+    if (!detailRequested && !requestedTaskRef) setSlotOpen("right", false);
+  }, [detailRequested, requestedTaskRef, setSlotOpen]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
@@ -304,6 +305,17 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
     },
     [openDetail, selection],
   );
+
+  // Resolve a discussion deep link against this board's persisted actions.
+  const requestedTaskId = !lockedProject && params.taskRef
+    ? items.find((item) => item.ref === params.taskRef)?.id
+    : undefined;
+  const lastOpenedParams = useRef<Record<string, unknown> | null>(null);
+  useEffect(() => {
+    if (!requestedTaskId || lastOpenedParams.current === params) return;
+    lastOpenedParams.current = params;
+    openActionDetail(requestedTaskId);
+  }, [requestedTaskId, params, openActionDetail]);
 
   // A locked board's new tasks belong to its project (otherwise they would
   // vanish from the board they were created on).

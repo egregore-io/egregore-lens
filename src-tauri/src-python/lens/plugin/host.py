@@ -152,6 +152,26 @@ class BackendHost:
             raise PluginGateError(self.plugin_id, "interop", "interop host is not attached", "Load the plugin through the manifest loader")
         self._interop.bind_backend(self.plugin_id, contract, version, operation, fn)
 
+    async def receive_project_message(
+        self, integration_id: str, *, kind: str, source: str, sender_id: str,
+        message_id: str, body: str, app_handle: Any,
+    ) -> bool:
+        """Inbound half of the C35 project integration's comment delivery port.
+
+        Only the provider backend has this door. The manifest supplies its
+        ownership and eligible link kinds; the comments store resolves the thread.
+        """
+        integrations = self.manifest.contributes.project_integrations
+        if not any(item.id == integration_id and item.fleet and kind in item.fleet.kinds
+                   for item in integrations):
+            return False
+        from lens.domains.comments.delivery import file_thread_reply
+
+        return await file_thread_reply(
+            provider_id=self.plugin_id, integration_id=integration_id, kind=kind, source=source,
+            sender_id=sender_id, message_id=message_id, body=body, app_handle=app_handle,
+        )
+
     # -- capabilities ------------------------------------------------------
     def require_capability(self, capability: str) -> None:
         if capability not in self.capabilities:

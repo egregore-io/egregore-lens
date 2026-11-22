@@ -1772,21 +1772,11 @@ export interface CommentAdmitRecipient {
   label: string;
 }
 
-/**
- * One admitted recipient (`comments.entry_admit`): its reply capability state
- * and the exact plain message to send it. Never the secret, its digest or its
- * credential path. Send `message` only while `reply_ready`.
- */
+/** The serialized discussion message and its captured recipient. */
 export interface CommentDeliveryRecipient {
   snapshot_id: string;
   recipient: CommentRecipientIdentity;
   label: string;
-  request_id: string;
-  capability_state: string;
-  expires_at_ms: number;
-  credential: "present" | "unavailable" | string;
-  /** Issued, not expired and its credential present. */
-  reply_ready: boolean;
   /** The recipient's latest receipt state, or `null` when none was recorded. */
   delivery_state: CommentReceiptState | string | null;
   message: string;
@@ -1809,7 +1799,7 @@ export type CommentReceiptInput =
 /**
  * Admit a saved local comment for delivery to explicit thread recipients
  * (`comments.entry_admit`, the user's Send). The backend builds the authority
- * itself and sends nothing; it refuses while the reply door is not listening.
+ * itself. The provider sends the serialized message after admission.
  */
 export async function admitComment(
   entry_id: string,

@@ -8,7 +8,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { ChevronDown, MessageSquarePlus, TriangleAlert } from "lucide-react";
+import { ChevronDown, MessageSquarePlus } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -172,7 +172,6 @@ function CommentThreadsPanel({
   const nameForRecipient = (recipient: CommentRecipientInput) =>
     delivery?.targets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
-  const replyWarning = useReplyWarning(canWrite && deliveryOn ? port : null);
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
   const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
@@ -347,7 +346,6 @@ function CommentThreadsPanel({
           onSend={() => void sendTo(thread, target)}
           target={picker(key, target)}
           note={deliveryNote}
-          warning={active ? replyWarning : null}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
@@ -452,7 +450,6 @@ function CommentThreadsPanel({
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
             note={deliveryNote}
-            warning={replyWarning}
             onCancel={
               (compact ? replyThread : state.threads.length)
                 ? () => setComposingNew((current) => (current === identity ? null : current))
@@ -488,31 +485,6 @@ function CommentThreadsPanel({
       ) : null}
     </section>
   );
-}
-
-function useReplyWarning(port: CommentsPort | null) {
-  const [warning, setWarning] = useState<{ port: CommentsPort; label: string; reason: string } | null>(null);
-  useEffect(() => {
-    if (!port?.getReplyStatus) return;
-    let current = true;
-    port.getReplyStatus().then(
-      ({ available, reason }) => {
-        if (current) setWarning(available ? null : { port, label: "Agent replies are off", reason });
-      },
-      (error: unknown) => {
-        if (current) {
-          const reason = error instanceof Error ? error.message : String(error);
-          setWarning({ port, label: "Reply status unavailable", reason });
-        }
-      },
-    );
-    return () => { current = false; };
-  }, [port]);
-  return warning && warning.port === port ? (
-    <span className="lens-comments-delivery-mark" data-tone="warning" title={warning.reason} role="status">
-      <TriangleAlert className="lens-comments-mark-icon" aria-hidden="true" />{warning.label}
-    </span>
-  ) : null;
 }
 
 /**

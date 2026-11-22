@@ -73,9 +73,13 @@ async def _raw(payload: bytes, *, path: Path | None = None) -> Any:
 
 
 async def _admitted(s: dict[str, Any]) -> Any:
-    from lens.domains.comments.delivery import comment_entry_admit_impl
+    """Exercise credentials previously issued through the legacy admission path."""
+    from lens.domains.comments.delivery import host_admission_authority
+    from lens.domains.comments.threads import admit_comment_for_delivery
+    from lens.schemas import CommentAdmissionArgs
 
-    return (await comment_entry_admit_impl(_admit_args(s), _FakeHandle())).recipients[0]
+    args = CommentAdmissionArgs.model_validate(_admit_args(s).model_dump())
+    return (await admit_comment_for_delivery(args, host_admission_authority(), _FakeHandle())).recipients[0]
 
 
 def _door(scenario):
@@ -112,10 +116,11 @@ def test_reply_status_reports_the_startup_refusal_before_any_send(store, mode):
             assert status.model_dump() == {"available": False, "reason": reason}
             assert not reply_ingress.socket_path().exists()
             assert stat.S_IMODE(store["home"].stat().st_mode) == mode
-            with pytest.raises(RuntimeError) as refused:
-                await _admitted(s)
-            assert str(refused.value) == f"the Lens reply door is not running for this profile: {reason}"
-            assert db_rows(store["db"], "comment_entry_admissions") == []
+            from lens.domains.comments.delivery import comment_entry_admit_impl
+
+            result = await comment_entry_admit_impl(_admit_args(s), _FakeHandle())
+            assert result.recipients[0].recipient.target_id == "a_trisha"
+            assert db_rows(store["db"], "comment_reply_capabilities") == []
         finally:
             await reply_ingress.stop_reply_ingress()
 

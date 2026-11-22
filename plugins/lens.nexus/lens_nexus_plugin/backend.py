@@ -31,6 +31,7 @@ import httpx
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
+from lens_nexus.transport.http import HttpTransport
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, submission_scope
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -621,6 +622,14 @@ SESSION_STREAM_EVENT = "nexus:session-stream"
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
 
 
+def _message_agent_id(message: dict[str, Any]) -> str | None:
+    for key in ("fromAgentId", "senderAgentId", "agentId"):
+        value = message.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 class _IntegrationTransport:
     """Adapt existing plugin auth/provenance policy to portable resources.
 
@@ -782,7 +791,7 @@ class NexusBackend:
         return client
 
     async def _source_client(
-        self, expected_gateway_url: str | None, *, lane: str = "thread"
+        self, expected_gateway_url: str | None
     ) -> Nexus:
         """One resolution per route. Omitted selector: the legacy ambient
         client, unchanged. With a selector: compare it once against the one
@@ -793,11 +802,11 @@ class NexusBackend:
         read or written before the comparison."""
         if expected_gateway_url is None:
             return await self._nexus()
-        client, _gateway, _auth = await self._captured_source(expected_gateway_url, lane=lane)
+        client, _gateway, _auth = await self._captured_source(expected_gateway_url)
         return client
 
     async def _captured_source(
-        self, expected_gateway_url: str, *, lane: str = "thread"
+        self, expected_gateway_url: str, *, mismatch: str = "thread gateway no longer matches the captured gateway"
     ) -> tuple[Nexus, str, NexusAuth]:
         """`_source_client` with a selector, also returning the captured
         Gateway URL and auth for callers that subscribe on that source."""
@@ -811,9 +820,7 @@ class NexusBackend:
             not scope or not isinstance(gateway, str) or not gateway
             or expected_gateway_url.rstrip("/") != gateway.rstrip("/")
         ):
-            raise PluginCommandError(
-                f"{lane} gateway no longer matches the captured gateway", kind="user"
-            )
+            raise PluginCommandError(mismatch, kind="user")
         url, bearer, cookie, csrf = scope
         auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
         client = Nexus(
@@ -858,21 +865,29 @@ class NexusBackend:
         url: str,
         app_handle: "AppHandle",
         topics: tuple[str, ...] | None = None,
-        headers: dict[str, str] | None = None,
+        auth: NexusAuth | None = None,
     ) -> None:
         """Start (or restart after a gateway move) the bus-topic reader.
 
         Best-effort: the push lane is an enhancement over the REST snapshot,
-        never a reason to fail the members read itself. `headers` is the
+        never a reason to fail the members read itself. `auth` is the
         captured authority of a source-fenced caller; otherwise the scoped
         credentials for `url` are read here. A reader is reused only for the
         same URL, topics and credentials.
         """
+        # A connected reader receives operator DMs even with the task and DM
+        # panes closed. Recompute the inbox on identity or Gateway changes.
+        scope = self._control_scope
+        identity = self._control_auth.identity(scope) if scope and scope.gateway == url else None
+        inbox = f"sys.dm.{identity[0] if identity else _local_operator_display_name()}"
         desired_topics = topics or self._topics_for(url)
-        if headers is None:
-            headers = self._fleet_headers_for(
-                self._scoped_bearer(url), self._scoped_pair(url)[0]
-            )
+        if inbox not in desired_topics:
+            desired_topics = (*desired_topics, inbox)
+        if auth is None:
+            cookie, csrf = self._scoped_pair(url)
+            auth = NexusAuth(bearer=self._scoped_bearer(url), human_cookie=cookie,
+                             csrf_token=csrf, gateway=url)
+        headers = self._fleet_headers_for(auth.bearer, auth.human_cookie)
         if (
             self._fleet is not None
             and self._fleet.base_url == url
@@ -883,11 +898,68 @@ class NexusBackend:
         if self._fleet is not None:
             self._fleet.stop()
 
-        def emit(event: dict[str, Any]) -> None:
+        async def emit(event: dict[str, Any]) -> None:
             app_handle.emit(FLEET_EVENT, event)
+            if event.get("kind") == "message":
+                await self._receive_project_message(event, url, auth, app_handle)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
         self._fleet_headers = dict(headers)
+
+    async def _receive_project_message(
+        self, event: dict[str, Any], gateway: str, auth: NexusAuth, app_handle: "AppHandle"
+    ) -> None:
+        """Offer ordinary Gateway messages to the bound project integration.
+
+        Some push notifications contain only a message id. Read that message
+        on the reader's captured source; never infer its author from a DM peer.
+        """
+        # The socket has its own asyncio loop. Use its immutable Gateway and
+        # credentials for reads rather than resolving a new ambient connection.
+        transport = HttpTransport(gateway, auth=auth)
+        if event.get("messageId"):
+            await self._offer_gateway_message(event, transport, gateway, app_handle)
+            return
+        # A lane invalidation names only the conversation. Its name locates
+        # a history page; the sender and message id come from each record.
+        for field, resource in (("dm", "dms"), ("thread", "threads")):
+            name = event.get(field)
+            if isinstance(name, str) and name:
+                page = await transport.get(
+                    f"/api/v1/{resource}/{quote(name, safe='')}/history", params={"limit": 100}
+                )
+                rows = page.get("entries") if isinstance(page, dict) else page
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict):
+                            await self._offer_gateway_message(row, transport, gateway, app_handle)
+                return
+
+    async def _offer_gateway_message(
+        self, message: dict[str, Any], transport: HttpTransport, gateway: str, app_handle: "AppHandle",
+    ) -> None:
+        message_id = message.get("messageId")
+        if not isinstance(message_id, str) or not 0 < len(message_id) <= 256:
+            return
+        body = message.get("body")
+        sender = _message_agent_id(message)
+        if isinstance(body, str) and not body.lstrip().startswith("{"):
+            return
+        if sender is None or not isinstance(body, str):
+            record = await transport.get(f"/api/v1/messages/{quote(message_id, safe='')}")
+            if (not isinstance(record, dict) or record.get("id", message_id) != message_id
+                    or record.get("messageId", message_id) != message_id):
+                return
+            author = _message_agent_id(record)
+            if sender and author and sender != author:
+                return
+            sender = author or sender
+            body = record.get("body")
+        if sender and isinstance(body, str) and body.lstrip().startswith("{"):
+            await self._host.receive_project_message(
+                "nexus", kind="nexus-agent", source=gateway, sender_id=sender,
+                message_id=message_id, body=body, app_handle=app_handle,
+            )
 
     async def _ensure_conversation_topic(
         self, topic: str, app_handle: "AppHandle"
@@ -910,8 +982,7 @@ class NexusBackend:
         if (topic, gateway) not in self._source_topics:
             self._source_topics = (*self._source_topics, (topic, gateway))
         self._ensure_fleet_reader(
-            gateway, app_handle, self._topics_for(gateway),
-            self._fleet_headers_for(auth.bearer, auth.human_cookie),
+            gateway, app_handle, self._topics_for(gateway), auth,
         )
 
     # -- config ---------------------------------------------------------------
@@ -1425,14 +1496,13 @@ class NexusBackend:
         sent) or ``unknown`` (it may have been sent; the idempotency key makes
         a retry safe)."""
         try:
-            client = await self._nexus()
-            gateway = client.configured_gateway
+            client, _, _ = await self._captured_source(
+                body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
+            )
         except PluginCommandError as error:
             return _dm_refused(f"{error}; nothing was sent")
         except Exception:  # noqa: BLE001 - not connected: nothing was sent
             return _dm_refused("Nexus is not connected; nothing was sent")
-        if not isinstance(gateway, str) or body.expected_gateway_url.rstrip("/") != gateway.rstrip("/"):
-            return _dm_refused("the agent is linked on another Gateway; nothing was sent")
         try:
             sent = await client.messages.dm_agent(
                 body.agent_id,

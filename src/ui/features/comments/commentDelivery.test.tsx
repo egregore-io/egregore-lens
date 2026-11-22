@@ -28,7 +28,7 @@ import type {
 } from "@/ports/comments/CommentDeliveryPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
-import { NOT_SENT_MARKER, STORE_READ_ONLY_TEXT, replyDoorAuthorText } from "./commentFormat";
+import { NOT_SENT_MARKER, STORE_READ_ONLY_TEXT, RELAY_PROVENANCE_LABEL } from "./commentFormat";
 
 const backend = createFakeActionItemsBackend();
 const subject: CommentSubjectInput = { kind: "task", taskId: "a1", alias: "T-1", title: "Plan release" };
@@ -116,23 +116,13 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(container.textContent).not.toContain(BOB.recipient.kind);
   });
 
-  it.each(["discussion", "full"] as const)("shows one reply warning on the empty %s composer before sending", async (presentation) => {
-    const reason = "the data home must be a private directory owned by this user (expected mode 0700, found 0775)";
-    backend.comments.stopReplyDoor(reason);
-    await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
-    await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+  it.each(["discussion", "full"] as const)("never checks reply-door status on the %s composer", async (presentation) => {
+    backend.comments.stopReplyDoor();
     const host = delivery({ projectManagerLinkId: TRISHA.linkId });
     render(<CommentThreads subject={subject} delivery={host} presentation={presentation} />);
-
-    const warning = await screen.findByText("Agent replies are off");
-    const composer = warning.closest(".lens-comments-composer");
-    expect(composer?.querySelector("textarea")?.value).toBe("");
-    expect(warning.closest("[title]")?.getAttribute("title")).toBe(reason);
-    expect(screen.queryByText(reason)).toBeNull();
-    expect(screen.getAllByText("Agent replies are off")).toHaveLength(1);
-    expect(wire("comments.reply_status")).toEqual([{}]);
-    expect(wire("comments.entry_admit")).toEqual([]);
-    expect(host.send).not.toHaveBeenCalled();
+    await screen.findByRole("textbox", { name: "Start a thread" });
+    expect(screen.queryByText("Agent replies are off")).toBeNull();
+    expect(wire("comments.reply_status")).toEqual([]);
   });
 
   it("keeps a new draft editable until its project default is known", async () => {
@@ -347,10 +337,7 @@ describe("CommentThreads: sending to an agent", () => {
     const [target, message] = host.send.mock.calls[0];
     expect(target).toEqual(TRISHA);
     expect(message.key).toBe("lens-comment:snap-1");
-    const lines = message.text.split("\n");
-    expect(lines[0]).toBe("[lens] Comment on T-1 · Plan release");
-    expect(lines).toContain("Can you check the query string?");
-    expect(message.text).toContain("lens_reply.py");
+    expect(message.text).toBe('{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Can you check the query string?"}}');
     expect(wire("comments.receipt_record")).toEqual([]);
 
     await act(async () => answer({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" }));
@@ -409,9 +396,9 @@ describe("CommentThreads: sending to an agent", () => {
 
     expect(host.send).toHaveBeenCalledTimes(2);
     expect(host.send.mock.calls[1][1]).toEqual(host.send.mock.calls[0][1]);
-    // The retry replayed the frozen admission: one snapshot, one capability.
+    // The retry replayed the frozen admission: one snapshot.
     expect(wire("comments.entry_admit")).toHaveLength(2);
-    expect(backend.comments.capabilities.size).toBe(1);
+    expect(host.send.mock.calls[1][1].key).toBe("lens-comment:snap-1");
     expect(wire("comments.receipt_record").map((args) => args.state)).toEqual(["failed", "accepted_by_bus"]);
   });
 
@@ -428,48 +415,41 @@ describe("CommentThreads: sending to an agent", () => {
     expect(wire("comments.receipt_record")[0]).toMatchObject({ state: "unknown" });
   });
 
-  it("keeps a refused admission on its row and retries that same comment and recipient after recovery", async () => {
+  it("keeps a refused admission on its row and retries the same recipient after recovery", async () => {
     const host = delivery({ assigneeLinkId: "link-t" });
-    render(<CommentThreads subject={subject} delivery={host} />);
-    await screen.findByRole("textbox", { name: "Start a thread" });
-    backend.comments.stopReplyDoor();
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    vi.spyOn(port, "admitForDelivery").mockRejectedValueOnce(new Error("The agent link is unavailable."));
+    render(<CommentThreads subject={subject} port={port} delivery={host} />);
     await startThread("Ping", "Send first comment of a new thread to trisha");
 
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    const warning = await within(entry).findByTitle(/reply door is not running/);
+    const warning = await within(entry).findByTitle(/agent link is unavailable/);
     expect(warning.textContent).toBe("Not sent");
     expect(warning.querySelector("svg")).not.toBeNull();
-    expect(entry.textContent).not.toMatch(/reply door|profile|admitted|Saved here|Send to trisha/);
+    expect(entry.textContent).not.toContain(warning.title);
     fireEvent.click(within(entry).getByRole("button", { name: "Details" }));
     expect(within(entry).getByText(warning.title)).toBeTruthy();
     fireEvent.click(within(entry).getByRole("button", { name: "Details" }));
-    expect(entry.textContent).not.toContain(warning.title);
     expect(host.send).not.toHaveBeenCalled();
     expect(wire("comments.receipt_record")).toEqual([]);
+
     fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: BOB.linkId } });
-    backend.comments.startReplyDoor();
-    const retry = within(entry).getByRole("button", { name: "Send TH-1#1 to trisha again" });
-    expect(retry.textContent).toBe("Retry");
-    fireEvent.click(retry);
+    fireEvent.click(within(entry).getByRole("button", { name: "Send TH-1#1 to trisha again" }));
     await within(entry).findByText("trisha: Accepted by the bus · m_42");
     expect(host.send).toHaveBeenCalledTimes(1);
     expect(host.send.mock.calls[0][0]).toEqual(TRISHA);
     expect(wire("comments.entry_append")).toHaveLength(1);
   });
 
-  it("never sends a message whose reply key was withdrawn", async () => {
-    const host = delivery({
-      assigneeLinkId: "link-t",
-      send: async () => ({ status: "refused", reason: "Nexus is not connected." }),
-    });
+  it("sends to the agent while the reply door is stopped", async () => {
+    backend.comments.stopReplyDoor();
+    const host = delivery({ assigneeLinkId: "link-t" });
     render(<CommentThreads subject={subject} delivery={host} />);
     await startThread("Ping", "Send first comment of a new thread to trisha");
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle(/Nexus is not connected/)).toBeTruthy());
-
-    backend.comments.revokeCapabilities("entry-1");
-    fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to trisha again" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByTitle(/Its reply key was withdrawn/)).toBeTruthy());
+    const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    await within(entry).findByText("trisha: Accepted by the bus · m_42");
     expect(host.send).toHaveBeenCalledTimes(1);
+    expect(host.send.mock.calls[0][0]).toEqual(TRISHA);
   });
 
   it("says when the provider accepted it but the receipt could not be saved, and never shows it as sent", async () => {
@@ -535,7 +515,7 @@ describe("CommentThreads: sending to an agent", () => {
     expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1/ })).toBeNull();
   });
 
-  it("shows the agent's reply in the same thread with the reply door's provenance", async () => {
+  it("shows the agent's reply in the same thread with authenticated relay provenance", async () => {
     const host = delivery({ assigneeLinkId: "link-t" });
     render(
       <Bridge>
@@ -545,17 +525,16 @@ describe("CommentThreads: sending to an agent", () => {
     await startThread("Can you check the query string?", "Send first comment of a new thread to trisha");
     await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Accepted by the bus · m_42")).toBeTruthy());
 
-    const [requestId] = [...backend.comments.capabilities.keys()];
     act(() => {
-      backend.comments.doorReply(requestId, "Checked: the redirect drops it.");
+      backend.comments.relayEntry("thread-1", { author: { type: "agent", id: "a_trisha", label: "trisha" }, body: "Checked: the redirect drops it." });
     });
 
     const reply = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
     expect(within(reply).getByText("trisha")).toBeTruthy();
-    expect(within(reply).getByRole("button", { name: replyDoorAuthorText("trisha") })).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeTruthy();
     // A reply is never the user's and carries no delivery line or send action.
-    expect(reply.getAttribute("data-author")).toBe("reply_door");
+    expect(reply.getAttribute("data-author")).toBe("agent");
     expect(within(reply).queryByText(NOT_SENT_MARKER)).toBeNull();
     expect(within(reply).queryByRole("button", { name: /^Send / })).toBeNull();
   });

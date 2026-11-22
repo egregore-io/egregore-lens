@@ -718,12 +718,11 @@ export type CommentComposerProps = {
   target?: ReactNode;
   /** A quiet line under the row (why there is no agent to send to). */
   note?: string | null;
-  warning?: ReactNode;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, warning },
+    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
     const canSend = Boolean(value.trim()) && !busy;
@@ -734,7 +733,6 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
     };
     return (
       <div className="lens-comments-composer">
-        {warning}
         <Textarea
           ref={ref}
           className="lens-comments-input"

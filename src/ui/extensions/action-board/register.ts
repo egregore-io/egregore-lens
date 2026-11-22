@@ -43,9 +43,10 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     // Route params read by getActionBoardRouteState: filter, project,
     // projectId, q, track, view. These identify the user's current board view
     // so Back/Forward restores the same filter/search/project/track state.
+    // A discussion deep link identifies its task by the persisted taskRef.
     // "detail" is a transient command param (consumed to open the detail
     // panel) and must NOT be restorable.
-    restorableParams: ["filter", "project", "projectId", "q", "track", "view"],
+    restorableParams: ["filter", "project", "projectId", "q", "track", "view", "taskRef"],
     Render: ActionBoardSurface,
   });
   host.surfaces.register({

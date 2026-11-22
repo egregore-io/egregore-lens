@@ -32,6 +32,7 @@ import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
@@ -350,12 +351,23 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
+    const discussion = !row.evidence && row.channel !== "reasoning" ? parseTaskDiscussion(row.body) : null;
     const message = toChatMessage(
-      row,
+      discussion ? { ...row, body: discussion.content, summary: summarizeBody(discussion.content) } : row,
       options.mode,
       options.target,
       options.surfaceRole ?? "main",
     );
+    if (discussion) {
+      const { taskRef, threadRef } = discussion;
+      const projected = {
+        ...message, renderKind: NEXUS_SIGNAL_KIND,
+        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef } },
+      };
+      messages.push(projected);
+      rows.push({ ...projected, kind: "message" });
+      continue;
+    }
     messages.push(message);
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
     // only the turns that carry <nexus …> bus blocks to the D5 signal tile

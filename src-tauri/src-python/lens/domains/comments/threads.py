@@ -13,15 +13,12 @@ Rules:
 - The local append verb records only comments typed in this Lens:
   ``note``/``ask`` (and ``system``), user-authored, ``source == "local_user"``.
   Agent ``reply`` comments are a relay storage shape (``source == "relay"``
-  with the provider message ids); no local verb writes one.
+  with the provider message ids); the provider ingress writes them.
 - Recipients are an explicit selection stored on the thread (a caller may
   copy a default in at open; never a live alias). Removal is a tombstone.
-- Delivery is not built. Its storage shape: at send admission a comment's
-  recipients are frozen into a deduplicated snapshot (with agent/session
-  evidence); later recipient changes never rewrite it and never cause
-  earlier comments to be sent. Each snapshot row has its own append-only
+- Admission freezes each comment's deduplicated recipients and their agent/session
+  evidence. Later recipient changes never rewrite earlier snapshots. Each snapshot row has its own append-only
   receipts (``not_sent``, ``accepted_by_bus``, ``failed``, ``unknown``).
-  The admission and receipt writers are not wire verbs.
 - Storing or listing a thread never reads a file, sends a message or edits
   anything. A thread's subject and project never change, so moving a task
   never touches its threads.
@@ -852,28 +849,12 @@ def _admission_request(
     return request, default_parts, mention_parts
 
 
-async def admit_comment_for_delivery(
-    body: CommentAdmissionArgs,
-    authority: Any,
-    app_handle: "AppHandle",
-) -> CommentAdmissionResult:
-    """Freeze a comment's recipient snapshot and mint one reply capability per
-    recipient. Sends nothing.
-
-    ``authority`` is a host-constructed ``AdmissionAuthority`` (never built
-    from wire data). The normalised request (entry, thread, authority,
-    defaults with their thread-recipient rows and labels, mentions with their
-    ordinals, all evidence) is digested; an identical repeat returns the
-    frozen result with no side effects, anything else is refused as frozen.
-    A comment with snapshot rows but no admission row (admitted before v2) is
-    historical and never given capabilities. New issuance requires an open
-    thread, active defaults, mentions matching a runtime link of the thread's
-    captured project (link id recorded), and 1 to 32 recipients after merging
-    by identity (a default also mentioned keeps the default's label).
-    """
+def freeze_comment_recipients(
+    conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
+) -> tuple[CommentThread, bool]:
+    """Freeze a snapshot in the caller's transaction; identical requests replay it."""
     from lens.domains.comments.authority import check_authority
 
-    caps = capabilities()
     entry_id = entity_id(body.entry_id, "comment id")
     if len(body.recipients) > _ADMISSION_MAX or len(body.mentions) > _ADMISSION_MAX:
         raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
@@ -898,48 +879,55 @@ async def admit_comment_for_delivery(
             _optional_evidence(item.agent_id, "agent_id"),
             _optional_evidence(item.session_id, "session_id"),
         )
+    entry = conn.execute(
+        "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
+        (entry_id,),
+    ).fetchone()
+    if entry is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
+        raise RuntimeError("only local note and ask comments are delivered")
+    check_authority(conn, authority)
+    thread = _require_thread(conn, str(entry[1]))
+    request, default_parts, mention_parts = _admission_request(
+        conn, entry, thread, defaults, mention_evidence, authority
+    )
+    digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
+    existing = conn.execute(
+        "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    if existing is not None:
+        if str(existing[0]) != digest:
+            raise CommentAdmissionRefused(
+                "frozen", "comment already admitted; its recipient snapshot is frozen"
+            )
+        return thread, True
+    if conn.execute(
+        "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+    ).fetchone() is not None:
+        raise CommentAdmissionRefused(
+            "historical", "historical recipient snapshot has no recorded admission request"
+        )
+    _store_admission(conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials)
+    return thread, False
+
+
+async def admit_comment_for_delivery(
+    body: CommentAdmissionArgs, authority: Any, app_handle: "AppHandle",
+) -> CommentAdmissionResult:
+    """Legacy capability-bearing admission, retained for the local reply door."""
+    caps = capabilities()
     caps.reconcile_once()
     written: list[str] = []
-    replayed = False
     try:
         with _comment_write() as conn:
-            entry = conn.execute(
-                "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
-                (entry_id,),
-            ).fetchone()
-            if entry is None:
-                raise RuntimeError(f"comment not found: {entry_id}")
-            if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
-                raise RuntimeError("only local note and ask comments are delivered")
-            check_authority(conn, authority)
-            thread = _require_thread(conn, str(entry[1]))
-            request, default_parts, mention_parts = _admission_request(
-                conn, entry, thread, defaults, mention_evidence, authority
-            )
-            digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
-            existing = conn.execute(
-                "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
-            ).fetchone()
-            if existing is not None:
-                if str(existing[0]) != digest:
-                    raise CommentAdmissionRefused(
-                        "frozen", "comment already admitted; its recipient snapshot is frozen"
-                    )
-                replayed = True
-            else:
-                if conn.execute(
-                    "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
-                ).fetchone() is not None:
-                    raise CommentAdmissionRefused(
-                        "historical", "comment was admitted before reply capabilities existed; it is historical"
-                    )
-                _issue(conn, thread, entry_id, digest, authority, default_parts, mention_parts, written)
-            result = caps.admission_result(conn, entry_id, replayed=replayed)
+            thread, replayed = freeze_comment_recipients(conn, body, authority, legacy_credentials=written)
+            result = caps.admission_result(conn, body.entry_id.strip(), replayed=replayed)
     except BaseException:
         caps._discard_files_after_rollback(written)
         raise
     if not replayed:
-        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=entry_id))
+        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=result.entry_id))
     return result
 
 
@@ -959,7 +947,7 @@ def _current_link(conn: Any, identity: list[str]) -> str | None:
     return str(rows[0][0]) if len(rows) == 1 else None
 
 
-def _issue(
+def _store_admission(
     conn: Any,
     thread: CommentThread,
     entry_id: str,
@@ -967,20 +955,17 @@ def _issue(
     authority: Any,
     default_parts: list[dict[str, Any]],
     mention_parts: list[dict[str, Any]],
-    written: list[str],
+    legacy_credentials: list[str] | None,
 ) -> None:
-    """New issuance inside the admission transaction. Every credential file
-    written is appended to ``written`` (discarded if the transaction fails).
+    """Store the admission and its frozen recipient rows.
 
     Every recipient resolves to a CURRENT runtime link of the thread's
     captured project, in this same transaction, and the link row id is
     recorded: a default needs a thread with a project and an identity of that
     project; any default or mention that does not resolve exactly refuses the
-    whole admission before anything is minted or written. This runs only for
-    new issuance: a replay is decided earlier, from the request digest, which
-    does not include the resolved link ids.
+    whole admission. A replay is decided earlier from the request digest,
+    which does not include the resolved link ids.
     """
-    caps = capabilities()
     if thread.state != "open":
         raise RuntimeError(f"comment thread is closed: {thread.id}")
     effective: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -1008,7 +993,7 @@ def _issue(
     if len(effective) > _ADMISSION_MAX:
         raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
     now = time.time()
-    now_ms = caps._now_ms()
+    now_ms = int(now * 1000) if legacy_credentials is None else capabilities()._now_ms()
     conn.execute(
         """
         INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,
@@ -1033,7 +1018,8 @@ def _issue(
              part["label"]),
         )
         issued.append((snapshot_id, identity, part))
-    caps.mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, written)
+    if legacy_credentials is not None:
+        capabilities().mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, legacy_credentials)
 
 
 async def record_comment_receipt(

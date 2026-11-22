@@ -751,8 +751,6 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         let receipt: CommentReceiptInputView;
         if (!target) {
           receipt = { state: "failed", detail: "The agent is no longer linked to this project." };
-        } else if (!admitted.replyReady) {
-          receipt = { state: "failed", detail: admitted.replyProblem ?? "Its reply key cannot be used." };
         } else {
           sent = await sendThrough(delivery, target, {
             text: admitted.message,

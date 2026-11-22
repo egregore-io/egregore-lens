@@ -7,6 +7,8 @@
 // plain markdown so nothing in the turn is swallowed.
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
+import { MessageSquare } from "lucide-react";
+import { parseTaskDiscussion, type TaskDiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
@@ -79,13 +81,33 @@ function sideChatTarget(
   };
 }
 
+function DiscussionTile({ message, openTask, layoutWidth }: {
+  message: TaskDiscussionMessage;
+  openTask: (ref: string) => void;
+  layoutWidth?: number;
+}) {
+  return (
+    <SignalTileShell
+      tone="dm"
+      glyph={<MessageSquare size={14} />}
+      summary={message.taskRef}
+      tag={message.threadRef}
+      toggleLabel={`Open task ${message.taskRef}, discussion ${message.threadRef}`}
+      onOpen={() => openTask(message.taskRef)}
+      body={() => <AssistantMarkdown content={message.content} layoutWidth={layoutWidth} />}
+    />
+  );
+}
+
 function SignalTile({
   block,
   when,
   layoutWidth,
   laneOwner,
   openSideChat,
+  openTask,
 }: {
+  openTask?: (ref: string) => void;
   block: NexusBlock;
   when: string | null;
   layoutWidth?: number;
@@ -96,6 +118,8 @@ function SignalTile({
     me?: string,
   ) => void;
 }) {
+  const discussion = parseTaskDiscussion(block.body);
+  if (discussion && openTask) return <DiscussionTile message={discussion} openTask={openTask} layoutWidth={layoutWidth} />;
   // Collapsed by default (Earl, 2026-11-22): the head names the sender.
   // The shell (glyph, head toggle, caret button, body) is shared with the
   // harness notice tiles.
@@ -175,6 +199,7 @@ export function makeNexusSignalTurn(
     target: string,
     me?: string,
   ) => void,
+  openTask?: (ref: string) => void,
 ) {
   return function NexusSignalTurn({
     content,
@@ -182,6 +207,13 @@ export function makeNexusSignalTurn(
     timestamp,
     metadata,
   }: SpecialChatRowRendererProps) {
+    const discussion = metadata?.taskDiscussion;
+    if (discussion && typeof discussion === "object" && "taskRef" in discussion && typeof discussion.taskRef === "string" &&
+        "threadRef" in discussion && typeof discussion.threadRef === "string" && openTask) {
+      return <div className="nx-signal-turn u-stack u-min-w-0">
+        <DiscussionTile message={{ taskRef: discussion.taskRef, threadRef: discussion.threadRef, content }} openTask={openTask} layoutWidth={layoutWidth} />
+      </div>;
+    }
     const segments = parseSegments(content);
     const laneOwner =
       typeof metadata?.laneOwner === "string" ? metadata.laneOwner : null;
@@ -209,6 +241,7 @@ export function makeNexusSignalTurn(
               layoutWidth={layoutWidth}
               laneOwner={laneOwner}
               openSideChat={openSideChat}
+              openTask={openTask}
             />
           ),
         )}

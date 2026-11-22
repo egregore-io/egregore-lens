@@ -36,8 +36,8 @@ class CommentsService(CommandService):
     """Typed-subject comment threads. No verb edits or deletes a comment or
     writes a relayed or agent-authored comment. ``entry_admit`` admits a saved
     comment for delivery under the host's own authority and ``receipt_record``
-    records returned evidence; the backend itself sends nothing. Agent replies
-    arrive only through the local reply door (``reply_ingress``)."""
+    records returned evidence. Agent replies arrive through the provider's
+    project integration or a previously issued local reply capability."""
 
     name = "comments"
 

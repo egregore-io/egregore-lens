@@ -392,23 +392,14 @@ class CommentEntryAdmitArgs(BaseModel):
 
 
 class CommentDeliveryRecipient(BaseModel):
-    """One admitted recipient: its capability state, latest receipt and the
-    exact message to send it. Never the secret, its digest or its path."""
+    """Frozen delivery target and the exact message to hand to its provider."""
 
     snapshot_id: str
     recipient: CommentRecipientIdentity
     label: str
-    request_id: str
-    capability_state: str
-    expires_at_ms: int
-    #: ``present`` or ``unavailable``: a reply cannot be accepted without it.
-    credential: str
-    #: True only while the reply key can answer: ``issued``, not expired and
-    #: its credential present. The renderer sends the message only then.
-    reply_ready: bool = False
     #: The recipient's latest receipt state, or None when none was recorded.
     delivery_state: str | None = None
-    #: Plain text: the task, the comment and the exact reply command.
+    #: The compact Action Board message-thread envelope.
     message: str
 
 

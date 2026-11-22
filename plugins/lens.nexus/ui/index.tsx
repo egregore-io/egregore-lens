@@ -144,8 +144,15 @@ const plugin: LensPlugin = {
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
-      makeNexusSignalTurn((mode, target, me) =>
-        ui.openSideChat(mode, target, me),
+      makeNexusSignalTurn(
+        (mode, target, me) => ui.openSideChat(mode, target, me),
+        (taskRef) => {
+          try {
+            ctx.nav.openSurface("lens.action-board:action-board", { taskRef });
+          } catch (error) {
+            ctx.fail("Open task", error);
+          }
+        },
       ),
     );
     // The core tool-chip envelope (send side) has no plugin access — it

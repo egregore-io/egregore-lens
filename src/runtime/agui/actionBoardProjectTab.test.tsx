@@ -35,12 +35,13 @@ import {
 const navigateTo = vi.fn();
 const openSurface = vi.fn();
 const setSlotOpen = vi.fn();
+let currentOpener = openSurface;
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
   useLayoutMax: () => ({ setSlotOpen }),
-  useOpenExtensionSurface: () => openSurface,
+  useOpenExtensionSurface: () => currentOpener,
   getMessages: async () => [],
 }));
 
@@ -123,6 +124,7 @@ beforeEach(() => {
   backend.install();
   navigateTo.mockClear();
   openSurface.mockClear();
+  currentOpener = openSurface;
   setSlotOpen.mockClear();
   installLensRuntime(
     createTestRuntime({
@@ -145,6 +147,17 @@ afterEach(async () => {
 });
 
 describe("Action Board in a project tab", () => {
+  it("opens the stored task targeted by a discussion tile", async () => {
+    const board = () => <Bridge><GlobalBoard initial={{ taskRef: "T-2" }} /></Bridge>;
+    const { rerender } = render(board());
+    await waitFor(() => expect(openSurface).toHaveBeenCalledWith("lens.action-board", "action-board-detail"));
+    expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
+    // Opening the companion changes the live layout port and its opener.
+    currentOpener = vi.fn();
+    rerender(board());
+    expect(currentOpener).not.toHaveBeenCalled();
+  });
+
   it("is supplied by the contribution as its host-only project view", () => {
     expect(typeof ActionBoardProjectView).toBe("function");
     expect(createActionBoardProjectIntegration().ProjectView).toBe(ActionBoardProjectView);

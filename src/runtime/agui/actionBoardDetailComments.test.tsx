@@ -353,20 +353,16 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       expectedGatewayUrl: GATEWAY,
       idempotencyKey: "lens-comment:snap-1",
     });
-    expect(sent.message.split("\n")[0]).toBe("[lens] Comment on T-1 · Plan release");
-    expect(sent.message).toContain("Can you check the query string?");
-    expect(sent.message).toContain("lens_reply.py");
+    expect(sent.message).toBe('{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Can you check the query string?"}}');
 
-    // The agent answers with the reply command: the reply shows in the thread.
-    const [requestId] = [...backend.comments.capabilities.keys()];
     act(() => {
-      backend.comments.doorReply(requestId, "Checked: the redirect drops it.");
+      backend.comments.relayEntry("thread-1", { author: { type: "agent", id: "a_trisha", label: "trisha" }, body: "Checked: the redirect drops it." });
     });
     const reply = await within(panel()).findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
-    expect(within(reply).getByRole("button", { name: "Reply for trisha via Lens reply command" })).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: "Sent by the agent over Nexus" })).toBeTruthy();
     const summary = (await preview("Checked: the redirect drops it.")).closest("summary")!;
-    expect(within(summary).getByTitle("Reply for trisha via Lens reply command").textContent).toBe("trisha");
+    expect(within(summary).getByText("trisha")).toBeTruthy();
   });
 
   it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {

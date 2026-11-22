@@ -3891,6 +3891,7 @@ class _RecordingTopicReader:
 
 def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refresh(monkeypatch, tmp_path):
     backend, state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Operator")
     _RecordingTopicReader.started = []
     monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
     real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
@@ -3900,7 +3901,7 @@ def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refre
     _run(backend.thread_history(_thread_args("thread_history", expectedGatewayUrl=_THREAD_A), object()))
     first = _RecordingTopicReader.started[-1]
     assert first.base_url == _THREAD_A
-    assert first.topics == ("sys.fleet.status", thread_topic)
+    assert first.topics == ("sys.fleet.status", thread_topic, "sys.dm.Operator")
     assert first.headers == {"Authorization": "Bearer test-only"}
     # The captured topic never joins the process-wide ambient list.
     assert backend._bus_topics == ("sys.fleet.status",)
@@ -3912,12 +3913,12 @@ def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refre
     on_b = _RecordingTopicReader.started[-1]
     assert first.stopped is True
     assert on_b.base_url == _THREAD_B
-    assert on_b.topics == ("sys.fleet.status",)
+    assert on_b.topics == ("sys.fleet.status", "sys.dm.Operator")
 
     # Back on A, the still-mounted captured topic resubscribes on A only.
     state["gateway"] = _THREAD_A
     backend._ensure_fleet_reader(_THREAD_A, object())
-    assert _RecordingTopicReader.started[-1].topics == ("sys.fleet.status", thread_topic)
+    assert _RecordingTopicReader.started[-1].topics == ("sys.fleet.status", thread_topic, "sys.dm.Operator")
 
 
 def test_fleet_reader_reuse_accounts_for_authority_not_url_and_topics_alone(monkeypatch, tmp_path):

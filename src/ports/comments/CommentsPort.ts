@@ -72,13 +72,9 @@ export type CommentAdmittedRecipientView = {
   snapshotId: string;
   recipient: CommentRecipientInput;
   label: string;
-  /** True only while the reply key can answer. Send `message` only then. */
-  replyReady: boolean;
-  /** Why the reply key cannot answer, in plain words; `null` when ready. */
-  replyProblem: string | null;
   /** The latest receipt state, so an accepted message is never sent again. */
   deliveryState: CommentReceiptStateView | null;
-  /** Plain text: the subject, the comment and the exact reply command. */
+  /** The complete, serialized discussion message. */
   message: string;
 };
 
@@ -225,8 +221,6 @@ export class CommentsPortError extends Error {
 }
 
 export interface CommentsPort {
-  /** Live local reply availability. Independent of the comment store and agent presence. */
-  getReplyStatus?(): Promise<{ available: boolean; reason: string }>;
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   /** The key the backend files a subject's threads under (for matching changes). */

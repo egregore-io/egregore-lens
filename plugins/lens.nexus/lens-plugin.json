@@ -188,6 +188,7 @@
     }]
   },
   "capabilities": [
+    "plugin:lens.action-board:open",
     "storage",
     "network:localhost",
     "sidecar",

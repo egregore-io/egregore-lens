@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MutableRefObject,
   type ReactNode,
 } from "react";
@@ -25,6 +26,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { ResizeHandle } from "@/ui/design/patterns";
 import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { createExtensionStorage } from "@/ui/extensions/host";
@@ -104,6 +106,98 @@ const WIDGET_GLYPHS: Record<ProjectOverviewWidgetId, LucideIcon> = {
 type PendingFocus = Readonly<{ control: "add" | "remove"; id: ProjectOverviewWidgetId }>;
 
 const overviewStorage = createExtensionStorage("projects-dashboard");
+const RAIL_WIDTH_KEY = "overview:rail-width:v1";
+const RAIL_MIN = 256;
+const RAIL_DEFAULT = 416;
+const RAIL_MAX = 560;
+
+function clampRailWidth(width: number) {
+  return Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.round(width)));
+}
+
+function readRailWidth() {
+  try {
+    const saved = overviewStorage.readJson<unknown>(RAIL_WIDTH_KEY, null);
+    if (typeof saved === "number" && Number.isFinite(saved)) return clampRailWidth(saved);
+  } catch {
+    // A blocked store still allows resizing for this visit.
+  }
+  return RAIL_DEFAULT;
+}
+
+function OverviewGrid({ main, below, rail, railId }: {
+  main: ReactNode;
+  below: ReactNode;
+  rail: ReactNode;
+  railId: string;
+}) {
+  const [width, setWidth] = useState(readRailWidth);
+  const drag = useRef<{ pointer: number; x: number; width: number } | null>(null);
+  const save = (next: number) => {
+    const bounded = clampRailWidth(next);
+    setWidth(bounded);
+    try {
+      overviewStorage.writeJson(RAIL_WIDTH_KEY, bounded);
+    } catch {
+      // Keep the current width when storage is unavailable.
+    }
+  };
+  return (
+    <div
+      className="lens-projects-overview-grid"
+      data-rail={rail ? undefined : "none"}
+      style={{ "--overview-rail-width": `${width}px` } as CSSProperties}
+    >
+      {main}
+      {rail && (main || below) ? (
+        <ResizeHandle
+          className="lens-projects-overview-handle"
+          role="separator"
+          tabIndex={0}
+          aria-label="Resize Overview rail"
+          aria-controls={railId}
+          aria-orientation="vertical"
+          aria-valuemin={RAIL_MIN}
+          aria-valuemax={RAIL_MAX}
+          aria-valuenow={width}
+          aria-valuetext={`${width} pixels`}
+          title="Drag or use arrow keys to resize. Double-click to reset."
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            save(width + (event.key === "ArrowLeft" ? 16 : -16));
+          }}
+          onDoubleClick={() => save(RAIL_DEFAULT)}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || drag.current) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { pointer: event.pointerId, x: event.clientX, width };
+          }}
+          onPointerMove={(event) => {
+            const start = drag.current;
+            if (!start || start.pointer !== event.pointerId) return;
+            setWidth(clampRailWidth(start.width + start.x - event.clientX));
+          }}
+          onPointerUp={(event) => {
+            const start = drag.current;
+            if (!start || start.pointer !== event.pointerId) return;
+            drag.current = null;
+            if (start.x !== event.clientX) save(start.width + start.x - event.clientX);
+            else setWidth(start.width);
+          }}
+          onLostPointerCapture={(event) => {
+            const start = drag.current;
+            if (!start || start.pointer !== event.pointerId) return;
+            drag.current = null;
+            setWidth(start.width);
+          }}
+        />
+      ) : null}
+      {rail}
+      {below}
+    </div>
+  );
+}
 
 function readHiddenWidgets(key: string): ProjectOverviewWidgetId[] {
   try {
@@ -138,6 +232,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
   );
   const layoutKey = `overview:hidden:v1:${projectId}`;
   const [hidden, setHidden] = useState(() => readHiddenWidgets(layoutKey));
+  const railId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pendingFocus = useRef<PendingFocus | null>(null);
   const isShown = (id: ProjectOverviewWidgetId) => !hidden.includes(id);
@@ -195,22 +290,17 @@ export function ProjectOverview(props: ProjectOverviewProps) {
     const shown = projectOverviewSlotWidgets(name).filter((widget) => isShown(widget.id));
     if (shown.length === 0) return null;
     return (
-      <div className={`lens-projects-overview-${name}`} data-slot={name}>
+      <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
         {shown.map((widget) => (
           <Fragment key={widget.id}>{widgets[widget.id](removeControl(widget.id))}</Fragment>
         ))}
       </div>
     );
   };
-  const railShown = projectOverviewSlotWidgets("rail").some((widget) => isShown(widget.id));
   return (
     <div ref={rootRef} className="lens-projects-overview" data-editing={props.editing || undefined}>
       {slot("top")}
-      <div className="lens-projects-overview-grid" data-rail={railShown ? undefined : "none"}>
-        {slot("main")}
-        {slot("rail")}
-        {slot("below")}
-      </div>
+      <OverviewGrid main={slot("main")} rail={slot("rail")} below={slot("below")} railId={railId} />
       {props.editing ? <AddWidgetTray hidden={hidden} onAdd={add} /> : null}
     </div>
   );

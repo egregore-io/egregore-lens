@@ -83,7 +83,7 @@ export function WorkspaceChip({
         aria-label={workspace.kind === "repo" ? "Repository" : "Folder"}
         className="lens-projects-repo-glyph"
       />
-      <span className="lens-projects-repo-name">{name}</span>
+      <span className="lens-projects-repo-name" title={name}>{name}</span>
       {path ? <CopyPathButton path={path} name={name} /> : null}
       {readOnly ? (
         <span className="lens-projects-trust" data-trust="read-only">

@@ -249,7 +249,9 @@ function RepoBranchesPanel({
         title={`Worktree of ${of.label}: its branches are listed under ${of.label}`}
       >
         <GitBranch aria-hidden="true" className="lens-repo-branches-icon" />
-        {result.head_branch ? <span className="lens-repo-branches-mono">{result.head_branch}</span> : null}
+        {result.head_branch ? (
+          <span className="lens-repo-branches-mono" title={result.head_branch}>{result.head_branch}</span>
+        ) : null}
         <Link2 aria-hidden="true" className="lens-repo-branches-icon" />
         <span>{of.label}</span>
       </span>
@@ -509,7 +511,8 @@ function OwnerView({ owner }: { owner: RepoOwner }) {
       </span>
     );
   }
-  return <span className="lens-repo-branch-last">last commit by {owner.author || "unknown"}</span>;
+  const lastCommit = `last commit by ${owner.author || "unknown"}`;
+  return <span className="lens-repo-branch-last" title={lastCommit}>{lastCommit}</span>;
 }
 
 function AssignMenu({

@@ -14,6 +14,7 @@
 
   .lens-repo-branches[data-expanded] {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--lens-space-1);
     margin: var(--lens-space-1) 0 0;
   }
@@ -59,16 +60,18 @@
 
   .lens-repo-branches-of {
     display: inline-flex;
+    max-width: 100%;
     align-items: center;
     gap: var(--lens-space-1);
-    margin-inline-start: var(--lens-space-1);
     vertical-align: middle;
     font-size: var(--lens-text-xs);
     color: var(--lens-text-muted);
   }
 
   .lens-repo-branches-panel {
+    container: repo-branches / inline-size;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--lens-space-1);
     border-inline-start: 1px solid var(--lens-border-subtle);
     padding-inline-start: var(--lens-space-2);
@@ -90,6 +93,7 @@
   .lens-repo-branches-note,
   .lens-repo-branch-notice {
     margin: 0;
+    overflow-wrap: anywhere;
     font-size: var(--lens-text-xs);
     color: var(--lens-text-muted);
   }
@@ -101,6 +105,7 @@
 
   .lens-repo-branches-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1px;
     max-height: 22rem;
     overflow: auto;
@@ -111,7 +116,7 @@
 
   .lens-repo-branch {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) 1.5rem 2.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 1.5rem auto;
     align-items: center;
     gap: var(--lens-space-2);
     border-radius: var(--lens-radius-sm);
@@ -140,6 +145,8 @@
 
   .lens-repo-branch-label,
   .lens-repo-branch-agent-name,
+  .lens-repo-branches-of > span,
+  .lens-repo-branch-stale > span,
   .lens-repo-branch-place > span {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -154,9 +161,12 @@
   }
 
   .lens-repo-branch-delta {
-    flex: 0 0 auto;
+    max-width: 50%;
     color: var(--lens-text-faint);
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-repo-branch-avatar {
@@ -235,6 +245,25 @@
 
   .lens-repo-branch-notice {
     grid-column: 1 / -1;
+  }
+
+  /* At rail widths give the branch and its owner a line each. Keep the
+     commit age and assignment action in their own trailing column. */
+  @container repo-branches (max-width: 24rem) {
+    .lens-repo-branch {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "name age" "owner assign";
+      row-gap: 0;
+    }
+
+    .lens-repo-branch-name { grid-area: name; }
+    .lens-repo-branch-age { grid-area: age; }
+    .lens-repo-branch-owner { grid-area: owner; }
+    .lens-repo-branch-assign,
+    .lens-repo-branch-assign-slot {
+      grid-area: assign;
+      justify-self: end;
+    }
   }
 
   .lens-repo-branch-menu-state {

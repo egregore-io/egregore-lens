@@ -98,7 +98,7 @@ describe("WorkspaceChip", () => {
     const onDetach = vi.fn();
     render(<WorkspaceChip workspace={lens} onDetach={onDetach} />);
     expect(screen.getByRole("img", { name: "Repository" })).toBeTruthy();
-    expect(screen.getByText("lens")).toBeTruthy();
+    expect(screen.getByText("lens").title).toBe("lens");
     // "trusted" and "ask" change nothing, so they are not shown.
     expect(screen.queryByText("trusted")).toBeNull();
     expect(screen.queryByText("ask first")).toBeNull();

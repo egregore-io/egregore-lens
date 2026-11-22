@@ -1827,6 +1827,162 @@ export async function linkProjectFolder(
   );
 }
 
+/**
+ * An agent the user assigned to a linked repo or folder (C44): a user
+ * statement, not detection. `link_kind`/`source`/`target_id` are the stable
+ * identity copied from the project's runtime link; `link_id` is the
+ * project's CURRENT link with that identity, or null when the agent is no
+ * longer linked (stale).
+ */
+export interface ProjectWorkspaceOwner {
+  link_kind: string;
+  source: string;
+  target_id: string;
+  name: string;
+  assigned_at: number;
+  link_id: string | null;
+}
+
+export interface ProjectRepoBranch {
+  name: string;
+  commit: string;
+  /** Epoch ms of the head commit's committer date. */
+  committed_at: number;
+  /** The head commit's author name (never the email). */
+  author_name: string;
+  /** Checked out in the linked directory itself. */
+  is_head: boolean;
+  /** Relative to the default branch; null when not computed. */
+  ahead: number | null;
+  behind: number | null;
+}
+
+/** One `git worktree list --porcelain` entry of the repo. */
+export interface ProjectRepoWorktree {
+  path: string;
+  name: string;
+  branch: string | null;
+  commit: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  prunable: boolean;
+  missing: boolean;
+  is_main: boolean;
+  is_self: boolean;
+  /** The project's linked resource at this directory, if linked. */
+  resource_id: string | null;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+/** Another linked directory of the project that is a separate clone of this repo. */
+export interface ProjectRepoClone {
+  path: string;
+  name: string;
+  resource_id: string;
+  branch: string | null;
+  commit: string | null;
+  detached: boolean;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+export interface ProjectRepoBranchesResult {
+  project_id: string;
+  resource_id: string;
+  path: string;
+  default_branch: string | null;
+  head_branch: string | null;
+  head_commit: string | null;
+  branches: ProjectRepoBranch[];
+  truncated: boolean;
+  branch_limit: number;
+  ahead_behind_partial: boolean;
+  worktrees: ProjectRepoWorktree[];
+  clones: ProjectRepoClone[];
+  /** Set when this directory is a worktree of another linked repo of the project. */
+  worktree_of: { resource_id: string; label: string } | null;
+  assigned: ProjectWorkspaceOwner | null;
+  read_at: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function projectRepoBranchesResult(raw: unknown, resourceId: string): ProjectRepoBranchesResult {
+  if (
+    !isRecord(raw) ||
+    raw.resource_id !== resourceId ||
+    typeof raw.path !== "string" ||
+    !Array.isArray(raw.branches) ||
+    !Array.isArray(raw.worktrees) ||
+    !Array.isArray(raw.clones) ||
+    typeof raw.truncated !== "boolean" ||
+    typeof raw.branch_limit !== "number" ||
+    !raw.branches.every((row) => isRecord(row) && typeof row.name === "string") ||
+    !raw.worktrees.every((row) => isRecord(row) && typeof row.path === "string") ||
+    !raw.clones.every((row) => isRecord(row) && typeof row.path === "string" && typeof row.resource_id === "string")
+  ) {
+    throw new Error("invalid repo branches result");
+  }
+  return raw as unknown as ProjectRepoBranchesResult;
+}
+
+/**
+ * A linked repo's local branches, its worktrees, the project's linked clones
+ * of it and their assigned agents (C44). Read-only on the host: it runs
+ * fixed read-only git commands in the stored directory and writes nothing.
+ */
+export async function projectRepoBranches(
+  project_id: string,
+  resource_id: string,
+): Promise<ProjectRepoBranchesResult> {
+  return projectRepoBranchesResult(
+    await invokeBackend<unknown>("projects.repo_branches", { project_id, resource_id }),
+    resource_id,
+  );
+}
+
+export interface ProjectWorkspaceOwnerResult {
+  status: "assigned" | "cleared" | "unchanged";
+  resource: ProjectResource;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+/**
+ * Assign one of the project's linked agents (by runtime link id) to a
+ * linked repo or folder, with the display name to store, or clear it with
+ * `null` (C44). Sends exactly `{project_id, resource_id, link_id, name?}`.
+ */
+export async function setProjectWorkspaceOwner(
+  project_id: string,
+  resource_id: string,
+  agent: Readonly<{ linkId: string; name: string }> | null,
+): Promise<ProjectWorkspaceOwnerResult> {
+  const raw = await invokeBackend<unknown>(
+    "projects.set_workspace_owner",
+    agent
+      ? { project_id, resource_id, link_id: agent.linkId, name: agent.name }
+      : { project_id, resource_id, link_id: null },
+  );
+  if (
+    !isRecord(raw) ||
+    (raw.status !== "assigned" && raw.status !== "cleared" && raw.status !== "unchanged") ||
+    !isRecord(raw.resource) ||
+    raw.resource.id !== resource_id ||
+    (raw.assigned !== null && raw.assigned !== undefined && !isRecord(raw.assigned)) ||
+    (raw.status === "assigned" && !isRecord(raw.assigned)) ||
+    (raw.status === "cleared" && raw.assigned)
+  ) {
+    throw new Error("invalid workspace owner result");
+  }
+  return {
+    status: raw.status,
+    resource: raw.resource as unknown as ProjectResource,
+    assigned: (raw.assigned ?? null) as ProjectWorkspaceOwner | null,
+  };
+}
+
 export async function updateProjectResource(
   resource_id: string,
   patch: Partial<

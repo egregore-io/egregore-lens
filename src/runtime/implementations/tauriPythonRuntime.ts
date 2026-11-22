@@ -115,6 +115,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       resolveComment: domain.resolveProjectPlanComment,
       addResource: domain.addProjectResource,
       linkFolder: domain.linkProjectFolder,
+      repoBranches: domain.projectRepoBranches,
+      setWorkspaceOwner: domain.setProjectWorkspaceOwner,
       updateResource: domain.updateProjectResource,
       removeResource: domain.removeProjectResource,
       addRuntimeLink: domain.addProjectRuntimeLink,

@@ -8,7 +8,8 @@ A project can name local directories it works in: repositories and plain
 folders. They are rows of `project_resources` with `kind` `repo` or
 `folder`. This contract fixes the one way the product links such a
 directory, how the host decides repo or folder, and how the project page
-shows them. Runtime links (Nexus agents and threads) are
+shows them, including every linked repo's branches and who owns each.
+Runtime links (Nexus agents and threads) are
 [C35](./project-runtime-link-port.md), not this.
 
 ## Workspace resources
@@ -108,11 +109,194 @@ refused) in its status for about 1.5 s.
   the fleet and every session's .internal" is the label's hover and the
   copy button's description, not visible text.
 
+## Repo branches (read)
+
+`projects.repo_branches {project_id, resource_id}` (strict: both strings,
+unknown fields refused; `lens/domains/projects/repo_branches.py`) reads one
+linked resource of kind `repo` and writes nothing. It returns
+`{project_id, resource_id, path, default_branch, head_branch, head_commit,
+branches, truncated, branch_limit, ahead_behind_partial, worktrees, clones,
+worktree_of, assigned, read_at}`:
+
+- `branches`: the local branches (`refs/heads/`), most recent commit first,
+  at most `branch_limit` (500); `truncated` when there are more. Each:
+  `name` (verbatim, any valid ref name, including Unicode and a leading
+  dash), `commit` (short id), `committed_at` (the head commit's committer
+  date, epoch ms), `author_name` (the head commit's author NAME, control
+  characters removed, at most 200 code points; never the email), `is_head`
+  (checked out in the linked directory itself), and `ahead`/`behind`
+  relative to the default branch, or null.
+- `default_branch`: the local branch `refs/remotes/origin/HEAD` points at,
+  else `main`, else `master`, else the main worktree's branch, else null.
+  The default branch itself is 0/0. Counts come from
+  `git rev-list --left-right --count refs/heads/<default>...refs/heads/<name>`
+  for at most 30 branches (those checked out in a worktree first, then the
+  most recent) within 1.5 s; the first failure or timeout stops them;
+  `ahead_behind_partial` says some branches have none.
+- `worktrees`: every `git worktree list --porcelain` entry (at most 200),
+  main first: `path`, `name` (the directory name), `branch` or null,
+  `commit`, `detached`, `bare`, `locked`, `prunable`, `missing` (the
+  directory no longer exists), `is_main`, `is_self`, `resource_id` (the
+  project's linked resource at that directory, matched by real path, or
+  null) and `assigned`. A worktree shows whether or not it is linked; a
+  linked folder that is one of them is that same entry, never a second one.
+- `clones`: the project's OTHER linked directories that have a `.git`
+  directory, are not one of these worktrees, and are a separate clone of
+  this repo: their `remote.origin.url` is this repo (its top level or common
+  directory, as a local path or `file://` URL), this repo's origin is them,
+  or both have the same origin URL. At most 8 directories are examined.
+  Each: `path`, `name`, `resource_id`, `branch`, `commit`, `detached`,
+  `assigned`.
+- `worktree_of`: `{resource_id, label}` when this linked directory is one
+  of the worktrees and another linked resource of the project is where the
+  list lives (the linked main worktree, else the earliest linked of them);
+  otherwise null.
+- `assigned`: the assignment on this resource itself (below).
+
+**Safety.** The stored path is re-validated on every read: it exists and is
+a directory, it has a `.git` entry, and git's own top level
+(`rev-parse --show-toplevel`) is that directory. Git is found on `PATH` and
+must resolve to an absolute path (a relative `PATH` entry never runs a `git`
+planted in the repo). Every call is a fixed argv with no shell, stdin
+closed, `cwd` the directory, a 4 s timeout inside an 8 s budget for the
+whole read, and a 2 MiB output cap. The environment drops every `GIT_*`
+variable of the host (nothing redirects the repository, work tree, index,
+object store or config) and sets `GIT_TERMINAL_PROMPT=0`,
+`GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_CEILING_DIRECTORIES` =
+the directory's parent (git never walks up into a parent repository) and
+`LC_ALL=C`. Every call carries `--no-pager --no-optional-locks
+-c core.fsmonitor=false -c protocol.allow=never`: no index refresh or lock,
+no fsmonitor hook, no transport (no fetch, even lazily). Only these run:
+`rev-parse --show-toplevel --git-common-dir`, `for-each-ref
+--sort=-committerdate --count=<limit+1> --format=<NUL-separated fields>
+refs/heads/`, `worktree list --porcelain`, `symbolic-ref -q
+refs/remotes/origin/HEAD` and `symbolic-ref -q HEAD`, `rev-parse -q
+--verify HEAD`, `config --get remote.origin.url`, and `rev-list
+--left-right --count`. Branch names reach argv only as full `refs/heads/...`
+names, so none is read as an option. Nothing writes: no gc, no index, no
+lock, no hook.
+
+**Refusals** (stable texts, the user sees them as they are): `invalid
+project id`, `project not found: <id>`, `project resource not found: <id>`
+(unknown, another project's, or a host bookkeeping folder), `resource is not
+a repo: <id>`, `path does not exist: <path>`, `not a git repository:
+<path>` (no `.git`, a broken one, or git's top level is elsewhere), `git is
+not available`, `git timed out`, `git output too large`, `git could not be
+started`, `git failed: <git's first error line>`.
+
+## Branch ownership
+
+A branch's owner is decided for the DIRECTORY it is checked out in (a
+worktree, the main checkout, or a linked clone), in this order:
+
+1. (a1) **Detected agent**: a linked agent whose working directory, as its
+   provider reports it, is that directory or inside it (renderer-side
+   lexical normalisation of both paths; with nested directories the
+   innermost wins; a symlinked spelling does not match). Reported through
+   the Fleet source's optional `workdirs` ([C35](./project-runtime-link-port.md)
+   "Agent working directories"). Shown as the agent's identicon and name.
+2. (a2) **Assigned agent**: the agent the user assigned to that directory,
+   while it is still linked to the project. Shown as the identicon and name
+   with an "assigned" mark (a user-check icon), distinct from a detected one.
+3. (b) **Worktree**: the directory's name with a folder icon ("Worktree",
+   "Main checkout" or "Clone"; a folder-x icon when the directory is gone).
+4. (c) A branch checked out nowhere has no owner: a muted "last commit by
+   <author name>".
+
+An agent is never guessed from a branch name or a commit author. An
+assignment whose agent is no longer linked to the project is STALE: the row
+falls to (b) and shows the stale name muted and struck through, with an
+unlink icon ("no longer linked to this project") and a clear button; it is
+never an owner. Several humans and agents may share one git identity, which
+is why (c) is never called an owner.
+
+## Workspace owner (write)
+
+`projects.set_workspace_owner {project_id, resource_id, link_id, name?}`
+(strict; `lens/domains/projects/workspace_owner.py`) returns `{status:
+"assigned" | "cleared" | "unchanged", resource, assigned}`.
+
+- The resource must be a workspace resource of the project: `project
+  resource not found: <id>` otherwise (a host bookkeeping folder included),
+  `resource is not a repo or folder: <id>` for another kind.
+- `link_id` must be one of the project's runtime links with a source
+  (`runtime link not found: <id>`, `runtime link has no source: <id>`,
+  `runtime link id cannot be empty`). Core storage never interprets link
+  kinds (C35); the project page offers only its Fleet's link members, the
+  linked agents. `link_id: null` clears.
+- Stored in the resource's `metadata.assigned_agent` as `{link_kind,
+  source, target_id, name, assigned_at}`: the link's identity (so removing
+  and re-adding the same agent keeps the assignment), the display name
+  (`name` trimmed, 1 to 80 code points, `agent name contains control
+  characters` refused; absent, the link's `metadata.label`, else its target
+  id, bounded the same way) and the time. Other metadata keys are kept.
+- Reads add `link_id`: the project's CURRENT link with that identity, or
+  null (stale).
+- One `BEGIN IMMEDIATE`; the same assignment again or clearing an absent one
+  is `unchanged` (no write, no event); otherwise `projects_changed {id,
+  resource_updated}` after the commit.
+- A worktree that is not linked yet is linked first, by the card's own
+  `projects.link_project_folder` (so it also appears as a chip), then
+  assigned.
+
+Runtime: `projects.repoBranches(projectId, resourceId)` and
+`projects.setWorkspaceOwner(projectId, resourceId, {linkId, name} | null)`
+send only their fields and check the result (`invalid repo branches
+result`, `invalid workspace owner result`).
+
+## Project page: branch list
+
+Under each linked repo's chip in the REPOS card (`repoBranches.tsx`,
+mounted by one marked line in `projectWorkspaces.tsx`; styles in
+`repo-branches.css`):
+
+- Collapsed (the default): one button, a chevron, a branch icon and the
+  count ("12", "500+" when truncated, "…" while loading, "!" on a refusal),
+  named "Branches of <repo>: <n> branches" and `aria-expanded`. The list is
+  read once on mount for the count, again on open, and on Refresh (an icon
+  button). It also re-reads while open when the card's set of linked
+  folders changes. No polling, no new global listener. The project's
+  runtime links and Fleet are read only while it is open.
+- A linked repo that is a worktree of another linked repo shows, instead,
+  a note "Worktree of <repo>, on <branch>; its branches are listed under
+  <repo>".
+- Open: rows named by a list "Branches of <repo>": a kind icon (branch,
+  detached commit, clone), the name in monospace, truncated with the full
+  name as its title, a current-HEAD mark (a dot icon "Checked out here"),
+  ahead/behind as "↑2 ↓1" named "2 ahead, 1 behind <default>", the owner
+  (above), a link icon "Linked to the project" when the directory is a
+  linked resource, the Assign control, and the last-commit age hard right
+  (`5m`, `2h`, `3d`, then a date; the full time as its title). Rows: agent
+  owned first, then checked out in a worktree, then the rest, each by most
+  recent commit; then worktrees with a detached HEAD and linked clones in
+  the same groups.
+- Assign: on a row checked out in a directory with no detected agent, an
+  icon button "Assign an agent to <dir>" ("Change the agent for <dir>" when
+  assigned) opens a menu of the project's linked agents (identicon, name,
+  the state word when not online; "No agents linked to this project" when
+  none) and "Clear assignment" when assigned. A refusal shows in the row's
+  alert in the host's words.
+- More than 15 rows: a "Filter branches of <repo>" box (branch, owner or
+  directory name); "No branch matches." when nothing does.
+- Loading is a spinner; a refusal is an alert with the host's text; a
+  truncated list says "The 500 most recent branches".
+- Everything is a native button or the menu primitive (keyboard operable);
+  icons that carry meaning are named images; no state is colour only.
+- The agent avatar is the shared Identicon seeded by the agent's name (as
+  Nexus does for a member without a separate identity).
+
 ## Not covered
 
-- Linking by remote URL or cloning; branch, dirty state or last commit;
-  per-repo trust changes; discovering repos automatically; linking one
-  directory to several projects at once.
+- Linking by remote URL or cloning; dirty state; per-repo trust changes;
+  discovering repos automatically; linking one directory to several
+  projects at once.
+- Remote branches, fetching, and ahead/behind beyond the bounded set.
+- Agent working directories from any provider that does not report them;
+  for Nexus the reported path is the runtime's launch `cwd`, so an agent
+  started elsewhere (for example in its own session directory) is not
+  detected and needs an assignment.
+- A worktree path that contains a newline (git 2.34 has no
+  `worktree list -z`): it shows, but as a missing directory.
 - Verification in the running desktop app.
 
 ## Tests
@@ -133,3 +317,30 @@ refused) in its status for about 1.5 s.
   path nor its sentence.
 - `copyPathButton.test.tsx`: name, tooltip, the exact path copied, the
   confirmation and its reset, failure without a clipboard and on refusal.
+- `lens/domains/projects/tests/test_repo_branches.py` (sandboxed launcher,
+  real repositories made in tmp_path): branch fields and order, author name
+  only, a default branch that is not main and its ahead/behind, the branch
+  cap, the ahead/behind bound, hostile names (Unicode, a leading dash,
+  `--output=...`, an invalid loose ref with a space), linked and detached
+  worktrees shown without being linked, a linked worktree is the same entry
+  and points at its repo (`worktree_of`), a removed worktree directory, a
+  linked clone, every refusal (unknown project or resource, a folder,
+  another project's repo, `.git` removed, a broken `.git` inside a parent
+  repository, the path removed, no git, a relative `PATH`, timeout), the
+  fence (fixed argv and options, read-only subcommands, no shell, closed
+  stdin, timeouts, `GIT_*` dropped, ceiling set, `.git` byte-identical
+  after a read), and assignments (assign, unchanged, clear, survives a
+  re-read, stale after unlink and revived by relinking, name defaults and
+  bounds, other metadata kept, refusals before any write).
+- `src/runtime/implementations/tauriDomains.repoBranches.test.ts`: exact
+  arguments of both verbs, result checks, runtime routing.
+- `repoBranchesModel.test.ts`: the ownership order, innermost directory,
+  never by name, current agent name, stale assignment, sorting, detached
+  and clone rows, path normalisation, working-directory admission, agents
+  from Fleet link rows, the filter, refusal text.
+- `repoBranches.test.tsx`: collapsed count and one read, open (rows, HEAD,
+  owners, linked mark, ahead/behind, age, order), Assign on an unlinked
+  worktree (link first, then assigned mark), Clear (back to the worktree),
+  a stale assignment, refusals, truncation and the filter, Refresh, a
+  failing provider, `worktree_of`, re-read on a changed card, mounted only
+  under repos.

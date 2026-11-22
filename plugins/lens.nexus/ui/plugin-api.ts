@@ -239,7 +239,17 @@ export type ProjectFleetSource = {
   refresh(
     links: readonly ProjectIntegrationRuntimeLink[],
   ): Promise<readonly ProjectFleetLinkRow[] | null>;
+  /** Optional: each linked target's reported working directory, on demand (C35). */
+  workdirs?(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectAgentWorkdir[] | null>;
 };
+
+/** A linked target's reported working directory (absolute path). */
+export type ProjectAgentWorkdir = Readonly<{
+  linkId: string;
+  path: string;
+}>;
 
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];

@@ -147,6 +147,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// For components that may render outside the provider (the editor in tests
+// or standalone surfaces): null when there is no provider.
+export function useOptionalSettings() {
+  return useContext(SettingsStoreContext);
+}
+
 export function useSettings() {
   const ctx = useContext(SettingsStoreContext);
   if (!ctx) {

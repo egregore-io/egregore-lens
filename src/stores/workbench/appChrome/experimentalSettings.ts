@@ -3,6 +3,10 @@ export type ExperimentalSettings = {
   contextExplorerEnabled: boolean;
   contextExplorerMaxChars: number;
   contextExplorerShowMetadata: boolean;
+  // Editor preview features (dev and prealpha builds only; release builds
+  // ignore both). Vim needs both on.
+  editorPreview: boolean;
+  editorVim: boolean;
 };
 
 const STORAGE_KEY = "lens.experimental.v1";
@@ -12,6 +16,8 @@ export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   contextExplorerEnabled: true,
   contextExplorerMaxChars: 24_000,
   contextExplorerShowMetadata: true,
+  editorPreview: false,
+  editorVim: false,
 };
 
 export function readExperimentalSettings(): ExperimentalSettings {
@@ -59,5 +65,7 @@ export function normalizeExperimentalSettings(
       typeof candidate.contextExplorerShowMetadata === "boolean"
         ? candidate.contextExplorerShowMetadata
         : DEFAULT_EXPERIMENTAL_SETTINGS.contextExplorerShowMetadata,
+    editorPreview: candidate.editorPreview === true,
+    editorVim: candidate.editorVim === true,
   };
 }

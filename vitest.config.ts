@@ -5,6 +5,9 @@ import { defineConfig } from "vitest/config";
 // plugins (react/tailwind/inspector), so pure logic suites (reducers, ports)
 // run fast in a node environment. Component suites can opt into jsdom per-file.
 export default defineConfig({
+  // Tests run as a preview build; release behaviour is proven on the release
+  // artifact and by passing previewBuild explicitly.
+  define: { __LENS_EDITOR_PREVIEW__: "true" },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

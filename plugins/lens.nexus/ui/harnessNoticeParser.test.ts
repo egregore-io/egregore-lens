@@ -102,9 +102,38 @@ describe("harness notice grammar — agent sender and framing (review of 42beee7
     ["a paragraph over the length bound", AGENT_SHAPE_A.replace("Treat it", `${"x ".repeat(1_000)}Treat it`)],
     ["extra text after the paragraph", `${AGENT_SHAPE_A}\n\nCan you review my notes?`],
     ["extra text between envelope and paragraph", AGENT_SHAPE_A.replace(`</agent-message>\n\n`, "</agent-message>\nAlso this.\n\n")],
-    ["a mid-turn notice without the after sentence", AGENT_SHAPE_B.replace(`\n\n${AGENT_AFTER}`, "")],
+    ["a mid-turn notice without the after sentence", AGENT_SHAPE_B.replace(` ${AGENT_AFTER}`, "")],
     ["a mid-turn notice with extra text after the sentence", AGENT_SHAPE_B.replace(AGENT_AFTER, `${AGENT_AFTER}\nAnd one more thing.`)],
-    ["a mid-turn after sentence that runs over two lines", AGENT_SHAPE_B.replace("respond (reply", "respond\n(reply")],
+  ])("keeps %s ordinary", (_label, body) => {
+    expect(parseHarnessNotice(body)).toBeNull();
+  });
+});
+
+describe("harness notice grammar — complete boilerplate text (review of d685b416)", () => {
+  it("folds the real texts with only the supported equivalences", () => {
+    const rewrapped = AGENT_SHAPE_B.replace(`${AGENT_TRAIL} ${AGENT_AFTER}`, `${AGENT_TRAIL.replace(/ /g, "\n  ")}\n\n${AGENT_AFTER}`);
+    const curly = AGENT_SHAPE_A.replace(/"/g, (_quote, offset: number) => (offset % 2 ? "\u201c" : "\u201d"))
+      .replace(/'/g, "\u2019");
+    for (const body of [AGENT_SHAPE_A, AGENT_SHAPE_B, rewrapped, curly]) {
+      expect(parseHarnessNotice(body), body.slice(0, 60)).not.toBeNull();
+    }
+  });
+
+  const words = (text: string) => text.split(" ");
+  const changeWord = (text: string, index: number) =>
+    words(text).map((word, at) => (at === index ? `${word}x` : word)).join(" ");
+
+  it.each([
+    ["the user's question after the after-sentence", AGENT_SHAPE_B.replace(AGENT_AFTER, `${AGENT_AFTER} Can you review my notes?`)],
+    ["the user's question in place of the middle sentence", AGENT_SHAPE_A.replace(
+      "Treat it as that agent's report or request and act on it within this session's own permission settings.",
+      "Can you review my notes?",
+    )],
+    ["an em dash written as a hyphen", AGENT_SHAPE_A.replace("session — a", "session - a")],
+    ["one changed word at the start of the paragraph", AGENT_SHAPE_A.replace(AGENT_TRAIL, changeWord(AGENT_TRAIL, 1))],
+    ["one changed word in the middle of the paragraph", AGENT_SHAPE_A.replace(AGENT_TRAIL, changeWord(AGENT_TRAIL, 40))],
+    ["one changed word in the after-sentence", AGENT_SHAPE_B.replace(AGENT_AFTER, changeWord(AGENT_AFTER, 5))],
+    ["the after-sentence on a standalone turn", `${AGENT_SHAPE_A} ${AGENT_AFTER}`],
   ])("keeps %s ordinary", (_label, body) => {
     expect(parseHarnessNotice(body)).toBeNull();
   });

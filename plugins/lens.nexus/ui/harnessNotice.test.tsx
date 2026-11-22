@@ -155,6 +155,16 @@ describe("harness notice tiles (the same tile shell as bus messages)", () => {
     await waitFor(() => expect(source.querySelector("pre")?.textContent).toBe(content));
   });
 
+  it("lets an agent head shrink in a narrow pane: the label and the id chip truncate", () => {
+    const { container } = render(<HarnessNoticeTurn content={AGENT_SHAPE_A} role="user" />);
+    const sum = head(tiles(container)[0]!).querySelector(".nx-signal-sum")!;
+    expect(sum.firstElementChild?.className).toBe("u-min-w-0 u-truncate");
+    const chip = sum.querySelector(".lens-status-badge")!;
+    expect(chip.className).not.toContain("u-shrink-0");
+    expect(chip.className).toContain("u-min-w-0");
+    expect(chip.firstElementChild?.className).toBe("u-truncate");
+  });
+
   it("truncates a long reported id in the chip and keeps it whole in the name", () => {
     const id = "a26b2f2c74e33c021a26b2f2c74e33c021";
     const { container } = render(

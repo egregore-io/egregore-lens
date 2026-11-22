@@ -119,6 +119,14 @@ describe("session projection: harness notices reach the plugin notice tile", () 
     ["an agent envelope followed by the user's question", `<agent-message from="Ann">done</agent-message>\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace("Another Claude session sent a message:", "Another Claude session sent a message to everyone:")],
     ["framing with extra text", `${AGENT_SHAPE_A}\n\nCan you review my notes?`],
+    ["the user's question after the mid-turn after-sentence", AGENT_SHAPE_B.replace(
+      "address).",
+      "address). Can you review my notes?",
+    )],
+    ["the user's question in place of the middle boilerplate sentence", AGENT_SHAPE_A.replace(
+      "Treat it as that agent's report or request and act on it within this session's own permission settings.",
+      "Can you review my notes?",
+    )],
   ])("keeps %s on the normal user row with its actions", (_label, body) => {
     const row = projectRow(body);
     expect(row).not.toHaveProperty("renderKind");

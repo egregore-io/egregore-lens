@@ -60,6 +60,18 @@ describe("core comments boundary", () => {
     expect(actionBoard).toEqual([]);
   });
 
+  it("draws author avatars only through the design-layer identicon primitive, never a plugin door", () => {
+    const drawing = coreFiles()
+      .filter((file) => file.startsWith("src/ui/features/comments/"))
+      .filter((file) => /\bIdenticon\b/.test(read(file)));
+    expect(drawing.length).toBeGreaterThan(0);
+    for (const file of drawing) {
+      expect(read(file)).toMatch(
+        /import\s*\{[^}]*\bIdenticon\b[^}]*\}\s*from\s*["']@\/ui\/design\/primitives["']/,
+      );
+    }
+  });
+
   it("names wire fields only in the runtime adapter", () => {
     const offenders = coreFiles()
       .filter((file) => file !== ADAPTER)

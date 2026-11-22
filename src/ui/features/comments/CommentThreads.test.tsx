@@ -17,7 +17,19 @@ import {
 import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
-import { NOT_SENT_MARKER, REPLY_DOOR_PROVENANCE_NOTE, STORE_UNAVAILABLE_TEXT } from "./commentFormat";
+import { identiconMark } from "@/ui/design/primitives";
+import {
+  KEPT_DRAFT_LABEL,
+  NOT_SENT_MARKER,
+  RELAY_PROVENANCE_LABEL,
+  REPLY_DOOR_PROVENANCE_NOTE,
+  REPLY_DOOR_TOOLTIP,
+  STORE_DETAILS_LABEL,
+  STORE_READ_ONLY_TEXT,
+  STORE_UNAVAILABLE_TEXT,
+  UNKNOWN_AUTHOR_NAME,
+  UNRECOGNISED_SOURCE_TEXT,
+} from "./commentFormat";
 import { ReadOnlyCommentThreads } from "./ReadOnlyCommentThreads";
 
 const backend = createFakeActionItemsBackend();
@@ -410,10 +422,10 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const relayed = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     const local = screen.getByRole("listitem", { name: "Comment TH-1#2" });
     expect(relayed.getAttribute("data-author")).toBe("agent");
-    expect(within(relayed).getByText("Agent, via relay")).toBeTruthy();
+    expect(within(relayed).getByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeTruthy();
     expect(within(relayed).queryByText("Saved here. Not sent to an agent yet.")).toBeNull();
     expect(local.getAttribute("data-author")).toBe("user");
-    expect(within(local).queryByText("Agent, via relay")).toBeNull();
+    expect(within(local).queryByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeNull();
     expect(within(local).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
   });
 
@@ -429,27 +441,29 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     const view = render(<CommentThreads subject={subjectA} />);
     const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
     expect(row.getAttribute("data-author")).toBe("reply_door");
-    expect(within(row).getByText("Reply for Paul via Lens reply command")).toBeTruthy();
+    expect(within(row).queryByText("Reply for Paul via Lens reply command")).toBeNull();
     expect(within(row).getByText("Checked, they add up")).toBeTruthy();
 
-    // The note is a real, focusable button that discloses a controlled region.
-    const toggle = within(row).getByRole("button", { name: "About this reply" });
+    // The note is behind a real, focusable button that opens a controlled popover.
+    const toggle = within(row).getByRole("button", { name: "Reply for Paul via Lens reply command" });
     expect(toggle.tagName).toBe("BUTTON");
     expect(toggle.getAttribute("type")).toBe("button");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    const note = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-    expect(note).not.toBeNull();
-    expect(row.contains(note)).toBe(true);
-    expect(note!.hidden).toBe(true);
-    toggle.focus();
+    expect(screen.queryByText(REPLY_DOOR_PROVENANCE_NOTE)).toBeNull();
+    act(() => toggle.focus());
     expect(document.activeElement).toBe(toggle);
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(note!.hidden).toBe(false);
-    expect(note!.textContent).toBe(REPLY_DOOR_PROVENANCE_NOTE);
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(note!.hidden).toBe(true);
+    const note = await waitFor(() => {
+      const node = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(row.contains(note)).toBe(false);
+    expect(note.textContent).toContain(REPLY_DOOR_PROVENANCE_NOTE);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
+    expect(screen.queryByText(REPLY_DOOR_PROVENANCE_NOTE)).toBeNull();
 
     // Neither the user nor an agent, never verified, and no delivery marker.
     const head = row.querySelector(".lens-comments-entry-head")!;
@@ -480,11 +494,12 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     for (const alias of ["TH-1#2", "TH-1#3"]) {
       const row = await screen.findByRole("listitem", { name: `Comment ${alias}` });
       expect(row.getAttribute("data-author")).toBe("unrecognised");
-      expect(within(row).getByText("Unrecognised source")).toBeTruthy();
+      expect(within(row).getByRole("button", { name: UNRECOGNISED_SOURCE_TEXT })).toBeTruthy();
+      expect(within(row).getByText(UNKNOWN_AUTHOR_NAME)).toBeTruthy();
       const head = row.querySelector(".lens-comments-entry-head")!;
       expect(head.textContent).not.toMatch(/\bUser\b|\bAgent\b|Mallory|via relay|reply command/);
       expect(within(row).queryByText(NOT_SENT_MARKER)).toBeNull();
-      expect(within(row).queryByRole("button", { name: "About this reply" })).toBeNull();
+      expect(within(row).queryByRole("button", { name: /via Lens reply command/ })).toBeNull();
     }
   });
 
@@ -906,5 +921,272 @@ describe("CommentThreads: a refused comment store", () => {
     expect(within(a).getByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
     expect(within(a).queryByRole("textbox")).toBeNull();
     expect(within(a).getByText("For A")).toBeTruthy();
+  });
+});
+
+/** The entry head's avatar box. */
+function avatarOf(row: HTMLElement) {
+  return row.querySelector<HTMLElement>(".lens-comments-entry-head [data-avatar]");
+}
+
+function nameOf(row: HTMLElement) {
+  return row.querySelector(".lens-comments-entry-head .lens-comments-author")?.textContent ?? null;
+}
+
+/** The entry head's provenance icon button, if any. */
+function markOf(row: HTMLElement) {
+  return row.querySelector<HTMLButtonElement>(".lens-comments-entry-head button[data-provenance]");
+}
+
+/** The fill an identicon box draws with (its seed's colour). */
+function identiconFill(box: HTMLElement | null) {
+  return box?.querySelector("svg g")?.getAttribute("fill") ?? null;
+}
+
+/** The tooltip a trigger shows on keyboard focus; blurred and closed afterwards. */
+async function tooltipOnFocus(trigger: HTMLElement) {
+  act(() => trigger.focus());
+  const text = (await screen.findByRole("tooltip")).textContent;
+  act(() => trigger.blur());
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  return text;
+}
+
+/**
+ * Open a trigger's explanation from keyboard focus. jsdom does not turn
+ * Enter or Space on a native button into a click, so the click stands in for
+ * that activation; the trigger is asserted to be that native button.
+ */
+async function openExplanation(trigger: HTMLElement) {
+  expect(trigger.tagName).toBe("BUTTON");
+  expect(trigger.getAttribute("type")).toBe("button");
+  expect(trigger.tabIndex).toBe(0);
+  act(() => trigger.focus());
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  return waitFor(() => {
+    const node = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+    expect(node).not.toBeNull();
+    expect(node!.getAttribute("role")).toBe("dialog");
+    return node!;
+  });
+}
+
+/** Escape closes the explanation and focus returns to its trigger. */
+async function closeWithEscape(trigger: HTMLElement) {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  act(() => trigger.blur());
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+}
+
+/** One thread with a row of every kind: TH-1#1 user ... TH-1#5 unrecognised. */
+async function threadOfEveryKind() {
+  const thread = await openThreadWith("a1", ["Typed here"]);
+  const asked = backend.comments.threads.get(thread.id)!.entries[0];
+  backend.comments.relayEntry(thread.id, {
+    body: "Relayed",
+    author: { type: "agent", id: "paul", label: "Paul" },
+  });
+  backend.comments.relayEntry(thread.id, {
+    body: "Relayed, no id",
+    author: { type: "agent", id: "", label: "Ada" },
+  });
+  backend.comments.replyDoorEntry(thread.id, {
+    body: "Via the door",
+    author: { type: "agent", id: "bob", label: "Bob" },
+    replyTo: asked.id,
+    capabilityId: "capability-secret-7",
+  });
+  backend.comments.storeEntry(thread.id, {
+    body: "From elsewhere",
+    source: "imported" as unknown as CommentEntry["source"],
+    author: { type: "agent", id: "mallory", label: "Mallory" },
+  });
+  render(<CommentThreads subject={subjectA} />);
+  const row = (number: number) => screen.findByRole("listitem", { name: `Comment TH-1#${number}` });
+  return {
+    user: await row(1),
+    relay: await row(2),
+    relayNoId: await row(3),
+    door: await row(4),
+    unknown: await row(5),
+  };
+}
+
+describe("CommentThreads: visual rows and states", () => {
+  it("draws every author as an avatar and a name, with one provenance icon per non-user kind", async () => {
+    const rows = await threadOfEveryKind();
+
+    // The user: a neutral user glyph, the stored name, no provenance icon, and
+    // the saved-not-sent state still visible as words.
+    expect(avatarOf(rows.user)?.dataset.avatar).toBe("user");
+    expect(avatarOf(rows.user)?.getAttribute("aria-hidden")).toBe("true");
+    expect(avatarOf(rows.user)?.querySelector("svg")).not.toBeNull();
+    expect(nameOf(rows.user)).toBe("User");
+    expect(markOf(rows.user)).toBeNull();
+    expect(within(rows.user).getByText(NOT_SENT_MARKER)).toBeTruthy();
+
+    // A verified relay: the identicon seeded from the stored author id.
+    expect(avatarOf(rows.relay)?.dataset.avatar).toBe("identicon");
+    expect(avatarOf(rows.relay)?.dataset.tone).toBeUndefined();
+    expect(identiconFill(avatarOf(rows.relay))).toBe(identiconMark("paul").color);
+    expect(nameOf(rows.relay)).toBe("Paul");
+    const relay = within(rows.relay).getByRole("button", { name: RELAY_PROVENANCE_LABEL });
+    expect(relay).toBe(markOf(rows.relay));
+    expect(relay.dataset.provenance).toBe("relay");
+    // No stored id: the seed falls back to the label.
+    expect(identiconFill(avatarOf(rows.relayNoId))).toBe(identiconMark("Ada").color);
+    expect(nameOf(rows.relayNoId)).toBe("Ada");
+
+    // The reply door: the captured recipient's identicon, muted so it never
+    // reads as verified authorship, and the full phrase as the icon's name.
+    expect(avatarOf(rows.door)?.dataset.avatar).toBe("identicon");
+    expect(avatarOf(rows.door)?.dataset.tone).toBe("muted");
+    expect(identiconFill(avatarOf(rows.door))).toBe(identiconMark("bob").color);
+    expect(nameOf(rows.door)).toBe("Bob");
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bob via Lens reply command" });
+    expect(door).toBe(markOf(rows.door));
+    expect(door.dataset.provenance).toBe("reply_door");
+
+    // Unrecognised: a placeholder, "Unknown", a warning icon; never the stored label.
+    expect(avatarOf(rows.unknown)?.dataset.avatar).toBe("unknown");
+    expect(identiconFill(avatarOf(rows.unknown))).toBeNull();
+    expect(nameOf(rows.unknown)).toBe(UNKNOWN_AUTHOR_NAME);
+    const unknown = within(rows.unknown).getByRole("button", { name: UNRECOGNISED_SOURCE_TEXT });
+    expect(unknown).toBe(markOf(rows.unknown));
+    expect(unknown.dataset.provenance).toBe("unrecognised");
+
+    // Shape, not colour: three different icons, each with its own name.
+    const shapes = [relay, door, unknown].map((mark) => mark.querySelector("svg")?.innerHTML ?? "");
+    expect(shapes.every(Boolean)).toBe(true);
+    expect(new Set(shapes).size).toBe(3);
+
+    // No sentence inline: the phrases live in names, tooltips and popovers.
+    const text = panel().textContent ?? "";
+    for (const phrase of [
+      "Reply for Bob via Lens reply command",
+      "Agent, via relay",
+      "About this reply",
+      RELAY_PROVENANCE_LABEL,
+      REPLY_DOOR_TOOLTIP,
+      REPLY_DOOR_PROVENANCE_NOTE,
+      UNRECOGNISED_SOURCE_TEXT,
+    ]) {
+      expect(text).not.toContain(phrase);
+    }
+    // Neither the stored label of an unrecognised row nor a capability id.
+    expect(document.body.innerHTML).not.toMatch(/mallory|capability-secret/i);
+  });
+
+  it("states each provenance on focus and explains it on activation; Escape closes and focus returns", async () => {
+    const rows = await threadOfEveryKind();
+    const cases = [
+      {
+        trigger: within(rows.relay).getByRole("button", { name: RELAY_PROVENANCE_LABEL }),
+        row: rows.relay,
+        tooltip: RELAY_PROVENANCE_LABEL,
+        explained: [RELAY_PROVENANCE_LABEL],
+      },
+      {
+        trigger: within(rows.door).getByRole("button", { name: "Reply for Bob via Lens reply command" }),
+        row: rows.door,
+        tooltip: REPLY_DOOR_TOOLTIP,
+        explained: [REPLY_DOOR_TOOLTIP, REPLY_DOOR_PROVENANCE_NOTE],
+      },
+      {
+        trigger: within(rows.unknown).getByRole("button", { name: UNRECOGNISED_SOURCE_TEXT }),
+        row: rows.unknown,
+        tooltip: UNRECOGNISED_SOURCE_TEXT,
+        explained: [UNRECOGNISED_SOURCE_TEXT],
+      },
+    ];
+    for (const { trigger, row, tooltip, explained } of cases) {
+      expect(await tooltipOnFocus(trigger)).toBe(tooltip);
+      const dialog = await openExplanation(trigger);
+      // Associated by aria, opened over the row, never inline in it.
+      expect(row.contains(dialog)).toBe(false);
+      const title = document.getElementById(dialog.getAttribute("aria-labelledby") ?? "");
+      expect(title?.textContent).toBe(explained[0]);
+      for (const words of explained) expect(dialog.textContent).toContain(words);
+      expect(document.body.innerHTML).not.toMatch(/mallory|capability-secret/i);
+      await closeWithEscape(trigger);
+      expect(document.getElementById(trigger.getAttribute("aria-controls") ?? "")).toBeNull();
+    }
+  });
+
+  it("shows a refused store as a compact read-only banner: full reason announced and behind its info button, drafts kept with a lock, nothing written", async () => {
+    await openThreadWith("a1", ["Kept 1"]);
+    render(<CommentThreads subject={subjectA} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), {
+      target: { value: "Unsent thought" },
+    });
+    backend.comments.refuse(REFUSED_REASON);
+    const before = backend.state.calls.length;
+    refreshA1();
+
+    const banner = await waitFor(() => {
+      const node = panel().querySelector<HTMLElement>('[data-reason="store"]');
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(banner.getAttribute("role")).toBe("status");
+    expect(within(banner).getByText(STORE_READ_ONLY_TEXT)).toBeTruthy();
+    expect(banner.querySelector('svg[data-icon="lock"]')?.getAttribute("aria-hidden")).toBe("true");
+    // Announced: the status region carries the full sentences and the reason,
+    // as a visually hidden line, not as inline paragraph text.
+    expect(banner.textContent).toContain(STORE_UNAVAILABLE_TEXT);
+    expect(banner.textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
+    expect(within(banner).getByText(STORE_UNAVAILABLE_TEXT).closest(".lens-comments-sr-only")).not.toBeNull();
+    expect(
+      within(banner).getByText(`comment store unavailable: ${REFUSED_REASON}`).closest(".lens-comments-sr-only"),
+    ).not.toBeNull();
+
+    // Reachable: the info button states its meaning and opens the details.
+    const info = within(banner).getByRole("button", { name: STORE_DETAILS_LABEL });
+    expect(await tooltipOnFocus(info)).toBe(STORE_DETAILS_LABEL);
+    const details = await openExplanation(info);
+    expect(banner.contains(details)).toBe(false);
+    expect(within(details).getByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
+    expect(within(details).getByText(`comment store unavailable: ${REFUSED_REASON}`)).toBeTruthy();
+    await closeWithEscape(info);
+
+    // No composer and no action.
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: /Send|Close thread|Reopen|New thread|Show older|Show earlier|Cancel|recipient/i,
+      }),
+    ).toBeNull();
+    // The draft is kept, marked by a lock whose name and tooltip say so.
+    const kept = within(threadCard("TH-1")).getByRole("note", { name: KEPT_DRAFT_LABEL });
+    expect(within(kept).getByText("Unsent thought")).toBeTruthy();
+    const lock = within(kept).getByRole("img", { name: KEPT_DRAFT_LABEL });
+    expect(lock.tabIndex).toBe(0);
+    expect(screen.queryByText(KEPT_DRAFT_LABEL)).toBeNull();
+    expect(await tooltipOnFocus(lock)).toBe(KEPT_DRAFT_LABEL);
+
+    await flush();
+    await flush();
+    expect(commandsSince(before)).toEqual(["comments.threads_list"]);
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("keeps a missing subject distinct from a refused store", async () => {
+    render(<CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Anyone?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    const missing = await screen.findByText("This task is no longer available. Its comments are read-only.");
+    const state = missing.closest<HTMLElement>('[role="status"]');
+    expect(state?.dataset.reason).toBe("subject");
+    expect(state?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(panel().querySelector('[data-reason="store"]')).toBeNull();
+    expect(screen.queryByText(STORE_READ_ONLY_TEXT)).toBeNull();
+    expect(screen.queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull();
   });
 });

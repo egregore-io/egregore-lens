@@ -205,11 +205,64 @@ describe("comments port: mapping stored rows", () => {
     const [page] = (await port.listThreads(taskSubject)).threads;
     expect(page.entries.map((entry) => [entry.body, entry.author, entry.provenance])).toEqual([
       ["Can you check the totals?", { kind: "user", label: "User" }, "local"],
-      ["Checked", { kind: "reply_door", label: "Paul" }, "reply_door"],
-      ["No label captured", { kind: "reply_door", label: "bob" }, "reply_door"],
+      ["Checked", { kind: "reply_door", label: "Paul", id: "paul" }, "reply_door"],
+      ["No label captured", { kind: "reply_door", label: "bob", id: "bob" }, "reply_door"],
     ]);
     // The capability id is a provenance reference, never view data.
     expect(JSON.stringify(page)).not.toContain("capability-secret");
+  });
+
+  it("carries the stored author id as display seed material only on recognised agent rows", async () => {
+    const thread = await port.openThread(taskSubject);
+    const asked = await port.appendComment(thread.id, "Question");
+    backend.comments.relayEntry(thread.id, {
+      body: "relayed",
+      author: { type: "agent", id: "paul", label: "Paul" },
+      messageId: "message-relay-1",
+    });
+    backend.comments.relayEntry(thread.id, {
+      body: "relayed, no id",
+      author: { type: "agent", id: "", label: "Ada" },
+    });
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "door",
+      author: { type: "agent", id: "bob", label: "Bob" },
+      replyTo: asked.id,
+      capabilityId: "capability-secret-3",
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "imported",
+      source: "imported" as unknown as CommentEntry["source"],
+      author: { type: "agent", id: "mallory-id", label: "Mallory" },
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "relay without ids",
+      source: "relay",
+      author: { type: "agent", id: "eve-id", label: "Eve" },
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "door without its key",
+      kind: "reply",
+      source: "local_reply_door",
+      author: { type: "agent", id: "trent-id", label: "Trent" },
+      reply_to_entry_id: asked.id,
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    const authors = Object.fromEntries(page.entries.map((entry) => [entry.body, entry.author]));
+    // The user's own row needs no seed: no id.
+    expect(authors.Question).toStrictEqual({ kind: "user", label: "User" });
+    // Recognised agent rows: the stored author id, never a capability or message id.
+    expect(authors.relayed).toStrictEqual({ kind: "agent", label: "Paul", id: "paul" });
+    expect(authors["relayed, no id"]).toStrictEqual({ kind: "agent", label: "Ada" });
+    expect(authors.door).toStrictEqual({ kind: "reply_door", label: "Bob", id: "bob" });
+    // Unrecognised rows expose neither a stored id nor a stored label.
+    for (const body of ["imported", "relay without ids", "door without its key"]) {
+      expect(authors[body]).toStrictEqual({ kind: "unrecognised", label: "" });
+    }
+    const json = JSON.stringify(page);
+    for (const hidden of ["mallory-id", "Mallory", "eve-id", "Eve", "trent-id", "Trent", "capability-secret", "message-relay-1"]) {
+      expect(json).not.toContain(hidden);
+    }
   });
 
   it("maps malformed or incomplete door evidence to unrecognised, never the user or an agent", async () => {

@@ -195,7 +195,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   wall: the projection stamped no kind for non-bus rows. The Nexus plugin
   now owns the harness grammar (bounded, complete-parse, 262,144-character
   and 4,194,304-step budgets; agent messages only in the two observed
-  framings with exactly one non-blank `from`), stamps its own registered kind
+  framings, with the complete harness boilerplate and exactly one non-blank
+  `from`), stamps its own registered kind
   `nexus_harness_notice` after the bus check, and draws each notice with
   the bus tile's shared shell, collapsed, with the verbatim row once. Core
   rendering is unchanged. Spec:

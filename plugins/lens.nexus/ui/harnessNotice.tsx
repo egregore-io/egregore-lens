@@ -155,8 +155,8 @@ function AgentTile({
 }) {
   // Reported sender: plain monospace text, not a person chip or a link.
   const reported = (
-    <StatusBadge className="u-shrink-0 lens-tool-envelope-sent" title={`reported sender ${agent.from}`}>
-      {shortId(agent.from)}
+    <StatusBadge className="u-min-w-0 lens-tool-envelope-sent" title={`reported sender ${agent.from}`}>
+      <span className="u-truncate">{shortId(agent.from)}</span>
     </StatusBadge>
   );
   return (
@@ -167,7 +167,9 @@ function AgentTile({
       toggleLabel={`Agent message, reported sender ${agent.from}`}
       summary={
         <>
-          agent message {reported}
+          {/* Both shrink in a narrow pane; the full id stays in the title. */}
+          <span className="u-min-w-0 u-truncate">agent message</span>
+          {reported}
         </>
       }
       body={() => (

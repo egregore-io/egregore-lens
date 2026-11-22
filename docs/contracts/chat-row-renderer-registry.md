@@ -92,17 +92,18 @@ searching raw text). Standalone turn: the exact line "Another Claude
 session sent a message:", the envelope, then the harness paragraph.
 Mid-turn: inside `<system-reminder …>` (whose close may repeat its
 opener's attributes exactly), the exact line "Another Claude session sent
-a message while you were working:", the envelope, the paragraph, then the
-after-sentence. The paragraph starts with `That "other Claude session" is
-an agent working inside this same session` and runs to the first
-`that's permission laundering.` within 1,200 characters; the
-after-sentence starts with `After completing your current task, decide
-whether/how to respond` and ends at its line end within 400 characters;
-neither holds tag-like markup, parts are separated by whitespace only, and
-curly quotes read as straight. A bare envelope, other surrounding prose,
-an invented lead-in, extra text, any leftover markup, an unclosed or
-second block, input over 262,144 characters, or more than 4,194,304 parse
-steps keeps the ordinary row. No transport metadata distinguishes
+a message while you were working:", the envelope, then the harness
+paragraph followed by the after-sentence. The text after the envelope must
+equal the complete observed boilerplate (the paragraph; for mid-turn, the
+paragraph, a space and the after-sentence, verbatim in
+`plugins/lens.nexus/ui/harnessNoticeParser.ts`), with only two
+equivalences: typographic quotes and apostrophes read as straight, and
+whitespace runs (line wraps included) read as one space; em dashes and
+every other character must match. Only the sender and the message body
+vary. Unknown wording, a bare envelope, other surrounding prose, an
+invented lead-in, extra text, any leftover markup, an unclosed or second
+block, input over 262,144 characters, or more than 4,194,304 parse steps
+keeps the ordinary row. No transport metadata distinguishes
 harness-injected input at the projection today. Presentation only: the
 agent's `from` is reported text, never a verified sender.
 

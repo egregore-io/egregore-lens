@@ -365,9 +365,11 @@
     font-weight: 600;
   }
 
-  /* A wide entry (14rem and up, a 1600 px window): one compact line; a long
-     name gives way with an ellipsis. */
-  @container (min-width: 14rem) {
+  /* A wide entry (15.5rem, 248 px, and up: a 1600 px window's 278 px entry):
+     one compact line; a long name gives way with an ellipsis. 248 px holds
+     who with "Unknown" (about 114 px) beside meta with a longer alias such as
+     "TH-128#12" (about 109 px) and the gap between them. */
+  @container (min-width: 15.5rem) {
     .lens-comments-entry-head {
       flex-wrap: nowrap;
     }
@@ -393,6 +395,21 @@
     .lens-comments-entry-who .lens-comments-author {
       flex: 1 1 0;
       min-width: min(3.5rem, 100%);
+    }
+
+    /* The alias takes its own line when it must ("TH-128#12", about 76 px,
+       fits the 81.5 px entry whole); one longer than the line wraps inside
+       itself instead of being clipped. */
+    .lens-comments-entry-meta {
+      max-width: 100%;
+    }
+
+    .lens-comments-entry-alias {
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 

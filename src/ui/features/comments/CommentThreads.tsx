@@ -94,8 +94,11 @@ function CommentThreadsPanel({
   const panelRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const infoRef = useRef<ExplainButtonHandle>(null);
-  const sendIntent = useSendIntent(panelRef, identity);
-  useReadOnlyFocus({ latched: storeRefused !== null, identity, panelRef, titleRef, infoRef, sendIntent });
+  // The actual owner, as the hook owns it: this port instance and this
+  // subject. A new port on the same subject is a new owner.
+  const owner = useMemo<PanelOwner>(() => ({ port, identity }), [port, identity]);
+  const sendIntent = useSendIntent(panelRef, owner);
+  useReadOnlyFocus({ latched: storeRefused !== null, owner, panelRef, titleRef, infoRef, sendIntent });
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
@@ -312,7 +315,10 @@ function CommentThreadsPanel({
  * Send is disabled while the save is out and the browser then drops its
  * focus to the body, so by the refusal the panel may no longer hold it.
  */
-type SendIntent = { owner: string; control: Element; release: () => void };
+type SendIntent = { owner: PanelOwner; control: Element; release: () => void };
+
+/** One owner of the panel's state: compared by object identity, never by its subject key alone. */
+type PanelOwner = { port: CommentsPort | null; identity: string };
 
 type SendIntentControl = {
   current: RefObject<SendIntent | null>;
@@ -330,7 +336,7 @@ type SendIntentControl = {
  * losing focus. Success, a non-store failure, a newer Send, a task switch and
  * unmount drop it too.
  */
-function useSendIntent(panel: RefObject<HTMLElement>, identity: string): SendIntentControl {
+function useSendIntent(panel: RefObject<HTMLElement>, owner: PanelOwner): SendIntentControl {
   const current = useRef<SendIntent | null>(null);
   const drop = useCallback((only?: SendIntent | null) => {
     const intent = current.current;
@@ -344,7 +350,7 @@ function useSendIntent(panel: RefObject<HTMLElement>, identity: string): SendInt
     const control = document.activeElement;
     const node = panel.current;
     if (!control || control === document.body || !node || !node.contains(control)) return null;
-    const intent: SendIntent = { owner: identity, control, release: () => undefined };
+    const intent: SendIntent = { owner, control, release: () => undefined };
     const leave = () => drop(intent);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") leave();
@@ -364,15 +370,16 @@ function useSendIntent(panel: RefObject<HTMLElement>, identity: string): SendInt
     };
     current.current = intent;
     return intent;
-  }, [drop, identity, panel]);
+  }, [drop, owner, panel]);
   const settle = useCallback(
     (intent: SendIntent | null, result: CommentWriteResult) => {
       if (result.ok || result.error.code !== "store_unavailable") drop(intent);
     },
     [drop],
   );
-  // A task switch or unmount drops it.
-  useEffect(() => () => drop(), [drop, identity]);
+  // Another owner (a task switch, or a new port on the same subject) or
+  // unmount drops it.
+  useEffect(() => () => drop(), [drop, owner]);
   return useMemo(() => ({ current, capture, settle, drop }), [capture, settle, drop]);
 }
 
@@ -384,52 +391,73 @@ function useSendIntent(panel: RefObject<HTMLElement>, identity: string): SendInt
  *   still valid and focus fell to the body (or stayed on the disabled
  *   control). Never from another pane, a background refresh with nothing
  *   focused here, or a repeated refusal.
- * - Back (same owner only): to the Comments heading, only if focus was on the
- *   info button or in its open popover and is lost with them. Never to a
- *   composer, never from a surviving control, never across a task switch.
- * Switching renders still see the DOM before their commit, so they record
- * where the focus was.
+ * - Back: to the Comments heading, only for the owner that switched to
+ *   read-only itself, and only if focus was on the info button or in its
+ *   open popover and is lost with them. Never to a composer, never from a
+ *   surviving control, never across a task switch or a new port.
+ * The owner is the port instance and the subject together: a new owner's
+ * first renders still show the previous owner's state, so a switch counts
+ * only between two renders of the same owner. An inactive window never gets
+ * a programmatic focus move, and none is kept for its return. Switching
+ * renders still see the DOM before their commit, so they record where the
+ * focus was.
  */
 function useReadOnlyFocus({
   latched,
-  identity,
+  owner,
   panelRef,
   titleRef,
   infoRef,
   sendIntent,
 }: {
   latched: boolean;
-  identity: string;
+  owner: PanelOwner;
   panelRef: RefObject<HTMLElement>;
   titleRef: RefObject<HTMLHeadingElement>;
   infoRef: RefObject<ExplainButtonHandle>;
   sendIntent: SendIntentControl;
 }) {
-  const seen = useRef({ latched, identity });
+  const seen = useRef<{ latched: boolean; owner: PanelOwner; latchedBy: PanelOwner | null }>({
+    latched,
+    owner,
+    latchedBy: null,
+  });
   const panelHeldFocus = useRef(false);
   const explanationHeldFocus = useRef(false);
-  if (latched && !seen.current.latched) panelHeldFocus.current = focusIsWithin(panelRef.current);
-  if (!latched && seen.current.latched && seen.current.identity === identity) {
+  const sameOwner = seen.current.owner === owner;
+  if (sameOwner && latched && !seen.current.latched) panelHeldFocus.current = focusIsWithin(panelRef.current);
+  if (sameOwner && !latched && seen.current.latched && seen.current.latchedBy === owner) {
     explanationHeldFocus.current = focusIsOnExplanation(infoRef.current?.button() ?? null);
   }
   useLayoutEffect(() => {
     const before = seen.current;
-    if (latched && !before.latched) {
+    const same = before.owner === owner;
+    if (same && latched && !before.latched) {
       const intent = sendIntent.current.current;
-      const intended = intent !== null && intent.owner === identity;
-      if ((panelHeldFocus.current || intended) && focusWasLost(intent?.control ?? null)) {
+      const intended = intent !== null && intent.owner === owner;
+      if (windowIsActive() && (panelHeldFocus.current || intended) && focusWasLost(intent?.control ?? null)) {
         infoRef.current?.focusAutomatically();
       }
-    } else if (!latched && before.latched && before.identity === identity) {
+    } else if (same && !latched && before.latched && before.latchedBy === owner) {
       const title = titleRef.current;
-      if (explanationHeldFocus.current && title && focusWasLost(null)) focusWithRing(title);
+      if (windowIsActive() && explanationHeldFocus.current && title && focusWasLost(null)) focusWithRing(title);
     }
     // An intent is honoured once, on this owner's switch; never later.
-    if (latched !== before.latched || identity !== before.identity) sendIntent.drop();
+    if (!same || latched !== before.latched) sendIntent.drop();
     panelHeldFocus.current = false;
     explanationHeldFocus.current = false;
-    seen.current = { latched, identity };
-  }, [latched, identity, panelRef, titleRef, infoRef, sendIntent]);
+    seen.current = {
+      latched,
+      owner,
+      // Only a switch by this very owner makes the read-only state its own.
+      latchedBy: !same || !latched ? null : before.latched ? before.latchedBy : owner,
+    };
+  }, [latched, owner, panelRef, titleRef, infoRef, sendIntent]);
+}
+
+/** The window has focus: only then may the app move focus by script. */
+function windowIsActive(): boolean {
+  return typeof document !== "undefined" && document.hasFocus();
 }
 
 function focusIsWithin(node: HTMLElement | null): boolean {

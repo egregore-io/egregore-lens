@@ -173,14 +173,17 @@ It must behave as follows; each line is tested.
    - An entry's head lays out by the entry's own width (the entry is an
      `inline-size` container; the head is who: avatar, name, icon, then
      meta: time, alias). Default: who takes its own line and the meta wraps
-     below it, aligned to the end. From 14rem (224 px; a 1600 px window's
-     278 px entry) one compact line, a long name ellipsised. At 7.25rem
+     below it, aligned to the end. From 15.5rem (248 px; a 1600 px window's
+     278 px entry) one compact line, a long name ellipsised; 248 px holds
+     "Unknown" beside a longer alias such as "TH-128#12". At 7.25rem
      (116 px) and below (the 800x600 window's 81.5 px entry) the name keeps
-     `min(3.5rem, 100%)` beside the avatar and the icon and the meta wrap to
-     their own lines. At a 216 px panel (180 px entry) "Unknown" shows in
-     full; at 117 px the name, the icon and the whole alias stay reachable
-     with no clipping and no sideways scroll (a name may ellipsise). The full
-     name always stays in the DOM.
+     `min(3.5rem, 100%)` beside the avatar, the icon and the meta wrap to
+     their own lines, and the alias takes its own line when it must (an
+     alias longer than the line wraps inside itself, never clipped). At a
+     216 px panel (180 px entry) "Unknown" shows in full; at 117 px the
+     name, the icon and the whole alias stay reachable with no clipping and
+     no sideways scroll ("Unknown" may shorten to about "Unkno…" there, its
+     accessible name intact). The full name always stays in the DOM.
    - Copy: one constant each in `commentFormat.ts` (`RELAY_PROVENANCE_LABEL`,
      `replyDoorAuthorText`, `REPLY_DOOR_TOOLTIP`, `REPLY_DOOR_PROVENANCE_NOTE`,
      `UNRECOGNISED_SOURCE_TEXT`, `UNKNOWN_AUTHOR_NAME`).
@@ -247,6 +250,17 @@ It must behave as follows; each line is tested.
         whether the panel has no threads or many. Never to a composer, never
         from a surviving control or another pane, never across a task
         switch.
+      - The owner is the port instance and the subject together (as
+        `useCommentThreads` owns them), never the subject key alone: the
+        same subject through a new port is a new owner. The send intent,
+        the switching snapshots and their cleanup belong to that owner; a
+        switch counts only between two renders of the same owner, and
+        recovery focus only for the owner that switched to read-only
+        itself, so a new owner neither recovers the previous owner's focus
+        nor consumes its pending intent.
+      - An inactive window (`document.hasFocus()` false) never gets a
+        programmatic focus move, to the info button or to the heading, by
+        either path; none is kept for the window's return.
 
       While latched, the new-thread and
       reply composers, Send,
@@ -335,11 +349,16 @@ It must behave as follows; each line is tested.
   name (no `aria-describedby` repeating it) on the relay, unrecognised and
   info buttons and the kept-draft lock. Recovery: focus to the heading
   from the focused info button and from inside its open popover (with no
-  threads); kept on a surviving control; never across a task switch.
+  threads); kept on a surviving control; never across a task switch. An
+  inactive window (Ctrl+Enter, then the window blurs; recovery with the
+  window blurred) gets no move, now or on its return. A second port on the
+  same subject neither recovers the previous owner's heading focus nor
+  consumes its pending intent; the same port and subject still recover.
 - `src/ui/features/comments/commentThreadsStyles.test.ts`: the stylesheet's
   load-bearing rules (the defined `--lens-warning` for the two warning
   icons, the popover's Lens focus outline, the container-based entry head
-  with its 14rem and 7.25rem rules, Lens's ring on script focus and on the
+  with its 15.5rem and 7.25rem rules and the narrow alias wrap, the
+  measured widths for a "TH-128#12" alias, Lens's ring on script focus and on the
   heading).
 - `src/ui/features/comments/commentPopover.test.tsx`: the explanation
   popover opens with a positive collision padding.

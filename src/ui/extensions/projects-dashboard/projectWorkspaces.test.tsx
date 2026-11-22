@@ -119,10 +119,10 @@ describe("WorkspaceChip", () => {
 });
 
 describe("ProjectReposPanel", () => {
-  it("lists the linked repos and folders with their count", () => {
+  it("lists the linked repos and folders, one row each (the widget frame draws the heading and count)", () => {
     panel();
-    const region = screen.getByRole("article", { name: "Repos" });
-    expect(within(region).getByRole("heading", { name: "2 linked" })).toBeTruthy();
+    const region = document.querySelector(".lens-projects-repos") as HTMLElement;
+    expect(within(region).queryByRole("heading")).toBeNull();
     const list = within(region).getByRole("list", { name: "Linked repos and folders" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);

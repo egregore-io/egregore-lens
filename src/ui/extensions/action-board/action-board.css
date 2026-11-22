@@ -1935,6 +1935,259 @@
   /* The Overview's Action Board panel (ActionBoardProjectIntegration)    */
   /* ------------------------------------------------------------------ */
 
+  .lens-project-action-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* The assignee: their identicon, or a neutral person glyph. */
+  .lens-project-action-avatar {
+    position: relative;
+    display: inline-grid;
+    width: 1.375rem;
+    height: 1.375rem;
+    flex: 0 0 auto;
+    place-items: center;
+  }
+
+  .lens-project-action-avatar-mark {
+    width: 100%;
+    height: 100%;
+  }
+
+  .lens-project-action-avatar[data-empty="true"] {
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-muted);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-action-avatar-glyph {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .lens-project-action-glyph {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: 0 0 auto;
+  }
+
+  .lens-project-action-age {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .lens-project-action-tracker {
+    flex: 0 0 auto;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    padding: 0 var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+  }
+
+  /* A stage dot: grey, and red only for Blocked (colour on the exception). */
+  .lens-project-action-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    flex: 0 0 auto;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-text-faint);
+  }
+
+  .lens-project-action-dot[data-stage="blocked"] {
+    background: var(--lens-danger);
+  }
+
+  .lens-project-action-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Collapsed summary (a host that keeps expand and collapse). */
+  .lens-project-action-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-3);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  /* Rows (List view, the collapsed summary): avatar, title, tracker, and
+     the age hard right; a thin rule between rows. */
+  .lens-project-action-rows {
+    display: grid;
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-project-action-rows button {
+    display: flex;
+    width: 100%;
+    min-height: 2.25rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    border-radius: 0;
+    background: transparent;
+    padding: var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    text-align: left;
+  }
+
+  .lens-project-action-rows button:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-project-action-title {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-project-action-stage {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-project-action-group + .lens-project-action-group {
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-project-action-group-head {
+    display: flex;
+    min-height: 1.75rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* Board: Staged, Doing, Blocked, Done with counts, kept apart by column
+     rules; a bounded box where each column scrolls on its own. */
+  .lens-project-action-board {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+    row-gap: var(--lens-space-3);
+  }
+
+  .lens-project-action-column {
+    display: flex;
+    min-width: 0;
+    max-height: 30rem;
+    flex-direction: column;
+    border-left: 1px solid var(--lens-border-default);
+    padding-inline: var(--lens-space-2);
+  }
+
+  .lens-project-action-column:first-child {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .lens-project-action-column-head {
+    display: flex;
+    min-height: 2rem;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-project-action-column-head h4 {
+    margin: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 650;
+  }
+
+  .lens-project-action-column-head .lens-project-action-count {
+    margin-inline-start: auto;
+  }
+
+  .lens-project-action-column-cards {
+    display: grid;
+    min-height: 0;
+    align-content: start;
+    gap: var(--lens-space-2);
+    overflow: auto;
+    padding-block: var(--lens-space-1);
+  }
+
+  .lens-project-action-column article {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-project-action-card-main {
+    display: grid;
+    min-width: 0;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-project-action-card-main > button {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    line-height: var(--lens-line-tight);
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-project-action-card-main > button .lens-project-action-dot {
+    margin-inline-end: var(--lens-space-2);
+    vertical-align: 0.1em;
+  }
+
+  .lens-project-action-card-meta {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* The status select stays (it moves the task) but quiet, hard right. */
+  .lens-project-action-card-meta select {
+    min-width: 0;
+    max-width: 6.5rem;
+    margin-inline-start: auto;
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-faint);
+    font: inherit;
+    font-size: var(--lens-text-micro);
+  }
+
   /* The open task's card: the board's own selected marks. */
   .lens-project-action-column article[data-selected="true"] {
     border-color: var(--lens-accent);
@@ -1971,14 +2224,19 @@
     outline-offset: -2px;
   }
 
-  /* The panel's view switch, in the bento header between expand and Go to:
-     kept beside Go to at the header's end. */
+  /* The panel's views in its header, right after its title: List and Board
+     switch the panel; Calendar is a link to the Action Board tab. */
   .lens-project-action-view-switch {
-    margin-inline: auto var(--lens-space-2);
+    gap: var(--lens-space-1);
+    margin-inline-start: var(--lens-space-2);
   }
 
-  /* List view: every task in the compact rows, scrolling inside the panel
-     (with a task open, the cards box already scrolls). */
+  .lens-project-action-calendar {
+    color: var(--lens-text-muted);
+  }
+
+  /* List view: every task in the rows, scrolling inside the panel (with a
+     task open, the cards box already scrolls). */
   .lens-project-action-list {
     max-height: 22rem;
     overflow: auto;

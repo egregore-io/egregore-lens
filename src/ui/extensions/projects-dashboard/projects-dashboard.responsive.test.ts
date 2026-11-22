@@ -16,6 +16,26 @@ describe("Projects dashboard responsive contract", () => {
     expect(css).not.toContain(".lens-projects-nerve-path");
   });
 
+  it("drops the Overview's rail below the main area in a narrow pane, with no horizontal scroll", () => {
+    expect(rule(".lens-projects-overview")).toContain("container-type: inline-size");
+    const wide = rule(".lens-projects-overview-grid");
+    expect(wide).toContain("grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem)");
+    expect(wide).toMatch(/"main rail"\s*"below rail"/);
+    const narrow = css.match(/@container \(max-width: 56rem\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    expect(narrow).toContain("flex-direction: column");
+    expect(narrow).toContain("align-items: stretch");
+    for (const slot of [".lens-projects-overview-main", ".lens-projects-overview-below", ".lens-projects-overview-rail"]) {
+      expect(css).toMatch(new RegExp(`\\${slot}[^{]*\\{[^}]*min-width: 0`));
+    }
+  });
+
+  it("keeps the stat strip one row of label-left, number-right cells, two by two only when very narrow", () => {
+    expect(rule(".lens-projects-stats")).toContain("grid-template-columns: repeat(4, minmax(0, 1fr))");
+    expect(rule(".lens-projects-stats > div")).toContain("justify-content: space-between");
+    const narrow = css.match(/@container \(max-width: 40rem\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    expect(narrow).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+  });
+
   it("lays decision cards on the Needs attention row grid and collapses them in a narrow panel", () => {
     expect(css).toMatch(/\.lens-projects-home-rows > div,\s*\.lens-projects-decision\s*\{[^}]*grid-template-columns: 6\.5rem minmax\(0, 1fr\) minmax\(7rem, auto\)/);
     expect(rule(".lens-projects-decision")).toContain('"ref title meta"');

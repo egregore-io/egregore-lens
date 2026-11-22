@@ -12,7 +12,7 @@ import {
   createActionBoardProjectIntegration,
 } from "../action-board/ActionBoardProjectIntegration";
 import { EMPTY_DRAFT, type ActionItem } from "../action-board/actionBoardModel";
-import { resetProjectTabBoardScopesForTest } from "../action-board/actionBoardStore";
+import { projectTabBoardScope, resetProjectTabBoardScopesForTest } from "../action-board/actionBoardStore";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
@@ -221,6 +221,71 @@ describe("ProjectIntegrationBento", () => {
     expect(screen.getByRole("alert").textContent).toContain("provider exploded");
     expect(screen.getByRole("button", { name: "Expand Action Board" })).toBeTruthy();
     consoleError.mockRestore();
+  });
+});
+
+describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
+  function renderFixed(props: Partial<React.ComponentProps<typeof ProjectIntegrationBento>> = {}) {
+    return render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract: integration }}
+        expanded
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+        {...props}
+      />,
+    );
+  }
+
+  it("is a section named by its title heading, in the form the host gives, with no expand control", () => {
+    const { rerender } = renderFixed();
+    const region = screen.getByRole("region", { name: "Action Board" });
+    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
+    expect(screen.getByText("expanded content")).toBeTruthy();
+    rerender(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract: integration }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+      />,
+    );
+    expect(screen.getByText("summary content")).toBeTruthy();
+    // Go to stays the explicit navigation.
+    expect(screen.getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
+  });
+
+  it("leaves Escape to the content and the page", () => {
+    renderFixed();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    screen.getByTestId("project-integration-bento").dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+  });
+
+  it("names a reduced state by the integration's title and draws the host's header end", () => {
+    render(
+      <ProjectIntegrationBento
+        state={{ status: "missing", pluginId: "lens.nexus" }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+        headerEnd={<button type="button">Remove Agents and threads widget</button>}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "Agents and threads" });
+    expect(region.textContent).toContain("lens.nexus adds this view.");
+    const header = region.querySelector("header")!;
+    expect(within(header).getByRole("button", { name: "Remove Agents and threads widget" })).toBeTruthy();
   });
 });
 
@@ -659,6 +724,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
       "Collapse Action Board",
       "List view",
       "Board view",
+      "Open Calendar on the Action Board tab",
       "Go to Action Board",
     ]);
     expect(pressed("Board view")).toBe("true");
@@ -681,6 +747,55 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
 
     fireEvent.click(header().getByRole("button", { name: "Board view" }));
     expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+  });
+
+  it("offers Calendar as a link to the Action Board tab: it opens the tab in its Calendar view, never the panel's", () => {
+    const onGoTo = vi.fn();
+    const contract: ProjectIntegrationContribution = {
+      ...createActionBoardProjectIntegration(),
+      Render: (renderProps) => <ActionBoardProjectIntegrationView {...renderProps} items={items} />,
+    };
+    render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+        expanded
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId="a1"
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+        onGoTo={onGoTo}
+      />,
+    );
+    const calendar = header().getByRole("button", { name: "Open Calendar on the Action Board tab" });
+    expect(calendar.hasAttribute("aria-pressed")).toBe(false);
+    fireEvent.click(calendar);
+    // The tab opens with no selection, in its own Calendar view.
+    expect(onGoTo).toHaveBeenCalledWith(null);
+    expect(projectTabBoardScope("project-7").readParams().view).toBe("calendar");
+    // The panel keeps its own view (Board) and stores nothing for Calendar.
+    expect(pressed("Board view")).toBe("true");
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBeNull();
+  });
+
+  it("has no Calendar entry when the page has no Action Board tab", () => {
+    const contract: ProjectIntegrationContribution = {
+      ...createActionBoardProjectIntegration(),
+      Render: (renderProps) => <ActionBoardProjectIntegrationView {...renderProps} items={items} />,
+    };
+    render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+        expanded
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+      />,
+    );
+    expect(header().getByRole("button", { name: "Board view" })).toBeTruthy();
+    expect(header().queryByRole("button", { name: /Calendar/ })).toBeNull();
   });
 
   it("shows no view switch while the panel is collapsed", () => {

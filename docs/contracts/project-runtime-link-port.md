@@ -758,8 +758,8 @@ listens to the change event itself.
   Overview). The all-projects view has no tab strip and shows no
   decisions in this slice. `useProjectOpenDecisions` runs once per project
   visit at the surface, so the tab's count chip is read while the tab is
-  not selected through the SAME owner the panel uses (no second read
-  path): a number only for a confirmed count above zero, nothing for a
+  not selected through the SAME owner the panel uses, which also feeds the
+  Overview's Needs you rail widget (no second read path): a number only for a confirmed count above zero, nothing for a
   confirmed zero, `?` when unknown or not current, and the tab is named
   "Decisions, 3 open", "Decisions, none open", "Decisions, open count
   unknown" or "Decisions, open count not current".
@@ -849,29 +849,124 @@ through the port; Projects still imports no Action Board code.
   this is provider content, so the port is unchanged.
 - **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
   (`{projectId, mode}`) on the contribution is drawn by the bento in its
-  header between the expand control and Go to, inside a
+  header between its title (or the expand control, for a host that keeps
+  expand and collapse) and Go to, inside a
   `RegionErrorBoundary`. It is host-only like `ProjectView` (omitted from
   the binding; the adapter builds contributions field by field; pinned).
-  The bundled Action Board supplies its view switch there: the board's own
-  `ActionBoardViewToggles`, compact (icon buttons "List view" / "Board
-  view", pressed state), shown while the panel is expanded. Board is the
-  columns; List is the same compact rows as the collapsed form, for every
-  task of the panel, scrolling inside it; the collapsed form is unchanged.
-  Cards and rows expand in place in every view. Calendar stays on the
-  Action Board tab (Go to Action Board): the board's calendar is a month
-  grid at least 928px wide with six rows of cells at least 128px high and
-  an Unscheduled column, and its items are not disclosure buttons, so at
-  panel size it would need new layout work. The view is the panel's own
+  The bundled Action Board supplies its views there, right after the
+  title: the board's own `ActionBoardViewToggles`, compact (icon buttons
+  "List view" / "Board view", pressed state), shown while the panel is
+  expanded, and, when the host passes the host-only hint
+  `openProjectView` (the page has the provider's tab; the bento passes
+  it only with `onGoTo`), a Calendar link: an icon button "Open Calendar
+  on the Action Board tab" (no pressed state) that sets the tab's
+  in-memory route to its Calendar view ([C37](./action-board-store.md))
+  and calls `openProjectView()`, which selects the tab with no selection.
+  The calendar itself stays on the tab: it is a month grid at least 928px
+  wide with six rows of cells at least 128px high and an Unscheduled
+  column, and its items are not disclosure buttons. Board is four columns
+  (Staged, Doing, Blocked, Done), each with a stage dot (grey; red only for
+  Blocked) and its count hard right, kept apart by column rules and each
+  scrolling on its own inside a bounded box; a card is the assignee's
+  avatar (the kernel identicon of the assignee, else a neutral person
+  glyph with no word on screen), the title (a red dot before it on a
+  Blocked card), the age with a small clock, a tracker key only when there
+  is one, and the quiet status select. List is the same anatomy in rows,
+  grouped by stage in the board's order (a group label with its dot and
+  count, no stage word per row), the age hard right, for every task of the
+  panel, scrolling inside it; the collapsed form keeps a stage word per
+  row. A card's or row's description is its stage, assignee and age. No
+  comment count is shown: neither the items nor the comments port carry
+  one without a new read. Cards and rows expand in place in every view. The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read
   validated, Board on any other value or an unreadable storage, kept for
-  the session when a write is refused). The panel's expanded state stays
-  the host's view state (not stored). The view never changes the tab's or
+  the session when a write is refused). On the Overview the form is fixed
+  by the layout (see "Overview widgets"); a host that keeps expand and
+  collapse holds it as view state (not stored). The view never changes the tab's or
   the surface's view, nor they it.
 - **Provider** ([C37](./action-board-store.md) "Board instances"). The same
   board, controls and detail components as the surface, locked to the
   project, with a per-project in-memory scope; it never opens the detail
   companion, never navigates and never changes the right slot.
+
+## Overview widgets (the project page's Overview)
+
+The Overview is a widget dashboard (the owner's chosen prototype C, "focus
++ rail"). The Projects dashboard owns the layout, the widget frames and
+their order; a contributed widget draws only its inside through this port,
+and Projects still imports no Action Board or Nexus code.
+
+- **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
+  reading and focus order by slot: `top` the stat strip; `main` the Action
+  Board; `rail` Needs you, Agents and threads, Repos and Metrics; `below`
+  Trackers and Activity. The header, the tab strip and the Nerve center
+  footer are not widgets.
+- **Edit mode.** An "Edit widgets" button at the end of the tab row (the
+  Overview tab only) toggles it ("Done editing" while on); it is view state,
+  and choosing another tab or project ends it. In edit mode every widget
+  shows a Remove control at the end of its header ("Remove <title>
+  widget"; for a contributed widget the bento's `headerEnd`), and an "Add
+  widget" tray below the widgets lists the removed ones in page order
+  ("Add <title> widget", its glyph and a plus), or "All shown". Removing
+  moves focus to the widget's Add button; adding it back moves focus to its
+  Remove button. Leaving edit mode hides the controls and keeps the layout.
+  Removing a widget unmounts its contents. When only one column remains,
+  it takes the available width.
+- **Saved layout.** Projects stores the hidden widget IDs under
+  `overview:hidden:v1:<projectId>` in its `projects-dashboard` local storage
+  namespace. A new project starts with all eight widgets. Missing or
+  unreadable preferences restore the defaults. Unknown and duplicate IDs
+  are ignored. An unsuccessful write leaves the current Overview editable.
+  Adding a widget restores its original position.
+- **Layout** (`ProjectOverview.tsx`, `projects-dashboard.css`). A container
+  query on the Overview: the main column and a slim rail (16 to 21rem)
+  separated by a rule, Trackers and Activity under the main column; below
+  56rem of Overview width the rail drops below the main area (its compact
+  widgets side by side where they fit), with no horizontal scroll. Widgets
+  have no border of their own: a heading hard left (count beside it),
+  controls hard right, thin rules between rail widgets.
+- **Contributed widgets.** The bento without `onToggle` is a fixed form:
+  the integration's title is the section's `h2` heading (the section is
+  named by it), there is no expand control and Escape is left to the
+  content. The Action Board renders `expanded` in the main slot (its view
+  switch and Go to in the header); Agents and threads renders `summary` in
+  the rail. Selection, Go to, runtime link writers and the open seat are
+  unchanged. A host that passes `onToggle` keeps the expand control and
+  the Escape collapse.
+- **Stat strip.** One row: Running sessions, Open actions, Draft plans,
+  Actions total, each label hard left and number hard right, zero and
+  unknown (a dash) muted. Running is the project detail's running sessions
+  (the active session's in-flight state included, concierge excluded);
+  open and total come from the official `actionItems` source (not done
+  and not cancelled; not cancelled), so they match the board's columns;
+  draft plans from the status digest. It replaces the header's digest
+  sentence and the NOW block, which printed the same sentence twice; the
+  project's purpose is the name's hover and the Edit form.
+- **Trackers.** The project's plans as the status digest already reads them
+  (kind `plans`, at most eight; slug, title, status, open comment count),
+  one row each (document glyph, title, a comment glyph and count only when
+  above zero, the status as a chip); a row opens the Project Wiki at that
+  plan (`{projectId, kind: "plans", slug}`). None: one quiet line "No
+  trackers". On a project switch, the Overview shows plans only when the
+  digest belongs to that project. The same project-ID check applies to
+  detail data, including Activity sessions and links passed to providers.
+- **Activity.** Who is working now: the project's sessions that are
+  running or waiting on their model (never idle ones), as the Fleet
+  projects them (`buildProjectFleetSummary`), each an avatar (the kernel
+  identicon of the agent label), the agent, what it works on (the session
+  title, else its repo and profile), a subagent glyph for a child or worker
+  session, and since when; a row opens its session. None: one quiet line
+  "No agents working". The surface re-reads the project detail (its one
+  sequenced reader) on the window event `lens:sessions-refresh`, which the
+  global AG-UI bridge raises for `sessions.changed`.
+- **Needs you** in the rail reuses the Decisions tab's pieces
+  (`NeedsYouAdornment`, `NeedsYouBody`) from the same owner; in the rail
+  the alias sits beside a title of up to two lines with the options under
+  it, the age stays on the tab.
+- **Metrics** lists Tokens (24h), Tool calls and Context budget, each a
+  muted dash: none is reported for a project yet, and nothing is drawn as
+  a chart without data.
 
 ## Not covered
 
@@ -940,6 +1035,11 @@ through the port; Projects still imports no Action Board code.
   `ActionBoardViewToggles` (`ActionBoardSurface.tsx`), the bento header (tests:
   `ProjectIntegrationBento.test.tsx`, `actionBoardOverviewPanel.test.tsx`,
   the adapter pin in `registerManifestPlugins.test.tsx`).
+- Overview widgets: `projectOverviewWidgets.ts`, `ProjectOverview.tsx`,
+  `useProjectDependency.ts`, `ProjectIntegrationBento.tsx` (fixed form) and
+  `projects-dashboard.css` (tests: `ProjectsDashboardSurface.navigation.test.tsx`
+  "the Overview's widgets", `ProjectIntegrationBento.test.tsx` "in an Overview
+  slot", `projects-dashboard.responsive.test.ts`).
 - Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
   `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
   `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:

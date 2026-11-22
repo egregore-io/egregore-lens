@@ -283,12 +283,18 @@ export type ProjectIntegrationProjectViewProps = {
 
 /**
  * Props of a provider's controls in its Overview panel's header (C35
- * "Panel views"), drawn by the host between the expand control and Go to.
- * `mode` is the panel's current form.
+ * "Panel views"), drawn by the host between the panel's title (or expand
+ * control) and Go to. `mode` is the panel's current form.
  */
 export type ProjectIntegrationHeaderControlsProps = {
   projectId: string;
   mode: "summary" | "expanded";
+  /**
+   * Host-only hint, present when the project page has the provider's own
+   * tab (its `ProjectView`): selects that tab, as Go to does, with no
+   * selection. The provider sets up its own view state first.
+   */
+  openProjectView?(): void;
 };
 
 export type ProjectIntegrationOpenTarget = {

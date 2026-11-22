@@ -65,24 +65,28 @@ workspace link path for the product UI.
   that is not `linked`/`already_linked` with a `repo`/`folder` resource that
   has an id, or that lacks the detail (`invalid project folder link
   result`).
-- Every product entry point links through it: the project page's REPOS
-  card (typed path and Browse), its header strip's "+ attach folder" and
-  the rail's "Add folder to <project>" (`SessionArchivePort.linkProjectFolder`).
+- Every product entry point links through it: the project Overview's Repos
+  widget ("Link repo": typed path and Browse, the native folder dialog that
+  replaced the old header strip's "+ attach folder") and the rail's "Add
+  folder to <project>" (`SessionArchivePort.linkProjectFolder`).
   None of them runs git or writes a resource row directly.
 - The project-creation dialog still adds its folders through
   `add_project_resource` (unchanged in this slice).
 
 ## Project page
 
-- One source of truth: the header strip and the Overview's REPOS card both
-  render `isWorkspaceResource` rows of the project detail with the same
-  `WorkspaceChip` (kind by icon, named "Repository" or "Folder"; the
-  directory name; a "read-only" mark only when the folder is read-only, since
-  "trusted" and "ask" change no behaviour and are not shown; Detach).
-  Both re-read the project detail after a link or a detach.
-- The REPOS card says "N linked", lists the rows (a list named "Linked
-  repos and folders"), shows no trust sentence or trust button, and says "No repos or folders linked." in one quiet line when
-  there are none.
+- One place: the Overview's Repos widget (a rail widget, C35 "Overview
+  widgets") renders the `isWorkspaceResource` rows of the project detail,
+  one `WorkspaceChip` row each (kind by icon, named "Repository" or
+  "Folder"; the directory name; a "read-only" mark only when the folder is
+  read-only, since "trusted" and "ask" change no behaviour and are not
+  shown; copy path and Detach hard right). There is no separate folder
+  strip under the header any more. It re-reads the project detail after a
+  link or a detach.
+- The widget's heading is "Repos" with the count beside it (named "N
+  linked"); it lists the rows (a list named "Linked repos and folders"),
+  shows no trust sentence or trust button, and says "No repos or folders
+  linked." in one quiet line when there are none.
 - "Link repo" opens a form: a "Folder path" field (Enter links; Escape or
   Cancel closes and returns focus to Link repo), Link and Browse… (the
   native folder dialog, then the same link). The renderer checks only what
@@ -311,10 +315,10 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
 - `src/ui/extensions/projects-dashboard/projectWorkspaces.test.tsx`: rows,
   empty state, the form (Enter, Escape, Cancel, focus), local refusals,
   duplicates, host refusals, Browse.
-- `ProjectsDashboardSurface.navigation.test.tsx`: the card and the header
-  strip show the same rows; Link and "+ attach folder" go through the host
-  link only; the Nerve center row copies its path and prints neither the
-  path nor its sentence.
+- `ProjectsDashboardSurface.navigation.test.tsx`: the Repos widget lists the
+  rows with its count and there is no folder strip; Link and Browse go
+  through the host link only; the Nerve center row copies its path and
+  prints neither the path nor its sentence.
 - `copyPathButton.test.tsx`: name, tooltip, the exact path copied, the
   confirmation and its reset, failure without a clipboard and on refusal.
 - `lens/domains/projects/tests/test_repo_branches.py` (sandboxed launcher,

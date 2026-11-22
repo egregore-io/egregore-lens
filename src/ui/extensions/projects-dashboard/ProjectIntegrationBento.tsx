@@ -1,5 +1,5 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useId, useMemo, useRef, type ReactNode } from "react";
 import type {
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
@@ -23,7 +23,15 @@ export type ProjectIntegrationBentoProps = {
   /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
   onSelect(id: string): void;
-  onToggle(): void;
+  /**
+   * The host's expand and collapse. Absent: the host's layout fixes the
+   * form (the Overview's widget slots give the Action Board the main area
+   * and Agents and threads the rail): the title is the section's heading,
+   * there is no expand control and Escape is left to the content.
+   */
+  onToggle?(): void;
+  /** Host controls at the end of the header (the Overview's edit mode: remove). */
+  headerEnd?: ReactNode;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
   /**
    * The project page's own place for this integration (its tab). When given,
@@ -61,8 +69,10 @@ export function ProjectIntegrationBento({
   onToggle,
   onNavigate,
   onGoTo,
+  headerEnd,
 }: ProjectIntegrationBentoProps) {
   const expandRef = useRef<HTMLButtonElement | null>(null);
+  const titleId = useId();
   // Only this project's links reach the provider, for display and for open.
   const projectLinks = useMemo(
     () => runtimeLinks.filter((link) => link.project_id === projectId),
@@ -93,11 +103,13 @@ export function ProjectIntegrationBento({
     <section
       className="lens-project-integration-bento"
       data-expanded={expanded || undefined}
+      data-slotted={onToggle ? undefined : "true"}
       data-status={state.status}
       data-testid="project-integration-bento"
+      aria-labelledby={onToggle ? undefined : titleId}
       onKeyDown={(event) => {
         // An Escape the content already handled (its open task, a picker) is not ours.
-        if (event.key === "Escape" && expanded && !event.defaultPrevented) {
+        if (onToggle && event.key === "Escape" && expanded && !event.defaultPrevented) {
           event.preventDefault();
           expandRef.current?.focus();
           onToggle();
@@ -105,21 +117,31 @@ export function ProjectIntegrationBento({
       }}
     >
       <header className="lens-project-integration-header">
-        <button
-          ref={expandRef}
-          type="button"
-          className="lens-project-integration-expand"
-          aria-expanded={expanded}
-          aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
-          onClick={onToggle}
-          disabled={state.status !== "ready"}
-        >
-          <span>{title}</span>
-          <ChevronDown aria-hidden="true" />
-        </button>
+        {onToggle ? (
+          <button
+            ref={expandRef}
+            type="button"
+            className="lens-project-integration-expand"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
+            onClick={onToggle}
+            disabled={state.status !== "ready"}
+          >
+            <span>{title}</span>
+            <ChevronDown aria-hidden="true" />
+          </button>
+        ) : (
+          <h2 id={titleId} className="lens-project-integration-title">
+            {title}
+          </h2>
+        )}
         {state.status === "ready" && state.contract.HeaderControls ? (
           <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
-            <state.contract.HeaderControls projectId={projectId} mode={expanded ? "expanded" : "summary"} />
+            <state.contract.HeaderControls
+              projectId={projectId}
+              mode={expanded ? "expanded" : "summary"}
+              {...(onGoTo ? { openProjectView: () => onGoTo(null) } : {})}
+            />
           </RegionErrorBoundary>
         ) : null}
         {state.status === "ready" && (
@@ -143,6 +165,7 @@ export function ProjectIntegrationBento({
             <ArrowUpRight aria-hidden="true" />
           </button>
         )}
+        {headerEnd}
       </header>
       <div className="lens-project-integration-body">
         {state.status === "ready" ? (

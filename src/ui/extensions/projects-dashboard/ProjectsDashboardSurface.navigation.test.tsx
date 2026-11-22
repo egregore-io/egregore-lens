@@ -71,6 +71,8 @@ vi.mock("@/ui/design/primitives", () => ({
     React.createElement("details", null, React.createElement("summary", null, label), children),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
   TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+  Identicon: ({ className }: { className?: string }) =>
+    React.createElement("svg", { className, "aria-hidden": "true" }),
 }));
 
 vi.mock("@/ui/extensions/host", async () => {
@@ -164,7 +166,12 @@ vi.mock("@/ui/extensions/host", async () => {
   };
 });
 
-import { pickFolderPath, projectGitChanges, readProjectDashboardLayout } from "@/ui/extensions/host";
+import {
+  pickFolderPath,
+  projectGitChanges,
+  projectStatusDigest,
+  readProjectDashboardLayout,
+} from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 describe("ProjectsDashboardSurface navigation", () => {
@@ -200,7 +207,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockAddResource.mockReset();
   });
 
-  it("shows Overview/Metrics and keeps only one project bento expanded", async () => {
+  it("shows Overview/Metrics; the Overview gives the Action Board the main area and Agents and threads the rail, with no expand control", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -270,13 +277,14 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(metricsTab.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(metricsTab);
     fireEvent.click(overviewTab);
-    const action = screen.getByRole("button", { name: "Expand Action Board" });
-    const nexus = screen.getByRole("button", { name: "Expand Agents and threads" });
-    fireEvent.click(action);
-    expect(action.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(nexus);
-    expect(action.getAttribute("aria-expanded")).toBe("false");
-    expect(nexus.getAttribute("aria-expanded")).toBe("true");
+    // The layout fixes each form: the board is the main area, the agents a compact rail widget.
+    expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
+    const board = screen.getByRole("region", { name: "Action Board" });
+    const agents = screen.getByRole("region", { name: "Agents and threads" });
+    expect(within(board).getByText("action-board:expanded")).toBeTruthy();
+    expect(within(agents).getByText("nexus:summary")).toBeTruthy();
+    expect(board.closest("[data-slot]")?.getAttribute("data-slot")).toBe("main");
+    expect(agents.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
     fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
     expect(screen.getByText("Tokens · 24h")).toBeTruthy();
     expect(screen.getByText("Tool calls")).toBeTruthy();
@@ -287,7 +295,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByText("action-board:summary")).toBeNull();
   });
 
-  it("adds Decisions as the third project tab, with the open count on the tab and the panel only there", async () => {
+  it("adds Decisions as the third project tab, with the open count on the tab; its panel there and in the Overview's rail, from one owner", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -372,7 +380,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
     expect(decisionsTab.textContent).toBe("Decisions3");
     expect(owners).toHaveLength(1);
-    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    // On the Overview, Needs you is the rail widget (the same owner).
+    const railNeedsYou = await screen.findByRole("region", { name: "Needs you" });
+    expect(railNeedsYou.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
     const metricsTab = screen.getByRole("tab", { name: "Metrics" });
     fireEvent.click(metricsTab);
     fireEvent.keyDown(metricsTab, { key: "ArrowRight" });
@@ -380,13 +390,14 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(document.activeElement).toBe(decisionsTab);
     const panel = screen.getByRole("tabpanel");
     expect(panel.getAttribute("aria-labelledby")).toBe("project-dashboard-tab-decisions");
-    expect(screen.getByRole("region", { name: "Needs you" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Needs you" }).closest("[data-slot]")).toBeNull();
     expect(screen.getByRole("article", { name: "D-3 Ship the rail fix?" })).toBeTruthy();
     expect(screen.queryByText("NOW")).toBeNull();
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(decisionsTab, { key: "Home" });
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Needs you" }).closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+    expect(owners).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(screen.getByRole("tab", { name: "Action Board" }), { key: "ArrowLeft" });
@@ -560,7 +571,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("alert").textContent).toContain("Decisions are not available in this window.");
   });
 
-  it("lists linked repos in the REPOS panel and the header strip, and links through the host only", async () => {
+  it("lists linked repos only in the Repos widget, with its count, and links through the host only (no folder strip)", async () => {
     const workspace = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({
       id,
       project_id: "project-1",
@@ -610,15 +621,15 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
-    const repos = await screen.findByRole("article", { name: "Repos" });
-    await waitFor(() => expect(within(repos).getByRole("heading", { name: "2 linked" })).toBeTruthy());
+    const repos = await screen.findByRole("region", { name: "Repos" });
+    await waitFor(() => expect(within(repos).getByRole("img", { name: "2 linked" }).textContent).toBe("2"));
     const rows = within(repos).getAllByRole("listitem").map((row) => row.textContent ?? "");
     expect(rows).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);
-    // One source of truth: the header strip shows the same rows with the same chip.
-    const strip = document.querySelector(".lens-projects-repo-strip") as HTMLElement;
-    expect(within(strip).getByRole("img", { name: "Repository" })).toBeTruthy();
-    expect(strip.textContent).toContain("notes");
-    expect(strip.textContent).not.toContain("nerve");
+    expect(within(repos).getByRole("img", { name: "Repository" })).toBeTruthy();
+    expect(repos.textContent).not.toContain("nerve");
+    // The folder strip under the header is gone: the Repos widget is the one place.
+    expect(document.querySelector(".lens-projects-repo-strip")).toBeNull();
+    expect(screen.queryByRole("button", { name: "+ attach folder" })).toBeNull();
 
     const reads = mockGetProject.mock.calls.length;
     fireEvent.click(within(repos).getByRole("button", { name: "Link repo" }));
@@ -628,8 +639,11 @@ describe("ProjectsDashboardSurface navigation", () => {
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/Projects/egregore"));
     await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(reads));
 
+    // Attaching a folder by the native picker is the widget's Link repo, Browse.
     vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/picked");
-    fireEvent.click(screen.getByRole("button", { name: "+ attach folder" }));
+    await waitFor(() => expect(within(repos).getByRole("button", { name: "Link repo" })).toBeTruthy());
+    fireEvent.click(within(repos).getByRole("button", { name: "Link repo" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/picked"));
     // The host decides repo or folder: nothing here runs git or writes a resource directly.
     expect(projectGitChanges).not.toHaveBeenCalled();
@@ -674,6 +688,464 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.click(copy);
     });
     expect(writeText).toHaveBeenCalledWith(root);
+  });
+
+  describe("the Overview's widgets", () => {
+    const project = {
+      id: "project-1",
+      name: "Nexus",
+      color: "",
+      purpose: "Agent message bus",
+      description: "",
+      trust_policy: { default_resource_trust: "trusted" },
+    };
+    const session = (id: string, patch: Record<string, unknown> = {}) => ({
+      id,
+      title: id,
+      provider: "test",
+      scaffolds: [],
+      created_at: 1,
+      updated_at: Date.now() - 5 * 60_000,
+      is_current: false,
+      project_id: "project-1",
+      ...patch,
+    });
+    const digest = (patch: Record<string, unknown> = {}) => ({
+      project_id: "project-1",
+      project_name: "Nexus",
+      summary: "0 running · 10 open actions · 0 draft plans",
+      running_sessions: 0,
+      idle_sessions: 0,
+      open_actions: 10,
+      in_progress_actions: 0,
+      waiting_on_user: 0,
+      draft_plans: 0,
+      open_plan_comments: 0,
+      updated_at: 1,
+      sessions: [],
+      actions: [],
+      docs: [],
+      ...patch,
+    });
+
+    function projectSurface(projectId = "project-1") {
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      return (
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId },
+              session: { available: false },
+            },
+            params: { projectId },
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params: { projectId } } as any}
+          updateParams={mockUpdateParams}
+        />
+      );
+    }
+
+    const renderProject = () => render(projectSurface());
+
+    const pairs = (region: HTMLElement) =>
+      Array.from(region.querySelectorAll("dl > div")).map((cell) => [
+        cell.querySelector("dt")?.textContent,
+        cell.querySelector("dd")?.textContent,
+      ]);
+
+    it("replaces the header sentence and the NOW section with one stat strip", async () => {
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest() as never);
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const item = (id: string, status: string, projectId = "project-1") => ({
+        id,
+        title: id,
+        description: "",
+        status,
+        egregoreProjectId: projectId,
+        assignee: { type: "user", id: "" },
+        metadata: {},
+        updatedAt: 1,
+      });
+      const items = [
+        item("a", "todo"),
+        item("b", "in_progress"),
+        item("c", "blocked"),
+        item("d", "done"),
+        item("e", "cancelled"),
+        item("f", "todo", "project-2"),
+      ];
+      projectIntegrations.push(
+        actionBoardIntegration({ getSnapshot: () => items, subscribe: () => () => undefined, refresh: async () => items }),
+      );
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      const stats = await screen.findByRole("region", { name: "Stats" });
+      await waitFor(() => expect(pairs(stats)[2]).toEqual(["Draft plans", "0"]));
+      expect(pairs(stats)).toEqual([
+        ["Running sessions", "0"],
+        ["Open actions", "3"],
+        ["Draft plans", "0"],
+        ["Actions total", "4"],
+      ]);
+      expect(Array.from(stats.querySelectorAll("dl > div")).map((cell) => cell.getAttribute("data-zero"))).toEqual([
+        "true",
+        null,
+        "true",
+        null,
+      ]);
+      expect(stats.closest("[data-slot]")?.getAttribute("data-slot")).toBe("top");
+      // The sentence the header and the NOW section both printed is gone.
+      expect(document.body.textContent).not.toContain("10 open actions");
+      expect(document.body.textContent).not.toContain("0 running ·");
+      expect(screen.queryByText("NOW")).toBeNull();
+      // The purpose is the name's hover, not a line under it.
+      expect(screen.getByRole("heading", { level: 1, name: "Nexus" }).getAttribute("title")).toBe("Agent message bus");
+      expect(screen.queryByText("Agent message bus")).toBeNull();
+    });
+
+    it("shows an unknown count as a muted dash", async () => {
+      mockGetProject.mockResolvedValue(null);
+      renderProject();
+      const stats = await screen.findByRole("region", { name: "Stats" });
+      expect(pairs(stats)).toEqual([
+        ["Running sessions", "—"],
+        ["Open actions", "—"],
+        ["Draft plans", "—"],
+        ["Actions total", "—"],
+      ]);
+      expect(stats.querySelector("dl > div")?.getAttribute("data-unknown")).toBe("true");
+    });
+
+    it("lists the project's plans as its trackers and opens one in the Project Wiki", async () => {
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(
+        digest({
+          docs: [
+            { kind: "plans", slug: "f2-lens", title: "F2: Lens adaptation", status: "active", open_comments: 2 },
+            { kind: "plans", slug: "e1-registration", title: "E1 prerequisite", status: "draft", open_comments: 0 },
+            { kind: "reports", slug: "weekly", title: "Weekly", status: "active", open_comments: 0 },
+            { kind: "plans", title: "No slug" },
+          ],
+        }) as never,
+      );
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      const trackers = await screen.findByRole("region", { name: "Trackers" });
+      const list = await within(trackers).findByRole("list", { name: "Project trackers" });
+      const rows = within(list).getAllByRole("button");
+      expect(rows.map((row) => row.textContent)).toEqual([
+        expect.stringContaining("F2: Lens adaptation"),
+        expect.stringContaining("E1 prerequisite"),
+      ]);
+      expect(within(rows[0]).getByRole("img", { name: "2 open comments" }).textContent).toBe("2");
+      expect(within(rows[1]).queryByRole("img")).toBeNull();
+      expect(trackers.closest("[data-slot]")?.getAttribute("data-slot")).toBe("below");
+      fireEvent.click(rows[0]);
+      expect(mockOpenSurface).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          extensionSurfaceId: "project-wiki",
+          params: { projectId: "project-1", kind: "plans", slug: "f2-lens" },
+        }),
+      );
+    });
+
+    it("says a project without trackers has none, in one quiet line", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      const trackers = await screen.findByRole("region", { name: "Trackers" });
+      expect(within(trackers).getByText("No trackers")).toBeTruthy();
+      expect(within(trackers).queryByRole("list")).toBeNull();
+    });
+
+    it("shows who is working in Activity (running and waiting sessions, subagents marked), never idle ones", async () => {
+      mockGetProject.mockResolvedValue({
+        project,
+        resources: [],
+        runtime_links: [],
+        sessions: [
+          session("s1", { agent_name: "paul", title: "Fix the gateway hang", is_running: true }),
+          session("s2", { agent_name: "trisha", title: "Idle work" }),
+          session("s3", { agent_name: "Bob", title: "Review the port", awaiting_assistant: true }),
+          session("s4", { agent_name: "worker-1", title: "Grep the logs", is_running: true, parent_id: "s1" }),
+        ],
+      });
+      renderProject();
+      const activity = await screen.findByRole("region", { name: "Activity" });
+      const list = await within(activity).findByRole("list", { name: "Agents working now" });
+      const names = within(list)
+        .getAllByRole("button")
+        .map((row) => row.getAttribute("aria-label"));
+      expect(names).toEqual([
+        "paul, Fix the gateway hang, 5m",
+        "worker-1 (subagent), Grep the logs, 5m",
+        "Bob, Review the port, 5m",
+      ]);
+      expect(activity.textContent).not.toContain("trisha");
+      // Each row is the agent's avatar, name, what and since when.
+      expect(list.querySelectorAll("svg.lens-projects-avatar")).toHaveLength(3);
+      // Running sessions counts the running ones only.
+      const stats = screen.getByRole("region", { name: "Stats" });
+      expect(pairs(stats)[0]).toEqual(["Running sessions", "2"]);
+      fireEvent.click(within(list).getAllByRole("button")[0]);
+      expect(mockTo).toHaveBeenCalledWith({ kind: "session", sessionId: "s1" });
+    });
+
+    it("says nobody is working in one quiet line, and follows session changes", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1")] });
+      renderProject();
+      const activity = await screen.findByRole("region", { name: "Activity" });
+      expect(within(activity).getByText("No agents working")).toBeTruthy();
+      mockGetProject.mockResolvedValue({
+        project,
+        resources: [],
+        runtime_links: [],
+        sessions: [session("s1", { agent_name: "paul", is_running: true })],
+      });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
+      });
+      expect(await within(activity).findByRole("button", { name: /^paul,/ })).toBeTruthy();
+    });
+
+    it("shows metrics only as reported numbers: a muted dash for each until the runtime reports them", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1", { total_tokens: 999 })] });
+      renderProject();
+      const metrics = await screen.findByRole("region", { name: "Metrics" });
+      expect(pairs(metrics)).toEqual([
+        ["Tokens (24h)", "—"],
+        ["Tool calls", "—"],
+        ["Context budget", "—"],
+      ]);
+      expect(metrics.querySelector("[role=meter], svg")).toBeNull();
+      expect(metrics.textContent).not.toContain("999");
+      expect(metrics.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+    });
+
+    // Reading and focus order: top, main, rail, below.
+    const WIDGET_TITLES = [
+      "Stats",
+      "Action Board",
+      "Needs you",
+      "Agents and threads",
+      "Repos",
+      "Metrics",
+      "Trackers",
+      "Activity",
+    ];
+    const removeButtons = () =>
+      screen.queryAllByRole("button", { name: /^Remove .* widget$/ }).map((button) => button.getAttribute("aria-label"));
+
+    it("shows every widget by default and offers Edit widgets only on the Overview tab", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      expect(removeButtons()).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      expect(screen.queryByRole("button", { name: "Edit widgets" })).toBeNull();
+    });
+
+    it("edit mode puts a Remove control on every widget and the Add widget tray; Done editing hides them", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(removeButtons()).toEqual(WIDGET_TITLES.map((title) => `Remove ${title} widget`));
+      // Each control sits in its own widget.
+      for (const title of WIDGET_TITLES) {
+        expect(within(screen.getByRole("region", { name: title })).getByRole("button", { name: `Remove ${title} widget` })).toBeTruthy();
+      }
+      const tray = screen.getByRole("region", { name: "Add widget" });
+      expect(within(tray).queryAllByRole("button")).toEqual([]);
+      expect(tray.textContent).toContain("All shown");
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      expect(removeButtons()).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
+    });
+
+    it("removes a widget into the tray and adds it back, moving focus to the control that brings it back", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      projectIntegrations.push(
+        actionBoardIntegration({ getSnapshot: () => [], subscribe: () => () => undefined, refresh: async () => [] }),
+      );
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Trackers widget" }));
+      expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+      const tray = screen.getByRole("region", { name: "Add widget" });
+      const add = within(tray).getByRole("button", { name: "Add Trackers widget" });
+      expect(document.activeElement).toBe(add);
+
+      // A contributed widget is removed the same way, from its own header.
+      fireEvent.click(screen.getByRole("button", { name: "Remove Action Board widget" }));
+      expect(screen.queryByRole("region", { name: "Action Board" })).toBeNull();
+      expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Add Action Board widget",
+        "Add Trackers widget",
+      ]);
+
+      fireEvent.click(within(tray).getByRole("button", { name: "Add Trackers widget" }));
+      const trackers = screen.getByRole("region", { name: "Trackers" });
+      expect(trackers.closest("[data-slot]")?.getAttribute("data-slot")).toBe("below");
+      expect(document.activeElement).toBe(within(trackers).getByRole("button", { name: "Remove Trackers widget" }));
+      expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Add Action Board widget",
+      ]);
+
+      // Leaving edit mode keeps the layout: the removed widget stays away.
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      expect(screen.queryByRole("region", { name: "Action Board" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Trackers" })).toBeTruthy();
+    });
+
+    it("keeps a separate widget layout for each project and restores additions after a remount", async () => {
+      mockGetProject.mockImplementation(async (id) => ({
+        project: { ...project, id, name: id }, resources: [], runtime_links: [], sessions: [],
+      }));
+      const view = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
+
+      view.rerender(projectSurface("project-2"));
+      await screen.findByRole("heading", { level: 1, name: "project-2" });
+      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Metrics widget" }));
+
+      view.unmount();
+      const restored = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+      expect(screen.getByRole("region", { name: "Metrics" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+
+      restored.rerender(projectSurface("project-2"));
+      await screen.findByRole("heading", { level: 1, name: "project-2" });
+      expect(screen.queryByRole("region", { name: "Metrics" })).toBeNull();
+      restored.rerender(projectSurface("project-1"));
+      await screen.findByRole("heading", { level: 1, name: "project-1" });
+      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+    });
+
+    it("renders the default widgets and allows editing when storage reads and writes fail", async () => {
+      const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
+        if (key.startsWith("overview:hidden:")) throw new Error("Storage denied");
+        return false;
+      });
+      const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
+      try {
+        mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+        renderProject();
+        await screen.findByRole("heading", { level: 1, name: "Nexus" });
+        for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+        expect(read).toHaveBeenCalledWith("overview:hidden:v1:project-1");
+        fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+        fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
+        expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+        expect(write).toHaveBeenCalledWith("overview:hidden:v1:project-1", ["repos"]);
+        fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+        expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+      }
+    });
+
+    it("ignores malformed layouts and restores known widgets from older saved preferences", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const key = "overview:hidden:v1:project-1";
+      storageState.set(key, { invalid: true });
+      const view = renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+
+      view.unmount();
+      storageState.set(key, ["retired-widget", "repos", null, "repos"]);
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(within(screen.getByRole("region", { name: "Add widget" })).getAllByRole("button")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+      expect(storageState.get(key)).toEqual([]);
+    });
+
+    it("lets the main area take the page when every rail widget is removed", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      for (const title of ["Needs you", "Agents and threads", "Repos", "Metrics"]) {
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
+      }
+      expect(document.querySelector("[data-slot=rail]")).toBeNull();
+      expect(document.querySelector(".lens-projects-overview-grid")?.getAttribute("data-rail")).toBe("none");
+    });
+
+    it("puts Needs you in the rail with its open count, reusing the Decisions tab's cards", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      decisionsReader.current = vi.fn();
+      const decision = {
+        id: "d1",
+        ref: "D-10",
+        project_id: "project-1",
+        track_id: null,
+        title: "Standard set-option call: accept as a stated limit?",
+        context: "",
+        area: "",
+        options: [
+          { key: "a", label: "Accept", description: "" },
+          { key: "b", label: "Revisit", description: "" },
+        ],
+        recommended_key: "a",
+        recommendation: "",
+        state: "open",
+        origin: "local_user",
+        asked_by: { type: "user", id: "user", label: "User" },
+        answer: null,
+        revision: 1,
+        created_at: 1,
+        updated_at: 1,
+        decided_at: null,
+      };
+      projectIntegrations.push({
+        extension: { id: "lens.action-board" },
+        integration: {
+          id: "action-board",
+          title: "Action Board",
+          contract: "lens.project-action-board",
+          version: 1,
+          goToLabel: "Go to Action Board",
+          Render: () => React.createElement("div", null, "board"),
+          open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+          decisions: {
+            subscribe: () => () => undefined,
+            getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: [decision], openTotal: 3, readAt: 1 }),
+            refresh: vi.fn(),
+          },
+        },
+      });
+      renderProject();
+      const needsYou = await screen.findByRole("region", { name: "Needs you" });
+      expect(needsYou.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+      expect(within(needsYou).getByRole("img", { name: "3 open decisions" }).textContent).toBe("3 open");
+      const card = within(needsYou).getByRole("article", { name: "D-10 Standard set-option call: accept as a stated limit?" });
+      const options = within(card).getByRole("list", { name: "Options for D-10" });
+      expect(within(options).getAllByRole("listitem").map((option) => option.getAttribute("data-stage"))).toEqual([
+        "active",
+        null,
+      ]);
+      expect(options.querySelectorAll(".lens-projects-decision-star")).toHaveLength(1);
+    });
   });
 
   it("renders the Concept B aggregate without the legacy widget host", async () => {
@@ -885,7 +1357,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByText("Current source blocker")).toBeTruthy();
   });
 
-  it("updates mounted dependency bentos when the extension registry changes", async () => {
+  it("updates a mounted contributed widget when the extension registry changes", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -915,11 +1387,8 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
-    expect(
-      (
-        await screen.findByRole("button", { name: "Expand Agents and threads" })
-      ) as HTMLButtonElement,
-    ).toHaveProperty("disabled", true);
+    const missing = await screen.findByRole("region", { name: "Agents and threads" });
+    expect(missing.textContent).toContain("lens.nexus adds this view.");
 
     projectIntegrations.push({
       extension: { id: "lens.nexus" },
@@ -938,12 +1407,9 @@ describe("ProjectsDashboardSurface navigation", () => {
       for (const listener of extensionRegistry.listeners) listener();
     });
 
-    expect(
-      (
-        await screen.findByRole("button", { name: "Expand Agents and threads" })
-      ) as HTMLButtonElement,
-    ).toHaveProperty("disabled", false);
-    expect(screen.getByText("Live Nexus integration")).toBeTruthy();
+    const live = await screen.findByRole("region", { name: "Agents and threads" });
+    expect(within(live).getByText("Live Nexus integration")).toBeTruthy();
+    expect(live.textContent).not.toContain("lens.nexus adds this view.");
   });
 
   it("reopens a remembered-closed Project Wiki from project detail", async () => {
@@ -1425,6 +1891,29 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       initial.resolve(projectDetail("project-1"));
     });
     expect(latest("nexus").runtimeLinks).toHaveLength(1);
+  });
+
+  it("removes the previous project's trackers and runtime links while the next project loads", async () => {
+    mockGetProject
+      .mockResolvedValueOnce(projectDetail("project-1", [link("first-link", "project-1")]))
+      .mockReturnValueOnce(deferred<ReturnType<typeof projectDetail>>().promise);
+    const digest = {
+      project_id: "project-1", project_name: "First", summary: "", updated_at: 1,
+      running_sessions: 0, idle_sessions: 0, open_actions: 0, in_progress_actions: 0,
+      waiting_on_user: 0, draft_plans: 1, open_plan_comments: 0, sessions: [], actions: [],
+      docs: [{ kind: "plans", slug: "first-plan", title: "First project plan" }],
+    };
+    vi.mocked(projectStatusDigest)
+      .mockResolvedValueOnce(digest)
+      .mockReturnValueOnce(deferred<typeof digest>().promise);
+    registerIntegrations();
+    const view = render(surfaceFor("project-1"));
+    await screen.findByRole("button", { name: "First project plan" });
+    expect(latest("nexus").runtimeLinks).toHaveLength(1);
+
+    view.rerender(surfaceFor("project-2"));
+    expect(screen.queryByRole("button", { name: "First project plan" })).toBeNull();
+    expect(latest("nexus").runtimeLinks).toEqual([]);
   });
 
   it("drops a project read that resolves after the project switched", async () => {

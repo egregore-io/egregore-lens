@@ -475,7 +475,12 @@ function wrapInvokeForDevProof(
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
 // events, chatPlane, sessions) behind the SAME PluginContext type — plugins
 // don't change.
-function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInteropHandle): PluginContext {
+function buildCtx(
+  manifest: PluginManifest,
+  binds: Binds,
+  interop: PluginInteropHandle,
+  activation: { generation: object; isCurrent: () => boolean },
+): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
     surfaceUserActionError(error, {
@@ -621,8 +626,14 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
       ? createPluginStorage(manifest.id)
       : undefined,
     events: createPluginEvents(manifest.capabilities ?? []),
+    // C13 §1: the host stamps every resolver with this plugin and THIS
+    // activation, and fences it to the plugin's namespace.
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
-      ? createChatPlaneContract()
+      ? createChatPlaneContract({
+          pluginId: manifest.id,
+          activation: activation.generation,
+          isCurrent: activation.isCurrent,
+        })
       : undefined,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
@@ -710,7 +721,7 @@ async function ensureActivated(
     const module = await loader();
     if (!isCurrent()) return;
     plugin = module.default;
-    const ctx = buildCtx(manifest, binds, interop);
+    const ctx = buildCtx(manifest, binds, interop, { generation, isCurrent });
     try {
       await plugin.activate(ctx);
     } finally {

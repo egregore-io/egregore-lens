@@ -88,6 +88,19 @@ const nexusAgentBinding: ChatPaneBinding = {
 - Registering a duplicate resolver id fails loud.
 - Unknown resolver ids and registered resolvers that cannot resolve a binding leave the pane mounted but unresolved; neither falls back to the active global session.
 
+### Ownership and lifetime (enforced at registration)
+
+- **Host stamp.** A plugin registers resolvers only through `ctx.chatPlane.registerResolver(resolver)`. The plugin host builds that plane with its own grant for the activation (the plugin id from the validated manifest, the activation token, and a currency check) and stamps every registration with `{pluginId, activation}`. The caller supplies only the resolver: extra arguments and any owner-like fields on the resolver are ignored. The stamp is read from the registry (`getChatPaneBindingResolverRegistration(id)`), never by calling `resolve`.
+- **Read once, then check.** The host reads the resolver's `id` and `resolve` exactly once each. Only then does it check that the activation is still current, so a getter that retires the activation is refused. Later resolutions call the captured function and never re-read the plugin's properties. An activation that has been retired (deactivation started, or a retry replaced it) cannot register; its plane throws.
+- **Namespace.** A plugin resolver id must be `<pluginId>.<name>`, where `name` is non-empty and contains no dot. The owner is therefore the id without its last segment, and nested plugin ids (`lens.a` and `lens.a.b`) never share a namespace. An id in another plugin's namespace, a nested name, the bare plugin id, a prefix-only match (`lens.ab.x` for `lens.a`) or a built-in id is refused. Both the stamp and the namespace apply; the prefix alone is not ownership.
+- **Refusal.** Every refusal throws a `[plugin-gate] <pluginId>: chat pane binding resolver …` error before anything is written. A plugin that does not contain it fails its activation loudly (gate-error panel).
+- **Duplicates.** A duplicate id fails loud, including an id a built-in registration already holds; the first registration stays. Under the dev HMR swap a plugin may replace only its own earlier registration.
+- **Disposal.** Each registration is its own registry entry, and its disposer removes only that entry, at most once. A disposer from a previous activation, or one called again, never removes a successor, even a successor that registered the same resolver object.
+- **Built-in registration** (`registerChatPaneBindingResolver`, or a chat plane created without a grant) is unchanged: unowned (`owner: null`), no namespace fence, fail-loud duplicates, HMR replacement. Its disposer follows the same one-entry, at-most-once rule.
+- **Restore is unchanged.** Registration-time admission does not change restore policy. A restored binding is checked by shape (I6) as before, and an unknown resolver id (unregistered, in an unloaded plugin's namespace, or not namespaced at all) stays mounted unresolved (I7).
+- **Not covered.** A plugin that imports the core registry directly bypasses the ctx door; the UI import-boundary audit owns that. The host does not sweep a registration a plugin leaks past its deactivation; it stays until its own disposer runs, and a successor registering the same id fails loud.
+- **Enforcement.** `src/ui/workbench/protocol/chatPaneBinding.ts` (`registerOwnedChatPaneBindingResolver`, `getChatPaneBindingResolverRegistration`), `src/plugin/chat-plane.ts` (`createChatPlaneContract(grant?)`), `src/plugin/registerManifestPlugins.tsx` (`buildCtx` passes the activation's grant); tests `chatPaneBinding.test.ts`, `chat-plane.test.ts`, `registerManifestPlugins.test.tsx` (including the real `lens.nexus` activation).
+
 ## 2. Surface and pane carrier law
 
 `chatBinding` is structural identity and may be carried by:

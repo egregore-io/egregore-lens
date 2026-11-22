@@ -13,8 +13,14 @@ import {
 export type { ChatQueueAddOnCapability } from "@/ui/workbench/contracts";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
-import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol";
-import type { ChatPaneBindingResolver } from "@/ui/workbench/protocol";
+import {
+  registerChatPaneBindingResolver,
+  registerOwnedChatPaneBindingResolver,
+} from "@/ui/workbench/protocol";
+import type {
+  ChatPaneBindingResolver,
+  ChatPaneBindingResolverGrant,
+} from "@/ui/workbench/protocol";
 
 export type ChatPlaneMessage = ChatMessage;
 export type ChatPlaneStreamRow = ChatStreamRow;
@@ -68,7 +74,22 @@ export interface ChatPlaneContract {
   registerResolver(resolver: ChatPaneBindingResolver): () => void;
 }
 
-export function createChatPlaneContract(): ChatPlaneContract {
+/**
+ * The plugin host passes its grant (plugin id, activation, currency check),
+ * captured here once; every resolver registered through this plane is
+ * stamped with it and fenced to the plugin's namespace (C13 §1). Without a
+ * grant the plane is the core door and registers built-in resolvers.
+ */
+export function createChatPlaneContract(
+  grant?: ChatPaneBindingResolverGrant,
+): ChatPlaneContract {
+  const owner: ChatPaneBindingResolverGrant | undefined = grant
+    ? Object.freeze({
+        pluginId: grant.pluginId,
+        activation: grant.activation,
+        isCurrent: grant.isCurrent.bind(grant),
+      })
+    : undefined;
   return {
     buildConversation(input) {
       const fallbackAddOns = createUnavailableChatAddOns(
@@ -173,8 +194,11 @@ export function createChatPlaneContract(): ChatPlaneContract {
         },
       });
     },
+    // Only the resolver is taken from the caller; extra arguments are ignored.
     registerResolver(resolver) {
-      return registerChatPaneBindingResolver(resolver);
+      return owner
+        ? registerOwnedChatPaneBindingResolver(owner, resolver)
+        : registerChatPaneBindingResolver(resolver);
     },
   };
 }

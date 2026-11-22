@@ -1,5 +1,90 @@
 import { describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "./chat-plane";
+import {
+  getChatPaneBindingResolverRegistration,
+  resolveChatPaneBinding,
+  type ChatPaneBinding,
+} from "@/ui/workbench/protocol";
+
+describe("plugin chat plane resolver registration (C13 §1)", () => {
+  const resolver = (id: string) => ({
+    id,
+    resolve: vi.fn((binding: ChatPaneBinding) => ({ binding, chatId: id })),
+  });
+
+  it("stamps the host's owner and activation; arguments the caller adds cannot forge them", () => {
+    const activation = {};
+    const plane = createChatPlaneContract({
+      pluginId: "lens.alpha",
+      activation,
+      isCurrent: () => true,
+    });
+    const register = plane.registerResolver as (...args: unknown[]) => () => void;
+    const forged = { pluginId: "lens.beta", activation: {}, isCurrent: () => true };
+    const target = resolver("lens.alpha.conversation");
+    const dispose = register(target, forged);
+    try {
+      expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toEqual({
+        id: "lens.alpha.conversation",
+        owner: { pluginId: "lens.alpha", activation },
+      });
+      expect(target.resolve).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+    expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toBeNull();
+  });
+
+  it("refuses an id outside the owner's namespace and a retired activation", () => {
+    let current = true;
+    const plane = createChatPlaneContract({
+      pluginId: "lens.alpha",
+      activation: {},
+      isCurrent: () => current,
+    });
+    expect(() => plane.registerResolver(resolver("lens.beta.conversation"))).toThrow(
+      /must be "lens\.alpha\.<name>"/,
+    );
+    current = false;
+    expect(() => plane.registerResolver(resolver("lens.alpha.conversation"))).toThrow(
+      /retired activation/,
+    );
+    expect(getChatPaneBindingResolverRegistration("lens.beta.conversation")).toBeNull();
+    expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toBeNull();
+  });
+
+  it("captures the owner once: later changes to the host's grant object do not move the stamp", () => {
+    const activation = {};
+    const grant = { pluginId: "lens.alpha", activation, isCurrent: () => true };
+    const plane = createChatPlaneContract(grant);
+    grant.pluginId = "lens.beta";
+    grant.activation = {};
+    const dispose = plane.registerResolver(resolver("lens.alpha.conversation"));
+    try {
+      expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")?.owner).toEqual({
+        pluginId: "lens.alpha",
+        activation,
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the unowned (core) plane on the built-in path", () => {
+    const dispose = createChatPlaneContract().registerResolver(resolver("egregore.session"));
+    try {
+      expect(getChatPaneBindingResolverRegistration("egregore.session")).toEqual({
+        id: "egregore.session",
+        owner: null,
+      });
+      expect(
+        resolveChatPaneBinding({ resolverId: "egregore.session", target: {} })?.chatId,
+      ).toBe("egregore.session");
+    } finally {
+      dispose();
+    }
+  });
+});
 
 describe("plugin chat plane steering and durable queue doors", () => {
   it("preserves exact-lane unavailable telemetry instead of omitting its ownership", () => {

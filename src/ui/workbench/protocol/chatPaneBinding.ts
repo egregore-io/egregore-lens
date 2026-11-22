@@ -36,8 +36,36 @@ export type ChatPaneBindingResolver = Readonly<{
   resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
 }>;
 
-const resolvers = new Map<string, ChatPaneBindingResolver>();
+/**
+ * Who registered a plugin resolver, stamped by the HOST (C13 §1): the plugin
+ * id and the activation that was current when it registered. A caller cannot
+ * supply it; built-in (core) registrations carry none.
+ */
+export type ChatPaneBindingResolverOwner = Readonly<{
+  pluginId: string;
+  activation: object;
+}>;
 
+/** The host's grant for one plugin activation's registrations. */
+export type ChatPaneBindingResolverGrant = ChatPaneBindingResolverOwner &
+  Readonly<{ isCurrent(): boolean }>;
+
+export type ChatPaneBindingResolverRegistration = Readonly<{
+  id: string;
+  owner: ChatPaneBindingResolverOwner | null;
+}>;
+
+// Each registration is its own entry object, so a disposer removes only the
+// entry it created: a stale or repeated disposer never removes a successor,
+// even one that re-registered the same resolver object.
+type ResolverEntry = Readonly<{
+  registration: ChatPaneBindingResolverRegistration;
+  resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
+}>;
+
+const resolvers = new Map<string, ResolverEntry>();
+
+/** Built-in (core) resolvers: unowned, no namespace fence (C13 §1 `egregore.*`). */
 export function registerChatPaneBindingResolver(
   resolver: ChatPaneBindingResolver,
 ): () => void {
@@ -57,13 +85,95 @@ export function registerChatPaneBindingResolver(
   }
 
   const registeredResolver = id === resolver.id ? resolver : { ...resolver, id };
-  resolvers.set(id, registeredResolver);
+  return insertResolverEntry(id, {
+    registration: Object.freeze({ id, owner: null }),
+    resolve: (binding) => registeredResolver.resolve(binding),
+  });
+}
 
+/**
+ * Plugin resolvers (the `ctx.chatPlane` door). The host passes its grant; the
+ * caller supplies only the resolver. `id` and `resolve` are read exactly once,
+ * then the activation is checked, so a getter cannot retire it unseen. The id
+ * must be `<pluginId>.<name>` with a dot-free name: the owner is the id
+ * without its last segment, so nested plugin ids never share a namespace.
+ * Nothing calls `resolve` to check ownership.
+ */
+export function registerOwnedChatPaneBindingResolver(
+  grant: ChatPaneBindingResolverGrant,
+  resolver: unknown,
+): () => void {
+  const pluginId = grant.pluginId;
+  const activation = grant.activation;
+  const gate = (message: string) =>
+    new Error(`[plugin-gate] ${pluginId}: chat pane binding resolver ${message}`);
+  let rawId: unknown;
+  let resolve: unknown;
+  try {
+    const candidate = resolver as { id?: unknown; resolve?: unknown };
+    rawId = candidate.id;
+    resolve = candidate.resolve;
+  } catch {
+    throw gate("could not be read.");
+  }
+  if (typeof rawId !== "string" || !rawId.trim()) {
+    throw gate("id must be a non-empty string.");
+  }
+  const id = rawId.trim();
+  if (!grant.isCurrent()) {
+    throw gate(`${JSON.stringify(id)} cannot be registered by a retired activation.`);
+  }
+  if (!isPluginResolverId(pluginId, id)) {
+    throw gate(`${JSON.stringify(id)} must be "${pluginId}.<name>".`);
+  }
+  if (typeof resolve !== "function") throw gate(`${JSON.stringify(id)}: resolve must be a function.`);
+
+  const existing = resolvers.get(id);
+  if (existing) {
+    // Under HMR only the same plugin's earlier activation is replaced; a
+    // built-in or another owner's entry stays a hard error.
+    if (
+      !hmrCanReplaceRegistrations() ||
+      existing.registration.owner?.pluginId !== pluginId
+    ) {
+      throw new Error(`Chat pane binding resolver "${id}" is already registered.`);
+    }
+    warnHmrReplacement("chat-pane", id);
+  }
+
+  const owner = Object.freeze({ pluginId, activation });
+  return insertResolverEntry(id, {
+    registration: Object.freeze({ id, owner }),
+    resolve: (binding) =>
+      Reflect.apply(resolve as ChatPaneBindingResolver["resolve"], resolver, [binding]),
+  });
+}
+
+/** Host-held registration record; never calls the resolver. */
+export function getChatPaneBindingResolverRegistration(
+  resolverId: string,
+): ChatPaneBindingResolverRegistration | null {
+  return resolvers.get(resolverId)?.registration ?? null;
+}
+
+function insertResolverEntry(id: string, fields: ResolverEntry): () => void {
+  const entry: ResolverEntry = Object.freeze({ ...fields });
+  resolvers.set(id, entry);
+  let disposed = false;
   return () => {
-    if (resolvers.get(id) === registeredResolver) {
+    if (disposed) return;
+    disposed = true;
+    if (resolvers.get(id) === entry) {
       resolvers.delete(id);
     }
   };
+}
+
+function isPluginResolverId(pluginId: string, id: string): boolean {
+  const prefix = `${pluginId}.`;
+  if (!id.startsWith(prefix)) return false;
+  const name = id.slice(prefix.length);
+  return name.length > 0 && !name.includes(".");
 }
 
 export function resolveChatPaneBinding(

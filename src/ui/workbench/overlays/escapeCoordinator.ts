@@ -13,6 +13,9 @@
  * whether overlays are currently open. This lets Escape fall through to the
  * takeover exit even when the overlay stack is empty.
  *
+ * It is the fallback: an Escape already consumed (`defaultPrevented`) before
+ * it reaches the window is left alone (no step runs, no propagation change).
+ *
  * Call buildEscapeCoordinator() once at mount; call the returned cleanup fn at
  * unmount. OverlayHost calls this instead of registering its own conditional
  * listener.
@@ -77,6 +80,13 @@ export function buildEscapeCoordinator(
 
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.key !== "Escape") return;
+
+    // This window bubble listener is the FALLBACK (L7 I2). An Escape a
+    // component already handled before it reached the window (a popover or
+    // menu dismissing itself calls preventDefault) is not the host's to act
+    // on again: no overlay lookup, takeover or region exit, and propagation
+    // is left as it is.
+    if (event.defaultPrevented) return;
 
     // Step 1: overlays have priority — but only if the top modal allows Escape.
     // If dismissal.escape is false the overlay blocks Escape without being

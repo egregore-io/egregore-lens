@@ -159,6 +159,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — L7 I2: the Escape coordinator is the fallback (a live check
+  of 23565a6b). One real Escape on an open comments popover closed the
+  popover AND the whole Action Board detail, losing kept drafts: Radix had
+  already dismissed the popover and called `preventDefault`, but the window
+  bubble listener ran its region exit anyway. The coordinator now returns
+  before the overlay lookup, the takeover exit and the region exit when the
+  Escape is already `defaultPrevented`, and does not stop propagation again.
+  An unconsumed Escape keeps the same order, including a non-dismissible top
+  modal blocking fall-through. Components that cancel locally on Escape (two
+  Nexus rename inputs, the channel intro editor, the file-save confirm, the
+  project integration bento) no longer also trigger a host exit with that
+  same key press.
 - 2026-11-22 — C40 tooltip anchoring fix (the owner's review of 2c61dc4c).
   The design `PopoverTrigger` was a plain function, so React dropped the ref
   a wrapping tooltip trigger handed it (a ref warning): the provenance and

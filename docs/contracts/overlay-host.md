@@ -73,6 +73,15 @@ the kind.
 - **I2 host-owns-escape**: Escape dismisses the top overlay first, then takeover
   exit, then non-takeover exclusive exit (`OverlayHost.tsx:42-76`). A direct-mount
   modal cannot install its own Escape listener that pre-empts the coordinator.
+  The coordinator's window bubble listener is the FALLBACK: an Escape already
+  consumed (`defaultPrevented`) before it reaches the window, such as a
+  feature-local popover or menu dismissing itself (Radix calls
+  `preventDefault` in its document capture listener), is left alone. The
+  coordinator returns before the overlay lookup, the takeover exit and the
+  region exit, and does not stop propagation again. An unconsumed Escape
+  keeps the order above exactly, including a non-dismissible top modal
+  blocking fall-through. No feature-specific listener or DOM selector is
+  involved (`escapeCoordinator.ts`, `EscapeCoordinator.test.ts`).
 - **I3 host-owns-backdrop**: backdrop dismissal is owned centrally
   (`OverlayHost.tsx:104-110`); no overlay component adds its own backdrop
   handler (already a stated invariant in `OverlayHost.tsx:22-24`; this contract

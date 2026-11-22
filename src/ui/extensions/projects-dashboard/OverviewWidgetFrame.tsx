@@ -1,0 +1,52 @@
+import { useId, type ReactNode } from "react";
+import type { ProjectOverviewWidgetId } from "./projectOverviewWidgets";
+
+type WidgetCount = Readonly<{ text: string; name: string }>;
+
+export function OverviewWidgetFrame({
+  widgetId,
+  title,
+  count,
+  adornment,
+  controls,
+  emptyMessage,
+  children,
+}: {
+  widgetId: ProjectOverviewWidgetId;
+  title: string;
+  count?: WidgetCount;
+  adornment?: ReactNode;
+  controls?: ReactNode;
+  emptyMessage?: string;
+  children?: ReactNode;
+}) {
+  const headingId = useId();
+  const markId = useId();
+  const mark = count ?? (emptyMessage ? { text: "0", name: emptyMessage } : null);
+  return (
+    <section
+      className={`lens-projects-widget-frame${emptyMessage ? " lens-projects-widget-collapsed" : ""}`}
+      data-widget={widgetId}
+      aria-labelledby={headingId}
+      aria-description={emptyMessage}
+    >
+      <header className="lens-projects-widget-head" title={emptyMessage}>
+        <h2 id={headingId} className="lens-projects-widget-title">{title}</h2>
+        {mark && (
+          <span
+            className="lens-projects-widget-count"
+            role="img"
+            aria-label={emptyMessage ? undefined : mark.name}
+            aria-labelledby={emptyMessage ? markId : undefined}
+          >
+            {mark.text}
+            {emptyMessage && <span className="lens-projects-visually-hidden" id={markId}>{mark.name}</span>}
+          </span>
+        )}
+        {adornment}
+        {controls && <div className="lens-projects-widget-controls">{controls}</div>}
+      </header>
+      {!emptyMessage && <div className="lens-projects-widget-body">{children}</div>}
+    </section>
+  );
+}

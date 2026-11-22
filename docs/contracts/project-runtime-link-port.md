@@ -859,8 +859,8 @@ listens to the change event itself.
   plain-text context, every option with its description and the
   recommendation (scrollable above 20rem). The card's `actions` grid area
   is empty: no write affordance of any kind. States: loading (status),
-  confirmed zero (one quiet line "Nothing needs you" and an info button
-  saying decisions cannot arrive yet), failed (alert "Couldn't read
+  confirmed zero (a single "Needs you 0" heading with "Nothing needs you"
+  and the reason decisions cannot arrive yet on hover), failed (alert "Couldn't read
   decisions." with Retry), stale (rows and the last total kept, dimmed),
   unavailable (alert "Decisions are not available in this window.").
   "+N more" is `openTotal` minus the rows of the same snapshot, plain text
@@ -960,10 +960,15 @@ The Overview is a widget dashboard (the owner's chosen prototype C, "focus
 their order; a contributed widget draws only its inside through this port,
 and Projects still imports no Action Board or Nexus code.
 
+- **Project header.** New session is the primary action. Project Wiki and
+  Coding mode are secondary. More project actions contains All projects,
+  Edit (when available) and Concierge. At header widths of 44rem or less,
+  the menu also contains the two secondary actions. The Nerve center path
+  copy and Open folder share a left-aligned footer group.
 - **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
   reading and focus order by slot: `top` the stat strip; `main` the Action
-  Board; `rail` Needs you, Agents and channels, Repos and Metrics; `below`
-  Trackers and Activity. The header, the tab strip and the Nerve center
+  Board, `below` Trackers and Activity, then `rail` Needs you, Agents and
+  channels, Repos and Metrics. The header, the tab strip and the Nerve center
   footer are not widgets.
 - **Edit mode.** An "Edit widgets" button at the end of the tab row (the
   Overview tab only) toggles it ("Done editing" while on); it is view state,
@@ -989,52 +994,61 @@ and Projects still imports no Action Board or Nexus code.
   and Activity underneath the main column. Drag the separator or use its
   left and right arrow keys to resize the rail between 256 and 560px.
   Double-click restores the 416px default. At 56rem of Overview width or
-  less the rail drops below the main area and the separator disappears.
+  less the rail follows the full main column, including Trackers and
+  Activity, and the separator disappears. The page reserves its scrollbar
+  gutter so branch expansion preserves both column edges.
   The compact widgets sit side by side where they fit, without horizontal
   scrolling. Agents stack above Channels at every rail width. Each widget
   places its heading and count on the left and its controls on the right.
-  Thin rules separate adjacent rail widgets.
+  Main and rail headers share their top edge, line height and heading style.
+  Thin rules separate adjacent rail widgets. Empty host widgets keep a
+  single header with a mark, hover explanation and any available controls.
+  A dash denotes unavailable data, a zero denotes a confirmed empty state.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the
   content. The Action Board renders `expanded` in the main slot (its view
   switch and Go to in the header); Agents and channels renders `summary` in
-  the rail. Selection, Go to, runtime link writers and the open seat are
-  unchanged. A host that passes `onToggle` keeps the expand control and
-  the Escape collapse.
-- **Stat strip.** One row: Running sessions, Open actions, Draft plans,
-  Actions total, each label hard left and number hard right, zero and
-  unknown (a dash) muted. Running is the project detail's running sessions
-  (the active session's in-flight state included, concierge excluded);
-  open and total come from the official `actionItems` source (not done
-  and not cancelled; not cancelled), so they match the board's columns;
-  draft plans from the status digest. It replaces the header's digest
-  sentence and the NOW block, which printed the same sentence twice; the
-  project's purpose is the name's hover and the Edit form.
+  the rail with an icon-only Open button named for its destination. A host
+  that passes `onToggle` keeps the expand control and the Escape collapse.
+- **Stat strip.** Running sessions, Open actions, Draft plans and Actions
+  total form a left-aligned, borderless row. Each bold value precedes its
+  label. Zero and unknown (a dash) use the secondary text token. The remove
+  button's space is reserved in both edit states. Open and total exclude
+  cancelled actions from the official `actionItems` source, and open
+  excludes completed actions. Draft plans comes from the project status
+  digest. Running uses the digest's project total and the fleet's observed
+  running sessions, including the active session's in-flight state and
+  excluding the concierge.
 - **Trackers.** The project's plans as the status digest already reads them
   (kind `plans`, at most eight; slug, title, status, open comment count),
   one row each (document glyph, title, a comment glyph and count only when
   above zero, the status as a chip); a row opens the Project Wiki at that
-  plan (`{projectId, kind: "plans", slug}`). None: one quiet line "No
-  trackers". On a project switch, the Overview shows plans only when the
+  plan (`{projectId, kind: "plans", slug}`). An empty heading shows zero
+  with "No trackers" on hover. On a project switch, the Overview shows plans only when the
   digest belongs to that project. The same project-ID check applies to
-  detail data, including Activity sessions and links passed to providers.
+  detail data and links passed to providers.
 - **Activity.** Who is working now: the project's sessions that are
   running or waiting on their model (never idle ones), as the Fleet
   projects them (`buildProjectFleetSummary`), each an avatar (the kernel
   identicon of the agent label), the agent, what it works on (the session
   title, else its repo and profile), a subagent glyph for a child or worker
-  session, and since when; a row opens its session. None: one quiet line
-  "No agents working". The surface re-reads the project detail (its one
-  sequenced reader) on the window event `lens:sessions-refresh`, which the
-  global AG-UI bridge raises for `sessions.changed`.
+  session, and since when. A row opens its session. The session catalog
+  supplies membership with populated project detail as a fallback. The
+  status digest and active lane supply liveness. Confirmed inactivity
+  shows zero with "No agents working" on hover. Session and project
+  refresh events re-read the current visit's catalog, detail and digest.
 - **Needs you** in the rail reuses the Decisions tab's pieces
   (`NeedsYouAdornment`, `NeedsYouBody`) from the same owner; in the rail
   the alias sits beside a title of up to two lines with the options under
-  it, the age stays on the tab.
-- **Metrics** lists Tokens (24h), Tool calls and Context budget, each a
-  muted dash: none is reported for a project yet, and nothing is drawn as
-  a chart without data.
+  it, the age stays on the tab. Both views use the same single-line empty
+  heading for a confirmed zero.
+- **Metrics.** While project telemetry is unavailable, the rail shows a
+  single dash with the three unreported metrics on hover. The Metrics tab
+  retains the individual metrics. Its 24-hour token label counts the same
+  non-archived sessions for this project as the sidebar, using
+  `runtime.sessions.list()`. A failed or pending catalog read omits the
+  denominator.
 
 ## Not covered
 

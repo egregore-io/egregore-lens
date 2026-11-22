@@ -6,6 +6,7 @@ import type {
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
 } from "@/ports";
+import { Button } from "@/ui/design/primitives";
 import { ProjectWidgetHeaderContext, useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type { ProjectDependencyState } from "./projectDependencyState";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
@@ -102,6 +103,18 @@ export function ProjectIntegrationBento({
         ? "Agents and channels"
         : "Action Board";
 
+  const railOpen = !onToggle && selection === "runtime-link";
+  const openLabel = `Open ${title}`;
+  const goTo = () => {
+    if (state.status !== "ready" || !openInput) return;
+    if (onGoTo) {
+      onGoTo(selectedId);
+      return;
+    }
+    const result = state.contract.open(openInput);
+    if (result && !("status" in result)) onNavigate(result);
+  };
+
   return (
     <section
       className="lens-project-integration-bento"
@@ -119,7 +132,7 @@ export function ProjectIntegrationBento({
         }
       }}
     >
-      <header className="lens-project-integration-header">
+      <header className={onToggle ? "lens-project-integration-header" : "lens-projects-widget-head"}>
         {onToggle ? (
           <button
             ref={expandRef}
@@ -134,7 +147,7 @@ export function ProjectIntegrationBento({
             <ChevronDown aria-hidden="true" />
           </button>
         ) : (
-          <h2 id={titleId} className="lens-project-integration-title">
+          <h2 id={titleId} className="lens-projects-widget-title" title={title}>
             {title}
           </h2>
         )}
@@ -148,27 +161,28 @@ export function ProjectIntegrationBento({
           </RegionErrorBoundary>
         ) : null}
         {selection === "runtime-link" && state.status === "ready" && <span className="lens-project-integration-header-slot" ref={setHeaderSlot} />}
-        {state.status === "ready" && (
+        {state.status === "ready" && (railOpen ? (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={openLabel}
+            title={openLabel}
+            disabled={openInput === null}
+            onClick={goTo}
+          >
+            <ArrowUpRight aria-hidden="true" className="lens-projects-button-icon" />
+          </Button>
+        ) : (
           <button
             type="button"
             className="lens-project-integration-goto"
             disabled={openInput === null}
-            onClick={() => {
-              if (onGoTo) {
-                onGoTo(selectedId);
-                return;
-              }
-              if (!openInput) return;
-              // null: the host refused and already reported it. An
-              // acknowledgement: the host opened a side target itself.
-              const result = state.contract.open(openInput);
-              if (result && !("status" in result)) onNavigate(result);
-            }}
+            onClick={goTo}
           >
             {state.contract.goToLabel}
             <ArrowUpRight aria-hidden="true" />
           </button>
-        )}
+        ))}
         {headerEnd}
       </header>
       <div className="lens-project-integration-body">

@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Folder, FolderGit2, Plus, X } from "lucide-react";
 import { Button, Input, TooltipProvider } from "@/ui/design/primitives";
 import type { ProjectDetail } from "@/ui/extensions/host";
+import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { CopyPathButton } from "./copyPathButton";
 import { RepoBranches } from "./repoBranches";
 
@@ -111,17 +112,20 @@ export function WorkspaceChip({
  * link. The widget frame draws the heading and the count.
  */
 export function ProjectReposPanel({
-  workspaces,
+  workspaces: linkedWorkspaces,
   onBrowse,
   onDetach,
   onLinkPath,
+  control,
 }: {
-  workspaces: readonly WorkspaceResource[];
+  control?: ReactNode;
+  workspaces: readonly WorkspaceResource[] | null;
   /** The native folder dialog, then the same link; null when nothing was picked. */
   onBrowse(): Promise<FolderLinkOutcome | null>;
   onDetach(resourceId: string): void;
   onLinkPath(path: string): Promise<FolderLinkOutcome>;
 }) {
+  const workspaces = linkedWorkspaces ?? [];
   const baseId = useId();
   const errorId = `${baseId}-error`;
   const [open, setOpen] = useState(false);
@@ -209,91 +213,105 @@ export function ProjectReposPanel({
     }
   };
 
+  const empty = workspaces.length === 0;
+  const collapsed = empty && !open;
+  const emptyMessage = linkedWorkspaces ? "No repos or folders linked." : "Repo data unavailable.";
+  const linkButton = (
+    <Button
+      ref={linkButtonRef}
+      size={empty ? "icon-xs" : "xs"}
+      aria-label="Link repo"
+      title="Link repo"
+      variant="ghost"
+      className="lens-projects-repos-link"
+      onClick={() => {
+        setNotice("");
+        setOpen(true);
+      }}
+    >
+      <Plus aria-hidden="true" className="lens-projects-button-icon" />
+      {!empty && "Link repo"}
+    </Button>
+  );
   return (
     <TooltipProvider>
-      <div className="lens-projects-repos">
-        {workspaces.length > 0 ? (
-          <ul className="lens-projects-repo-list" aria-label="Linked repos and folders">
-            {workspaces.map((workspace) => (
-              <li
-                key={workspace.id}
-                ref={(node) => {
-                  if (node) rowRefs.current.set(workspace.id, node);
-                  else rowRefs.current.delete(workspace.id);
-                }}
-                tabIndex={-1}
-                data-highlight={highlighted === workspace.id || undefined}
-              >
-                <WorkspaceChip workspace={workspace} onDetach={onDetach} />
-                {/* C44 repo branches (repoBranches.tsx): a linked repo's branches and owners. */}
-                <RepoBranches workspace={workspace} workspaces={workspaces} onLinkPath={onLinkPath} />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="lens-projects-repos-empty">No repos or folders linked.</p>
-        )}
-        <p className="lens-projects-repos-notice" role="status">
-          {notice}
-        </p>
-        {open ? (
-          <form
-            className="lens-projects-repos-form"
-            aria-label="Link a repo or folder"
-            onSubmit={(event) => void submit(event)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.defaultPrevented) return;
-              event.preventDefault();
-              close();
-            }}
-          >
-            <Input
-              ref={inputRef}
-              aria-label="Folder path"
-              aria-invalid={problem ? true : undefined}
-              aria-describedby={problem ? errorId : undefined}
-              placeholder="/absolute/path/to/repo"
-              spellCheck={false}
-              autoComplete="off"
-              value={path}
-              onChange={(event) => {
-                setPath(event.target.value);
-                setProblem(null);
+      <OverviewWidgetFrame
+        widgetId="repos"
+        title="Repos"
+        count={linkedWorkspaces
+          ? { text: String(workspaces.length), name: `${workspaces.length} linked` }
+          : { text: "—", name: "Repos unavailable" }}
+        emptyMessage={collapsed ? emptyMessage : undefined}
+        controls={collapsed ? <>{linkButton}{control}</> : control}
+      >
+        <div className="lens-projects-repos">
+          {!empty ? (
+            <ul className="lens-projects-repo-list" aria-label="Linked repos and folders">
+              {workspaces.map((workspace) => (
+                <li
+                  key={workspace.id}
+                  ref={(node) => {
+                    if (node) rowRefs.current.set(workspace.id, node);
+                    else rowRefs.current.delete(workspace.id);
+                  }}
+                  tabIndex={-1}
+                  data-highlight={highlighted === workspace.id || undefined}
+                >
+                  <WorkspaceChip workspace={workspace} onDetach={onDetach} />
+                  {/* C44 repo branches (repoBranches.tsx): a linked repo's branches and owners. */}
+                  <RepoBranches workspace={workspace} workspaces={workspaces} onLinkPath={onLinkPath} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="lens-projects-repos-notice" role="status">
+            {notice}
+          </p>
+          {open ? (
+            <form
+              className="lens-projects-repos-form"
+              aria-label="Link a repo or folder"
+              onSubmit={(event) => void submit(event)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return;
+                event.preventDefault();
+                close();
               }}
-            />
-            <div className="lens-projects-repos-form-actions">
-              <Button size="xs" type="submit" disabled={busy}>
-                Link
-              </Button>
-              <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => void browse()}>
-                Browse…
-              </Button>
-              <Button size="xs" variant="ghost" type="button" onClick={close}>
-                Cancel
-              </Button>
-            </div>
-            {problem ? (
-              <p className="lens-projects-repos-error" id={errorId} role="alert">
-                {problem}
-              </p>
-            ) : null}
-          </form>
-        ) : (
-          <Button
-            ref={linkButtonRef}
-            size="xs"
-            variant="ghost"
-            className="lens-projects-repos-link"
-            onClick={() => {
-              setNotice("");
-              setOpen(true);
-            }}
-          >
-            <Plus aria-hidden="true" className="lens-projects-button-icon" />
-            Link repo
-          </Button>
-        )}
-      </div>
+            >
+              <Input
+                ref={inputRef}
+                aria-label="Folder path"
+                aria-invalid={problem ? true : undefined}
+                aria-describedby={problem ? errorId : undefined}
+                placeholder="/absolute/path/to/repo"
+                spellCheck={false}
+                autoComplete="off"
+                value={path}
+                onChange={(event) => {
+                  setPath(event.target.value);
+                  setProblem(null);
+                }}
+              />
+              <div className="lens-projects-repos-form-actions">
+                <Button size="xs" type="submit" disabled={busy}>
+                  Link
+                </Button>
+                <Button size="xs" variant="ghost" type="button" disabled={busy} onClick={() => void browse()}>
+                  Browse…
+                </Button>
+                <Button size="xs" variant="ghost" type="button" onClick={close}>
+                  Cancel
+                </Button>
+              </div>
+              {problem ? (
+                <p className="lens-projects-repos-error" id={errorId} role="alert">
+                  {problem}
+                </p>
+              ) : null}
+            </form>
+          ) : linkButton}
+        </div>
+      </OverviewWidgetFrame>
     </TooltipProvider>
   );
 }

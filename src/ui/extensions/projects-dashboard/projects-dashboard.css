@@ -2,6 +2,7 @@
   .lens-projects-dashboard {
     min-height: 100%;
     overflow: auto;
+    scrollbar-gutter: stable;
     background: var(--lens-bg-primary);
     color: var(--lens-text-primary);
   }
@@ -31,6 +32,9 @@
   }
 
   .lens-projects-hero[data-project="true"] {
+    container: project-header / inline-size;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     min-height: auto;
     align-items: center;
     border: 0;
@@ -81,9 +85,41 @@
 
   .lens-projects-hero-actions {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-2);
-    justify-content: flex-end;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--lens-space-1);
+    white-space: nowrap;
+  }
+
+  .lens-projects-hero-secondary {
+    display: flex;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-projects-hero-actions [data-lens-variant="primary"] {
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+  }
+
+  .lens-projects-hero-actions [data-lens-variant="primary"]:hover {
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-projects-hero .lens-projects-title {
+    overflow: hidden;
+    margin: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-hero-edit {
+    grid-column: 1 / -1;
+  }
+
+  @container project-header (max-width: 44rem) {
+    .lens-projects-hero-secondary {
+      display: none;
+    }
   }
 
   .lens-projects-button-icon,
@@ -136,7 +172,7 @@
   }
 
   .lens-projects-repo-role {
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: 0.9em;
   }
 
@@ -148,7 +184,7 @@
     font: inherit;
     font-size: var(--lens-text-sm);
     line-height: 1;
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     cursor: pointer;
   }
 
@@ -182,7 +218,7 @@
   }
 
   .lens-projects-copy-status {
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -239,10 +275,9 @@
     outline-offset: 2px;
   }
 
-  .lens-projects-repos .lens-projects-repos-empty,
   .lens-projects-repos .lens-projects-repos-notice {
     margin: var(--lens-space-1) 0 0;
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
     overflow-wrap: anywhere;
   }
@@ -354,7 +389,7 @@
   }
 
   .lens-projects-home-panel > header span {
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
   }
 
   .lens-projects-home-rows {
@@ -364,7 +399,7 @@
   .lens-projects-home-empty {
     min-height: 54px;
     padding: var(--lens-space-3) 2px var(--lens-space-1);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
   }
 
@@ -381,7 +416,7 @@
 
   .lens-projects-home-rows span,
   .lens-projects-home-rows small {
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -459,7 +494,7 @@
   .lens-projects-decision-age {
     grid-area: meta;
     justify-self: end;
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -484,7 +519,7 @@
   }
 
   .lens-projects-decision-key {
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-family: var(--lens-font-mono);
   }
 
@@ -514,7 +549,7 @@
     gap: var(--lens-space-2);
     overflow: auto;
     overflow-wrap: anywhere;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
   }
 
   .lens-projects-decision-detail-body p {
@@ -540,24 +575,18 @@
     font-weight: 500;
   }
 
-  .lens-projects-decisions-note,
-  .lens-projects-decisions-quiet {
+  .lens-projects-decisions-note {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
   }
 
-  .lens-projects-decisions-quiet {
-    min-height: 0;
-    margin: 0;
-    padding-block: var(--lens-space-2);
-  }
 
   .lens-projects-decisions-more {
     margin: 0;
     border-top: 1px solid var(--lens-border-subtle);
     padding: var(--lens-space-2) 2px 0;
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -1036,7 +1065,7 @@
     border-radius: 999px;
     padding: 0 var(--lens-space-2);
     font-size: var(--lens-text-micro);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
   }
 
   .lens-projects-stage-chip[data-stage="active"] {
@@ -1059,17 +1088,14 @@
   .lens-projects-nerve {
     display: flex;
     flex-wrap: wrap;
+    justify-content: flex-start;
     align-items: center;
-    gap: var(--lens-space-3);
-    margin-top: var(--lens-space-5);
+    gap: var(--lens-space-1);
+    margin-top: var(--lens-space-3);
     border-top: 1px solid var(--lens-border-default);
     padding: var(--lens-space-2) 0 0;
     font-size: var(--lens-text-xs);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-projects-nerve > button {
-    margin-left: auto;
+    color: var(--lens-text-secondary);
   }
 
   .lens-project-coding {
@@ -1814,7 +1840,7 @@
   .lens-project-integration-goto {
     border-left: 1px solid var(--lens-border-subtle);
     padding-inline: var(--lens-space-3);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -1833,7 +1859,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--lens-space-3);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
   }
 
@@ -1849,7 +1875,7 @@
     min-height: 2.5rem;
     border: 0;
     background: transparent;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
   }
 
@@ -1909,10 +1935,6 @@
   .lens-projects-overview-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--lens-space-5) var(--overview-rail-width);
-    grid-template-rows: auto 1fr;
-    grid-template-areas:
-      "main handle rail"
-      "below handle rail";
     row-gap: var(--lens-space-5);
     align-items: start;
   }
@@ -1929,24 +1951,24 @@
     align-content: start;
   }
 
-  .lens-projects-overview-main {
-    grid-area: main;
+  .lens-projects-overview-column {
+    display: grid;
+    min-width: 0;
+    align-content: start;
+    gap: var(--lens-space-5);
   }
 
   .lens-projects-overview-below {
-    grid-area: below;
     grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
     gap: var(--lens-space-5);
+  }
+
+  .lens-projects-overview-main + .lens-projects-overview-below {
     border-top: 1px solid var(--lens-border-default);
     padding-top: var(--lens-space-3);
   }
 
-  .lens-projects-overview-rail {
-    grid-area: rail;
-  }
-
   .lens-projects-overview-handle {
-    grid-area: handle;
     align-self: stretch;
     cursor: col-resize;
     user-select: none;
@@ -1969,18 +1991,6 @@
     margin-top: var(--lens-space-3);
     border-top: 1px solid var(--lens-border-default);
     padding-top: var(--lens-space-3);
-  }
-
-  @container (width > 56rem) {
-    .lens-projects-overview-grid:not(:has(> .lens-projects-overview-main)) {
-      grid-template-areas: "below handle rail";
-      grid-template-rows: auto;
-    }
-
-    .lens-projects-overview-grid:has(> .lens-projects-overview-rail:last-child) {
-      grid-template-areas: "main handle rail";
-      grid-template-rows: auto;
-    }
   }
 
   @container (max-width: 56rem) {
@@ -2016,15 +2026,22 @@
 
   .lens-projects-widget-head {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     min-height: 2rem;
     align-items: center;
     gap: var(--lens-space-2);
     margin-bottom: var(--lens-space-1);
   }
 
-  .lens-projects-widget-title,
-  .lens-project-integration-title {
+  .lens-projects-widget-collapsed {
+    align-self: start;
+  }
+
+  .lens-projects-widget-collapsed > .lens-projects-widget-head {
+    margin-bottom: 0;
+  }
+
+  .lens-projects-widget-title {
     margin: 0;
     color: var(--lens-text-primary);
     font-size: var(--lens-text-base);
@@ -2032,8 +2049,15 @@
     letter-spacing: 0;
   }
 
+  .lens-projects-widget-head > .lens-projects-widget-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .lens-projects-widget-count {
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-sm);
     font-variant-numeric: tabular-nums;
@@ -2049,7 +2073,7 @@
   .lens-projects-widget-empty {
     margin: 0;
     padding-block: var(--lens-space-1);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
   }
 
@@ -2059,15 +2083,6 @@
     border: 0;
     border-radius: 0;
     background: transparent;
-  }
-
-  .lens-project-integration-bento[data-slotted="true"] > .lens-project-integration-header {
-    flex-wrap: wrap;
-    min-height: 2rem;
-    justify-content: flex-start;
-    gap: var(--lens-space-2);
-    margin-bottom: var(--lens-space-2);
-    border-bottom: 0;
   }
 
   .lens-project-integration-bento[data-slotted="true"] .lens-project-integration-goto {
@@ -2083,15 +2098,11 @@
     margin-inline-start: auto;
   }
 
-  .lens-project-integration-bento[data-slotted="true"] .lens-project-integration-header-slot + .lens-project-integration-goto {
-    margin-inline-start: 0;
-  }
-
   .lens-project-integration-bento[data-slotted="true"] > .lens-project-integration-body {
     padding: 0;
   }
 
-  .lens-project-integration-title + .lens-projects-widget-remove {
+  .lens-projects-widget-title + .lens-projects-widget-remove {
     margin-inline-start: auto;
   }
 
@@ -2103,18 +2114,15 @@
     border-radius: var(--lens-radius-sm);
   }
 
+  /* Keep the remove button's track even when edit mode is off. */
   .lens-projects-stats-widget {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 2rem;
+    min-height: 2rem;
     align-items: center;
     gap: var(--lens-space-2);
   }
 
-  .lens-projects-stats-widget > .lens-projects-stats {
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .lens-projects-overview-grid[data-rail="none"]:not(:empty),
   .lens-projects-overview-grid:has(> :only-child) {
     display: flex;
     flex-direction: column;
@@ -2138,93 +2146,39 @@
     gap: var(--lens-space-2);
   }
 
-  /* The stat strip: one row, label hard left and number hard right per
-     cell; zero and unknown are muted. */
   .lens-projects-stats {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin: 0;
-    border-bottom: 1px solid var(--lens-border-default);
-  }
-
-  .lens-projects-stats > div {
     display: flex;
-    min-width: 0;
+    flex-wrap: wrap;
     align-items: baseline;
-    justify-content: space-between;
-    gap: var(--lens-space-3);
-    border-left: 1px solid var(--lens-border-default);
-    padding: var(--lens-space-2) var(--lens-space-4);
+    gap: var(--lens-space-1) var(--lens-space-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
-  .lens-projects-stats > div:first-child {
-    border-left: 0;
-    padding-left: 0;
-  }
-
-  .lens-projects-stats dt {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-sm);
-    text-overflow: ellipsis;
+  .lens-projects-stats li {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-1);
     white-space: nowrap;
   }
 
-  .lens-projects-stats dd,
-  .lens-projects-metric-rows dd {
-    margin: 0;
-    color: var(--lens-text-primary);
-    font-family: var(--lens-font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .lens-projects-stats dd {
-    font-size: var(--lens-text-base);
-    font-weight: 650;
-  }
-
-  .lens-projects-stats > div[data-zero="true"] dd,
-  .lens-projects-stats > div[data-unknown="true"] dd,
-  .lens-projects-metric-rows > div[data-unknown="true"] dd {
-    color: var(--lens-text-faint);
-    font-weight: 400;
-  }
-
-  @container (max-width: 40rem) {
-    .lens-projects-stats {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .lens-projects-stats > div:nth-child(odd) {
-      border-left: 0;
-      padding-left: 0;
-    }
-  }
-
-  /* Metrics: label hard left, value hard right; an unreported value is a
-     muted dash, never a drawn chart. */
-  .lens-projects-metric-rows {
-    display: grid;
-    margin: 0;
-  }
-
-  .lens-projects-metric-rows > div {
-    display: flex;
-    flex-wrap: wrap;
-    min-height: 2rem;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-3);
-  }
-
-  .lens-projects-metric-rows > div + div {
-    border-top: 1px solid var(--lens-border-subtle);
-  }
-
-  .lens-projects-metric-rows dt {
+  .lens-projects-stats li > span {
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
+  }
+
+  .lens-projects-stats strong {
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-base);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+
+  .lens-projects-stats li[data-unknown="true"] strong,
+  .lens-projects-stats li[data-zero="true"] strong {
+    color: var(--lens-text-secondary);
   }
 
   /* Rows of a compact widget (Trackers, Activity): glyph or avatar, the
@@ -2298,14 +2252,11 @@
     flex: 0 0 auto;
     align-items: center;
     gap: var(--lens-space-1);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
     font-variant-numeric: tabular-nums;
   }
 
-  .lens-projects-row-comments {
-    color: var(--lens-text-muted);
-  }
 
   /* Needs you in the rail: the ref beside a title that may wrap to two
      lines, the options under it; the age stays on the Decisions tab. */
@@ -2348,7 +2299,7 @@
 
   .lens-projects-metrics span,
   .lens-projects-metrics small {
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 
@@ -2364,19 +2315,6 @@
 
     .lens-projects-home-console {
       width: 100%;
-    }
-
-    .lens-projects-hero {
-      flex-direction: column;
-    }
-
-    /* Hard left when the header stacks: mark, name, then the actions. */
-    .lens-projects-hero[data-project="true"] {
-      align-items: flex-start;
-    }
-
-    .lens-projects-hero-actions {
-      justify-content: flex-start;
     }
 
     .lens-projects-widget-grid {

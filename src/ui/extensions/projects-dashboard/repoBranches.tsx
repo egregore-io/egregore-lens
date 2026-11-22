@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   CircleDot,
@@ -44,6 +46,7 @@ import {
   refusalText,
   repoAgents,
   rowMatches,
+  splitBranchName,
   type RepoAgent,
   type RepoOwner,
   type RepoPlace,
@@ -54,6 +57,7 @@ import "./repo-branches.css";
 
 /** Above this many rows the list gets a filter box. */
 export const REPO_BRANCH_FILTER_THRESHOLD = 15;
+const BRANCH_PREVIEW_ROWS = 8;
 
 /**
  * Working directories the official integrations REPORT for the project's
@@ -143,6 +147,7 @@ function RepoBranchesPanel({
   const [state, setState] = useState<ReadState>(LOADING);
   const [workdirs, setWorkdirs] = useState<readonly ProjectAgentWorkdir[]>([]);
   const [filter, setFilter] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
   const readSeq = useRef(0);
@@ -204,11 +209,12 @@ function RepoBranchesPanel({
     [agents, result, workdirs],
   );
   const showFilter = rows.length > REPO_BRANCH_FILTER_THRESHOLD;
-  const visible = showFilter ? rows.filter((row) => rowMatches(row, filter)) : rows;
+  const matches = showFilter ? rows.filter((row) => rowMatches(row, filter)) : rows;
+  const visible = showAll ? matches : matches.slice(0, BRANCH_PREVIEW_ROWS);
 
   const assign = useCallback(
     async (row: RepoRow, agent: RepoAgent | null) => {
-      const place = row.places[0];
+      const place = row.owner.kind === "last-commit" ? null : row.owner.place;
       if (!place || busyKey) return;
       setBusyKey(row.key);
       setNotice(null);
@@ -281,6 +287,7 @@ function RepoBranchesPanel({
           const next = !expanded;
           setExpanded(next);
           if (next) read();
+          else setShowAll(false);
         }}
       >
         {expanded ? (
@@ -302,7 +309,10 @@ function RepoBranchesPanel({
                 spellCheck={false}
                 autoComplete="off"
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setShowAll(false);
+                }}
               />
             ) : null}
             <Button
@@ -341,19 +351,50 @@ function RepoBranchesPanel({
                   No branch matches.
                 </p>
               ) : (
-                <ul className="lens-repo-branches-list" aria-label={`Branches of ${repoName}`}>
-                  {visible.map((row) => (
-                    <BranchRow
-                      key={row.key}
-                      row={row}
-                      defaultBranch={result!.default_branch}
-                      agents={agents}
-                      busy={busyKey === row.key}
-                      notice={notice?.key === row.key ? notice.text : null}
-                      onAssign={(agent) => void assign(row, agent)}
-                    />
-                  ))}
-                </ul>
+                <>
+                  <table className="lens-repo-branches-list" id={`${listId}-table`} aria-label={`Branches of ${repoName}`}>
+                    <colgroup>
+                      <col />
+                      <col className="lens-repo-col-delta" />
+                      <col className="lens-repo-col-place" />
+                      <col className="lens-repo-col-owner" />
+                      <col className="lens-repo-col-age" />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th scope="col">Branch</th>
+                        <th scope="col" aria-label="Ahead / behind" title="Ahead / behind">
+                          <span className="lens-repo-branch-delta" aria-hidden="true"><ArrowUp /><ArrowDown /></span>
+                        </th>
+                        <th scope="col" aria-label="Checked out in" title="Checked out in">Checkout</th>
+                        <th scope="col">Owner</th>
+                        <th scope="col" aria-label="Last activity" title="Last activity">Age</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visible.map((row) => (
+                        <BranchRow
+                          key={row.key}
+                          row={row}
+                          defaultBranch={result!.default_branch}
+                          agents={agents}
+                          busy={busyKey === row.key}
+                          notice={notice?.key === row.key ? notice.text : null}
+                          onAssign={(agent) => void assign(row, agent)}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                  {matches.length > BRANCH_PREVIEW_ROWS ? (
+                    <Button
+                      variant="ghost" size="sm" className="lens-repo-branches-more"
+                      aria-controls={`${listId}-table`} aria-expanded={showAll}
+                      onClick={() => setShowAll(!showAll)}
+                    >
+                      {showAll ? "Show fewer" : `Show all ${matches.length}`}
+                    </Button>
+                  ) : null}
+                </>
               )}
             </>
           ) : null}
@@ -367,6 +408,14 @@ function placeWord(place: RepoPlace): string {
   if (place.kind === "clone") return "Clone";
   if (place.kind === "main") return "Main checkout";
   return "Worktree";
+}
+
+function branchAge(timestamp: number): string {
+  const now = Date.now();
+  const days = Math.floor((now - timestamp) / 86_400_000);
+  if (days >= 30) return `${Math.floor(days / 30)}mo`;
+  if (days >= 7) return `${Math.floor(days / 7)}w`;
+  return formatRelativeTime(timestamp, { now });
 }
 
 function BranchRow({
@@ -386,89 +435,93 @@ function BranchRow({
 }) {
   const KindIcon = row.kind === "clone" ? GitFork : row.kind === "detached" ? GitCommitHorizontal : GitBranch;
   const kindLabel = row.kind === "clone" ? "Clone on" : row.kind === "detached" ? "Detached HEAD at" : "Branch";
-  const place = row.places[0] ?? null;
+  const place = row.owner.kind === "last-commit" ? null : row.owner.place;
   const delta =
     row.kind === "branch" && !row.isDefault && defaultBranch && row.ahead !== null && row.behind !== null
       ? { ahead: row.ahead, behind: row.behind }
       : null;
-  const age = row.committedAt
-    ? formatRelativeTime(row.committedAt, { dateFallbackAfterDays: 30, shortDateFallback: true })
-    : null;
+  const [nameStart, nameEnd] = splitBranchName(row.name);
   return (
-    <li className="lens-repo-branch" data-rank={row.rank}>
-      <span className="lens-repo-branch-name">
-        <KindIcon role="img" aria-label={kindLabel} className="lens-repo-branches-icon" />
-        <span className="lens-repo-branches-mono lens-repo-branch-label" title={row.name}>
-          {row.name}
-        </span>
-        {row.isHead ? (
-          <CircleDot role="img" aria-label="Checked out here" className="lens-repo-branch-head">
-            <title>Checked out in this folder</title>
-          </CircleDot>
-        ) : null}
-        {delta && (delta.ahead || delta.behind) ? (
-          <span
-            className="lens-repo-branch-delta"
-            aria-label={`${delta.ahead} ahead, ${delta.behind} behind ${defaultBranch}`}
-            title={`${delta.ahead} ahead, ${delta.behind} behind ${defaultBranch}`}
-          >
-            <span aria-hidden="true">
-              {delta.ahead ? `↑${delta.ahead}` : ""}
-              {delta.ahead && delta.behind ? " " : ""}
-              {delta.behind ? `↓${delta.behind}` : ""}
+    <>
+      <tr className="lens-repo-branch" data-rank={row.rank}>
+        <td>
+          <span className="lens-repo-branch-name">
+            <KindIcon role="img" aria-label={kindLabel} className="lens-repo-branches-icon" />
+            <span className="lens-repo-branches-mono lens-repo-branch-label" title={row.name}>
+              <span>{nameStart}</span><span dir="rtl"><bdi>{nameEnd}</bdi></span>
             </span>
+            {row.isHead ? (
+              <CircleDot role="img" aria-label="Checked out here" className="lens-repo-branch-head">
+                <title>Checked out in this folder</title>
+              </CircleDot>
+            ) : null}
           </span>
-        ) : null}
-      </span>
-      <span className="lens-repo-branch-owner">
-        <OwnerView owner={row.owner} />
-        {row.stale ? (
-          <span
-            className="lens-repo-branch-stale"
-            title={`${row.stale.name} was assigned here and is no longer linked to this project`}
-          >
-            <Identicon seed={row.stale.name} className="lens-repo-branch-avatar" />
-            <span>{row.stale.name}</span>
-            <Unlink role="img" aria-label="no longer linked to this project" className="lens-repo-branches-icon" />
-            <button
-              type="button"
-              className="lens-repo-branch-clear"
-              aria-label={`Clear the assignment of ${row.stale.name}`}
-              disabled={busy}
-              onClick={() => onAssign(null)}
+        </td>
+        <td>
+          {delta ? (
+            <span
+              className="lens-repo-branch-delta"
+              aria-label={`${delta.ahead} ahead, ${delta.behind} behind ${defaultBranch}`}
+              title={`${delta.ahead} ahead, ${delta.behind} behind ${defaultBranch}`}
             >
-              <X aria-hidden="true" className="lens-repo-branches-icon" />
-            </button>
+              <span aria-hidden="true"><ArrowUp />{delta.ahead}</span>
+              <span aria-hidden="true"><ArrowDown />{delta.behind}</span>
+            </span>
+          ) : null}
+        </td>
+        <td>
+          {place ? (
+            <span className="lens-repo-branch-checkout" title={row.places.map((p) => p.path).join("\n")}>
+              <span dir="rtl"><bdi>{place.name}</bdi></span>
+              {place.resourceId && !place.self ? (
+                <Link2 role="img" aria-label="Linked to the project" className="lens-repo-branch-linked" />
+              ) : null}
+            </span>
+          ) : null}
+        </td>
+        <td>
+          <span className="lens-repo-branch-owner">
+            <OwnerView owner={row.owner} />
+            {row.stale ? (
+              <span
+                className="lens-repo-branch-stale"
+                title={`${row.stale.name} was assigned here and is no longer linked to this project`}
+              >
+                <Identicon seed={row.stale.name} className="lens-repo-branch-avatar" />
+                <span>{row.stale.name}</span>
+                <Unlink role="img" aria-label="no longer linked to this project" className="lens-repo-branches-icon" />
+                <button
+                  type="button"
+                  className="lens-repo-branch-clear"
+                  aria-label={`Clear the assignment of ${row.stale.name}`}
+                  disabled={busy}
+                  onClick={() => onAssign(null)}
+                >
+                  <X aria-hidden="true" className="lens-repo-branches-icon" />
+                </button>
+              </span>
+            ) : null}
+            {place && row.owner.kind !== "detected" ? (
+              <AssignMenu place={place} agents={agents} owner={row.owner} busy={busy} onAssign={onAssign} />
+            ) : null}
           </span>
-        ) : null}
-        {place && place.resourceId && !place.self ? (
-          <Link2 role="img" aria-label="Linked to the project" className="lens-repo-branch-linked">
-            <title>Linked to the project</title>
-          </Link2>
-        ) : null}
-      </span>
-      {place && row.owner.kind !== "detected" ? (
-        <AssignMenu place={place} agents={agents} owner={row.owner} busy={busy} onAssign={onAssign} />
-      ) : (
-        <span className="lens-repo-branch-assign-slot" aria-hidden="true" />
-      )}
-      {age ? (
-        <time
-          className="lens-repo-branch-age"
-          dateTime={new Date(row.committedAt!).toISOString()}
-          title={new Date(row.committedAt!).toLocaleString()}
-        >
-          {age}
-        </time>
-      ) : (
-        <span className="lens-repo-branch-age" aria-hidden="true" />
-      )}
+        </td>
+        <td>
+          {row.committedAt !== null ? (
+            <time
+              className="lens-repo-branch-age"
+              dateTime={new Date(row.committedAt).toISOString()}
+              title={new Date(row.committedAt).toLocaleString()}
+            >
+              {branchAge(row.committedAt)}
+            </time>
+          ) : null}
+        </td>
+      </tr>
       {notice ? (
-        <p className="lens-repo-branch-notice" role="alert">
-          {notice}
-        </p>
+        <tr><td colSpan={5}><p className="lens-repo-branch-notice" role="alert">{notice}</p></td></tr>
       ) : null}
-    </li>
+    </>
   );
 }
 
@@ -511,8 +564,12 @@ function OwnerView({ owner }: { owner: RepoOwner }) {
       </span>
     );
   }
-  const lastCommit = `last commit by ${owner.author || "unknown"}`;
-  return <span className="lens-repo-branch-last" title={lastCommit}>{lastCommit}</span>;
+  const lastCommit = `Last commit by ${owner.author || "unknown"}`;
+  return (
+    <span role="img" aria-label={lastCommit} className="lens-repo-branch-last" title={lastCommit}>
+      {Array.from(owner.author.trim())[0]?.toLocaleUpperCase() || "?"}
+    </span>
+  );
 }
 
 function AssignMenu({

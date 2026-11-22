@@ -40,7 +40,7 @@
     padding: 1px var(--lens-space-1);
     font: inherit;
     font-size: var(--lens-text-xs);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
     cursor: pointer;
   }
 
@@ -65,7 +65,7 @@
     gap: var(--lens-space-1);
     vertical-align: middle;
     font-size: var(--lens-text-xs);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
   }
 
   .lens-repo-branches-panel {
@@ -95,7 +95,7 @@
     margin: 0;
     overflow-wrap: anywhere;
     font-size: var(--lens-text-xs);
-    color: var(--lens-text-muted);
+    color: var(--lens-text-secondary);
   }
 
   .lens-repo-branches-error,
@@ -104,24 +104,42 @@
   }
 
   .lens-repo-branches-list {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1px;
-    max-height: 22rem;
-    overflow: auto;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-repo-col-delta { width: clamp(3.25rem, 18%, 6rem); }
+  .lens-repo-col-place { width: 20%; }
+  .lens-repo-col-owner { width: clamp(3.25rem, 22%, 8rem); }
+  .lens-repo-col-age { width: 2.3rem; }
+
+  .lens-repo-branches-list th,
+  .lens-repo-branches-list td {
+    overflow: hidden;
+    padding: 0 var(--lens-space-1) 0 0;
+    text-align: start;
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+
+  .lens-repo-branches-list th {
+    height: 1.5rem;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    color: var(--lens-text-secondary);
+    font-weight: 500;
+    text-overflow: ellipsis;
+  }
+
+  .lens-repo-branches-list :is(th, td):last-child {
+    padding-inline-end: 0;
+    text-align: end;
   }
 
   .lens-repo-branch {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) 1.5rem auto;
-    align-items: center;
-    gap: var(--lens-space-2);
-    border-radius: var(--lens-radius-sm);
-    padding: 1px var(--lens-space-1);
-    font-size: var(--lens-text-xs);
+    height: 1.75rem;
   }
 
   .lens-repo-branch:hover {
@@ -130,20 +148,31 @@
 
   .lens-repo-branch-name,
   .lens-repo-branch-owner,
+  .lens-repo-branch-checkout,
   .lens-repo-branch-agent,
   .lens-repo-branch-place,
   .lens-repo-branch-stale {
-    display: inline-flex;
+    display: flex;
+    min-width: 0;
     align-items: center;
     gap: var(--lens-space-1);
+  }
+
+  .lens-repo-branch-label {
+    display: inline-flex;
     min-width: 0;
+    white-space: nowrap;
   }
 
-  .lens-repo-branch-name > .lens-repo-branches-icon {
-    color: var(--lens-text-faint);
+  /* Each half yields space at the middle. The suffix clips at its start,
+     so resizing never replaces the identifying end with an ellipsis. */
+  .lens-repo-branch-label > span {
+    min-width: 0;
+    overflow: hidden;
   }
 
-  .lens-repo-branch-label,
+  .lens-repo-branch-label > span:first-child,
+  .lens-repo-branch-checkout > span,
   .lens-repo-branch-agent-name,
   .lens-repo-branches-of > span,
   .lens-repo-branch-stale > span,
@@ -153,68 +182,62 @@
     white-space: nowrap;
   }
 
-  .lens-repo-branch-head {
+  .lens-repo-branch-head,
+  .lens-repo-branch-assigned,
+  .lens-repo-branch-linked {
     width: 11px;
     height: 11px;
-    flex: 0 0 auto;
-    color: var(--lens-accent);
+    flex: none;
   }
+
+  .lens-repo-branch-head { color: var(--lens-accent); }
+  .lens-repo-branch-assigned { color: var(--lens-good); }
+  .lens-repo-branch-place > svg { color: var(--lens-warning); }
 
   .lens-repo-branch-delta {
-    max-width: 50%;
-    color: var(--lens-text-faint);
-    font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-repo-branch-avatar {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 auto;
-    border-radius: var(--lens-radius-xs);
-  }
-
-  .lens-repo-branch-agent {
-    color: var(--lens-text-primary);
-  }
-
-  .lens-repo-branch-more {
-    color: var(--lens-text-faint);
-  }
-
-  .lens-repo-branch-assigned {
-    width: 11px;
-    height: 11px;
-    flex: 0 0 auto;
-    color: var(--lens-good);
-  }
-
-  .lens-repo-branch-place {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
     color: var(--lens-text-secondary);
   }
 
-  .lens-repo-branch-place > .lens-repo-branches-icon {
-    color: var(--lens-warning);
+  .lens-repo-branch-delta > span {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+
+  .lens-repo-branch-delta svg {
+    width: 0.65rem;
+    height: 0.65rem;
+    flex: none;
+  }
+
+  .lens-repo-branch-avatar,
+  .lens-repo-branch-last {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+    border-radius: var(--lens-radius-xs);
   }
 
   .lens-repo-branch-last {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--lens-text-faint);
-    font-style: italic;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--lens-bg-tertiary);
   }
 
-  .lens-repo-branch-stale {
-    color: var(--lens-text-faint);
-    opacity: var(--lens-mark-muted-opacity);
+  .lens-repo-branch-checkout,
+  .lens-repo-branch-place,
+  .lens-repo-branch-stale,
+  .lens-repo-branch-age,
+  .lens-repo-branch-more,
+  .lens-repo-branch-last {
+    color: var(--lens-text-secondary);
   }
 
-  .lens-repo-branch-stale > span {
-    text-decoration: line-through;
-  }
+  .lens-repo-branch-stale > span { text-decoration: line-through; }
 
   .lens-repo-branch-clear {
     display: inline-flex;
@@ -225,50 +248,27 @@
     cursor: pointer;
   }
 
-  .lens-repo-branch-clear:hover {
-    color: var(--lens-danger);
-  }
+  .lens-repo-branch-clear:hover { color: var(--lens-danger); }
+  .lens-repo-branch-assign { margin-inline-start: auto; }
+  .lens-repo-branches-more { justify-self: start; }
 
-  .lens-repo-branch-linked {
-    width: 11px;
-    height: 11px;
-    flex: 0 0 auto;
-    color: var(--lens-text-faint);
-  }
-
-  .lens-repo-branch-age {
-    justify-self: end;
-    color: var(--lens-text-faint);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .lens-repo-branch-notice {
-    grid-column: 1 / -1;
-  }
-
-  /* At rail widths give the branch and its owner a line each. Keep the
-     commit age and assignment action in their own trailing column. */
   @container repo-branches (max-width: 24rem) {
-    .lens-repo-branch {
-      grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-areas: "name age" "owner assign";
-      row-gap: 0;
-    }
+    /* The header arrows continue to label the same two numeric columns. */
+    td .lens-repo-branch-delta svg,
+    .lens-repo-branch-name > .lucide-git-branch,
+    .lens-repo-branch-agent-name { display: none; }
+    .lens-repo-branch-owner,
+    .lens-repo-branch-agent { gap: 2px; }
+  }
 
-    .lens-repo-branch-name { grid-area: name; }
-    .lens-repo-branch-age { grid-area: age; }
-    .lens-repo-branch-owner { grid-area: owner; }
-    .lens-repo-branch-assign,
-    .lens-repo-branch-assign-slot {
-      grid-area: assign;
-      justify-self: end;
-    }
+  @container repo-branches (max-width: 20rem) {
+    .lens-repo-branch-owner:has(.lens-repo-branch-stale) > .lens-repo-branch-place,
+    .lens-repo-branch-stale > :is(.lens-repo-branch-avatar, span) { display: none; }
   }
 
   .lens-repo-branch-menu-state {
     margin-inline-start: auto;
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
 }

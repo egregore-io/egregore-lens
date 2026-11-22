@@ -135,7 +135,11 @@ describe("ProjectReposPanel", () => {
 
   it("says nothing is linked in one quiet line, with the action", () => {
     panel({ workspaces: [] });
-    expect(screen.getByText("No repos or folders linked.")).toBeTruthy();
+    const repos = screen.getByRole("region", { name: "Repos" });
+    expect(repos.classList.contains("lens-projects-widget-collapsed")).toBe(true);
+    expect(repos.querySelector("header")?.title).toBe("No repos or folders linked.");
+    expect(within(repos.querySelector("header")!).getByRole("button", { name: "Link repo" })).toBeTruthy();
+    expect(repos.querySelector(".lens-projects-widget-body")).toBeNull();
     expect(screen.getByRole("button", { name: "Link repo" })).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Linked repos and folders" })).toBeNull();
   });

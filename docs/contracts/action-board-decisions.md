@@ -260,7 +260,8 @@ true total on the tab and the panel; decided and withdrawn decisions,
 paging, search and the all-projects view are not shown in this slice (a
 "Decided" list would need a newest-first order the list verb does not
 offer: it pages by `D-<n>` ascending only). Nothing in the product creates
-a decision yet, so a real profile shows "Nothing needs you". To see the tab
+a decision yet, so an empty Decisions tab shows “Needs you 0” with
+“Nothing needs you” on hover. To see the tab
 working, seed a disposable data home with
 `scripts/dev/seed-isolated-decisions.mjs --data-home <mktemp -d dir>` (dev
 only: it refuses any directory that is not an empty or tool-marked

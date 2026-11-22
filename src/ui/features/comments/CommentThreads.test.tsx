@@ -15,6 +15,7 @@ import {
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
 import { identiconMark } from "@/ui/design/primitives";
@@ -91,6 +92,9 @@ function refreshA1() {
 const REFUSED_REASON = "unknown comment schema; PRAGMA foreign_keys must be off, so it cannot be proven";
 
 beforeEach(() => {
+  // An active window, as a browser reports it (jsdom's hasFocus() reads
+  // whether an element holds focus instead); inactive-window tests flip it.
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   backend.reset();
   window.localStorage.clear();
   backend.install();
@@ -1670,5 +1674,103 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
     await within(panel()).findByRole("textbox", { name: "Comment on TH-2" });
     await flush();
     expect(document.activeElement).not.toBe(headingOf(panel()));
+  });
+});
+
+describe("CommentThreads: no automatic focus in an inactive window, and only for the actual owner", () => {
+  it("never moves focus to the info button while the window is inactive, and queues nothing for its return (Ctrl+Enter, then the window blurs)", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "Still mine" } });
+    backend.comments.refuse(REFUSED_REASON);
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    // The window loses focus before the refusal answers; the textarea is
+    // still the document's active element.
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    fireEvent.blur(window);
+    expect(document.activeElement).toBe(box);
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).not.toBe(info);
+    // The window comes back: no move was queued.
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    fireEvent.focus(window);
+    await flush();
+    expect(document.activeElement).not.toBe(info);
+    expect(info.hasAttribute("data-focus-ring")).toBe(false);
+  });
+
+  it("never moves focus to the heading on recovery while the window is inactive, and queues nothing for its return", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => info.focus());
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    fireEvent.blur(window);
+    backend.comments.restore();
+    refreshA1();
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    await flush();
+    const heading = headingOf(panel());
+    expect(document.activeElement).not.toBe(heading);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    fireEvent.focus(window);
+    await flush();
+    expect(document.activeElement).not.toBe(heading);
+    expect(heading.hasAttribute("data-focus-ring")).toBe(false);
+  });
+
+  it("recovers focus to the heading for the same port and subject (the positive control)", async () => {
+    await openThreadWith("a1", ["Before"]);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const view = render(<CommentThreads subject={subjectA} port={port} />);
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => info.focus());
+    backend.comments.restore();
+    view.rerender(<CommentThreads subject={subjectA} port={port} />);
+    refreshA1();
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(headingOf(panel())));
+  });
+
+  it("never recovers the previous owner's focus for a new port on the same subject", async () => {
+    await openThreadWith("a1", ["Before"]);
+    const view = render(
+      <CommentThreads subject={subjectA} port={createRuntimeCommentsPort(domainCommentsRuntime())} />,
+    );
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => info.focus());
+    backend.comments.restore();
+    view.rerender(<CommentThreads subject={subjectA} port={createRuntimeCommentsPort(domainCommentsRuntime())} />);
+    await within(panel()).findByRole("textbox", { name: "Comment on TH-1" });
+    await flush();
+    await flush();
+    expect(document.activeElement).not.toBe(headingOf(panel()));
+  });
+
+  it("never lets a new port on the same subject consume the previous owner's pending send intent", async () => {
+    await openThreadWith("a1", ["Before"]);
+    const view = render(
+      <CommentThreads subject={subjectA} port={createRuntimeCommentsPort(domainCommentsRuntime())} />,
+    );
+    await sendThatGetsDisabled("click");
+    // Before the refusal answers, the same subject is shown through another
+    // port: a new owner, whose own first read is refused.
+    view.rerender(<CommentThreads subject={subjectA} port={createRuntimeCommentsPort(domainCommentsRuntime())} />);
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    await flush();
+    expect(document.activeElement).toBe(document.body);
   });
 });

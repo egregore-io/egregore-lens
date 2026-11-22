@@ -92,8 +92,8 @@ describe("comment threads stylesheet", () => {
     for (const selector of [".lens-comments-time", ".lens-comments-avatar", ".lens-comments-mark"]) {
       expect(declarations(selector).flex).toBe("none");
     }
-    // Wide (14rem and up): one compact line, a long name giving way.
-    const wide = CONTAINERS["(min-width: 14rem)"];
+    // Wide (15.5rem and up): one compact line, a long name giving way.
+    const wide = CONTAINERS["(min-width: 15.5rem)"];
     expect(wide).toBeDefined();
     expect(declarations(".lens-comments-entry-head", wide)["flex-wrap"]).toBe("nowrap");
     expect(declarations(".lens-comments-entry-who", wide).flex).toBe("1 1 auto");
@@ -106,6 +106,40 @@ describe("comment threads stylesheet", () => {
     const narrowName = declarations(".lens-comments-entry-who .lens-comments-author", narrow);
     expect(narrowName.flex).toBe("1 1 0");
     expect(narrowName["min-width"]).toBe("min(3.5rem, 100%)");
+    // The alias stays whole on its own line; one longer than the line wraps
+    // inside itself rather than being clipped.
+    expect(declarations(".lens-comments-entry-meta", narrow)["max-width"]).toBe("100%");
+    const narrowAlias = declarations(".lens-comments-entry-alias", narrow);
+    expect(narrowAlias.flex).toBe("0 1 auto");
+    expect(narrowAlias["min-width"]).toBe("0");
+    expect(narrowAlias["max-width"]).toBe("100%");
+    expect(narrowAlias["white-space"]).toBe("normal");
+    expect(narrowAlias["overflow-wrap"]).toBe("anywhere");
+  });
+
+  it("fits a realistic longer alias (TH-128#12) at the measured widths", () => {
+    // Measured in the live check at the default font (data/visual-*.json):
+    // entry widths 278.3 (1600 px window), 179.9 (216 px panel) and 81.5
+    // (117 px panel); "Unknown" 65.6; the alias at 8.4 px a character
+    // ("TH-1#1" is 50.4); avatar 16; icon button 24; a time of up to "12m"
+    // about 25. Gaps: --lens-space-1 (4) inside who, --lens-space-2 (8)
+    // between groups and inside meta.
+    const rem = 16;
+    const alias = "TH-128#12".length * 8.4; // 75.6
+    const who = 16 + 4 + 65.6 + 4 + 24; // avatar, "Unknown", icon: 113.6
+    const meta = 25 + 8 + alias; // 108.6
+    // One line from the wide threshold up: who with "Unknown" plus meta fit.
+    const wideThreshold = parseFloat(Object.keys(CONTAINERS).find((key) => key.startsWith("(min-width"))!.slice(12)) * rem;
+    expect(wideThreshold).toBeGreaterThanOrEqual(who + 8 + meta);
+    expect(278.3).toBeGreaterThanOrEqual(wideThreshold);
+    // The 216 px panel: who on its own line ("Unknown" in full), meta below.
+    expect(179.9).toBeLessThan(wideThreshold);
+    expect(179.9).toBeGreaterThanOrEqual(who);
+    expect(179.9).toBeGreaterThanOrEqual(meta);
+    // The 117 px panel: the alias whole on its own line.
+    const narrowThreshold = parseFloat(Object.keys(CONTAINERS).find((key) => key.startsWith("(max-width"))!.slice(12)) * rem;
+    expect(81.5).toBeLessThanOrEqual(narrowThreshold);
+    expect(81.5).toBeGreaterThanOrEqual(alias);
   });
 
   it("draws Lens's focus ring on a control focused by script, and on the focusable heading", () => {

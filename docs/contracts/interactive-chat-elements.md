@@ -28,3 +28,17 @@ to appear in the thread. Neither comment changes an answer.
 Nexus session lanes project completed ask tool calls or a validated question
 set in an agent transcript row through the chat row-renderer registry.
 Unrecognised or malformed rows retain their ordinary transcript rendering.
+
+## Agent messages
+
+The dedicated `lens-ask-mcp` stdio server exposes `lens_ask_user` and
+`lens_reply_to_question`. An ask returns its set ID and question IDs
+immediately. An agent can also post the ask arguments as a JSON message
+in its session transcript, with an optional `set_id`. Lens derives a stable
+ID from the source message when that field is absent.
+
+A submitted answer message begins with `[lens_ask_user <set_id> · answers]`
+and carries an `answers` JSON block keyed by question ID. A question comment
+begins with `[lens_ask_user <set_id> · question <question_id>]`. A reply
+tool call names the same IDs. Restoring the transcript reconstructs the
+answers and discussions from those records.

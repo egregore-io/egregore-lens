@@ -13,6 +13,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features/chat/askUser/AskUserElement";
+import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
+import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
+import { projectNexusInteractive } from "../interactiveElements";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
@@ -552,6 +556,10 @@ export function makeConversation(
       withheldQueueMessageIds,
     ]);
 
+    const interactive = useMemo(
+      () => mode === "session" ? projectNexusInteractive(transcriptRows) : undefined,
+      [mode, transcriptRows],
+    );
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -561,6 +569,7 @@ export function makeConversation(
           ...(conversationIdentity ? { identity: conversationIdentity } : {}),
           operatorName: operator,
           rows: transcriptRows,
+          interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
           // not ordinary Send delivery. Local prompt acceptance must not
@@ -782,6 +791,7 @@ export function makeConversation(
         target,
         operator,
         transcriptRows,
+        interactive,
         thread,
         queueProjection,
         sessionAuthority,
@@ -796,6 +806,26 @@ export function makeConversation(
         requireSendReady,
       ],
     );
+
+    const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
+      if (!conversationIdentity || !interactive || !contract) return [];
+      const host = {
+        ownerLabel: displayTarget,
+        ...(status?.connected && writeAuthenticated && sessionAuthority && !contract.core.composer.readonly
+          ? { sendPrompt: async (text: string) => { await contract.core.composer.submit({ text }); } }
+          : {}),
+      };
+      return interactive.elements.map(({ id, rowKey, set, resolution, threads }) => ({
+        id,
+        type: ASK_USER_ELEMENT_TYPE,
+        ownerKey: conversationIdentity.chatId,
+        rowId: rowKey,
+        mode: set.mode,
+        host,
+        payload: { set, agentName: displayTarget, resolution, threads },
+        announcement: `${displayTarget} asked ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}.`,
+      }));
+    }, [contract, conversationIdentity, displayTarget, interactive, sessionAuthority, status?.connected, writeAuthenticated]);
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
@@ -940,17 +970,24 @@ export function makeConversation(
             </button>
           </div>
         ) : null}
-        <ChatPanel
+        <InteractiveElementsProvider
           key={conversationIdentity.chatId}
-          contract={contract}
-          surfaceId={conversationIdentity.surfaceId}
-          className="nx-chat-plane"
-          // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
-          // view — a composer there would impersonate (Earl, 2026-07-05).
-          // The authenticated human DM lane keeps the shared composer: it
-          // submits through the dm verb as the signed-in human principal.
-          composer={mode === "dm" && viewAs ? undefined : <Composer />}
-        />
+          ownerKey={conversationIdentity.chatId}
+          elements={elements}
+        >
+          <ChatPanel
+            contract={contract}
+            surfaceId={conversationIdentity.surfaceId}
+            className="nx-chat-plane"
+            // A synthetic agent-viewpoint DM has no authenticated human composer.
+            composer={mode === "dm" && viewAs ? undefined : (
+              <>
+                {mode === "session" && <InteractiveElementDock />}
+                <Composer />
+              </>
+            )}
+          />
+        </InteractiveElementsProvider>
       </div>
     );
   };

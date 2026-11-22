@@ -169,6 +169,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-23 — C35/C37 Action Board. Overview and project-tab projections
+  share the stored status vocabulary and task metadata. Both boards keep
+  their columns on one horizontal track. The project page scrolls vertically
+  through list rows, cards and inline task editors.
+
 - 2026-11-23 — C35/C37 Overview Action Board panel: a task expands under
   its own row. It was mounted after the whole list (below the cards, in a
   fixed-height box), so it read as detached. Now, in List, the collapsed

@@ -98,6 +98,10 @@ export const STATUS_LABEL: Record<ActionStatus, string> = {
   cancelled: "Cancelled",
 };
 
+export function statusLabel(status: ActionStatus): string {
+  return STATUS_LABEL[status];
+}
+
 export const KANBAN_STATUSES: ActionStatus[] = [
   "backlog",
   "todo",
@@ -454,11 +458,11 @@ export function filterTitle(filter: ActionFilter) {
     inbox: "Inbox",
     noproject: "No project",
     staging: "Unassigned",
-    review: "Review",
+    review: statusLabel("in_review"),
     agent: "Agent",
     human: "Human",
     linear: "Linear",
-    done: "Done",
+    done: statusLabel("done"),
   };
   return titles[filter];
 }
@@ -588,7 +592,7 @@ export function groupActionItems(items: ActionItem[]) {
     { id: "tomorrow", label: "Tomorrow", items: [] as ActionItem[] },
     { id: "next7", label: "Next 7 Days", items: [] as ActionItem[] },
     { id: "later", label: "Later", items: [] as ActionItem[] },
-    { id: "done", label: "Done", items: [] as ActionItem[] },
+    { id: "done", label: statusLabel("done"), items: [] as ActionItem[] },
   ];
 
   for (const item of items) {

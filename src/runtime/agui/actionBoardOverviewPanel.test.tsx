@@ -191,7 +191,20 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       expect(region).toBeTruthy();
       const detail = within(region);
       expect(detail.queryByRole("textbox", { name: "Title" })).toBeNull();
-      await waitFor(() => expect(taskHeading(detail, "Ship it")).toBeTruthy());
+      expect(await detail.findByRole("button", { name: "Edit" })).toBeTruthy();
+      expect(detail.queryByRole("heading", { name: "Ship it" })).toBeNull();
+      expect(detail.queryByRole("button", { name: "Close action detail" })).toBeNull();
+      if (view === "Board") {
+        const card = within(region.closest("article")!);
+        expect(card.queryByRole("button", { name: /^Change status/ })).toBeNull();
+        expect(card.getAllByRole("combobox", { name: "Move Ship it" })).toHaveLength(1);
+        expect(card.getAllByRole("button", { name: "Copy task alias T-2" })).toHaveLength(1);
+        expect(card.getByRole("option", { name: "Cancelled" })).toBeTruthy();
+      } else {
+        expect(detail.getByRole("button", { name: /^Change status/ })).toBeTruthy();
+        expect(detail.getByRole("button", { name: "Copy task alias T-2" })).toBeTruthy();
+      }
+      expect(region.querySelector('[style*="height"]')).toBeNull();
       const discussion = await detail.findByRole("article", { name: "Thread TH-1" });
       expect(discussion.querySelector("summary")?.textContent).toContain("About shipping");
       expect(await detail.findByRole("textbox", { name: "Comment on TH-1" })).toBeTruthy();
@@ -200,12 +213,41 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       expect(openSurface).not.toHaveBeenCalled();
       expect(setSlotOpen).not.toHaveBeenCalled();
 
-      // The detail's own close collapses the task and returns focus to its card.
-      fireEvent.click(detail.getByRole("button", { name: "Close action detail" }));
+      // The row doubles as its own close control.
+      fireEvent.click(panel().getByRole("button", { name: "Close Ship it" }));
       expect(panelDetail()).toBeNull();
       expect(document.activeElement).toBe(panel().getByRole("button", { name: "Open Ship it" }));
     },
   );
+
+  it("opens the editor at Details and keeps the comment draft when returning to the task", async () => {
+    const { container: page } = render(<Bridge><Panel /></Bridge>);
+    fireEvent.click(await panel().findByRole("button", { name: "Open Ship it" }));
+    const detail = within(panelDetail()!);
+    const composer = await detail.findByRole("textbox", { name: "Start a thread" });
+    fireEvent.change(composer, { target: { value: "Before I send" } });
+    // The reader is midway through this task. Only its page should move when Edit opens.
+    page.style.overflowY = "auto";
+    Object.defineProperties(page, { scrollHeight: { value: 1500 }, clientHeight: { value: 600 } });
+    page.scrollBy = vi.fn();
+    vi.spyOn(page, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 600, 600));
+    vi.spyOn(detail.getByRole("complementary"), "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, -200, 600, 900));
+    fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    expect(page.scrollBy).toHaveBeenCalledWith({ top: -300, behavior: "auto" });
+    const detailsTab = detail.getByRole("tab", { name: "Details" });
+    expect(document.activeElement).toBe(detailsTab);
+    expect(detail.queryByRole("region", { name: "Task comments" })).toBeNull();
+    expect(detail.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Details", "Planning", "Links", "More"]);
+    expect(detail.getByRole("button", { name: "Save" }).closest(".lens-board-detail-footer")?.contains(
+      detail.getByRole("button", { name: "Cancel" }),
+    )).toBe(true);
+    fireEvent.click(detail.getByRole("tab", { name: "Planning" }));
+    fireEvent.click(detail.getByRole("button", { name: "Cancel" }));
+    expect((detail.getByRole("textbox", { name: "Start a thread" }) as HTMLTextAreaElement).value).toBe("Before I send");
+    fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    expect(detail.getByRole("tab", { name: "Details" }).getAttribute("aria-selected")).toBe("true");
+  });
 
   it("comments from the panel through the same comments port", async () => {
     render(
@@ -214,7 +256,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       </Bridge>,
     );
     fireEvent.click(await panel().findByRole("button", { name: "Open Wire it" }));
-    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy());
+    await waitFor(() => expect(within(panel().getByRole("region", { name: "Wire it" })).getByRole("button", { name: "Edit" })).toBeTruthy());
     await waitFor(() =>
       expect(backend.state.calls.find((call) => call.command === "comments.threads_list")?.args).toMatchObject({
         subject: { kind: "task", taskId: "a1" },
@@ -231,6 +273,29 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     fireEvent.change(await panel().findByRole("combobox", { name: "Move Wire it" }), { target: { value: "done" } });
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { status: "done" } }));
     expect(panelDetail()).toBeNull();
+  });
+
+  it("persists a card dragged to a column and ignores text dragged from outside the board or an editor", async () => {
+    render(<Bridge><Panel initiallyExpanded /></Bridge>);
+    const open = await panel().findByRole("button", { name: "Open Wire it" });
+    const target = panel().getByRole("heading", { name: "In Review" }).closest("section")!;
+    const transfer = new Map<string, string>([["text/plain", "x1"]]);
+    const dataTransfer = { getData: (type: string) => transfer.get(type), setData: transfer.set.bind(transfer) };
+    fireEvent.drop(target, { dataTransfer });
+    fireEvent.click(open);
+    const comment = await within(panelDetail()!).findByRole("textbox", { name: "Start a thread" });
+    expect(comment.closest("[draggable=true]")).toBeNull();
+    fireEvent.dragStart(comment, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+    expect(backend.state.updateCalls).toHaveLength(0);
+
+    const face = panel().getByRole("button", { name: "Close Wire it" }).closest("[draggable=true]");
+    expect(face).toBeTruthy();
+    fireEvent.dragStart(face!, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+    await waitFor(() => expect(backend.table.get("a1")?.status).toBe("in_review"));
+    expect(backend.state.updateCalls).toHaveLength(1);
+    expect(backend.table.get("x1")?.status).toBe(EMPTY_DRAFT.status);
   });
 
   it("hands its open task to Go to Action Board", async () => {
@@ -256,30 +321,30 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       </Bridge>,
     );
     fireEvent.click(await panel().findByRole("button", { name: "Open Wire it" }));
-    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy());
+    await waitFor(() => expect(within(panel().getByRole("region", { name: "Wire it" })).getByRole("button", { name: "Edit" })).toBeTruthy());
     // The global key, the global detail and the tab are untouched.
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
     const globalDetail = within(screen.getByTestId("global-detail"));
     await waitFor(() => expect(taskHeading(globalDetail, "Ship it")).toBeTruthy());
-    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
+    expect(tab().queryByRole("region", { name: "Ship it" })).toBeNull();
 
     // The tab's selection moves only the tab.
     await waitFor(() => expect(tab().getByText("Ship it")).toBeTruthy());
     fireEvent.click(tab().getByText("Ship it"));
-    await waitFor(() => expect(taskHeading(tab(), "Ship it")).toBeTruthy());
-    expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy();
+    await waitFor(() => expect(tab().getByRole("region", { name: "Ship it" })).toBeTruthy());
+    expect(within(panel().getByRole("region", { name: "Wire it" })).getByRole("button", { name: "Edit" })).toBeTruthy();
 
     // The global board's selection moves only the global detail.
     fireEvent.click(within(screen.getByTestId("global-board")).getByText("Other project"));
     await waitFor(() => expect(taskHeading(globalDetail, "Other project")).toBeTruthy());
-    expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy();
-    expect(taskHeading(tab(), "Ship it")).toBeTruthy();
+    expect(within(panel().getByRole("region", { name: "Wire it" })).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(tab().getByRole("region", { name: "Ship it" })).toBeTruthy();
 
     // Closing the panel's task clears neither.
     fireEvent.click(panel().getByRole("button", { name: "Close Wire it" }));
     expect(panelDetail()).toBeNull();
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("x1");
-    expect(taskHeading(tab(), "Ship it")).toBeTruthy();
+    expect(tab().getByRole("region", { name: "Ship it" })).toBeTruthy();
     // Nothing is stored for the panel.
     expect(Object.keys(window.localStorage).filter((key) => /panel|:p1/.test(key))).toEqual([]);
   });
@@ -329,10 +394,10 @@ describe("Overview Action Board panel: its own view", () => {
     fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
     // Opening a task works in the panel's List view.
     fireEvent.click(panel().getByRole("button", { name: "Open Ship it" }));
-    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Ship it")).toBeTruthy());
+    await waitFor(() => expect(within(panel().getByRole("region", { name: "Ship it" })).getByRole("button", { name: "Edit" })).toBeTruthy());
   });
 
-  it("adds no window listener: the store's one items listener is shared, and the view notifies in memory", async () => {
+  it("shares the items listener and releases board viewport listeners after switching views", async () => {
     const add = vi.spyOn(window, "addEventListener");
     const remove = vi.spyOn(window, "removeEventListener");
     const active = () =>
@@ -350,8 +415,8 @@ describe("Overview Action Board panel: its own view", () => {
     // Net window listeners (React's dev build adds and removes a transient
     // `error` listener per dispatched event).
     const net = () => add.mock.calls.length - remove.mock.calls.length;
-    const before = net();
     fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
+    const before = net();
     fireEvent.click(panelHeader().getByRole("button", { name: "Board view" }));
     fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
     await flush();

@@ -131,6 +131,10 @@ export function revealExpanded(region: HTMLElement, smooth: boolean) {
   const block = region.parentElement;
   const header = region.previousElementSibling;
   if (!block || !(header instanceof HTMLElement)) return;
+  revealBlock(block, header, smooth);
+}
+
+export function revealBlock(block: HTMLElement, header: HTMLElement, smooth: boolean) {
   const scroller = scrollParent(block);
   if (!scroller) return;
   const view = scroller.getBoundingClientRect();

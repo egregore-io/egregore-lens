@@ -174,11 +174,12 @@ describe("Overview Action Board panel: a board card expands in place", () => {
     const ship = row("Ship it");
     const card = ship.closest("article")!;
     const column = ship.closest(".lens-project-action-column")!;
-    expect(ship.querySelector("svg.lens-project-action-caret")).toBeTruthy();
+    expect(ship.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(ship);
 
     const detail = screen.getByRole("region", { name: "Ship it" });
     expect(controlled(ship)).toBe(detail);
+    expect(ship.getAttribute("aria-expanded")).toBe("true");
     expect(detail.parentElement).toBe(card);
     expect(card.lastElementChild).toBe(detail);
     expect(detail.previousElementSibling?.contains(ship)).toBe(true);
@@ -283,11 +284,24 @@ describe("Overview Action Board panel: the block animates open and closed", () =
       return css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "s"))?.[1] ?? "";
     };
 
+    it("sizes the open task to its content, with page scrolling and sticky edit actions", () => {
+      expect(rule(".lens-board-detail-inline")).not.toMatch(/(?:^|;)\s*(max-)?height:/);
+      expect(rule(".lens-board-detail-inline .lens-board-detail-body")).toMatch(/overflow:\s*visible/);
+      expect(rule(".lens-board-detail-inline .lens-board-detail-footer")).toMatch(/position:\s*sticky/);
+      expect(rule(".lens-board-detail-inline .lens-board-detail-footer")).toMatch(/bottom:\s*var\(--board-visible-bottom, 0px\)/);
+      expect(rule(".lens-project-action-detail:focus-visible")).not.toMatch(/outline:\s*\d+px/);
+    });
+
+    it("wraps editor tabs and stacks field pairs in a narrow column", () => {
+      expect(rule(".lens-board-detail-tabs")).toMatch(/flex-wrap:\s*wrap/);
+      expect(rule(".lens-board-detail-field-pair")).toMatch(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,/);
+    });
+
     it("animates the block's rows from 0fr to 1fr, attached in the flow, and not at all under reduced motion", () => {
       expect(rule(".lens-project-action-expand")).toMatch(/grid-template-rows:\s*0fr/);
       expect(rule('.lens-project-action-expand[data-open="true"]')).toMatch(/grid-template-rows:\s*1fr/);
       expect(rule(".lens-project-action-expand-animated")).toMatch(/transition:[^;]*grid-template-rows/);
-      expect(rule(".lens-project-action-expand-inner")).toMatch(/overflow:\s*hidden/);
+      expect(rule(".lens-project-action-expand-inner")).toMatch(/overflow:\s*clip/);
       expect(css).toMatch(
         /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.lens-project-action-expand-animated[^{]*\{[^}]*transition:\s*none/,
       );
@@ -301,18 +315,17 @@ describe("Overview Action Board panel: the block animates open and closed", () =
 describe("Overview Action Board panel: the open row stays in view", () => {
   const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
 
-  it("scrolls its list the least it needs: as much of the block as fits, the row never out of view", () => {
+  it("scrolls the project page just enough to show both the row and as much of its detail as fits", () => {
     mockMotion(true);
-    const { container } = render(panel("list"));
-    const list = container.querySelector(".lens-project-action-list") as HTMLElement;
-    list.style.overflowY = "auto";
-    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
-    Object.defineProperty(list, "clientHeight", { configurable: true, value: 300 });
-    list.getBoundingClientRect = () => rect(100, 400) as DOMRect;
+    render(<div data-testid="project-page" style={{ overflowY: "auto" }}>{panel("list")}</div>);
+    const page = screen.getByTestId("project-page");
+    Object.defineProperty(page, "scrollHeight", { configurable: true, value: 900 });
+    Object.defineProperty(page, "clientHeight", { configurable: true, value: 300 });
+    page.getBoundingClientRect = () => rect(100, 400) as DOMRect;
     const scrollBy = vi.fn();
-    list.scrollBy = scrollBy as typeof list.scrollBy;
+    page.scrollBy = scrollBy;
 
-    // A row near the bottom of the list whose block is taller than the list.
+    // The row starts near the bottom of the page and its detail exceeds the viewport.
     const ship = row("Ship it");
     ship.getBoundingClientRect = () => rect(330, 366) as DOMRect;
     ship.parentElement!.getBoundingClientRect = () => rect(330, 800) as DOMRect;

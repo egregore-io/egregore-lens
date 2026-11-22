@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
   CalendarDays,
@@ -32,6 +33,7 @@ import {
   PRIORITY_LABEL,
   SOURCE_LABEL,
   STATUS_LABEL,
+  statusLabel,
   assigneeLabel,
   normalizeStringArray,
   projectTracks,
@@ -41,6 +43,7 @@ import {
   type DraftAction,
 } from "./actionBoardModel";
 import type { DraftField } from "./actionBoardDraft";
+import { revealBlock } from "./ActionBoardExpand";
 import { CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
@@ -108,9 +111,13 @@ function threadCountText(count: number | null): string {
   return count === 1 ? "1 comment thread" : `${count} comment threads`;
 }
 
+/** A row or card already supplies part of the detail header. */
+export type ActionDetailPlacement = "companion" | "page" | "overview-row" | "list-row" | "card";
+
 const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: label, label }));
 
 export function ActionDetail({
+  placement = "companion",
   editing,
   pendingSave,
   changingStatus,
@@ -136,6 +143,7 @@ export function ActionDetail({
   tracks = [],
   tracksUnavailable = false,
 }: {
+  placement?: ActionDetailPlacement;
   editing: boolean;
   pendingSave: boolean;
   changingStatus: boolean;
@@ -165,7 +173,19 @@ export function ActionDetail({
   /** No runtime: tracks cannot be read or set here. */
   tracksUnavailable?: boolean;
 }) {
+  const inline = placement !== "companion";
+  const showHeading = placement === "companion" || placement === "page";
+  const showAlias = showHeading || placement === "overview-row";
+  const showHeader = placement !== "card" || !editing;
   const [tab, setTab] = useState("Details");
+  const detailRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const detail = detailRef.current;
+    if (!inline || !editing || !detail) return;
+    detail.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+    revealBlock(detail, detail, false);
+  }, [inline, editing]);
+
   // Where this task's comments can be sent: its STORED project's linked
   // agents; the stored assignee preselects one only by its exact agent id.
   const commentDelivery = useProjectCommentDelivery({
@@ -173,7 +193,7 @@ export function ActionDetail({
     assigneeId: selected?.assignee.id ?? null,
   });
   if (!selected) {
-    return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
+    return null;
   }
   const waitingOn = waitingOnLabel(draft);
   const alias = selected.ref ?? null;
@@ -192,50 +212,53 @@ export function ActionDetail({
   };
 
   return (
-    <aside className="lens-board-detail-aside u-min-h-0" style={{ height: "100%" }}>
-      <div className="u-stack u-min-h-0" style={{ height: "100%" }}>
-        <div className="lens-board-detail-header">
+    <aside ref={detailRef} className={cn("lens-board-detail-aside", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}>
+      <div className="u-stack u-min-h-0">
+        <div className="lens-board-detail-header" hidden={!showHeader}>
           <div className="lens-board-detail-header-row u-row">
-            <IconButton
-              type="button"
-              className="lens-board-detail-back-btn"
-              aria-label="Close action detail"
-              title="Close action detail"
-              variant="ghost"
-              size="icon"
-              onClick={onClose}
-            >
-              <ArrowLeft className="lens-board-rail-heading-glyph" />
-            </IconButton>
-            {alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
-            <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
-              {actionDisplayTitle(stored)}
-            </h2>
-            {editing ? (
-              <Pill tone={statusTone(draft.status)}>{STATUS_LABEL[draft.status]}</Pill>
-            ) : (
+            {showHeading && (
+              <IconButton
+                type="button"
+                className="lens-board-detail-back-btn"
+                aria-label="Close action detail"
+                title="Close action detail"
+                variant="ghost"
+                size="icon"
+                onClick={onClose}
+              >
+                <ArrowLeft className="lens-board-rail-heading-glyph" />
+              </IconButton>
+            )}
+            {showAlias && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
+            {showHeading && (
+              <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
+                {actionDisplayTitle(stored)}
+              </h2>
+            )}
+            {placement !== "card" && editing && <Pill tone={statusTone(draft.status)}>{statusLabel(draft.status)}</Pill>}
+            {placement !== "card" && !editing && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
                     className="lens-board-pill"
                     data-tone={statusTone(stored.status)}
-                    aria-label={"Change status: " + STATUS_LABEL[stored.status]}
+                    aria-label={"Change status: " + statusLabel(stored.status)}
                     disabled={changingStatus || pendingSave}
                   >
-                    {STATUS_LABEL[stored.status]}
+                    {statusLabel(stored.status)}
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((status) => (
                     <DropdownMenuItem key={status} onSelect={() => onStatusChange(status)}>
-                      {STATUS_LABEL[status]}
+                      {statusLabel(status)}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
+            {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             {!editing && (
               <IconButton
                 title="Edit"
@@ -291,7 +314,7 @@ export function ActionDetail({
           ) : null}
           {editing ? (
             <>
-              <TabStrip ariaLabel="Edit task" activeId={tab} items={editTabs} onSelect={setTab} />
+              <TabStrip className="lens-board-detail-tabs" ariaLabel="Edit task" activeId={tab} items={editTabs} onSelect={setTab} />
               <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
                 {tab === "Details" && (
                   <div className="u-stack u-gap-3">
@@ -338,7 +361,7 @@ export function ActionDetail({
                       onChange={(priority) => onChange({ priority })}
                       options={PRIORITY_LABEL}
                     />
-                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                    <div className="lens-board-detail-field-pair u-gap-3">
                       <SelectField
                         label="Owner"
                         value={draft.owner}
@@ -444,7 +467,7 @@ export function ActionDetail({
                         />
                       </div>
                     </Field>
-                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                    <div className="lens-board-detail-field-pair u-gap-3">
                       <Field label="Scheduled start">
                         <Input
                           type="datetime-local"
@@ -506,7 +529,7 @@ export function ActionDetail({
                 )}
                 {tab === "Links" && (
                   <div className="u-stack u-gap-3">
-                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                    <div className="lens-board-detail-field-pair u-gap-3">
                       <Field label="Repo">
                         <Input
                           placeholder="Repository"
@@ -595,7 +618,7 @@ export function ActionDetail({
                     ) : null}
                     <div className="lens-board-detail-subcard">
                       <div className="lens-board-detail-subcard-title">Background run</div>
-                      <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                      <div className="lens-board-detail-field-pair u-gap-3">
                         <Field label="Run id">
                           <Input
                             value={draft.runId}
@@ -655,15 +678,18 @@ export function ActionDetail({
           ) : stored.description ? (
             <p className="lens-board-detail-description">{stored.description}</p>
           ) : null}
-          <CommentThreads
-            presentation="discussion"
-            label="Task comments"
-            subject={commentSubject}
-            delivery={commentDelivery}
-          />
+          <div hidden={editing}>
+            <CommentThreads
+              presentation="discussion"
+              label="Task comments"
+              subject={commentSubject}
+              delivery={commentDelivery}
+            />
+          </div>
         </div>
         {editing && (
           <div className="lens-board-detail-footer">
+            {!showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             <Button size="sm" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
             <Button size="sm" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
           </div>

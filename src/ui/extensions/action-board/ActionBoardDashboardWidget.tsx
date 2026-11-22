@@ -14,7 +14,7 @@ import type {
   ProjectDashboardWidgetRenderProps,
   ProjectMeta,
 } from "@/ui/extensions/host";
-import { actionDisplayTitle } from "./actionBoardModel";
+import { actionDisplayTitle, statusLabel } from "./actionBoardModel";
 import { updateActionBoardItem, writeSelectedActionId } from "./actionBoardStore";
 
 const MAX_VISIBLE_ACTIONS = 8;
@@ -120,7 +120,7 @@ function ActionRow({
   onComplete: (item: PersistedActionItem) => void;
   onOpen: (item: PersistedActionItem) => void;
 }) {
-  const stage = actionStage(item);
+  const status = completed ? "done" : item.status;
   const title = actionDisplayTitle(item);
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
@@ -142,8 +142,12 @@ function ActionRow({
         <span className="lens-projects-row-title">{title}</span>
       </button>
       <TaskDiscussionMark taskId={item.id} />
-      <span className="lens-projects-stage-chip" data-stage={completed ? "plain" : stage.tone}>
-        {completed ? "done" : stage.label}
+      <span
+        className="lens-projects-stage-chip"
+        data-stage={stageTone(status, item)}
+        title={item.metadata?.waiting_on === "user" ? "Waiting on you" : undefined}
+      >
+        {statusLabel(status)}
       </span>
       <span className="lens-projects-action-col">{actionAgent(item)}</span>
       <span className="lens-projects-act-when">
@@ -188,18 +192,10 @@ function groupActionsByProject(
   });
 }
 
-function actionStage(item: PersistedActionItem): {
-  label: string;
-  tone: "active" | "waiting" | "plain";
-} {
-  if (`${item.metadata?.waiting_on ?? ""}` === "user") {
-    return { label: "waiting on you", tone: "waiting" };
-  }
-  if (item.status === "in_progress") return { label: "executing", tone: "active" };
-  if (item.status === "in_review") return { label: "in review", tone: "plain" };
-  if (item.status === "blocked") return { label: "blocked", tone: "waiting" };
-  if (item.status === "todo") return { label: "staged", tone: "plain" };
-  return { label: "backlog", tone: "plain" };
+function stageTone(status: PersistedActionItem["status"], item: PersistedActionItem) {
+  if (status === "done") return "plain";
+  if (item.metadata?.waiting_on === "user" || status === "blocked") return "waiting";
+  return status === "in_progress" ? "active" : "plain";
 }
 
 function actionAgent(item: PersistedActionItem): string {

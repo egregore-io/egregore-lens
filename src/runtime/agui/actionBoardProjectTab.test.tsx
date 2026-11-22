@@ -195,8 +195,13 @@ describe("Action Board in a project tab", () => {
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     fireEvent.click(tab().getByText("Wire it"));
-    const detail = await tab().findByRole("heading", { name: "Wire it" });
-    expect(detail).toBeTruthy();
+    const detail = await tab().findByRole("region", { name: "Wire it" });
+    const row = tab().getByRole("button", { name: "Close Wire it" });
+    expect(row.nextElementSibling).toBe(detail);
+    expect(tab().getAllByRole("button", { name: "Copy task alias T-1" })).toHaveLength(1);
+    expect(row.getAttribute("aria-controls")).toBe(detail.id);
+    expect(detail.querySelector("h2")).toBeNull();
+    expect(row.closest(".u-scroll-y")).toBeNull();
     expect(tab().queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(openSurface).not.toHaveBeenCalled();
     expect(navigateTo).not.toHaveBeenCalled();
@@ -208,8 +213,8 @@ describe("Action Board in a project tab", () => {
     fireEvent.click(tab().getByRole("button", { name: "Save" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { title: "Wire it well" } }));
 
-    fireEvent.click(tab().getByRole("button", { name: "Close action detail" }));
-    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
+    fireEvent.click(await tab().findByRole("button", { name: "Close Wire it well" }));
+    expect(tab().queryByRole("region", { name: "Wire it well" })).toBeNull();
   });
 
   it("never shares selection with the global board or its detail, either way", async () => {
@@ -225,7 +230,7 @@ describe("Action Board in a project tab", () => {
     // The tab does not adopt the global selection.
     expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
     fireEvent.click(tab().getByText("Wire it"));
-    await waitFor(() => expect(tab().getByRole("heading", { name: "Wire it" })).toBeTruthy());
+    await waitFor(() => expect(tab().getByRole("region", { name: "Wire it" })).toBeTruthy());
     // The global key and the global detail still hold the global selection.
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
     const globalDetail = within(screen.getByTestId("global-detail"));
@@ -234,7 +239,7 @@ describe("Action Board in a project tab", () => {
     const globalBoard = within(screen.getByTestId("global-board"));
     fireEvent.click(globalBoard.getByText("Other project"));
     await waitFor(() => expect(globalDetail.getByRole("heading", { name: "Other project" })).toBeTruthy());
-    expect(tab().getByRole("heading", { name: "Wire it" })).toBeTruthy();
+    expect(tab().getByRole("region", { name: "Wire it" })).toBeTruthy();
     // Nothing new is stored for the tab: the global state stays byte-compatible.
     expect(Object.keys(window.localStorage).filter((key) => /project-tab|:p1/.test(key))).toEqual([]);
   });
@@ -248,6 +253,12 @@ describe("Action Board in a project tab", () => {
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
     fireEvent.click(tab().getByText("Wire it"));
+    const detail = await tab().findByRole("region", { name: "Wire it" });
+    const card = within(detail.closest("article")!);
+    expect(card.getAllByRole("button", { name: "Copy task alias T-1" })).toHaveLength(1);
+    expect(card.queryByRole("button", { name: /^Change status/ })).toBeNull();
+    expect(card.getByRole("combobox", { name: "Move Wire it" })).toBeTruthy();
+    expect(detail.closest(".lens-board-kanban-col")?.contains(tab().getByRole("button", { name: "Close Wire it" }))).toBe(true);
     view.rerender(
       <Bridge>
         <Tab projectId="p2" projectName="Project Two" />
@@ -271,7 +282,23 @@ describe("Action Board in a project tab", () => {
         <Tab openItemId="a2" />
       </Bridge>,
     );
-    await waitFor(() => expect(tab().getByRole("heading", { name: "Ship it" })).toBeTruthy());
+    await waitFor(() => expect(tab().getByRole("region", { name: "Ship it" })).toBeTruthy());
+  });
+
+  it.each(["calendar", "search"])("keeps a selected task readable in the page when %s has no host row", async (cause) => {
+    render(<Bridge><Tab openItemId="a2" /></Bridge>);
+    await tab().findByRole("region", { name: "Ship it" });
+    if (cause === "calendar") {
+      fireEvent.click(tab().getByRole("button", { name: "Calendar" }));
+    } else {
+      fireEvent.change(tab().getByPlaceholderText("Search actions..."), { target: { value: "Unmatched" } });
+    }
+    const detail = within(tab().getByRole("region", { name: "Ship it" }));
+    expect(detail.getByRole("heading", { name: "Ship it" })).toBeTruthy();
+    expect(detail.getByRole("button", { name: "Close action detail" })).toBeTruthy();
+    expect(detail.getByRole("complementary").classList.contains("lens-board-detail-inline")).toBe(true);
+    fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    expect(detail.getByRole("tab", { name: "Details" })).toBe(document.activeElement);
   });
 
   it("creates a new task in the locked project", async () => {

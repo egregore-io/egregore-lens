@@ -14,4 +14,32 @@ describe("Projects dashboard responsive contract", () => {
     expect(rule(".lens-projects-nerve-path")).toContain("min-width: 0");
     expect(rule(".lens-projects-nerve-path")).toContain("overflow-wrap: anywhere");
   });
+
+  it("lays decision cards on the Needs attention row grid and collapses them in a narrow panel", () => {
+    expect(css).toMatch(/\.lens-projects-home-rows > div,\s*\.lens-projects-decision\s*\{[^}]*grid-template-columns: 6\.5rem minmax\(0, 1fr\) minmax\(7rem, auto\)/);
+    expect(rule(".lens-projects-decision")).toContain('"ref title meta"');
+    // The actions area (row 2, column 3) is reserved for the S3 writes and empty now.
+    expect(rule(".lens-projects-decision")).toContain('". options actions"');
+    expect(rule(".lens-projects-decisions")).toContain("container-type: inline-size");
+    const narrow = css.match(/@container \(max-width: 520px\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    expect(narrow).toContain(".lens-projects-decision");
+    expect(narrow).toContain('"title title"');
+  });
+
+  it("truncates a long decision title and option instead of widening the card", () => {
+    const title = rule(".lens-projects-decision-title");
+    expect(title).toContain("min-width: 0");
+    expect(title).toContain("text-overflow: ellipsis");
+    const option = rule(".lens-projects-decision-options > li");
+    expect(option).toContain("min-width: 0");
+    expect(option).toContain("text-overflow: ellipsis");
+  });
+
+  it("keeps the confirmed-zero line quiet and bounds an open detail body", () => {
+    expect(rule(".lens-projects-decisions-quiet")).toContain("min-height: 0");
+    const body = rule(".lens-projects-decision-detail-body");
+    expect(body).toContain("max-height: 20rem");
+    expect(body).toContain("overflow: auto");
+    expect(rule(".lens-projects-decision-context")).toContain("white-space: pre-wrap");
+  });
 });

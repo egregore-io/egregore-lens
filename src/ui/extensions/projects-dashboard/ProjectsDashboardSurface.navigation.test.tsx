@@ -16,6 +16,7 @@ const {
   mockAddScopedRuntimeLink,
   mockRemoveScopedRuntimeLink,
   runtimeStub,
+  decisionsReader,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -32,6 +33,7 @@ const {
   mockAddScopedRuntimeLink: vi.fn(),
   mockRemoveScopedRuntimeLink: vi.fn(),
   runtimeStub: { current: null as unknown },
+  decisionsReader: { current: null as unknown },
 }));
 
 vi.mock("@/runtime", () => ({
@@ -53,6 +55,10 @@ vi.mock("@/ui/design/primitives", () => ({
     React.createElement("button", props, children),
   Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
     React.createElement("textarea", props),
+  Disclosure: ({ label, children }: { label: React.ReactNode; children: React.ReactNode }) =>
+    React.createElement("details", null, React.createElement("summary", null, label), children),
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 vi.mock("@/ui/extensions/host", async () => {
@@ -135,6 +141,8 @@ vi.mock("@/ui/extensions/host", async () => {
       marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
     }),
     useOpenExtensionSurface: () => vi.fn(),
+    useOpenDecisionsReader: () => decisionsReader.current,
+    surfaceUserActionError: vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),
   };
 });
@@ -169,6 +177,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     extensionRegistry.listeners.clear();
     storageState.clear();
     projectIntegrations.splice(0);
+    decisionsReader.current = null;
   });
 
   it("shows Overview/Metrics and keeps only one project bento expanded", async () => {
@@ -258,6 +267,135 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByText("action-board:summary")).toBeNull();
   });
 
+  it("adds Decisions as the third project tab, with the open count on the tab and the panel only there", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    decisionsReader.current = vi.fn();
+    const owners: unknown[] = [];
+    const decision = {
+      id: "d1",
+      ref: "D-3",
+      project_id: "project-1",
+      track_id: null,
+      title: "Ship the rail fix?",
+      context: "",
+      area: "",
+      options: [{ key: "a", label: "Ship now", description: "" }],
+      recommended_key: "a",
+      recommendation: "",
+      state: "open",
+      origin: "local_user",
+      asked_by: { type: "user", id: "user", label: "User" },
+      answer: null,
+      revision: 1,
+      created_at: 1,
+      updated_at: 1,
+      decided_at: null,
+    };
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        title: "Action Board",
+        contract: "lens.project-action-board",
+        version: 1,
+        goToLabel: "Go to Action Board",
+        Render: () => React.createElement("div", null, "board"),
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        decisions: {
+          subscribe: (owner: unknown) => {
+            owners.push(owner);
+            return () => undefined;
+          },
+          getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: [decision], openTotal: 3, readAt: 1 }),
+          refresh: vi.fn(),
+        },
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const tabs = await screen.findAllByRole("tab");
+    expect(tabs.map((tab) => tab.getAttribute("data-project-dashboard-tab"))).toEqual([
+      "overview",
+      "metrics",
+      "decisions",
+    ]);
+    // The count is read while the tab is not selected, through the same owner.
+    const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
+    expect(decisionsTab.textContent).toBe("Decisions3");
+    expect(owners).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    const metricsTab = screen.getByRole("tab", { name: "Metrics" });
+    fireEvent.click(metricsTab);
+    fireEvent.keyDown(metricsTab, { key: "ArrowRight" });
+    expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(decisionsTab);
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.getAttribute("aria-labelledby")).toBe("project-dashboard-tab-decisions");
+    expect(screen.getByRole("region", { name: "Needs you" })).toBeTruthy();
+    expect(screen.getByRole("article", { name: "D-3 Ship the rail fix?" })).toBeTruthy();
+    expect(screen.queryByText("NOW")).toBeNull();
+    expect(owners).toHaveLength(1);
+    fireEvent.keyDown(decisionsTab, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "End" });
+    expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows an unknown count on the Decisions tab when decisions are unavailable", async () => {
+    mockGetProject.mockResolvedValue(null);
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const tab = await screen.findByRole("tab", { name: "Decisions, open count unknown" });
+    expect(tab.textContent).toBe("Decisions?");
+    fireEvent.click(tab);
+    expect(screen.getByRole("alert").textContent).toContain("Decisions are not available in this window.");
+  });
+
   it("renders the Concept B aggregate without the legacy widget host", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
@@ -288,6 +426,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByText("Context budget")).toBeTruthy();
     expect(screen.getByText("Across projects")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
+    // The all-projects view has no tab strip: no Decisions tab or panel there.
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
 
     expect(screen.queryByTestId("project-tile")).toBeNull();
   });

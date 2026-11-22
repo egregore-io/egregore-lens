@@ -31,6 +31,10 @@ export const compositionKeysStayWithTheIme: Extension = ViewPlugin.fromClass(
 // compositionstart until the next ordinary key press, text input is inserted
 // as CodeMirror would insert it, ahead of the adapter's handler: never a vim
 // command, inserted once, no register touched. Only with vim attached.
+//
+// `committed` runs after composed text went in, so vim can drop a command
+// left pending before the composition (d, r, f, a count, a register): it
+// must neither run on the next key nor read the composed text.
 const composition = ViewPlugin.fromClass(
   class {
     active = false;
@@ -51,13 +55,16 @@ const composition = ViewPlugin.fromClass(
   },
 );
 
-export const composedTextStaysText: Extension = [
-  composition,
-  Prec.highest(
-    EditorView.inputHandler.of((view, _from, _to, _text, insert) => {
-      if (!view.plugin(composition)?.active) return false;
-      view.dispatch(insert());
-      return true;
-    }),
-  ),
-];
+export function composedTextStaysText(committed: (view: EditorView) => void): Extension {
+  return [
+    composition,
+    Prec.highest(
+      EditorView.inputHandler.of((view, _from, _to, text, insert) => {
+        if (!view.plugin(composition)?.active) return false;
+        view.dispatch(insert());
+        if (text !== "") committed(view);
+        return true;
+      }),
+    ),
+  ];
+}

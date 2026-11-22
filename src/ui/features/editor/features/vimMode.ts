@@ -49,7 +49,13 @@ const nextIn = (line: Line, pos: number) => line.from + findClusterBreak(line.te
 const prevIn = (line: Line, pos: number) => line.from + findClusterBreak(line.text, pos - line.from, false);
 // The start of a line's last character (vim's Normal-mode cursor never sits past it).
 const lastOf = (line: Line) => (line.length ? prevIn(line, line.to) : line.from);
-const firstNonBlank = (line: Line) => Math.min(lastOf(line), line.from + line.text.search(/\S|$/));
+// The first character (cluster) that does not start with white space; a
+// space carrying a combining mark is white space.
+const firstNonBlank = (line: Line) => {
+  let pos = line.from;
+  while (pos < lastOf(line) && /^\s/.test(line.text.slice(pos - line.from, nextIn(line, pos) - line.from))) pos = nextIn(line, pos);
+  return pos;
+};
 const columnOf = (line: Line, pos: number) => {
   let column = 0;
   for (let p = line.from; p < pos; p = nextIn(line, p)) column += 1;
@@ -124,7 +130,9 @@ const wordEnd: Command = (view) => {
   let pos = next(state.doc, start.head);
   while (kindAt(state, pos) === 0) pos = next(state.doc, pos);
   const kind = kindAt(state, pos);
-  if (kind < 0) return true;
+  // No word end left (only white space follows): the last position, as
+  // editable vim does.
+  if (kind < 0) return forwardTo(start, state.doc.length);
   while (kindAt(state, next(state.doc, pos)) === kind) pos = next(state.doc, pos);
   return forwardTo(start, pos);
 };
@@ -162,6 +170,43 @@ const readOnlyMotions: Extension = [
     { key: "G", run: docLastLine },
   ]),
 ];
+
+// A command left pending in Normal or Visual mode when a composition
+// commits is abandoned, as vim's own clearInputState does: a fresh input
+// state, no literal expected, and the command-done signal (the adapter
+// clears its status). Nothing runs, no register or count is touched, the
+// mode stays. Not in Insert mode, and only when something is pending.
+type PendingVim = {
+  insertMode?: boolean;
+  expectLiteralNext?: boolean;
+  inputState?: {
+    constructor: new () => unknown;
+    keyBuffer: unknown[];
+    operator: unknown;
+    motion: unknown;
+    prefixRepeat: unknown[];
+    motionRepeat: unknown[];
+    registerName?: string;
+  };
+};
+const abandonPendingCommand = (module: VimModule) => (view: EditorView) => {
+  const cm = module.getCM(view);
+  const vim = (cm as unknown as { state?: { vim?: PendingVim } } | null)?.state?.vim;
+  const pending = vim?.inputState;
+  if (!cm || !vim || !pending || vim.insertMode) return;
+  const somethingPending =
+    vim.expectLiteralNext ||
+    pending.keyBuffer.length > 0 ||
+    pending.operator != null ||
+    pending.motion != null ||
+    pending.prefixRepeat.length > 0 ||
+    pending.motionRepeat.length > 0 ||
+    pending.registerName !== undefined;
+  if (!somethingPending) return;
+  vim.inputState = new pending.constructor() as PendingVim["inputState"];
+  vim.expectLiteralNext = false;
+  module.CodeMirror.signal(cm, "vim-command-done", "composition");
+};
 
 // :w is defined once per loaded vim module and saves the editor that asked,
 // through that editor's own save path, once.
@@ -268,7 +313,7 @@ export class VimMode {
         saveFor.set(view, this.save);
         view.dispatch({
           effects: this.compartment.reconfigure([
-            composedTextStaysText,
+            composedTextStaysText(abandonPendingCommand(module)),
             // Visual block (Ctrl-V) is one selection range per line; without
             // this CodeMirror merges them into one. Only while vim is on.
             EditorState.allowMultipleSelections.of(true),

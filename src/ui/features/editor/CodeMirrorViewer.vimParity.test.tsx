@@ -67,6 +67,41 @@ const mode = (cm: CM) => (cm as never as { state: { vim: { insertMode: boolean; 
 const LINE0 = "one two.three four";
 const DOC = [LINE0, "five six", "", "seven (eight nine) ten", 'last "quoted text" end'].join("\n");
 
+describe("read-only w b e land where editable vim does, on ASCII text", () => {
+  const DOCS = ["one   ", "a\n", "one two.three  four\n\nfive", "  x y\n  z", "a.b c"];
+  const walk = (press: (key: string) => void, head: () => number, key: string, times: number) => {
+    const seen: number[] = [];
+    for (let i = 0; i < times; i += 1) {
+      press(key);
+      seen.push(head());
+    }
+    return seen;
+  };
+  for (const doc of DOCS) {
+    for (const [key, startAtEnd] of [["w", false], ["e", false], ["b", true]] as const) {
+      it(`${key} through ${JSON.stringify(doc)}`, async () => {
+        const vimView = await editor(doc);
+        if (startAtEnd) press(vimView.cm, "G$");
+        const expected = walk((k) => press(vimView.cm, k), () => vimView.view.state.selection.main.head, key, 6);
+        cleanup();
+        Vim.resetVimGlobalState_();
+        window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorPreview: true, editorVim: true }));
+        const { container } = render(<CodeMirrorViewer contents={doc} path="/w/p.md" />);
+        const view = viewOf(container);
+        const domPress = (k: string) =>
+          act(() => {
+            fireEvent.keyDown(view.contentDOM, { key: k });
+          });
+        if (startAtEnd) {
+          domPress("G");
+          domPress("$");
+        }
+        expect(walk(domPress, () => view.state.selection.main.head, key, 6)).toEqual(expected);
+      });
+    }
+  }
+});
+
 describe("modes", () => {
   it("normal -> insert -> normal; replace one char (r) and Replace mode (R)", async () => {
     const { view, cm } = await editor("abc");

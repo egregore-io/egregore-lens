@@ -420,6 +420,121 @@ describe("composition stays text, through the input path", () => {
     expect(view.state.doc.toString()).toBe("xone");
   });
 
+  // A command left pending when a composition is committed is abandoned, not
+  // executed, and does not arm the next key.
+  const pendingThenCompose = async (prefix: string[]) => {
+    const { container } = render(<CodeMirrorViewer contents="one two" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => view.focus());
+    Vim.getRegisterController().pushText("a", "yank", "named", false, false);
+    // A yank into "a also fills the unnamed register; then set it apart.
+    Vim.getRegisterController().pushText('"', "yank", "kept", false, false);
+    const registers = () => ['"', "a", "0", "-"].map((name) => Vim.getRegisterController().getRegister(name).toString());
+    const before = registers();
+    act(() => {
+      for (const key of prefix) fireEvent.keyDown(view.contentDOM, { key });
+      fireEvent.compositionStart(view.contentDOM);
+    });
+    inputText(view, "あ", 0);
+    act(() => {
+      fireEvent.compositionEnd(view.contentDOM, { data: "あ" });
+    });
+    // Past jsdom's Safari key drop after compositionend (see the control below).
+    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    const press = (key: string) =>
+      act(() => {
+        fireEvent.keyDown(view.contentDOM, { key });
+      });
+    return { view, press, registers, before };
+  };
+  for (const [prefix, next, head] of [
+    [["d"], "l", 2],
+    [["r"], "l", 2],
+    [["f"], "w", 5],
+    [["t"], "w", 5],
+    [["d", "i"], "l", 2],
+  ] as const) {
+    it(`a pending ${prefix.join("")} is abandoned when a composition commits: ${next} then just moves`, async () => {
+      const { view, press, registers, before } = await pendingThenCompose([...prefix]);
+      expect(before.slice(0, 2)).toEqual(["kept", "named"]);
+      expect(view.state.doc.toString()).toBe("あone two");
+      press(next);
+      expect(view.state.doc.toString()).toBe("あone two");
+      expect(view.state.selection.main.head).toBe(head);
+      expect(registers()).toEqual(before);
+    });
+  }
+
+  it("the same through CodeMirror's DOM observer: d, a composed あ read from the DOM, then l only moves", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one two" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => view.focus());
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "d" });
+      fireEvent.compositionStart(view.contentDOM);
+    });
+    const textNode = view.contentDOM.querySelector(".cm-line")!.firstChild as globalThis.Text;
+    await act(async () => {
+      textNode.data = "あone two";
+      document.getSelection()!.collapse(textNode, 1);
+      (view as never as { observer: { flush(): void } }).observer.flush();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    act(() => {
+      fireEvent.compositionEnd(view.contentDOM, { data: "あ" });
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "l" });
+    });
+    expect(view.state.doc.toString()).toBe("あone two");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("no count leaks past a commit: 3, compose, x deletes one character", async () => {
+    const { view, press } = await pendingThenCompose(["3"]);
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    press("x");
+    expect(view.state.doc.toString()).toBe("あne two");
+  });
+
+  it('no register choice leaks past a commit: "a, compose, yy fills the unnamed register, not a', async () => {
+    const { press, registers } = await pendingThenCompose(['"', "a"]);
+    press("y");
+    press("y");
+    expect(registers().slice(0, 2)).toEqual(["あone two\n", "named"]);
+  });
+
+  it("Insert mode: a committed composition is inserted and Insert mode stays", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "i" });
+      fireEvent.compositionStart(view.contentDOM);
+    });
+    inputText(view, "あ", 0);
+    act(() => {
+      fireEvent.compositionEnd(view.contentDOM, { data: "あ" });
+    });
+    expect(view.state.doc.toString()).toBe("あone");
+    expect((getCM(view) as never as { state: { vim: { insertMode: boolean } } }).state.vim.insertMode).toBe(true);
+  });
+
+  it("controls without an input method: d then l is still vim's dl", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one two" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "d" });
+      fireEvent.keyDown(view.contentDOM, { key: "l" });
+    });
+    expect(view.state.doc.toString()).toBe("ne two");
+  });
+
   it("a composition update then a cancel (nothing committed) changes nothing", async () => {
     const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
     await settle();
@@ -533,9 +648,30 @@ describe("read-only motions land on character boundaries", () => {
     expect(head()).toBe(2);
     press("e");
     expect(head()).toBe(2);
+    // From "a" there is no next word end: e goes to the last position, as
+    // editable vim does.
     put(0);
     press("e");
-    expect(head()).toBe(0);
+    expect(head()).toBe(2);
+  });
+
+  it("e with only trailing white space left goes to the last position, as editable vim does", async () => {
+    const { press, head } = await readOnly("one   ");
+    press("e");
+    expect(head()).toBe(2);
+    press("e");
+    expect(head()).toBe(5);
+  });
+
+  it("^, gg and G land on a character boundary after a white-space-led cluster (space + combining accent)", async () => {
+    const { press, head, put } = await readOnly(" \u0301x\n \u0301y");
+    put(1 + 2);
+    press("^");
+    expect(head()).toBe(2);
+    press("G");
+    expect(head()).toBe(6);
+    press("g", "g");
+    expect(head()).toBe(2);
   });
 
   it("gg and G go to the first non-blank, as vim's default does", async () => {

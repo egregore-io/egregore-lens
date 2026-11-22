@@ -41,6 +41,7 @@ import {
   openDeclaredSideSurface,
   openProjectIntegrationSide,
 } from "./projectIntegrationSideOpen";
+import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -394,6 +395,7 @@ function dispatchTerminalOpen(
 export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
+  useEffect(registerTaskDiscussionResolver, []);
   const { openPluginAccessReview } = useSettings();
   const reviewTarget = useRef({ navigation, openPluginAccessReview });
   useLayoutEffect(() => {
@@ -424,8 +426,18 @@ export function PluginNavBridge() {
       // view, so recording a side-slot surface (e.g. a right-rail inspector)
       // as the history head leaves head≠main forever and trips the §5.6.3
       // nav-head invariant. Non-main surfaces open directly into the layout.
-      const slot = getExtensionSurface(extensionId, surfaceId)?.surface
-        .preferredSlot;
+      const match = getExtensionSurface(extensionId, surfaceId);
+      if (match?.extension.projectIntegrations.some(entry => entry.taskDiscussionSurfaceId === surfaceId)) {
+        try {
+          openTaskDiscussionSide(layout, extensionId, surfaceId, params);
+        } catch (error) {
+          surfaceUserActionError(error, {
+            area: "plugins", action: `${extensionId}:nav`, message: "Could not open the task discussion",
+          });
+        }
+        return;
+      }
+      const slot = match?.surface.preferredSlot;
       if (slot && slot !== "main") {
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,

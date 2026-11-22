@@ -114,6 +114,7 @@ const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: 
 
 export function ActionDetail({
   placement = "companion",
+  initialThreadRef,
   editing,
   pendingSave,
   changingStatus,
@@ -140,6 +141,7 @@ export function ActionDetail({
   tracksUnavailable = false,
 }: {
   placement?: ActionDetailPlacement;
+  initialThreadRef?: string;
   editing: boolean;
   pendingSave: boolean;
   changingStatus: boolean;
@@ -656,6 +658,7 @@ export function ActionDetail({
           ) : null}
           <div hidden={editing}>
             <CommentThreads
+              initialThreadRef={initialThreadRef}
               presentation="discussion"
               label="Task comments"
               subject={commentSubject}

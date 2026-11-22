@@ -4,6 +4,7 @@ import {
   ActionBoardDetailSurface,
   ActionBoardHeaderControls,
   ActionBoardSurface,
+  ActionBoardTaskSurface,
 } from "./ActionBoardSurface";
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
 import { ActionBoardRail } from "./ActionBoardRail";
@@ -48,6 +49,17 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     // panel) and must NOT be restorable.
     restorableParams: ["filter", "project", "projectId", "q", "track", "view", "taskRef"],
     Render: ActionBoardSurface,
+  });
+  host.surfaces.register({
+    id: "action-board-task",
+    label: "Action Board task",
+    description: "A task and its linked comment thread.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    regionClaim: "shared",
+    restorableParams: ["taskRef", "threadRef"],
+    Render: ActionBoardTaskSurface,
   });
   host.surfaces.register({
     id: "action-board-detail",

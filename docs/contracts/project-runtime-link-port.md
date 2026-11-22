@@ -759,6 +759,14 @@ transports the body verbatim. The C39 encoder owns its contents.
 The recipient runs the command embedded in the C39 envelope to post a reply
 directly to the Lens thread store. Nexus handles the outgoing DM only.
 
+The bundled Action Board names its independent task surface in
+`ProjectIntegrationContribution.taskDiscussionSurfaceId`. This host-only
+field lets the workbench accept a qualified open for that surface with
+`taskRef` and `threadRef` through the existing extension-open capability.
+The host constructs the local discussion binding for that pair. Its identity
+and reply destination survive changes to the selected board task, project
+or agent. See the [comment tile and task tab contract](./comment-threads-ui.md#sending-to-an-agent).
+
 ## Decisions source (Needs you)
 
 The Projects dashboard shows the user's OPEN decisions

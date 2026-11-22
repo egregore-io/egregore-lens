@@ -1,0 +1,71 @@
+import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
+import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
+import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
+import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
+
+/** C40 discussions have a durable message address but no runtime session. */
+export function registerTaskDiscussionResolver() {
+  return registerChatPaneBindingResolver({
+    id: TASK_DISCUSSION_RESOLVER_ID,
+    resolve(binding) {
+      const refs = taskDiscussionRefs(binding.target);
+      return refs ? { binding, chatId: `${refs.taskRef}/${refs.threadRef}` } : null;
+    },
+  });
+}
+
+export function openTaskDiscussionSide(
+  layout: LayoutPort,
+  extensionId: string,
+  surfaceId: string,
+  params: Readonly<Record<string, unknown>>,
+) {
+  const refs = taskDiscussionRefs(params);
+  if (!refs) throw new Error("Invalid task discussion address");
+  const [input] = buildExtensionSurfaceOpenInputs({
+    extensionId, surfaceId, params: refs, title: refs.taskRef,
+    chatBinding: { resolverId: TASK_DISCUSSION_RESOLVER_ID, target: refs },
+  });
+  if (!input?.surfaceId || input.regionAffinity !== "right" || input.regionClaim !== "shared" || input.companionOf) {
+    throw new Error("Task discussions require an independent shared right-panel surface");
+  }
+
+  const state = layout.state;
+  const id = input.surfaceId;
+  const floating = state.floating.find(overlay => overlay.ref.surfaceId === id);
+  if (floating) {
+    layout.focusFloatingSurface(floating.id);
+    return;
+  }
+  // TileFrame focuses the pointer's pane on mouse-down. Native keyboard
+  // activation identifies the chip's pane even without a preceding mouse-down.
+  const origin = document.activeElement?.closest("[data-surface-id]")?.getAttribute("data-surface-id") ??
+    state.activeSurfaceId;
+  const originSurface = state.surfaces[origin];
+  const originRegion = originSurface?.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID
+    ? findSurfaceRegion(state, origin) : null;
+  const destination = originRegion === "right" ? "bottom" : "right";
+  const existing = state.surfaces[id];
+  const region = existing && state.regions[existing.regionAffinity];
+  if (region && region.mode !== "open" && region.id !== "main" && region.id !== "left") {
+    layout.restoreRegion(region.id);
+  }
+  // Keep the canonical id independent of the tab's placement. A maximized
+  // chat covers all tiled regions, so reveal the task in the floating layer.
+  if (!existing) layout.openSurface({ ...input, regionAffinity: destination });
+  if (state.maximized?.surfaceId === origin) {
+    layout.floatSurface(id);
+    return;
+  }
+  if (region) {
+    const originLeaf = originRegion === region.id ? findLeaf(region.tree, origin) : null;
+    if (region.id === "main" || (originLeaf && originLeaf === findLeaf(region.tree, id))) {
+      // Only one tab in a leaf stays mounted. Rehome the existing task so
+      // refocusing it can keep the initiating side chat and its draft alive.
+      layout.moveSurface(id, destination);
+      if (originLeaf) layout.focusSurface(origin);
+    }
+    layout.focusSurface(id);
+  }
+}

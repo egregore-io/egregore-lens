@@ -9,6 +9,7 @@ import type {
   ExtensionSurfaceRenderProps,
   ProjectIntegrationProjectViewProps,
 } from "@/ports";
+import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import {
   TaskDiscussionSummaries,
   getMessages,
@@ -39,6 +40,7 @@ import {
 import {
   backendRefusalText,
   commentThreadsBlockingDelete,
+  createMemoryBoardScope,
   deleteActionBoardItem,
   globalActionBoardSelection,
   hideActionBoardDetail,
@@ -47,6 +49,7 @@ import {
   saveActionBoardItem,
   updateActionBoardItem,
   usePersistentActionItems,
+  useActionBoardTask,
   useActionBoardTracks,
   useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
@@ -781,22 +784,77 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   return <ActionBoardDetailPanel selection={globalActionBoardSelection} onClose={close} />;
 }
 
+/** A right-panel tab has its own task and draft, including when the board is closed. */
+export function ActionBoardTaskSurface({ contract, pane }: ExtensionSurfaceRenderProps) {
+  const binding = pane.chatBinding;
+  const target = taskDiscussionRefs(binding?.target);
+  if (binding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !target ||
+      target.taskRef !== contract.params.taskRef || target.threadRef !== contract.params.threadRef) {
+    return <p role="alert">Task discussion unavailable.</p>;
+  }
+  return <BoundTaskDetail key={target.taskRef + "/" + target.threadRef} {...target} contract={contract} />;
+}
+
+function BoundTaskDetail({ taskRef, threadRef, contract }: {
+  taskRef: string;
+  threadRef: string;
+  contract: ExtensionSurfaceRenderProps["contract"];
+}) {
+  const { task, loaded } = useActionBoardTask(taskRef);
+  const taskId = task?.id ?? null;
+  const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
+  const title = task ? `${task.ref} · ${actionDisplayTitle(task)}` : null;
+  const { updateParams, close } = contract.actions;
+  useEffect(() => {
+    if (title && title !== contract.title) updateParams({}, { title });
+  }, [title, contract.title, updateParams]);
+
+  if (!task) {
+    return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
+  }
+  return (
+    <ActionBoardItemDetail
+      selected={task}
+      selectedId={task.id}
+      selection={selection}
+      initialThreadRef={threadRef}
+      onClose={close}
+    />
+  );
+}
+
 /**
  * The task detail editor of one board instance, bound to that instance's
  * selection: the global companion, the project tab's inline detail and the
  * Overview panel's expanded task.
  */
-export function ActionBoardDetailPanel({
-  placement = "companion",
-  selection,
-  onClose,
-}: {
+type DetailPanelProps = {
   placement?: ActionDetailPlacement;
   selection: ActionBoardSelection;
   onClose(): void;
-}) {
+};
+
+export function ActionBoardDetailPanel({ selection, onClose, placement }: DetailPanelProps) {
   const [items] = usePersistentActionItems();
-  const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
+  const selectedId = useSyncExternalStore(selection.subscribe, selection.read, selection.read);
+  const selected = items.find((item) => item.id === selectedId) ?? null;
+  useEffect(() => {
+    if (selectedId === null) onClose();
+  }, [onClose, selectedId]);
+  return (
+    <ActionBoardItemDetail
+      placement={placement} selected={selected} selectedId={selectedId} selection={selection} onClose={onClose}
+    />
+  );
+}
+
+function ActionBoardItemDetail({
+  placement = "companion", selection, selected, selectedId, initialThreadRef, onClose,
+}: DetailPanelProps & {
+  selected: ActionItem | null;
+  selectedId: string | null;
+  initialThreadRef?: string;
+}) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
   const editRevision = useRef(0);
@@ -806,10 +864,6 @@ export function ActionBoardDetailPanel({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
-  const selected = useMemo(
-    () => items.find((item) => item.id === selectedId) ?? null,
-    [items, selectedId],
-  );
   const { editor, session } = useActionBoardDraft(selection, selected);
   const draft = editor.draft;
   const dirty = isDraftDirty(editor);
@@ -819,17 +873,7 @@ export function ActionBoardDetailPanel({
     [projects],
   );
 
-  useEffect(() => {
-    const refresh = () => setSelectedId(selection.read());
-    refresh();
-    return selection.subscribe(refresh);
-  }, [selection]);
-
   const closeDetail = onClose;
-
-  useEffect(() => {
-    if (selectedId === null) closeDetail();
-  }, [closeDetail, selectedId]);
 
   // A save can settle its own retained draft after navigation. Only the
   // originating visit may display its error or close the visible editor.
@@ -912,7 +956,6 @@ export function ActionBoardDetailPanel({
 
   const finishDelete = useCallback(() => {
     selection.clear();
-    setSelectedId(null);
     closeDetail();
   }, [closeDetail, selection]);
 
@@ -967,6 +1010,7 @@ export function ActionBoardDetailPanel({
 
   return (
     <ActionDetail
+      initialThreadRef={initialThreadRef}
       placement={placement}
       editing={editing}
       pendingSave={editor.saves.length > 0}

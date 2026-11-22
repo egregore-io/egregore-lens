@@ -433,6 +433,22 @@ control followed by the text from the envelope. Its `reply` and `history`
 commands are agent-facing and stay out of the tile. A malformed or unrelated
 message uses the ordinary text renderer.
 
+Opening the task chip preserves the originating chat and its draft. The
+task and comment-thread refs together identify the destination. Opening
+the same pair again focuses the existing task view. The tab title uses the
+persisted task’s ref and title. Its detail opens in read mode with the
+addressed comment thread expanded, the comment box and the usual Edit
+action. The task tab has its own selection, independent of the global board
+and project tabs.
+
+The destination uses a workbench side tab. A task discussion has a local
+conversation identity under C13 and opens without selecting a runtime
+session. The right panel is the usual destination. When selecting a sibling
+tab would unmount the right-panel chat that contains the chip, the workbench
+opens the discussion in the bottom panel so both stay visible.
+When the source chat is maximized, its overlay covers both tiled panels.
+The same task surface opens above it as a floating pane.
+
 Host: the Action Board task detail passes `useProjectCommentDelivery({
 projectId: the stored task's project, assigneeId: the stored assignee id})`,
 the extension host's composition (`src/stores/extensions/commentDelivery.ts`,

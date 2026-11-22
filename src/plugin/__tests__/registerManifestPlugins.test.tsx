@@ -18,8 +18,10 @@ import { useProjectLinkedFleet } from "@/ui/extensions/projects-dashboard/usePro
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import {
   listRegisteredExtensions,
+  registerBundledExtension,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
+import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -48,6 +50,10 @@ import type {
 } from "@/ports/extensions/ProjectIntegrationPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol/layoutReducer";
+import { RegionFrame } from "@/ui/workbench/layout/RegionFrame";
+import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
+import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
+import { buildChromeContract, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
 import {
   getChatPaneBindingResolverRegistration,
   registerChatPaneBindingResolver,
@@ -4725,6 +4731,131 @@ describe("dev proof seam (window.__lensPluginProof)", () => {
 });
 
 describe("plugin ctx.nav", () => {
+  function OpenComment({ taskRef = "T-12", threadRef = "TH-2" }) {
+    return <button type="button" onClick={() => {
+      window.dispatchEvent(new CustomEvent("lens:plugin-nav-open-surface", {
+        detail: { extensionId: "lens.action-board", surfaceId: "action-board-task", params: { taskRef, threadRef } },
+      }));
+    }}>Open comment</button>;
+  }
+
+  function ChatRegions() {
+    const layout = useLayoutPort();
+    return (["main", "right", "bottom"] as const).map((id) => <RegionFrame
+      key={id} region={layout.state.regions[id]} port={layout} header={DEFAULT_HEADER_CHROME}
+      renderSurface={(surface) => surface.kind === "chat"
+        ? <div><input aria-label={id + " draft"} /><OpenComment /></div>
+        : <div>Task discussion</div>}
+    />);
+  }
+
+  it("shows the task above a maximized chat and preserves the maximized composer", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    function Overlays() {
+      const layout = useLayoutPort();
+      return <>
+        <MaximizedSurfaceLayer port={layout} renderSurface={() => <div><input aria-label="maximized draft" /><OpenComment /></div>} />
+        <FloatingSurfaceLayer port={layout} chrome={buildChromeContract({ layout: layout.state })}
+          renderSurface={surface => <div>{surface.params?.threadRef as string}</div>} />
+      </>;
+    }
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><Overlays /></PluginNavWrapper>);
+      act(() => { probe.layout.maximizeSurface(probe.layout.state.activeSurfaceId); });
+      const draft = screen.getByRole("textbox", { name: "maximized draft" });
+      fireEvent.change(draft, { target: { value: "draft in full screen" } });
+      const chip = screen.getByRole("button", { name: "Open comment" });
+      chip.focus();
+      fireEvent.click(chip);
+      expect(screen.getByText("TH-2").closest(".lens-floating-surface-layer")).toBeTruthy();
+      expect(screen.getByRole("textbox", { name: "maximized draft" })).toBe(draft);
+      expect((draft as HTMLInputElement).value).toBe("draft in full screen");
+      const overlay = probe.layout.state.floating[0]!;
+      fireEvent.click(chip);
+      expect(probe.layout.state.floating.map(entry => entry.id)).toEqual([overlay.id]);
+      expect(probe.layout.state.activeSurfaceId).toBe(overlay.ref.surfaceId);
+    } finally {
+      await board.dispose();
+    }
+  });
+
+  it.each([false, true])("keeps the initiating right chat mounted when opening a discussion (existing=%s)", async (existing) => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const mainDraft = screen.getByRole("textbox", { name: "main draft" });
+      let existingId: string | null = null;
+      if (existing) {
+        fireEvent.click(screen.getByRole("button", { name: "Open comment" }));
+        existingId = probe.layout.state.regions.right.activeSurfaceId;
+      }
+      act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "exact-side-chat", regionAffinity: "right", placement: "tab" }); });
+      const sideDraft = screen.getByRole("textbox", { name: "right draft" });
+      fireEvent.change(sideDraft, { target: { value: "unfinished" } });
+      const sideOpen = sideDraft.parentElement!.querySelector("button")!;
+      sideOpen.focus();
+      fireEvent.click(sideOpen);
+      expect(screen.getByRole("textbox", { name: "right draft" })).toBe(sideDraft);
+      expect((sideDraft as HTMLInputElement).value).toBe("unfinished");
+      expect(screen.getByRole("textbox", { name: "main draft" })).toBe(mainDraft);
+      const id = probe.layout.state.regions.bottom.activeSurfaceId;
+      expect(probe.layout.state.surfaces[id!]?.params).toEqual({ taskRef: "T-12", threadRef: "TH-2" });
+      if (existing) expect(id).toBe(existingId);
+      fireEvent.click(sideOpen);
+      expect(probe.layout.state.regions.bottom.activeSurfaceId).toBe(id);
+      act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "other-chat", regionAffinity: "bottom", placement: "tab" }); });
+      const bottomDraft = screen.getByRole("textbox", { name: "bottom draft" });
+      const bottomOpen = bottomDraft.parentElement!.querySelector("button")!;
+      bottomOpen.focus();
+      fireEvent.click(bottomOpen);
+      expect(screen.getByRole("textbox", { name: "bottom draft" })).toBe(bottomDraft);
+      expect(probe.layout.state.regions.right.activeSurfaceId).toBe(id);
+      expect(Object.values(probe.layout.state.surfaces).filter(s => s.extensionSurfaceId === "action-board-task")).toHaveLength(1);
+    } finally {
+      await board.dispose();
+    }
+  });
+  it("keeps the main chat while opening and refocusing independent task/comment tabs", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const draft = screen.getByRole("textbox", { name: "main draft" });
+      fireEvent.change(draft, { target: { value: "still working" } });
+      draft.focus();
+      const main = probe.layout.state.regions.main;
+      const to = vi.spyOn(probe.navigation, "to");
+      const open = (taskRef: string, threadRef: string) => {
+        act(() => {
+          window.dispatchEvent(new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: { extensionId: "lens.action-board", surfaceId: "action-board-task",
+              params: { taskRef, threadRef } },
+          }));
+        });
+        return probe.layout.state.regions.right.activeSurfaceId!;
+      };
+      const first = open("T-12", "TH-2");
+      act(() => { probe.layout.updateSurfaceParams(first, {}, { title: "T-12 · Pay invoices" }); });
+      const second = open("T-12", "TH-3");
+      const third = open("T-13", "TH-2");
+      expect(new Set([first, second, third]).size).toBe(3);
+      expect(open("T-12", "TH-2")).toBe(first);
+      expect(probe.layout.state.regions.right.tree).toMatchObject({
+        type: "leaf", tabSurfaceIds: [first, second, third],
+      });
+      expect(probe.layout.state.surfaces[first]).toMatchObject({ params: { taskRef: "T-12", threadRef: "TH-2" } });
+      expect(probe.layout.state.surfaces[first]?.title).toBe("T-12 · Pay invoices");
+      expect(resolveChatPaneBinding(probe.layout.state.surfaces[first]?.chatBinding)).toMatchObject({ chatId: "T-12/TH-2" });
+      expect(probe.layout.state.regions.main).toEqual(main);
+      expect(screen.getByRole("textbox", { name: "main draft" })).toBe(draft);
+      expect((draft as HTMLInputElement).value).toBe("still working");
+      expect(to).not.toHaveBeenCalled();
+    } finally {
+      await board.dispose();
+    }
+  });
   it.each([true, false])("opens another registered surface only with its declared capability (granted=%s)", async (granted) => {
     let context: PluginContext;
     const raw = { ...NEXUS_LIKE, capabilities: [...NEXUS_LIKE.capabilities, ...(granted ? ["plugin:lens.target:open"] : [])] };

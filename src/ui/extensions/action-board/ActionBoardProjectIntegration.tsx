@@ -70,6 +70,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     version: 1,
     title: "Action Board",
     goToLabel: "Go to Action Board",
+    taskDiscussionSurfaceId: "action-board-task",
     actionItems: {
       getSnapshot: readActionBoardItems,
       subscribe: subscribeActionBoardItems,

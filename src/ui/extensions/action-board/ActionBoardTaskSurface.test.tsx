@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ExtensionSurfaceRenderProps, RegisteredExtension } from "@/ports";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import * as domain from "@/runtime/implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
+} from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import { CommentThreads, registerBundledExtension } from "@/ui/extensions/host";
+import { EMPTY_DRAFT } from "./actionBoardModel";
+import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
+import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
+
+const backend = createFakeActionItemsBackend();
+const task = {
+  ...EMPTY_DRAFT, id: "requested", ref: "T-12", title: "Verify deployment",
+  description: "Review the release notes", status: "blocked" as const, createdAt: 1, updatedAt: 1,
+};
+let extension: RegisteredExtension;
+
+beforeEach(() => {
+  backend.reset();
+  window.localStorage.clear();
+  backend.install();
+  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+  backend.table.set(task.id, task);
+  backend.table.set("elsewhere", { ...task, id: "elsewhere", ref: "T-31", title: "Other task" });
+  extension = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+});
+
+afterEach(async () => {
+  cleanup();
+  await act(async () => undefined);
+  await extension.dispose();
+  delete window.lensElectron;
+});
+
+async function createThread(body: string) {
+  const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: task.id });
+  await domain.appendComment(thread.id, { kind: "note", body });
+  return thread;
+}
+
+function taskTab(threadRef: string, bindingThreadRef = threadRef) {
+  const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
+  const close = vi.fn();
+  const updateParams = vi.fn();
+  const props = {
+    extension, surface, updateParams,
+    pane: { chatBinding: { resolverId: "lens.comments.task-thread", target: { taskRef: task.ref, threadRef: bindingThreadRef } } },
+    contract: { params: { taskRef: task.ref, threadRef }, title: task.ref, actions: { close, updateParams } },
+  } as unknown as ExtensionSurfaceRenderProps;
+  const Render = surface.Render;
+  render(<Render {...props} />);
+  return { close, updateParams };
+}
+
+it("refuses restored params that point at a different discussion than the pane binding", async () => {
+  taskTab("TH-1", "TH-2");
+  expect((await screen.findByRole("alert")).textContent).toContain("Task discussion unavailable");
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("opens the independent right surface at its task and thread, with its title, editor and composer", async () => {
+  await createThread("Earlier discussion");
+  const thread = await createThread("Check this release");
+  writeSelectedActionId("elsewhere");
+
+  const surface = extension.surfaces.find((entry) => entry.id === "action-board-task");
+  expect(surface).toMatchObject({
+    preferredSlot: "right", regionClaim: "shared", listed: false,
+    restorableParams: ["taskRef", "threadRef"],
+  });
+  expect(surface!.companionOf).toBeUndefined();
+  expect(extension.projectIntegrations[0]).toMatchObject({ taskDiscussionSurfaceId: "action-board-task" });
+  const { close, updateParams } = taskTab(thread.ref);
+
+  expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
+  expect(screen.getByText(task.description)).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
+  expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
+  const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
+  expect(discussion.querySelector("details")?.open).toBe(true);
+  expect(within(discussion).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  act(() => writeSelectedActionId("changed-elsewhere"));
+  expect(screen.getByRole("heading", { name: task.title })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByDisplayValue(task.title)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close action detail" }));
+  expect(close).toHaveBeenCalledOnce();
+  expect(readSelectedActionId()).toBe("changed-elsewhere");
+});
+
+it("finds the requested alias beyond the first page and selects it for replies", async () => {
+  const chosen = await createThread("Earlier topic");
+  for (let i = 0; i < 10; i++) await createThread("Later topic " + i);
+  render(<CommentThreads subject={{ kind: "task", taskId: task.id }} presentation="discussion" initialThreadRef={chosen.ref} />);
+  const discussion = await screen.findByRole("article", { name: "Comment thread " + chosen.ref });
+  expect(discussion.querySelector("details")?.open).toBe(true);
+  expect(within(discussion).getByRole("textbox", { name: "Comment on " + chosen.ref })).toBeTruthy();
+});

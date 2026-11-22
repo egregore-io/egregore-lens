@@ -389,6 +389,8 @@ export type ProjectIntegrationContribution = {
   goToLabel: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Host-only. A shared right-panel surface for one local task discussion. */
+  taskDiscussionSurfaceId?: string;
   /** Host-only; only the bundled Action Board supplies it. */
   decisions?: ProjectDecisionsSource;
   /**
@@ -445,6 +447,7 @@ export type ProjectIntegrationBinding = Omit<
   | "fleetDeclaration"
   | "projectManagerDeclaration"
   | "decisions"
+  | "taskDiscussionSurfaceId"
   | "ProjectView"
   | "HeaderControls"
   | "open"

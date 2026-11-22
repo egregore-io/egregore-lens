@@ -71,6 +71,8 @@ export type CommentThreadsProps = {
   delivery?: CommentDelivery | null;
   /** Fold existing conversations into one-line previews with a single composer. */
   presentation?: "full" | "discussion";
+  /** Discussion alias to expand and select when this panel opens. */
+  initialThreadRef?: string;
 };
 
 // undefined while initial reads are pending, null for Save only.
@@ -96,6 +98,7 @@ function CommentThreadsPanel({
   label = "Comments",
   delivery = null,
   presentation = "full",
+  initialThreadRef,
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -131,10 +134,14 @@ function CommentThreadsPanel({
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
   const taskId = compact && subject.kind === "task" ? subject.taskId : null;
-  const initialId = useInitialCommentThread(taskId);
-  const initial = state.threads.find((entry) => entry.thread.id === initialId);
-  const selectedId = replyThreads[identity] ?? initialId;
-  const replyThread = selectedId
+  const contextThreadId = useInitialCommentThread(taskId);
+  const requestedThread = initialThreadRef ?? contextThreadId;
+  const initial = state.threads.find(({ thread }) =>
+    initialThreadRef ? thread.alias === initialThreadRef : thread.id === contextThreadId,
+  );
+  const selectedId = replyThreads[identity] ?? initial?.thread.id;
+  // While paging to a requested thread, keep the composer off other threads.
+  const replyThread = selectedId || requestedThread
     ? state.threads.find((entry) => entry.thread.id === selectedId)
     : state.threads.find((entry) => entry.thread.state === "open");
   const showNewComposer =
@@ -144,11 +151,11 @@ function CommentThreadsPanel({
   // A project row can point past the first page of this task's discussions.
   const { loadOlderThreads } = threads;
   useEffect(() => {
-    if (initialId && !initial && canPage && state.phase === "ready" && state.olderThreads !== null
+    if (requestedThread && !initial && canPage && state.phase === "ready" && state.olderThreads !== null
       && !state.loadingOlderThreads && !state.loadError) {
       void loadOlderThreads();
     }
-  }, [initialId, initial, canPage, state.phase, state.olderThreads, state.loadingOlderThreads, state.loadError, loadOlderThreads]);
+  }, [requestedThread, initial, canPage, state.phase, state.olderThreads, state.loadingOlderThreads, state.loadError, loadOlderThreads]);
   useEffect(() => {
     if (!taskId || state.phase !== "ready" || unavailable) return;
     const visibleIds = state.threads.flatMap(({ entries }) => entries.at(-1)?.id ?? []);
@@ -400,7 +407,7 @@ function CommentThreadsPanel({
       <li key={thread.id} className="lens-comments-thread-item">
         <CommentThreadCard
           preview={compact}
-          initiallyExpanded={thread.id === initialId}
+          initiallyExpanded={entry === initial}
           previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
           entries={entry.entries}

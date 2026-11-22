@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
@@ -11,174 +11,12 @@ import {
 import {
   bracketMatching,
   foldGutter,
-  HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { javascript } from "@codemirror/lang-javascript";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { tags } from "@lezer/highlight";
-
-const lensCodeTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    backgroundColor: "var(--lens-bg-primary)",
-    color: "var(--lens-text-secondary)",
-    fontSize: "var(--lens-text-xs)",
-  },
-  "&.cm-focused": {
-    outline:
-      "var(--lens-border-width) solid var(--lens-border-focus)",
-    outlineOffset: "calc(-1 * var(--lens-border-width))",
-  },
-  ".cm-scroller": {
-    fontFamily: "var(--lens-font-code)",
-    lineHeight: "1.65",
-  },
-  ".cm-content": {
-    minHeight: "100%",
-    caretColor: "var(--lens-text-primary)",
-    padding: "var(--lens-space-3) 0",
-  },
-  ".cm-line": {
-    padding: "0 var(--lens-space-4)",
-  },
-  ".cm-gutters": {
-    backgroundColor: "var(--lens-bg-secondary)",
-    borderRight:
-      "var(--lens-border-width) solid var(--lens-border-subtle)",
-    color: "var(--lens-text-faint)",
-  },
-  ".cm-lineNumbers .cm-gutterElement": {
-    minWidth: "3.2ch",
-    padding: "0 var(--lens-space-2)",
-  },
-  ".cm-foldGutter .cm-gutterElement": {
-    padding: "0 var(--lens-space-1)",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "var(--lens-bg-active)",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "var(--lens-bg-hover)",
-    color: "var(--lens-text-muted)",
-  },
-  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection":
-    {
-      backgroundColor: "var(--lens-accent-faint)",
-    },
-  ".cm-cursor": {
-    borderLeftColor: "var(--lens-text-primary)",
-  },
-  ".cm-matchingBracket": {
-    backgroundColor: "var(--lens-accent-faint)",
-    outline:
-      "var(--lens-border-width) solid var(--lens-border-focus)",
-  },
-  ".cm-foldPlaceholder": {
-    border:
-      "var(--lens-border-width) solid var(--lens-border-default)",
-    borderRadius: "var(--lens-radius-xs)",
-    backgroundColor: "var(--lens-bg-tertiary)",
-    color: "var(--lens-text-muted)",
-  },
-});
-
-const lensHighlightStyle = HighlightStyle.define([
-  {
-    tag: [tags.comment, tags.lineComment, tags.blockComment],
-    color: "var(--lens-syntax-comment)",
-    fontStyle: "italic",
-  },
-  {
-    tag: [tags.keyword, tags.operatorKeyword, tags.modifier],
-    color: "var(--lens-syntax-keyword)",
-    fontWeight: "600",
-  },
-  {
-    tag: [tags.tagName],
-    color: "var(--lens-syntax-tag)",
-    fontWeight: "600",
-  },
-  {
-    tag: [tags.attributeName],
-    color: "var(--lens-syntax-attr)",
-  },
-  {
-    tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
-    color: "var(--lens-syntax-function)",
-    fontWeight: "500",
-  },
-  {
-    tag: [tags.definition(tags.name), tags.className, tags.typeName],
-    color: "var(--lens-syntax-type)",
-    fontWeight: "500",
-  },
-  {
-    tag: [tags.propertyName],
-    color: "var(--lens-syntax-property)",
-  },
-  {
-    tag: [tags.string, tags.special(tags.string)],
-    color: "var(--lens-syntax-string)",
-  },
-  {
-    tag: [tags.number],
-    color: "var(--lens-syntax-number)",
-  },
-  {
-    tag: [tags.bool, tags.atom, tags.null, tags.constant(tags.name)],
-    color: "var(--lens-syntax-const)",
-  },
-  {
-    tag: [tags.regexp, tags.escape],
-    color: "var(--lens-syntax-escape)",
-  },
-  {
-    tag: [tags.name, tags.variableName],
-    color: "var(--lens-syntax-plain)",
-  },
-  {
-    tag: [tags.heading, tags.strong],
-    color: "var(--lens-text-primary)",
-    fontWeight: "700",
-  },
-  {
-    tag: [tags.emphasis],
-    color: "var(--lens-text-secondary)",
-    fontStyle: "italic",
-  },
-  {
-    tag: [tags.link, tags.url],
-    color: "var(--lens-md-link)",
-    textDecoration: "none",
-  },
-  {
-    tag: [tags.quote],
-    color: "var(--lens-text-muted)",
-  },
-  {
-    tag: [tags.meta],
-    color: "var(--lens-syntax-comment)",
-  },
-  {
-    tag: [
-      tags.punctuation,
-      tags.operator,
-      tags.separator,
-      tags.paren,
-      tags.brace,
-      tags.squareBracket,
-      tags.angleBracket,
-    ],
-    color: "var(--lens-syntax-punct)",
-  },
-  {
-    tag: [tags.invalid],
-    color: "var(--lens-danger)",
-  },
-]);
+import { lensCursorPosition } from "./core/cursor";
+import { languageForPath, languageSupport } from "./core/language";
+import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 
 export default function CodeMirrorViewer({
   contents,
@@ -204,7 +42,10 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
-  const language = useMemo(() => languageForPath(path), [path]);
+  // The file's own line break. The editor always holds canonical lines;
+  // this separator is applied only when text leaves it (onChange, save).
+  const fileLineBreakRef = useRef("\n");
+  const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -221,6 +62,8 @@ export default function CodeMirrorViewer({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    // A new file starts with its own separator; only same-file refreshes inherit it.
+    fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
     const extensions: Extension[] = [
       editableCompartment.of([
         EditorState.readOnly.of(!editable),
@@ -246,14 +89,14 @@ export default function CodeMirrorViewer({
       language,
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          const next = update.state.doc.toString();
+          const next = serialize(update.state, fileLineBreakRef.current);
           docRef.current = next;
           if (!applyingExternalContentRef.current) {
             onChangeRef.current?.(next);
           }
         }
         if (update.selectionSet || update.docChanged) {
-          onCursorChangeRef.current?.(cursorPosition(update.view));
+          onCursorChangeRef.current?.(lensCursorPosition(update.view.state));
         }
       }),
     ];
@@ -274,14 +117,14 @@ export default function CodeMirrorViewer({
       }),
     });
     viewRef.current = view;
-    onCursorChangeRef.current?.(cursorPosition(view));
+    onCursorChangeRef.current?.(lensCursorPosition(view.state));
 
     return () => {
       host.removeEventListener("keydown", handleKeyDown);
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, language, path]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -312,21 +155,36 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
-    const current = view.state.doc.toString();
-    if (current === nextContents) {
+    const nextLineBreak = fileLineBreakFor(nextContents, fileLineBreakRef.current);
+    fileLineBreakRef.current = nextLineBreak;
+    if (serialize(view.state, nextLineBreak) === nextContents) {
+      docRef.current = nextContents;
+      return;
+    }
+    // An external refresh is not the user's edit: apply only the part that
+    // differs, outside the undo history. The user's own earlier edits stay on
+    // the stack (mapped through the refresh), so Undo removes them and never
+    // brings back text the refresh replaced.
+    //
+    // Both sides are compared in document coordinates (canonical lines joined
+    // with "\n", one position per line break, whatever the file's endings),
+    // and the inserted part is passed as already-split lines.
+    const change = externalDifference(view.state.doc.toString(), splitLines(nextContents).join("\n"));
+    if (change.from === change.to && change.insert === "") {
       docRef.current = nextContents;
       return;
     }
     applyingExternalContentRef.current = true;
     try {
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: nextContents },
+        changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
+        annotations: Transaction.addToHistory.of(false),
       });
     } finally {
       applyingExternalContentRef.current = false;
     }
     docRef.current = nextContents;
-    onCursorChangeRef.current?.(cursorPosition(view));
+    onCursorChangeRef.current?.(lensCursorPosition(view.state));
   }, [contents]);
 
   useEffect(() => {
@@ -344,20 +202,66 @@ export default function CodeMirrorViewer({
   return <div className="code-editor-viewer" ref={hostRef} />;
 }
 
-function cursorPosition(view: EditorView) {
-  const head = view.state.selection.main.head;
-  const line = view.state.doc.lineAt(head);
-  return {
-    line: line.number,
-    column: head - line.from + 1,
-  };
+// The text as the file holds it: the editor's canonical lines joined with the
+// file's own line break. Every edit, command, paste and Undo works on
+// canonical lines, so no built-in command can leave a stray break inside a
+// line; the separator only matters on the way out.
+function serialize(state: EditorState, lineBreak: string): string {
+  return state.doc.sliceString(0, state.doc.length, lineBreak);
 }
 
-function languageForPath(path: string) {
-  if (/\.(md|markdown|mdx)$/i.test(path)) return markdown();
-  if (/\.(js|jsx|mjs|cjs|ts|tsx)$/i.test(path)) {
-    return javascript({ jsx: true, typescript: /\.(ts|tsx)$/i.test(path) });
+function splitLines(text: string): string[] {
+  return text.split(/\r\n|\r|\n/);
+}
+
+// The line break to write back: the file's own when it uses one kind only
+// (CRLF, CR or LF). Text with no line break keeps the previous kind, so a file
+// that is briefly one line does not lose its endings. Text that mixes kinds is
+// written with LF, as before (preserving mixed endings is a separate change).
+function fileLineBreakFor(text: string, previous: string): string {
+  const crlf = /\r\n/.test(text);
+  const lf = /(^|[^\r])\n/.test(text);
+  const cr = /\r(?!\n)/.test(text);
+  if (!crlf && !lf && !cr) return previous;
+  if (crlf && !lf && !cr) return "\r\n";
+  if (cr && !lf && !crlf) return "\r";
+  return "\n";
+}
+
+// The smallest single replacement that turns `current` into `next`: the
+// common prefix and suffix stay untouched. Bounds never split a UTF-16
+// surrogate pair.
+//
+// Limit: it is ONE span. When a refresh changes text on both sides of
+// unchanged text the user edited, that edit lies inside the replaced span, so
+// its undo history can be lost. Undo is not guaranteed across a refresh with
+// several separate changes.
+function externalDifference(current: string, next: string) {
+  const limit = Math.min(current.length, next.length);
+  let from = 0;
+  while (from < limit && current.charCodeAt(from) === next.charCodeAt(from)) from += 1;
+  if (from > 0 && isHighSurrogate(current.charCodeAt(from - 1))) from -= 1;
+  let currentEnd = current.length;
+  let nextEnd = next.length;
+  while (
+    currentEnd > from &&
+    nextEnd > from &&
+    current.charCodeAt(currentEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    currentEnd -= 1;
+    nextEnd -= 1;
   }
-  if (/\.py$/i.test(path)) return python();
-  return [];
+  if (currentEnd < current.length && isLowSurrogate(current.charCodeAt(currentEnd))) {
+    currentEnd += 1;
+    nextEnd += 1;
+  }
+  return { from, to: currentEnd, insert: next.slice(from, nextEnd) };
+}
+
+function isHighSurrogate(code: number) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number) {
+  return code >= 0xdc00 && code <= 0xdfff;
 }

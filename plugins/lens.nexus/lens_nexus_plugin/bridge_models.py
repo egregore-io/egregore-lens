@@ -227,11 +227,6 @@ class NexusRegisterArgs(_Camel):
     name: str
 
 
-class NexusPostArgs(_Camel):
-    thread: str
-    message: str
-
-
 class NexusDmArgs(_Camel):
     name: str
     message: str
@@ -292,6 +287,11 @@ class NexusThreadsArgs(_GatewaySelectorArgs):
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     """Thread history only. DM history keeps NexusHistoryArgs, which has no
     selector, so a selector sent there is never silently ignored."""
+
+
+class NexusPostArgs(_GatewaySelectorArgs):
+    thread: str
+    message: str
 
 
 class NexusPromptArgs(_ExactSessionMutationArgs):
@@ -742,12 +742,12 @@ class NexusLoginResult(_Camel):
     name: str
 
 
-class NexusCreateThreadArgs(_Camel):
+class NexusCreateThreadArgs(_GatewaySelectorArgs):
     name: str
     members: list[str] | None = None
 
 
-class NexusRenameThreadArgs(_Camel):
+class NexusRenameThreadArgs(_GatewaySelectorArgs):
     name: str
     new_name: str = Field(alias="newName")
 
@@ -774,11 +774,11 @@ class NexusRenameAgentResult(_Camel):
     previous: str | None = None
 
 
-class NexusDeleteThreadArgs(_Camel):
+class NexusDeleteThreadArgs(_GatewaySelectorArgs):
     name: str
 
 
-class NexusThreadMemberArgs(_Camel):
+class NexusThreadMemberArgs(_GatewaySelectorArgs):
     name: str
     member: str
 
@@ -791,7 +791,7 @@ class NexusThreadMetadataResult(_Camel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class NexusThreadDescriptionArgs(_Camel):
+class NexusThreadDescriptionArgs(_GatewaySelectorArgs):
     name: str
     description: str
 

@@ -1665,6 +1665,9 @@ class NexusBackend:
         captured_scope: tuple[str, NexusAuth] | None = None,
     ) -> Any:
         client, url = await self._client()
+        # A captured scope is checked first: a request that resolved to another
+        # Gateway or credential is refused as a scope change, not as sign-in.
+        self._check_captured_http_auth(client, url, captured_scope)
         self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
@@ -1689,6 +1692,9 @@ class NexusBackend:
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
         client, url = await self._client()
+        # A captured scope is checked first: a request that resolved to another
+        # Gateway or credential is refused as a scope change, not as sign-in.
+        self._check_captured_http_auth(client, url, captured_scope)
         self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
@@ -1711,6 +1717,9 @@ class NexusBackend:
         self, path: str, params: dict[str, Any] | None = None, *, captured_scope=None
     ) -> Any:
         client, url = await self._client()
+        # A captured scope is checked first: a request that resolved to another
+        # Gateway or credential is refused as a scope change, not as sign-in.
+        self._check_captured_http_auth(client, url, captured_scope)
         self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
@@ -1824,9 +1833,8 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Create a channel: POST /api/v1/threads {name, members?} (requires
         the human cookie).  wire: nexus.create_thread"""
-        await (await self._nexus()).threads.create(
-            body.name, members=body.members
-        )
+        client = await self._source_client(body.expected_gateway_url)
+        await client.threads.create(body.name, members=body.members)
         return NexusOkResult()
 
     async def rename_thread(
@@ -1834,7 +1842,8 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Rename a channel through the live gateway command route.
         wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
-        await (await self._nexus()).threads.rename(body.name, body.new_name)
+        client = await self._source_client(body.expected_gateway_url)
+        await client.threads.rename(body.name, body.new_name)
         return NexusOkResult()
 
     async def delete_thread(
@@ -1842,7 +1851,8 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Delete a channel through the live gateway command route.
         wire: nexus.delete_thread -> DELETE /api/v1/threads/:name"""
-        await (await self._nexus()).threads.delete(body.name)
+        client = await self._source_client(body.expected_gateway_url)
+        await client.threads.delete(body.name)
         return NexusOkResult()
 
     async def add_thread_member(
@@ -1850,7 +1860,8 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Add a member through the live gateway command route.
         wire: nexus.add_thread_member -> POST /api/v1/threads/:name/members"""
-        await (await self._nexus()).threads.add_member(body.name, body.member)
+        client = await self._source_client(body.expected_gateway_url)
+        await client.threads.add_member(body.name, body.member)
         return NexusOkResult()
 
     async def remove_thread_member(
@@ -1859,9 +1870,8 @@ class NexusBackend:
         """Remove a member through the live gateway command route.
         wire: nexus.remove_thread_member ->
         DELETE /api/v1/threads/:name/members/:member"""
-        await (await self._nexus()).threads.remove_member(
-            body.name, body.member
-        )
+        client = await self._source_client(body.expected_gateway_url)
+        await client.threads.remove_member(body.name, body.member)
         return NexusOkResult()
 
     async def thread_metadata(
@@ -1875,18 +1885,18 @@ class NexusBackend:
         self, body: NexusThreadDescriptionArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Update only the UI channel description key in the thread metadata
-        bag. Other metadata is preserved by reading then patching."""
-        current = await self.thread_metadata(
-            NexusThreadMetadataArgs(name=body.name),
-            app_handle,
-        )
-        metadata = dict(current.metadata)
+        bag. Other metadata is preserved by reading then patching, both through
+        ONE client: with a selector, a metadata read whose source changed is
+        discarded before any patch, and the patch is checked again before
+        dispatch, so a bag read on one Gateway is never written to another."""
+        client = await self._source_client(body.expected_gateway_url)
+        metadata = dict(await client.threads.metadata(body.name))
         description = body.description.strip()
         if description:
             metadata["description"] = description
         else:
             metadata.pop("description", None)
-        await (await self._nexus()).threads.set_metadata(body.name, metadata)
+        await client.threads.set_metadata(body.name, metadata)
         return NexusOkResult()
 
     async def post(
@@ -1896,8 +1906,11 @@ class NexusBackend:
 
         Live route (re-pinned 2026-07-03, felix probe): POST /api/v1/messages
         {to: {verb: "post", thread}, body}. The /api/mcp write path from the
-        parked contract was never deployed."""
-        await (await self._nexus()).messages.post(body.thread, body.message)
+        parked contract was never deployed. With `expectedGatewayUrl` the post
+        is fenced to that Gateway (`_source_client`); an uncertain outcome is
+        reported, never retried."""
+        client = await self._source_client(body.expected_gateway_url)
+        await client.messages.post(body.thread, body.message)
         return NexusOkResult()
 
     async def session_artifacts(

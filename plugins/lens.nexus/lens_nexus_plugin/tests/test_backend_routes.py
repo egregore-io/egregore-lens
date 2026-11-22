@@ -3758,6 +3758,8 @@ def _thread_fence_backend(monkeypatch, tmp_path, auth_kind="bearer"):
 
     def receive(request):
         requests.append(request)
+        if state.get("lose_response"):
+            raise httpx.ReadTimeout("response lost", request=request)
         if request.method == "GET":
             return httpx.Response(200, json=_thread_payload(request.url.path))
         return httpx.Response(200, json={"ok": True})
@@ -4055,17 +4057,11 @@ def test_thread_description_reads_and_patches_through_one_captured_client(monkey
 
 
 def test_an_uncertain_linked_post_is_reported_once_and_never_retried(monkeypatch, tmp_path):
-    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
-    sent = []
-
-    def lost(request):
-        sent.append(request)
-        raise httpx.ReadTimeout("response lost", request=request)
-
-    _mock_async_client(monkeypatch, lost)
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path)
+    state["lose_response"] = True
     with pytest.raises(backend_module.PluginCommandError, match="unreachable"):
         _run(_call_write(backend, "post", expectedGatewayUrl=_THREAD_A))
-    assert len(sent) == 1
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])

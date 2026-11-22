@@ -4,7 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 import { linkedPluginRoots } from "./vite/linkedPluginRoots";
-import { vimCoreGuard } from "./vite/vimCoreGuard";
+import { VIM_PACKAGES, vimCoreGuard } from "./vite/vimCoreGuard";
 
 const preserveLoggingBuild =
   process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
@@ -44,6 +44,13 @@ export default defineConfig(async () => ({
   build: {
     minify: preserveLoggingBuild ? false : "esbuild",
     sourcemap: preserveLoggingBuild,
+  },
+
+  // The vim adapter and its Lens-patched core are served as their real files
+  // in dev, never pre-bundled, so the vim core guard verifies exactly what the
+  // browser loads. Every other dependency keeps the default optimization.
+  optimizeDeps: {
+    exclude: VIM_PACKAGES,
   },
 
   resolve: {

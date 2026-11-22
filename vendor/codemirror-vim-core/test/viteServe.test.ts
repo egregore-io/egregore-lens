@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { describe, expect, it } from "vitest";
-import { VIM_PACKAGES, installedAdapterEntry, vimCoreGuard } from "../../../vite/vimCoreGuard";
+import { VIM_PACKAGES, installedAdapterEntry, vimCoreGuard, vimUnavailableFallback } from "../../../vite/vimCoreGuard";
 import { provenance } from "../verifier.mjs";
 import { REPO, fixtureTree } from "./fixtureTree";
 
@@ -181,6 +181,28 @@ describe("the Vite vim core guard (real dev server)", () => {
       const refused = await server.transformRequest(url.replace(/^\/@id\/__x00__/, "\0"));
       expect(refused!.code).toContain("Vim keys are unavailable");
       expect(refused!.code).toMatch(/not installed in this tree/);
+    });
+  }, 120000);
+
+  it("the test-runner fallback (no guard) also turns a missing vim into the refusal module", async () => {
+    const bare = mkdtempSync(path.join(tmpdir(), "lens-vim-missing-"));
+    writeFileSync(path.join(bare, "entry.js"), 'export const loadVim = () => import("@replit/codemirror-vim");\n');
+    writeFileSync(path.join(bare, "package.json"), JSON.stringify({ name: "missing-vim", private: true }));
+    const server = createServer({
+      configFile: false,
+      root: bare,
+      logLevel: "silent",
+      appType: "custom",
+      cacheDir: mkdtempSync(path.join(tmpdir(), "lens-vim-serve-cache-")),
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      plugins: [vimUnavailableFallback()],
+    });
+    await withServer(server, async (s) => {
+      const entry = await s.transformRequest("/entry.js");
+      const url = [...entry!.code.matchAll(/import\(\s*["']([^"']+)["']/g)].map((m) => m[1])[0];
+      const refused = await s.transformRequest(url.replace(/^\/@id\/__x00__/, "\0"));
+      expect(refused!.code).toMatch(/Vim keys are unavailable: @replit\/codemirror-vim is not installed in this tree/);
     });
   }, 120000);
 

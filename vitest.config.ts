@@ -1,5 +1,6 @@
 import path from "node:path";
 import { defineConfig } from "vitest/config";
+import { vimUnavailableFallback } from "./vite/vimCoreGuard";
 
 // Isolated test config: reuses the "@/" source alias but NOT the app's dev
 // plugins (react/tailwind/inspector), so pure logic suites (reducers, ports)
@@ -8,6 +9,8 @@ export default defineConfig({
   // Tests run as a preview build; release behaviour is proven on the release
   // artifact and by passing previewBuild explicitly.
   define: { __LENS_EDITOR_PREVIEW__: "true" },
+  // A tree without vim still loads the editor in tests (vim's import yields a refusal module).
+  plugins: [vimUnavailableFallback()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

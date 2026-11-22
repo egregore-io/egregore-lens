@@ -157,3 +157,22 @@ export function vimCoreGuard(options: { root: string; previewBuild: boolean }): 
 export function installedAdapterEntry(root: string): string {
   return realpathSync(createRequire(path.join(root, "package.json")).resolve(ADAPTER));
 }
+
+// For other Vite-based configs that load the editor (vitest): a tree without
+// vim still loads the editor; only importing vim yields the refusal module.
+// It checks nothing else, because these configs never bundle or serve vim.
+export function vimUnavailableFallback(): Plugin {
+  return {
+    name: "lens-vim-unavailable-fallback",
+    enforce: "pre",
+    async resolveId(source, importer) {
+      if (source.startsWith(UNAVAILABLE)) return source;
+      if (source !== ADAPTER && source !== CORE) return null;
+      const resolved = await this.resolve(source, importer, { skipSelf: true });
+      return resolved ? null : `${UNAVAILABLE}${source}`;
+    },
+    load(id) {
+      return id.startsWith(UNAVAILABLE) ? refusalModule(`${id.slice(UNAVAILABLE.length)} is not installed in this tree`) : null;
+    },
+  };
+}

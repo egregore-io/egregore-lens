@@ -3857,6 +3857,26 @@ describe("project integration fleet source", () => {
   const rows = (links: readonly ProjectIntegrationRuntimeLink[]): ProjectFleetLinkRow[] =>
     links.map((link) => ({ linkId: link.id, label: "ada", state: "online" }));
 
+  it("takes PM eligibility only from the manifest and retires a capture on retry", async () => {
+    const raw = manifestWithFleet({ kinds: ["agent", "other"], label: "Agent" });
+    const contributes = raw.contributes as { projectIntegrations: Record<string, unknown>[] };
+    contributes.projectIntegrations[0].projectManagerKind = "agent";
+    const provider = fleetPlugin(rows, { projectManagerDeclaration: { kinds: ["other"] } });
+    const manifests = loadManifests(() => [{ folder: "lens.testnexus", raw }]);
+    expect(manifests[0].error).toBeNull();
+    registerManifestPlugins({ manifests, entries: entriesWith(provider.plugin) });
+    const contribution = nexusContribution();
+    const declaration = contribution.projectManagerDeclaration!;
+    expect(declaration.kinds).toEqual(["agent"]);
+    expect(declaration.capture()).toBeNull();
+    await contribution.actionItems!.refresh();
+    const isCurrent = declaration.capture()!;
+    expect(isCurrent()).toBe(true);
+    contribution.activation!.retry();
+    await waitFor(() => expect(declaration.capture()?.()).toBe(true));
+    expect(isCurrent()).toBe(false);
+  });
+
   it("declares Fleet kinds and label from the manifest before the plugin activates", async () => {
     const provider = fleetPlugin(rows);
     registerManifestPlugins({
@@ -3883,6 +3903,7 @@ describe("project integration fleet source", () => {
     const provider = fleetPlugin(rows, {
       // A binding cannot declare Fleet kinds; only the manifest can.
       fleetDeclaration: { kinds: ["nexus-agent"], label: "Smuggled" },
+      projectManagerDeclaration: { kinds: ["nexus-agent"] },
     });
     registerManifestPlugins({
       manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifestWithFleet(undefined) }]),
@@ -3890,6 +3911,7 @@ describe("project integration fleet source", () => {
     });
     await nexusContribution().actionItems!.refresh();
     expect(nexusContribution().fleetDeclaration).toBeUndefined();
+    expect(nexusContribution().projectManagerDeclaration).toBeUndefined();
     expect(nexusContribution().fleet).toBeUndefined();
   });
 

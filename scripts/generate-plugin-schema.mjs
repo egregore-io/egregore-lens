@@ -171,6 +171,7 @@ export interface PluginProjectIntegrationContribution {
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
+  projectManagerKind?: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -809,6 +810,10 @@ export function validateRawPluginManifest(
           seenKinds.add(kind);
         }
       }
+      const pmKind = integration.projectManagerKind;
+      if (pmKind !== undefined && (typeof pmKind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(pmKind))) {
+        return fail(folder, \`\${locus}.projectManagerKind\`, "projectIntegrationRuntimeLinkKindInvalid");
+      }
       if (integration.fleet !== undefined) {
         const fleetLocus = \`\${locus}.fleet\`;
         if (!isRecord(integration.fleet)) {
@@ -1140,6 +1145,7 @@ class ProjectIntegrationContribution(_Model):
         default=None, alias="runtimeLinks"
     )
     fleet: ProjectIntegrationFleet | None = None
+    project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
 
 
 class AgentToolContribution(_Model):
@@ -1619,6 +1625,10 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                             f'duplicate runtime link kind "{kind}"',
                         )
                     seen_kinds.add(kind)
+            if "projectManagerKind" in integration_record:
+                pm_kind = integration_record["projectManagerKind"]
+                if not isinstance(pm_kind, str) or not RUNTIME_LINK_KIND_PATTERN.fullmatch(pm_kind):
+                    return _gate(folder, f"{locus}.projectManagerKind", "projectIntegrationRuntimeLinkKindInvalid")
             if "fleet" in integration_record:
                 fleet_locus = f"{locus}.fleet"
                 fleet_record = _record(integration_record["fleet"])

@@ -1639,6 +1639,20 @@ function makeLazyProjectIntegration(
         label: integration.fleet.label,
       })
     : undefined;
+  const projectManagerDeclaration = integration.projectManagerKind
+    ? Object.freeze({
+        kinds: Object.freeze([integration.projectManagerKind]),
+        capture() {
+          const activation = getActivation(manifest.id);
+          if (activation.status !== "ready" || !isCurrentActivation(manifest.id, activation)) return null;
+          const bindings = activation.binds.projectIntegrations;
+          const binding = bindings.get(integration.id);
+          return binding
+            ? () => isCurrentActivation(manifest.id, activation) && bindings.get(integration.id) === binding
+            : null;
+        },
+      })
+    : undefined;
 
   function ManifestProjectIntegration({
     runtimeLinkActions,
@@ -1676,6 +1690,7 @@ function makeLazyProjectIntegration(
     title: integration.title,
     goToLabel: integration.goToLabel,
     ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
+    ...(projectManagerDeclaration ? { projectManagerDeclaration } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),

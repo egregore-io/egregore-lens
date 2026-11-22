@@ -198,7 +198,7 @@ function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<
   return next;
 }
 
-function sameRecipient(a: CommentRecipientInput, b: CommentRecipientInput): boolean {
+export function sameRecipient(a: CommentRecipientInput, b: CommentRecipientInput): boolean {
   return (
     a.projectId === b.projectId && a.kind === b.kind && a.source === b.source && a.targetId === b.targetId
   );

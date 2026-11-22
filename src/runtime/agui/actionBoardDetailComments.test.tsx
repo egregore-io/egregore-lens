@@ -266,7 +266,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     return invoke;
   }
 
-  function installWithLinks() {
+  function installWithLinks({ hasManager = false } = {}) {
     installLensRuntime(
       createTestRuntime({
         actionItems: domainActionItemsRuntime(),
@@ -274,6 +274,13 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
         projects: {
           list: async () => ({ projects: [{ id: "p1", name: "Project One" }] }),
           get: async (id: string) => ({ project: { id }, runtime_links: id === "p1" ? [AGENT_LINK] : [] }),
+          getManager: async (id: string) => ({
+            project_id: id,
+            status: hasManager ? "set" : "unset",
+            link: hasManager ? {
+              link_row_id: AGENT_LINK.id, kind: AGENT_LINK.kind, source: GATEWAY, target_id: AGENT_LINK.target_id,
+            } : null,
+          }),
         } as unknown as ReturnType<typeof createTestRuntime>["projects"],
       }),
     );
@@ -283,6 +290,25 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     unregister?.();
     unregister = null;
     backend.comments.reset();
+  });
+
+  it("addresses an unassigned task's first comment to its project manager over Nexus", async () => {
+    const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_pm", reason: "" }));
+    installWithLinks({ hasManager: true });
+    await renderDetailWithPanel();
+    const picker = await within(panel()).findByRole<HTMLSelectElement>("combobox", { name: "Send to" });
+    await waitFor(() => expect(picker.value).toBe(AGENT_LINK.id));
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Please coordinate the review." },
+    });
+    fireEvent.click(await within(panel()).findByRole("button", { name: "Send first comment of a new thread to trisha" }));
+    const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
+    expect(await within(entry).findByText("trisha: Accepted by the bus · m_pm")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toEqual([[
+      "dm_agent", expect.objectContaining({
+        agentId: AGENT_LINK.target_id, expectedGatewayUrl: GATEWAY, message: expect.stringContaining("Please coordinate the review."),
+      }),
+    ]]);
   });
 
   it("sends to the task's assignee agent over Nexus and shows the receipt, then the agent's reply", async () => {

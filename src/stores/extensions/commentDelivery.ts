@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
-import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { ProjectManagerLinkRef, ProjectRuntimeLink } from "@/runtime/types/projects";
 import type {
   CommentDelivery,
   CommentDeliveryOutcome,
@@ -40,37 +40,39 @@ type Provider = {
 
 type Owned = { link: ProjectRuntimeLink; provider: Provider };
 
-const NO_LINKS: readonly ProjectRuntimeLink[] = Object.freeze([]);
+type ProjectLinks = {
+  projectId: string | null;
+  links: readonly ProjectRuntimeLink[];
+  manager: ProjectManagerLinkRef | null;
+};
+
+const EMPTY_PROJECT: ProjectLinks = { projectId: null, links: [], manager: null };
 
 /**
- * One project's runtime links, re-read on the bridged `projects_changed`
- * event. Only the newest read for the project still shown is applied.
+ * Read the links and PM designation together on each `projects_changed`.
+ * Only the newest read for the project still shown is applied.
  */
-function useProjectLinks(projectId: string | null): readonly ProjectRuntimeLink[] {
+function useProjectLinks(projectId: string | null): ProjectLinks {
   const runtime = useLensRuntimeOptional();
-  const [state, setState] = useState<{ projectId: string | null; links: readonly ProjectRuntimeLink[] }>({
-    projectId: null,
-    links: NO_LINKS,
-  });
+  const [state, setState] = useState<ProjectLinks>(EMPTY_PROJECT);
   const request = useRef(0);
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
     if (!projectId || !runtime) return;
     const sequence = ++request.current;
-    // Contained: a missing or failing project read only means no targets;
-    // it never reaches the host surface.
-    let read: ReturnType<typeof runtime.projects.get>;
-    try {
-      read = Promise.resolve(runtime.projects.get(projectId));
-    } catch {
-      return;
-    }
-    read.then(
-      (detail) => {
-        if (sequence !== request.current || detail?.project?.id !== projectId) return;
-        setState({ projectId, links: Array.isArray(detail.runtime_links) ? detail.runtime_links : NO_LINKS });
-      },
-      () => undefined,
-    );
+    // A failed designation read leaves ordinary targets available. Runtime
+    // adapters can either throw synchronously or reject a pending read.
+    const [detail, designation] = await Promise.all([
+      Promise.resolve().then(() => runtime.projects.get(projectId)).catch(() => null),
+      Promise.resolve().then(() => runtime.projects.getManager(projectId)).catch(() => null),
+    ]);
+    if (sequence !== request.current) return;
+    setState({
+      projectId,
+      links: detail?.project?.id === projectId && Array.isArray(detail.runtime_links)
+        ? detail.runtime_links : EMPTY_PROJECT.links,
+      manager: designation?.project_id === projectId && designation.status === "set"
+        ? designation.link : null,
+    });
   }, [projectId, runtime]);
   useEffect(() => {
     refresh();
@@ -88,7 +90,7 @@ function useProjectLinks(projectId: string | null): readonly ProjectRuntimeLink[
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
   }, [projectId, refresh]);
-  return state.projectId === projectId && projectId ? state.links : NO_LINKS;
+  return state.projectId === projectId ? state : EMPTY_PROJECT;
 }
 
 /**
@@ -149,7 +151,8 @@ export function useProjectCommentDelivery({
     registeredExtensionsRevision,
     registeredExtensionsRevision,
   );
-  const links = useProjectLinks(runtime ? projectId : null);
+  const { links, manager, projectId: loadedProjectId } = useProjectLinks(runtime ? projectId : null);
+  const loading = Boolean(projectId && loadedProjectId !== projectId);
   const providers = useMemo<Provider[]>(
     () =>
       listRegisteredProjectIntegrations().flatMap(({ extension, integration }) => {
@@ -281,11 +284,17 @@ export function useProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!runtime) return null;
-    const assignee = assigneeId?.trim()
-      ? targets.filter((target) => target.recipient.targetId === assigneeId.trim())
-      : [];
+    const assignee = targets.filter((target) => target.recipient.targetId === assigneeId);
+    const managerTarget = manager && targets.find((target) =>
+      target.linkId === manager.link_row_id &&
+      target.recipient.kind === manager.kind &&
+      target.recipient.source === manager.source &&
+      target.recipient.targetId === manager.target_id
+    );
     return {
+      loading,
       targets,
+      projectManagerLinkId: managerTarget?.linkId ?? null,
       assigneeLinkId: assignee.length === 1 ? assignee[0].linkId : null,
       unavailableReason: !projectId
         ? NO_PROJECT_REASON
@@ -296,5 +305,5 @@ export function useProjectCommentDelivery({
             : NO_PROVIDER_REASON,
       send,
     };
-  }, [assigneeId, projectId, providers.length, runtime, send, targets]);
+  }, [assigneeId, loading, manager, projectId, providers.length, runtime, send, targets]);
 }

@@ -496,8 +496,8 @@ export type CommentDeliveryControls = {
   sendingTo: string | null;
   /** A send's outcome that is not a receipt. */
   notice: CommentNotice | null;
-  /** The thread's chosen target, offered on an unsent comment; `null` offers none. */
-  sendTarget: CommentDeliveryTarget | null;
+  /** The linked PM and the composer's chosen target, once each. */
+  sendTargets: readonly CommentDeliveryTarget[];
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
   onSend: (target: CommentDeliveryTarget) => void;
@@ -533,23 +533,23 @@ export function CommentDeliveryNote({
   const notice = controls?.notice ? <CommentNoticeLine notice={controls.notice} /> : null;
   const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
   if (!listed) {
-    const target = controls?.canAct ? controls.sendTarget : null;
     return (
       <>
         <div className="lens-comments-delivery-row">
           <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>
-          {target ? (
+          {controls?.canAct && controls.sendTargets.map((target) => (
             <Button
+              key={target.linkId}
               variant="ghost"
               size="xs"
               className="lens-comments-delivery-action"
               aria-label={`Send ${entry.alias} to ${target.label}`}
-              onClick={() => controls?.onSend(target)}
+              onClick={() => controls.onSend(target)}
             >
               <Send aria-hidden="true" className="lens-comments-mark-icon" />
-              {target.label}
+              Send to {target.label}
             </Button>
-          ) : null}
+          ))}
         </div>
         {notice}
       </>
@@ -591,18 +591,22 @@ export function CommentTargetPicker({
   onChange,
 }: {
   targets: readonly CommentDeliveryTarget[];
-  value: string;
+  value: string | undefined;
   onChange: (linkId: string) => void;
 }) {
+  // Link ids cannot contain surrounding whitespace. An unselected picker
+  // must distinguish waiting for its first read from an explicit Save only.
+  const pendingValue = " ";
   return (
     <span className="lens-comments-target">
       <Send aria-hidden="true" className="lens-comments-mark-icon" />
       <Select
         className="lens-comments-target-select"
         aria-label={SEND_TO_LABEL}
-        value={value}
+        value={value ?? pendingValue}
         onChange={(event) => onChange(event.target.value)}
       >
+        {value === undefined && <option value={pendingValue} disabled hidden>…</option>}
         <option value="">{SAVE_ONLY_OPTION}</option>
         {targets.map((target) => {
           const word = targetStateWord(target.state);

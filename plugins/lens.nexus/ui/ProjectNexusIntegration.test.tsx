@@ -639,7 +639,7 @@ describe("Nexus project integration: fleet source", () => {
 });
 
 describe("Nexus project integration: manifest entry", () => {
-  it("declares the panel labels, the writable link kinds and the Fleet kinds", () => {
+  it("declares the panel labels and the write, Fleet and project manager kinds", () => {
     expect(nexusManifest.contributes.projectIntegrations).toEqual([
       {
         id: "nexus",
@@ -648,6 +648,7 @@ describe("Nexus project integration: manifest entry", () => {
         title: "Agents and threads",
         goToLabel: "Open",
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
+        projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
       },
     ]);

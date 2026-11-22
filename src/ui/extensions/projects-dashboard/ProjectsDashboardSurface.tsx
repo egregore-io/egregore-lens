@@ -57,6 +57,7 @@ import type {
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import { useLensRuntime } from "@/runtime";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
@@ -64,6 +65,8 @@ import {
 } from "../project-wiki/projectWikiEvents";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { ProjectManagerControl } from "./ProjectManagerControl";
+import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
 import {
@@ -253,11 +256,17 @@ export function ProjectsDashboardSurface({
       return;
     }
     const visit = currentProjectGeneration.current;
-    loadProjectDetail(scope.projectId).catch((err) => {
+    const refresh = () => loadProjectDetail(scope.projectId).catch((err) => {
       if (visit !== null && currentProjectGeneration.current === visit) {
         setError(errorMessage(err, "Could not load project."));
       }
     });
+    void refresh();
+    const changed = (event: Event) => {
+      if (projectRefreshConcerns(event, scope.projectId)) void refresh();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
   }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   useEffect(() => {
@@ -588,7 +597,7 @@ export function ProjectsDashboardSurface({
                   projectGeneration={projectGeneration}
                   currentProjectGeneration={currentProjectGeneration}
                   refreshProjectDetail={loadProjectDetail}
-                  runtimeLinks={projectDetail?.runtime_links ?? []}
+                  runtimeLinks={projectDetail?.project.id === scope.projectId ? projectDetail.runtime_links : null}
                   expanded={expandedBento}
                   selectedActionId={selectedActionId}
                   selectedThreadId={selectedThreadId}
@@ -932,7 +941,7 @@ function ProjectIntegrationArea({
   projectGeneration: ProjectVisit;
   currentProjectGeneration: MutableRefObject<ProjectVisit | null>;
   refreshProjectDetail(projectId: string): Promise<unknown>;
-  runtimeLinks: readonly ProjectDetail["runtime_links"][number][];
+  runtimeLinks: readonly ProjectDetail["runtime_links"][number][] | null;
   expanded: ExpandedProjectBento;
   selectedActionId: string | null;
   selectedThreadId: string | null;
@@ -964,7 +973,7 @@ function ProjectIntegrationArea({
         state={actionBoard}
         expanded={expanded === "action-board"}
         projectId={projectId}
-        runtimeLinks={runtimeLinks}
+        runtimeLinks={runtimeLinks ?? []}
         selectedId={selectedActionId}
         runtimeLinkActions={actionBoardWriter}
         onSelect={onSelectAction}
@@ -973,9 +982,15 @@ function ProjectIntegrationArea({
       />
       <ProjectIntegrationBento
         state={nexus}
+        headerAction={runtimeLinks && <ProjectManagerControl
+          key={projectId}
+          projectId={projectId}
+          links={runtimeLinks}
+          provider={nexus.status === "ready" ? nexus : null}
+        />}
         expanded={expanded === "nexus"}
         projectId={projectId}
-        runtimeLinks={runtimeLinks}
+        runtimeLinks={runtimeLinks ?? []}
         selectedId={selectedThreadId}
         selection="runtime-link"
         runtimeLinkActions={nexusWriter}

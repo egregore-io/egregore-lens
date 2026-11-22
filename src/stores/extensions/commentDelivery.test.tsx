@@ -5,12 +5,13 @@
 // host-stamped provider id. The registry and runtime are faked; the hook is real.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ProjectIntegrationRuntimeLink } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
 const { registry, runtimeStub } = vi.hoisted(() => ({
   registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
-  runtimeStub: { get: vi.fn(), present: true },
+  runtimeStub: { get: vi.fn(), getManager: vi.fn(), present: true },
 }));
 
 vi.mock("./extensionHost", () => ({
@@ -23,7 +24,10 @@ vi.mock("./extensionHost", () => ({
 }));
 
 vi.mock("@/runtime", () => {
-  const runtime = { projects: { get: (id: string) => runtimeStub.get(id) } };
+  const runtime = { projects: {
+    get: (id: string) => runtimeStub.get(id),
+    getManager: (id: string) => runtimeStub.getManager(id),
+  } };
   return { useLensRuntimeOptional: () => (runtimeStub.present ? runtime : null) };
 });
 
@@ -75,6 +79,7 @@ beforeEach(() => {
   registry.revision += 1;
   runtimeStub.present = true;
   runtimeStub.get.mockReset();
+  runtimeStub.getManager.mockReset().mockResolvedValue(null);
 });
 
 afterEach(cleanup);
@@ -123,10 +128,88 @@ describe("useProjectCommentDelivery", () => {
     const { result, rerender } = renderDelivery({ projectId: "p1", assigneeId: "a_b" });
     await waitFor(() => expect(result.current?.targets).toHaveLength(2));
     expect(result.current!.assigneeLinkId).toBe("b");
+    rerender({ projectId: "p1", assigneeId: " a_b " });
+    expect(result.current!.assigneeLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "live-a_b" });
     expect(result.current!.assigneeLinkId).toBeNull();
     rerender({ projectId: "p1", assigneeId: "" });
     expect(result.current!.assigneeLinkId).toBeNull();
+  });
+
+  const manager = {
+    project_id: "p1",
+    status: "set",
+    link: { link_row_id: "pm", kind: "nexus-agent", source: link("pm").source, target_id: "a_pm" },
+  };
+
+  it("waits for the project's first designation read and keeps its choices during refresh", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("pm")] });
+    let finishRead!: (value: typeof manager | null) => void;
+    runtimeStub.getManager.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
+    const { result, rerender } = renderDelivery({ projectId: "p1" });
+    await act(async () => {});
+    expect(result.current?.loading).toBe(true);
+    await act(async () => finishRead(manager));
+    expect(result.current).toMatchObject({ loading: false, projectManagerLinkId: "pm" });
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+    expect(result.current).toMatchObject({ loading: false, projectManagerLinkId: "pm" });
+    await act(async () => finishRead(null));
+    expect(result.current).toMatchObject({ loading: false, projectManagerLinkId: null });
+
+    runtimeStub.getManager.mockRejectedValue(new Error("manager unavailable"));
+    rerender({ projectId: "p2" });
+    expect(result.current?.loading).toBe(true);
+    await waitFor(() => expect(result.current?.loading).toBe(false));
+    rerender({ projectId: null });
+    expect(result.current?.loading).toBe(false);
+  });
+
+  it("refreshes the exact designated link and drops it after unlink, even if the agent was relinked", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("pm")] });
+    runtimeStub.getManager.mockResolvedValue(manager);
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.projectManagerLinkId).toBe("pm"));
+    expect(runtimeStub.getManager).toHaveBeenCalledWith("p1");
+
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [link("replacement", { target_id: "a_pm" })],
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+    expect(result.current!.targets.map((target) => target.linkId)).toEqual(["replacement"]);
+    expect(result.current!.projectManagerLinkId).toBeNull();
+  });
+
+  it.each([
+    ["another project", { ...manager, project_id: "p2" }],
+    ["dangling", { ...manager, status: "dangling" }],
+    ["vacated", { ...manager, status: "unset", link: null, vacated_from_row_id: "pm" }],
+    ["changed kind", { ...manager, link: { ...manager.link, kind: "nexus-thread" } }],
+    ["changed source", { ...manager, link: { ...manager.link, source: "other" } }],
+    ["changed target", { ...manager, link: { ...manager.link, target_id: "other" } }],
+  ])("leaves the manager target empty (%s)", async (_name, state) => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("pm")] });
+    runtimeStub.getManager.mockResolvedValue(state);
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    expect(result.current!.projectManagerLinkId).toBeNull();
+  });
+
+  it("retains the other delivery choices when the project manager read fails", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("pm")] });
+    runtimeStub.getManager.mockRejectedValue(new Error("manager unavailable"));
+    const { result } = renderDelivery({ projectId: "p1", assigneeId: "a_pm" });
+    await waitFor(() => expect(result.current?.assigneeLinkId).toBe("pm"));
+    expect(result.current!.projectManagerLinkId).toBeNull();
   });
 
   it("says why there is nothing to send to", async () => {

@@ -1,0 +1,25 @@
+{
+  "name": "invalid-project-manager-kind",
+  "folder": "lens.manager",
+  "valid": false,
+  "errorContains": [
+    "contributes.projectIntegrations[0].projectManagerKind",
+    "runtime link kind must match"
+  ],
+  "raw": {
+    "id": "lens.manager",
+    "name": "Manager",
+    "version": "1.0.0",
+    "capabilities": [],
+    "contributes": {
+      "projectIntegrations": [{
+        "id": "nexus",
+        "contract": "lens.project-nexus",
+        "version": 1,
+        "title": "Agents",
+        "goToLabel": "Open",
+        "projectManagerKind": "Nexus Agent"
+      }]
+    }
+  }
+}

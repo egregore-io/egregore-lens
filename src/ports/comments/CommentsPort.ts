@@ -169,11 +169,9 @@ export type CommentEntriesPageView = {
 };
 
 /** A selection on the thread: who it is addressed to, never proof of delivery. */
-export type CommentRecipientView = {
+export type CommentRecipientView = CommentRecipientInput & {
   id: string;
   label: string;
-  kind: string;
-  targetId: string;
   removed: boolean;
 };
 

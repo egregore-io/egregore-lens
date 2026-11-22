@@ -26,11 +26,15 @@ export type CommentDeliveryOutcome =
   | { status: "refused" | "unknown"; reason: string };
 
 export type CommentDelivery = {
+  /** The first project link/manager read is pending; the default recipient is not known yet. */
+  loading?: boolean;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
+  /** The project's designated manager, while its exact runtime link is a current target. */
+  projectManagerLinkId: string | null;
   /**
    * The target the task's assignee names exactly (by its target id), else
-   * `null`. Names never match. Preselected, and always shown before sending.
+   * `null`. Used after the thread recipient and the project manager.
    */
   assigneeLinkId: string | null;
   /** Why there is nothing to send to (no project, no linked agent), else `null`. */

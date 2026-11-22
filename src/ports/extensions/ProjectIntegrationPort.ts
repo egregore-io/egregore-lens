@@ -347,6 +347,11 @@ export type ProjectIntegrationContribution = {
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
   fleetDeclaration?: ProjectFleetDeclaration;
+  /** Host-owned eligibility and currency check for an explicit project manager choice. */
+  projectManagerDeclaration?: Readonly<{
+    kinds: readonly string[];
+    capture(): (() => boolean) | null;
+  }>;
   /** Provider's Fleet projection for the declared kinds. */
   fleet?: ProjectFleetSource;
   /**
@@ -379,6 +384,7 @@ export type ProjectIntegrationBinding = Omit<
   | "goToLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
+  | "projectManagerDeclaration"
   | "decisions"
   | "open"
 > & {

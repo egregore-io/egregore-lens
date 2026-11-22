@@ -24,6 +24,7 @@ import {
   type CommentEntryView,
   type CommentProvenance,
   type CommentReceiptStateView,
+  type CommentRecipientInput,
   type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadPageView,
@@ -322,12 +323,7 @@ function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecip
   const ready = recipient.reply_ready === true && typeof recipient.message === "string";
   return {
     snapshotId: recipient.snapshot_id,
-    recipient: {
-      projectId: recipient.recipient?.project_id ?? "",
-      kind: recipient.recipient?.kind ?? "",
-      source: recipient.recipient?.source ?? "",
-      targetId: recipient.recipient?.target_id ?? "",
-    },
+    recipient: recipientIdentity(recipient.recipient),
     label: recipient.label,
     replyReady: ready,
     replyProblem: ready ? null : replyProblem(recipient),
@@ -353,9 +349,17 @@ function recipientView(recipient: CommentThreadRecipient): CommentRecipientView 
   return {
     id: recipient.id,
     label: recipientLabel(recipient.recipient),
-    kind: recipient.recipient?.kind ?? "",
-    targetId: recipient.recipient?.target_id ?? "",
+    ...recipientIdentity(recipient.recipient),
     removed: recipient.removed_at !== null && recipient.removed_at !== undefined,
+  };
+}
+
+function recipientIdentity(identity: CommentRecipientIdentity | undefined): CommentRecipientInput {
+  return {
+    projectId: identity?.project_id ?? "",
+    kind: identity?.kind ?? "",
+    source: identity?.source ?? "",
+    targetId: identity?.target_id ?? "",
   };
 }
 

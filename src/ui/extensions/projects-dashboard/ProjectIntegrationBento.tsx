@@ -1,5 +1,5 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import type {
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
@@ -22,6 +22,7 @@ export type ProjectIntegrationBentoProps = {
   selection?: "item" | "runtime-link";
   /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
+  headerAction?: ReactNode;
   onSelect(id: string): void;
   onToggle(): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
@@ -51,6 +52,7 @@ export function ProjectIntegrationBento({
   selectedId,
   selection = "item",
   runtimeLinkActions,
+  headerAction,
   onSelect,
   onToggle,
   onNavigate,
@@ -109,6 +111,7 @@ export function ProjectIntegrationBento({
           <span>{title}</span>
           <ChevronDown aria-hidden="true" />
         </button>
+        {headerAction}
         {state.status === "ready" && (
           <button
             type="button"

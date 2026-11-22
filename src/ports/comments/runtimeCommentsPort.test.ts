@@ -107,7 +107,13 @@ describe("comments port: wire arguments", () => {
       source: "http://127.0.0.1:8765",
       targetId: "paul",
     });
-    await port.listRecipients(thread.id);
+    expect(await port.listRecipients(thread.id)).toMatchObject([{
+      id: added.id,
+      projectId: "p1",
+      kind: "nexus-agent",
+      source: "http://127.0.0.1:8765",
+      targetId: "paul",
+    }]);
     await port.removeRecipient(thread.id, added.id);
     expect(wire("comments.entries_list")).toEqual([{ thread_id: thread.id, before: 4, limit: 200 }]);
     expect(wire("comments.thread_close")).toEqual([{ thread_id: thread.id }]);

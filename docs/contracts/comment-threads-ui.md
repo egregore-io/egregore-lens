@@ -345,11 +345,16 @@ thread as a door reply (rule 7). Core comments code never imports a
 provider: the host passes a `CommentDelivery`
 (`src/ports/comments/CommentDeliveryPort.ts`):
 
+- `loading`: true during the first read of the project's links and
+  designation. A composer keeps its draft editable while it waits for a
+  default, including the thread's initial recipient read.
 - `targets`: the subject project's linked agents, each `{linkId, label,
   recipient (the exact runtime-link identity), state}`; `state` (online,
   offline, unavailable, unresolved) is shown, never a reason to send or not.
 - `assigneeLinkId`: the target the task's assignee names exactly by its
   target id (names never match), else `null`.
+- `projectManagerLinkId`: the C41 designation's row id when its project,
+  kind, source and target id match a current delivery target, else `null`.
 - `unavailableReason`: why there is nothing to send to, else `null`.
 - `send(target, {text, key})` → `{status: "accepted", providerId,
   messageId}` | `{status: "refused" | "unknown", reason}`.
@@ -363,15 +368,20 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    thread's and the new-thread one) shows a "Send to" picker beside Send,
    first option "Save only", then the targets ("bob (offline)" when not
    online). Its default, shown in the picker: the thread's one current
-   recipient that is a target, else the exact assignee, else "Save only".
+   recipient that is a target, else the linked project manager, else the
+   exact assignee, else "Save only". The thread recipient is matched by
+   project, kind, source and target id. The user can choose another target
+   or "Save only" even when the project has a manager.
    Never a silent default. Send's accessible name ends "to <label>" when it
    will send. No targets: no picker, and the reason as a quiet line under
    the composer.
 3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
    SAME owner sends it (an operation chained like open plus first comment;
    the save's result does not wait for the send). A saved, unsent comment
-   offers a send button naming the thread's chosen target ("Send TH-1#2 to
-   trisha"); "Save only" offers none.
+   offers a one-click "Send to <PM name>" action whenever the PM is a
+   current target, including after "Save only". A different target chosen
+   in the picker has its own send action. When both refer to the same link
+   the row shows one action. Each button addresses only its named target.
 4. A send: add the target as a thread recipient (idempotent), admit the
    comment for it with the target's label, and send the admitted message
    with the key `lens-comment:<snapshot id>`; then record the provider's
@@ -403,8 +413,9 @@ Host: the Action Board task detail passes `useProjectCommentDelivery({
 projectId: the stored task's project, assigneeId: the stored assignee id})`,
 the extension host's composition (`src/stores/extensions/commentDelivery.ts`,
 re-exported by name from the bundled-extension door `host.ts`). It reads the
-project's runtime links (re-read on `projects_changed`; a failing read means
-no targets), keeps those of a registered integration's declared Fleet kinds
+project's runtime links and C41 designation (re-read on `projects_changed`).
+An unavailable or vacated designation supplies no default. The host keeps
+links of a registered integration's declared Fleet kinds
 that the integration can deliver to (C35 `commentDelivery`; a link stamped
 for another owner never goes to another provider; no source: not offered),
 names them by the integration's Fleet rows (else the stored label) and
@@ -477,9 +488,9 @@ this window.", "No agent is linked to this project yet."
   heading).
 - `src/ui/features/comments/commentDelivery.test.tsx`: sending, over the
   real port and bindings with the fake backend and a host delivery double:
-  the picker (exact assignee preselected, "Save only" first, presence words),
-  no silent default (Send saves only; choosing a target offers it on the
-  saved comment), no picker and the quiet reason without targets; sending
+  the four picker defaults, cross-source identities, stale PM fallback,
+  explicit agent and "Save only" overrides, the saved-row PM shortcut,
+  presence words, no picker and the quiet reason without targets; sending
   then the receipt, with the exact wire calls, message and key; a refusal
   with its reason and Retry replaying the same admission, message and key;
   an unconfirmed or malformed answer recorded `unknown`; the reply door not
@@ -525,8 +536,9 @@ this window.", "No agent is linked to this project yet."
   mocked): the selected task's threads, switching tasks, the editor's draft
   through comment refreshes, nothing sent, a failing port. Sending end to end
   in the renderer: the detail, the host hook, the REAL Nexus project binding
-  over a real `NexusUi` with only its backend invoke faked: the assignee's
-  agent preselected by exact id, the `nexus.dm_agent` arguments (agent id,
+  over a real `NexusUi` with only its backend invoke faked: an unassigned
+  task sent to its PM, the assignee's agent preselected by exact id,
+  the `nexus.dm_agent` arguments (agent id,
   name, the link's Gateway, the key, the message's first line, comment and
   reply command), the receipt, then the agent's door reply in the thread; an
   assignee that only names the agent not preselected, and a Nexus refusal

@@ -263,8 +263,8 @@ export interface ProjectManagerExpected {
    * The trusted host's per-call PM-eligibility assertion: 1-16 unique link
    * kinds, order without meaning. Required by initialise, set and promotion;
    * never sent by clear or reset. It is not a verified registry version and
-   * is never persisted. It must come from a reviewed host/provider PM
-   * eligibility declaration (not `fleet.kinds`); this slice has none yet.
+   * is never persisted. For an explicit selection the host captures the
+   * integration's manifest-declared `projectManagerKind`.
    */
   eligible_kinds?: readonly string[];
 }

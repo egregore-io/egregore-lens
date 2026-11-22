@@ -1378,3 +1378,297 @@ describe("CommentThreads: one announcement and focus on a refused store", () => 
     expect(announcerOf(panel())!.textContent).toBe("");
   });
 });
+
+/** The panel's "Comments" heading. */
+function headingOf(scope: HTMLElement) {
+  return scope.querySelector<HTMLElement>("h3.lens-comments-title")!;
+}
+
+/**
+ * What Chromium does to a focused control once it is disabled: focus drops to
+ * the body. jsdom neither does that nor lets `blur()` leave a disabled
+ * control, so the simulation lifts `disabled` for the blur alone and puts it
+ * back (React still owns the attribute).
+ */
+function browserBlurOfDisabled(control: HTMLButtonElement) {
+  expect(control.disabled).toBe(true);
+  act(() => {
+    control.disabled = false;
+    control.blur();
+    control.disabled = true;
+  });
+  expect(document.activeElement).toBe(document.body);
+}
+
+/**
+ * Dispatch a Send from its button while the store refuses, the way a browser
+ * does it: Send is disabled while the save is out, and focus drops to the
+ * body before the refusal answers.
+ */
+async function sendThatGetsDisabled(how: "click" | "key") {
+  const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+  fireEvent.change(box, { target: { value: "Still mine" } });
+  const send = screen.getByRole("button", { name: "Send comment on TH-1" }) as HTMLButtonElement;
+  backend.comments.refuse(REFUSED_REASON);
+  act(() => send.focus());
+  if (how === "key") fireEvent.keyDown(send, { key: "Enter" });
+  fireEvent.click(send, { detail: how === "key" ? 0 : 1 });
+  browserBlurOfDisabled(send);
+  return send;
+}
+
+describe("CommentThreads: send intent, quiet automatic focus, one name, recovery focus", () => {
+  it.each([
+    ["a mouse click on Send", "click"],
+    ["keyboard activation of Send", "key"],
+    ["Ctrl+Enter in the composer", "ctrl"],
+  ] as const)(
+    "moves focus to the info button, with a visible ring and no tooltip, after %s refused by the store",
+    async (_label, path) => {
+      await openThreadWith("a1", ["Before"]);
+      render(<CommentThreads subject={subjectA} />);
+      if (path === "ctrl") {
+        const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+        fireEvent.change(box, { target: { value: "Still mine" } });
+        backend.comments.refuse(REFUSED_REASON);
+        act(() => box.focus());
+        fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+        // The composer stays enabled (and focused) while the save is out.
+        expect(document.activeElement).toBe(box);
+      } else {
+        await sendThatGetsDisabled(path);
+      }
+      const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+      await waitFor(() => expect(document.activeElement).toBe(info));
+      expect(info.getAttribute("data-focus-ring")).toBe("auto");
+      await flush();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(within(threadCard("TH-1")).getByRole("note", { name: KEPT_DRAFT_LABEL }).textContent).toContain(
+        "Still mine",
+      );
+      act(() => info.blur());
+      expect(info.hasAttribute("data-focus-ring")).toBe(false);
+    },
+  );
+
+  it.each([
+    ["a deliberate Tab away", () => fireEvent.keyDown(document.body, { key: "Tab" })],
+    ["a click on blank space", () => fireEvent.pointerDown(document.body)],
+    [
+      "focus moving to another panel",
+      () => {
+        const other = screen.getByRole("button", { name: "Elsewhere" });
+        act(() => other.focus());
+        act(() => other.blur());
+      },
+    ],
+    ["focus moving to another window", () => fireEvent.blur(window)],
+  ] as const)("moves no focus after %s between the Send and its refusal", async (_label, leave) => {
+    await openThreadWith("a1", ["Before"]);
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <CommentThreads subject={subjectA} />
+      </>,
+    );
+    await sendThatGetsDisabled("click");
+    leave();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("drops the intent when the save succeeds, so a later background refusal moves nothing", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "Saved one" } });
+    const send = screen.getByRole("button", { name: "Send comment on TH-1" }) as HTMLButtonElement;
+    act(() => send.focus());
+    fireEvent.click(send);
+    browserBlurOfDisabled(send);
+    await waitFor(() => expect(within(threadCard("TH-1")).getByText("Saved one")).toBeTruthy());
+    await flush();
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("drops the intent when the panel moves to another task before the refusal (superseded), never transferring focus", async () => {
+    await openThreadWith("a1", ["About A"]);
+    await openThreadWith("b1", ["About B"]);
+    const view = render(<CommentThreads subject={subjectA} />);
+    await sendThatGetsDisabled("click");
+    view.rerender(<CommentThreads subject={subjectB} />);
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    await flush();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("removes the intent's listeners when the panel unmounts with an intent pending", async () => {
+    await openThreadWith("a1", ["Before"]);
+    const view = render(<CommentThreads subject={subjectA} />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "Still mine" } });
+    const send = screen.getByRole("button", { name: "Send comment on TH-1" }) as HTMLButtonElement;
+    backend.comments.refuse(REFUSED_REASON);
+    act(() => send.focus());
+    const docAdd = vi.spyOn(document, "addEventListener");
+    const winAdd = vi.spyOn(window, "addEventListener");
+    const docRemove = vi.spyOn(document, "removeEventListener");
+    const winRemove = vi.spyOn(window, "removeEventListener");
+    fireEvent.click(send);
+    browserBlurOfDisabled(send);
+    const watched = ["pointerdown", "keydown", "focusin", "blur"];
+    const added = [...docAdd.mock.calls, ...winAdd.mock.calls].filter(([type]) => watched.includes(String(type)));
+    expect(added.length).toBeGreaterThan(0);
+    view.unmount();
+    const removed = [...docRemove.mock.calls, ...winRemove.mock.calls];
+    for (const [type, listener] of added) {
+      expect(removed.some(([t, l]) => t === type && l === listener)).toBe(true);
+    }
+  });
+
+  it("does not reopen the tooltip when a closing popover restores focus; a second Escape is the host's; a deliberate Tab or hover shows it", async () => {
+    const rows = await threadOfEveryKind();
+    const relay = within(rows.relay).getByRole("button", { name: RELAY_PROVENANCE_LABEL });
+    await openExplanation(relay);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(relay.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(document.activeElement).toBe(relay));
+    await flush();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // Nothing in the comments consumes a second Escape: it reaches the host.
+    const second = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    relay.dispatchEvent(second);
+    expect(second.defaultPrevented).toBe(false);
+    // A deliberate Tab back shows it.
+    act(() => relay.blur());
+    act(() => relay.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(RELAY_PROVENANCE_LABEL);
+    act(() => relay.blur());
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    // So does a deliberate hover.
+    fireEvent.pointerMove(relay);
+    expect((await screen.findByRole("tooltip", {}, { timeout: 2000 })).textContent).toBe(RELAY_PROVENANCE_LABEL);
+  });
+
+  it("gives each icon one accessible name: no description repeating it while the tooltip shows on a deliberate Tab", async () => {
+    const rows = await threadOfEveryKind();
+    for (const [row, name] of [
+      [rows.relay, RELAY_PROVENANCE_LABEL],
+      [rows.unknown, UNRECOGNISED_SOURCE_TEXT],
+    ] as const) {
+      const trigger = within(row).getByRole("button", { name });
+      act(() => trigger.focus());
+      expect((await screen.findByRole("tooltip")).textContent).toBe(name);
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      act(() => trigger.blur());
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    }
+    // The door's tooltip differs from its name; a description never repeats the name.
+    const door = within(rows.door).getByRole("button", { name: "Reply for Bob via Lens reply command" });
+    act(() => door.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(REPLY_DOOR_TOOLTIP);
+    const described = door.getAttribute("aria-describedby");
+    if (described) expect(document.getElementById(described)?.textContent).not.toBe(door.getAttribute("aria-label"));
+    act(() => door.blur());
+  });
+
+  it("gives the info button and the kept-draft lock one accessible name each, with no repeated description", async () => {
+    await openThreadWith("a1", ["Before"]);
+    render(<CommentThreads subject={subjectA} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Comment on TH-1" }), {
+      target: { value: "Still mine" },
+    });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    const lock = within(threadCard("TH-1")).getByRole("img", { name: KEPT_DRAFT_LABEL });
+    for (const [trigger, name] of [
+      [info, STORE_DETAILS_LABEL],
+      [lock, KEPT_DRAFT_LABEL],
+    ] as const) {
+      act(() => trigger.focus());
+      expect((await screen.findByRole("tooltip")).textContent).toBe(name);
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      act(() => trigger.blur());
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    }
+    expect(info.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("on recovery, moves focus to the Comments heading when the focused info button vanishes, never to a composer", async () => {
+    const thread = await openThreadWith("a1", ["Before"]);
+    render(
+      <Bridge>
+        <CommentThreads subject={subjectA} />
+      </Bridge>,
+    );
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => info.focus());
+    backend.comments.restore();
+    await act(async () => {
+      await domain.appendComment(thread.id, { kind: "note", body: "From elsewhere" });
+    });
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    const heading = headingOf(panel());
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(heading.tabIndex).toBe(-1);
+    expect(heading.getAttribute("data-focus-ring")).toBe("auto");
+    await flush();
+    expect(document.activeElement).toBe(heading);
+    act(() => heading.blur());
+    expect(heading.hasAttribute("data-focus-ring")).toBe(false);
+  });
+
+  it("does the same from inside the open info popover, with no threads at all", async () => {
+    backend.comments.refuse(REFUSED_REASON);
+    render(<CommentThreads subject={subjectA} />);
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    const dialog = await openExplanation(info);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    backend.comments.restore();
+    refreshA1();
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    const heading = headingOf(panel());
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    await flush();
+    await flush();
+    expect(document.activeElement).toBe(heading);
+    expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+  });
+
+  it("on recovery, keeps focus on a surviving control, and never moves focus across a task switch", async () => {
+    await openThreadWith("a1", ["About A"]);
+    await openThreadWith("b1", ["About B"]);
+    const view = render(<CommentThreads subject={subjectA} />);
+    const copy = await within(panel()).findByRole("button", { name: "Copy thread alias TH-1" });
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => copy.focus());
+    backend.comments.restore();
+    refreshA1();
+    await waitFor(() => expect(within(panel()).queryByRole("button", { name: STORE_DETAILS_LABEL })).toBeNull());
+    await flush();
+    expect(document.activeElement).toBe(copy);
+
+    // Latched again with the info button focused, then the panel moves to B.
+    backend.comments.refuse(REFUSED_REASON);
+    refreshA1();
+    const info = await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });
+    act(() => info.focus());
+    backend.comments.restore();
+    view.rerender(<CommentThreads subject={subjectB} />);
+    await within(panel()).findByRole("textbox", { name: "Comment on TH-2" });
+    await flush();
+    expect(document.activeElement).not.toBe(headingOf(panel()));
+  });
+});

@@ -108,6 +108,8 @@ export type SessionModelSnapshot = Readonly<{
   retryDraft: RetrySessionModelPrompt | null;
 }>;
 
+export const INVALID_SESSION_MODEL_CATALOG = "Nexus returned an invalid exact-session model catalog";
+
 export const EMPTY_SESSION_MODEL_SNAPSHOT: SessionModelSnapshot = Object.freeze(
   {
     catalog: null,
@@ -195,7 +197,7 @@ export class NexusSessionModelState {
     if (!catalog) {
       this.commit(binding, {
         catalog: null,
-        catalogError: loadError || "Nexus returned an invalid exact-session model catalog",
+        catalogError: loadError || INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -209,6 +211,7 @@ export class NexusSessionModelState {
     ) {
       this.commit(binding, {
         catalog: null,
+        catalogError: INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -230,6 +233,7 @@ export class NexusSessionModelState {
       );
       this.commit(binding, {
         catalog: null,
+        catalogError: INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,

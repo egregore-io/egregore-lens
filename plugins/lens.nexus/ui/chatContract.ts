@@ -21,10 +21,11 @@ import type {
 } from "./runtime";
 import { deriveNexusConversationIdentity } from "./runtime";
 export { deriveNexusConversationIdentity };
-import type {
-  DesiredSessionModelSelection,
-  SessionModelCatalog,
-  SessionModelSnapshot,
+import {
+  INVALID_SESSION_MODEL_CATALOG,
+  type DesiredSessionModelSelection,
+  type SessionModelCatalog,
+  type SessionModelSnapshot,
 } from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -507,11 +508,11 @@ export function createNexusSessionModelProfile(options: {
   const catalog = options.snapshot.acpCatalog;
   const configured = catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
     ? catalog.current : null;
-  const reportedActive = reported ?? (configured ? { modelId: configured.id }
-    : options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null);
+  const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
+  const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
   const reportCatalog = reported && options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId
     ? catalog : undefined;
-  const matchesConfigured = configured && configured.id === reportedActive?.modelId && (!reported || !!reportCatalog);
+  const matchesConfigured = configured && configured.id === activeId && (!reported || !!reportCatalog);
   const effort = matchesConfigured ? catalog?.effort : null;
   const desired = options.snapshot.desired;
   const julyCatalog = options.snapshot.catalog;
@@ -520,23 +521,33 @@ export function createNexusSessionModelProfile(options: {
   // Only the local validation diagnostic has known safe contents. Transport
   // errors can include URLs, credentials or whole response bodies.
   const catalogWarning = catalogError === undefined ? undefined
-    : catalogError === "Nexus returned an invalid exact-session model catalog"
+    : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
-  const julyLabel = (id: string) => julyCatalog?.models?.find(model => model.id === id)?.displayName ?? id;
-  const currentLabel = matchesConfigured ? configured.label : reportedActive &&
-    (reportCatalog?.choices.find(choice => choice.id === reportedActive.modelId)?.label ?? julyLabel(reportedActive.modelId));
-  const desiredLabel = desired && julyLabel(desired.modelId);
-  const modelWithEffort = effort ? `${currentLabel} · ${effort.label}` : currentLabel;
+  const binding = options.runtimeSnapshot?.report.binding;
+  const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
+    && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
+    ? julyCatalog : null;
+  const receiptCatalog = julyCatalog && receipt?.runtimeId === julyCatalog.runtimeId
+    && receipt.catalogRevision === julyCatalog.catalogRevision && receipt.adapterGeneration === julyCatalog.adapterGeneration
+    ? julyCatalog : null;
+  const currentLabel = reported
+    ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
+      ?? julyModelLabel(boundCatalog, reported.modelId)
+    : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
+  // Desired state carries the catalog revision but no runtime or adapter identity.
+  const desiredCatalog = boundCatalog ?? receiptCatalog;
+  const desiredLabel = desired && julyModelLabel(
+    desired.catalogRevision === desiredCatalog?.catalogRevision ? desiredCatalog : null, desired.modelId,
+  );
   let currentTitle: string;
-  if (reported && modelWithEffort) currentTitle = reported.title(modelWithEffort);
-  else if (configured) currentTitle = `Configured ${modelWithEffort}.`;
-  else if (modelWithEffort) currentTitle = `Acknowledged ${modelWithEffort}.`;
+  if (reported && currentLabel) currentTitle = reported.title(currentLabel);
+  else if (configured) currentTitle = `Configured ${configured.label}.`;
+  else if (currentLabel) currentTitle = `Acknowledged ${currentLabel}.`;
   else if (desired) currentTitle = "No model is reported as running.";
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
-  const selectedTitle = desired
-    ? `Selected ${currentLabel ? desiredLabel : desired.modelId} for the next turn. `
-    : "";
+  if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
+  const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
   else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
@@ -552,11 +563,11 @@ export function createNexusSessionModelProfile(options: {
       readOnly,
       ...(catalogWarning && { catalogWarning }),
     },
-    activeModel: reportedActive
-      ? { provider: reportedActive.modelId, reasoningEffort: profileEffort(effort?.id) }
+    activeModel: activeId
+      ? { provider: activeId, reasoningEffort: profileEffort(effort?.id) }
       : null,
     ...(reported ? {
-      activeModelDescription: [reported.description, effort?.label].filter(Boolean).join(" · "),
+      activeModelDescription: effort ? `${reported.description} · configured effort is ${effort.label}` : reported.description,
       activeModelBrand: reported.brand,
     } : configured ? {
       activeModelDescription: [configured.label, "configured", effort?.label].filter(Boolean).join(" · "),
@@ -599,6 +610,10 @@ export function createNexusSessionModelProfile(options: {
       throw new Error("Nexus session model routing has no profile authority");
     },
   };
+}
+
+function julyModelLabel(catalog: SessionModelCatalog | null, id: string): string {
+  return catalog?.models?.find(model => model.id === id)?.displayName ?? id;
 }
 
 function catalogRuntimeCurrent(runtimeId: string, snapshot: RuntimeSnapshotState | null | undefined): boolean {

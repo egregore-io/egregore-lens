@@ -32,6 +32,78 @@ function observed(slot: "responseReported" | "turnSelected" | "configured", mode
   return { ...state, phase: "ready", runtime: { ...telemetry, ...fixture.binding, modelReport, presence: "online" } };
 }
 
+describe("session model chip evidence", () => {
+  const july = (runtimeId: string, displayName: string) => ({
+    ...binding, runtimeId, adapterGeneration: "gen", catalogRevision: "r1",
+    availability: "selectable", models: [{ id: "m/a", displayName }],
+  });
+
+  it("does not present configured effort as response-reported", () => {
+    const { snapshot } = read(fixture);
+    for (const [slot, source] of [
+      ["responseReported", "Running A (response-reported)."],
+      ["turnSelected", "Selected A for this turn."],
+    ] as const) {
+      expect(project(snapshot, observed(slot, "m/a")).presentation?.title)
+        .toBe(`${source} Configured effort is Low. Model selection is read-only in Lens.`);
+    }
+  });
+
+  it("does not borrow a label from a different runtime catalog for a response", () => {
+    const { snapshot } = read(july("different-runtime", "Other runtime label"));
+    const shown = project(snapshot, observed("responseReported", "m/a")).presentation;
+    expect(shown?.label).toBe("m/a");
+    expect(shown?.title).toContain("Running m/a (response-reported).");
+  });
+
+  it("uses a July label for a receipt only from its runtime, revision and generation", () => {
+    const { snapshot } = read(july(binding.runtimeId, "A"));
+    const receipt = { modelId: "m/a", runtimeId: binding.runtimeId, catalogRevision: "r1",
+      adapterGeneration: "gen", nativeAckId: "ack" };
+    for (const [applied, label] of [
+      [receipt, "A"], [{ ...receipt, runtimeId: "old" }, "m/a"],
+      [{ ...receipt, catalogRevision: "r0" }, "m/a"], [{ ...receipt, adapterGeneration: "old" }, "m/a"],
+    ] as const) {
+      expect(project({ ...snapshot, reportedActive: applied }).presentation)
+        .toMatchObject({ label, title: `Acknowledged ${label}. Click to switch model.` });
+    }
+  });
+
+  it("uses the same bound label for the desired-only chip and title", () => {
+    const store = new NexusSessionModelState();
+    store.replaceCatalog(binding, july(binding.runtimeId, "A"));
+    expect(store.setDesired(binding, { catalogRevision: "r1", modelId: "m/a" })).toBe(true);
+    const runtime = createRuntimeSnapshotState({ gatewayUrl: binding.gateway, ...fixture.binding });
+    const snapshot = store.getSnapshot(binding);
+    expect(project(snapshot, runtime).presentation).toMatchObject({
+      label: "A", title: "Selected A for the next turn. No model is reported as running. Click to switch model.",
+    });
+    expect(project(snapshot, null).presentation).toMatchObject({
+      label: "m/a", title: "Selected m/a for the next turn. No model is reported as running. Click to switch model.",
+    });
+  });
+
+  it("reports a rejected same-revision catalog rather than awaiting it", () => {
+    const store = new NexusSessionModelState();
+    const original = july(binding.runtimeId, "A");
+    const changed = july(binding.runtimeId, "private changed label");
+    expect(store.replaceCatalog(binding, original)).toBe(true);
+    for (const replay of [changed, changed, original]) {
+      expect(store.replaceCatalog(binding, replay)).toBe(false);
+      const snapshot = store.getSnapshot(binding);
+      expect(snapshot.catalog).toBeNull();
+      expect(project(snapshot, null).presentation).toMatchObject({
+        title: "No model reported. The session returned an invalid model catalog.",
+        readOnly: true, catalogWarning: "The session returned an invalid model catalog.",
+      });
+    }
+    expect(store.replaceCatalog(binding, { ...changed, catalogRevision: "r2" })).toBe(true);
+    const recovered = project(store.getSnapshot(binding), null).presentation;
+    expect(recovered?.readOnly).toBe(false);
+    expect(recovered?.catalogWarning).toBeUndefined();
+  });
+});
+
 describe("exact-session ACP model projection", () => {
   it("shows the v1 configured label read-only even when native switching is advertised", () => {
     const { snapshot, profile } = read(fixture);
@@ -40,6 +112,34 @@ describe("exact-session ACP model projection", () => {
     expect(profile.activeModel?.provider).toBe("m/a");
     expect(profile.presentation).toMatchObject({ label: "A", readOnly: true, title: expect.stringMatching(/configured/i) });
     expect(profile.presentation?.catalogWarning).toBeUndefined();
+  });
+
+  it("keeps a bound read-only display name without granting a setter", async () => {
+    const { snapshot, profile } = read({ ...fixture, methods: [] }, observed("responseReported", "m/b"));
+    expect(snapshot.acpCatalog?.choices).toEqual([]);
+    expect(await profile.listModelGroups?.()).toEqual([]);
+    expect(() => profile.setModel({ provider: "m/b", reasoningEffort: "auto" })).toThrow(/exact-session catalog/);
+    expect(profile.presentation).toMatchObject({
+      label: "B", readOnly: true,
+      title: "Running B (response-reported). Switching models from Lens is not wired for this agent yet",
+    });
+  });
+
+  it("keeps the observed identifier when native model names conflict", () => {
+    const selector = { ...fixture.selectors[0], id: "another-model",
+      options: [{ value: "m/a", name: "Another A" }, { value: "m/b", name: "Another B" }] };
+    const { snapshot, profile } = read({ ...fixture, selectors: [...fixture.selectors, selector] },
+      observed("responseReported", "m/b"));
+    expect(profile.presentation).toMatchObject({ label: "m/b", readOnly: true });
+    expect(snapshot.acpCatalog?.current).toEqual({ id: "m/a", label: "m/a" });
+  });
+
+  it("uses unambiguous legacy display names for observed models", () => {
+    const { snapshot, profile } = read({ ...fixture, selectors: [], configured: [], methods: [],
+      models: { currentModelId: "m/a", availableModels: [{ modelId: "m/b", name: "B" }] } },
+      observed("responseReported", "m/b"));
+    expect(snapshot.acpCatalog?.choices).toEqual([]);
+    expect(profile.presentation).toMatchObject({ label: "B", readOnly: true });
   });
 
   it("labels a different July next-turn choice while preserving the configured model and writable ID", async () => {

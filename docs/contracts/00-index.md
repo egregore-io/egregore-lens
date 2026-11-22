@@ -169,6 +169,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-23 — C33 separates configured effort from observed model evidence,
+  scopes display names to their owner independently of setter choices, and
+  specifies the warning and recovery for a conflicting catalog revision.
+
 - 2026-11-23 — C33 defines provider-supplied model labels, evidence titles,
   and closed-chip catalog warnings. Gateway v1 displays read-only in Lens.
   A selectable July catalog enables next-turn selection.

@@ -8,6 +8,7 @@ export type AcpModelCatalog = {
   revision: number;
   current: NativeValue | null;
   effort: NativeValue | null;
+  displayModels: NativeValue[];
   choices: NativeChoice[];
   readOnlyReason: string | null;
 };
@@ -52,7 +53,12 @@ export function parseAcpModelCatalog(
     || !payload.methods.every(method => typeof method === "string")) return null;
 
   const choices: NativeChoice[] = [];
-  const currentValues: NativeValue[] = [];
+  const currentIds: string[] = [];
+  const names = new Map<string, string | null>();
+  function recordName(id: string, label: string) {
+    const previous = names.get(id);
+    names.set(id, previous === undefined || previous === label ? label : null);
+  }
   const configured = new Map(payload.configured.map(raw => {
     const entry = object(raw);
     return [entry?.configId, entry?.value];
@@ -63,26 +69,32 @@ export function parseAcpModelCatalog(
     if (selector?.type !== "select" || selector.category !== "model" || !text(selector.id)) continue;
     const configId = selector.id;
     const options = values(selector);
-    const current = displayed(configured.get(configId), options);
-    if (current) currentValues.push(current);
-    if (canConfigure) {
-      for (const value of options) choices.push({ ...value, configId });
+    const currentId = configured.get(configId);
+    if (text(currentId)) currentIds.push(currentId);
+    for (const value of options) {
+      recordName(value.id, value.label);
+      if (canConfigure) choices.push({ ...value, configId });
     }
   }
   // Native legacy models can supply the configured identity, but the Gateway
   // offers no legacy set_model method. Never derive writable options from them.
   const models = object(payload.models);
   const legacyId = models?.currentModelId;
-  const legacyModel = Array.isArray(models?.availableModels)
-    ? models.availableModels.map(object).find(model => model?.modelId === legacyId) : null;
-  const legacy = text(legacyId) ? { id: legacyId, label: text(legacyModel?.name) ? legacyModel.name : legacyId } : null;
-  const current = currentValues.length === 0 ? legacy
-    : currentValues.length === 1 && (!legacy || currentValues[0].id === legacy.id) ? currentValues[0] : null;
+  if (Array.isArray(models?.availableModels)) {
+    for (const raw of models.availableModels) {
+      const model = object(raw);
+      if (text(model?.modelId) && text(model.name)) recordName(model.modelId, model.name);
+    }
+  }
+  const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);
+  const currentId = currentIds.length === 0 ? legacyId
+    : currentIds.length === 1 && (!text(legacyId) || currentIds[0] === legacyId) ? currentIds[0] : null;
   const effort = payload.configOptions.map(object).find(option => option?.type === "select" &&
     (option.category === "thought_level" ||
       (option.category == null && (option.id === "reasoning" || option.id === "effort"))));
   return {
-    runtimeId: source.runtimeId, revision: Number(payload.revision), current,
+    runtimeId: source.runtimeId, revision: Number(payload.revision),
+    current: displayed(currentId, displayModels), displayModels,
     effort: displayed(effort?.currentValue, values(effort ?? null)), choices,
     readOnlyReason: choices.length ? null : "Switching models from Lens is not wired for this agent yet",
   };

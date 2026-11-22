@@ -65,6 +65,14 @@ current evidence. Only a response-reported observation from the bound live
 runtime supports “Running”. Configuration, turn selection, and an applied
 receipt each describe a different fact.
 
+A response or turn observation identifies the model. If the same runtime's
+catalog also supplies effort for that model, the title describes the effort
+in a separate sentence as configured. A friendly name for an observation
+must come from the observed runtime. A receipt name must also match the
+receipt's catalog revision and adapter generation. When the catalog cannot
+be matched to the owner, the chip uses the opaque model ID. A next-turn
+choice uses the same label in the chip and its title.
+
 `readOnly` renders a label with the supplied title and no dropdown or
 switch action. A failed catalog read preserves any independently known
 model label. The closed chip shows a warning icon whose safe, provider-supplied
@@ -72,6 +80,10 @@ reason is available on hover and keyboard focus. The warning belongs to the
 current owner and clears on recovery. Loading and an absent model report
 do not by themselves produce warnings. Providers omitting `presentation`
 retain their existing chip and picker behavior.
+
+If a catalog fetch fails transiently, the chip stays read-only with a
+warning. It has no retry action and stays that way until another catalog
+fetch succeeds.
 
 ### Installed Gateway v1
 
@@ -130,6 +142,10 @@ only a selectable July catalog. The v1 chip therefore stays read-only
 even when the Gateway advertises a setter and choices. It never opens the
 workspace picker as a fallback.
 
+The readable catalog can name an observed model even with an empty
+`methods` array. Lens uses an unambiguous name from the model selectors or
+legacy native models and falls back to the observed ID if names conflict.
+
 Headed Claude inherits the default native state with revision 0, null native
 session, and no methods. Its model projection has empty configuration arrays
 and omits `models`. A current model name or effort for this session needs a
@@ -142,6 +158,10 @@ separate daemon report. See `core/crates/nexus/src/daemon/pty_supervisor.rs:1523
 Lens continues to accept the July shape with its top-level binding, adapter
 generation and catalog revision. Only this shape supplies the authority for
 the frozen prompt below. An explicit unknown version is a catalog read error.
+A changed payload under the same runtime, adapter generation and revision
+invalidates that catalog. Replays of the rejected generation retain the
+fixed invalid-catalog warning. A valid new revision restores the catalog
+and clears the warning.
 
 - `ChatProfileAddOnCapability.listModelGroups()` supplies a session-scoped
   catalog to the existing `ModelChip`.

@@ -2334,6 +2334,9 @@
     transparent
   );
   margin-block: var(--lens-space-2, 8px);
+  /* The envelope rows reuse the tool-chip classes; the person-chip dot (in
+     the head and the body) keys off the local tool hue — the tile's hue. */
+  --tool-kind-color: var(--nx-signal);
 }
 .nx-signal-tile[data-tone="dm"] {
   --nx-signal: var(--lens-warning, #f59e0b);
@@ -2424,9 +2427,6 @@
       transparent
     );
   padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
-  /* The envelope rows inside reuse the tool-chip classes; the person-chip
-     dot keys off the local tool hue, so point it at the tile's hue. */
-  --tool-kind-color: var(--nx-signal);
 }
 
 /* Markdown renders real block elements — pre-wrap belongs to plain-text

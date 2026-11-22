@@ -5,7 +5,7 @@
 // the FULL body through AssistantMarkdown (code renders for real). NO action
 // buttons — the tile is only the rendering. Non-tag remainder text renders as
 // plain markdown so nothing in the turn is swallowed.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 
@@ -97,7 +97,9 @@ function SignalTile({
   ) => void;
 }) {
   // Collapsible like every other chip — header toggles the envelope.
-  const [collapsed, setCollapsed] = useState(false);
+  // Collapsed by default (Earl, 2026-11-22): the head names the sender.
+  const [collapsed, setCollapsed] = useState(true);
+  const bodyId = useId();
   const isDm = /\bdm\b/i.test(block.kind) && !block.thread;
   const lane = block.thread ? `# ${block.thread}` : isDm ? "DM" : "post";
   const initials = block.from.slice(0, 2).toUpperCase();
@@ -131,15 +133,31 @@ function SignalTile({
           >
             · {lane}
           </button>
+          <span className="lens-tool-envelope-person">
+            <span className="lens-tool-envelope-dot">{initials}</span>
+            {block.from}
+          </span>
         </span>
         <span className="nx-signal-tag">nexus</span>
-        <span className="nx-signal-caret" data-open={collapsed ? "false" : "true"}>
-          ⌄
-        </span>
+        <button
+          type="button"
+          className="nx-signal-lane-link"
+          aria-controls={bodyId}
+          aria-expanded={!collapsed}
+          aria-label={`Nexus message from ${block.from}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            setCollapsed((previous) => !previous);
+          }}
+        >
+          <span className="nx-signal-caret" data-open={collapsed ? "false" : "true"}>
+            ⌄
+          </span>
+        </button>
       </div>
       {/* Same envelope rows as the opened send chip (O1). */}
       {!collapsed ? (
-        <div className="nx-signal-body">
+        <div className="nx-signal-body" id={bodyId}>
           <dl className="lens-tool-envelope">
             <dt>from</dt>
             <dd>

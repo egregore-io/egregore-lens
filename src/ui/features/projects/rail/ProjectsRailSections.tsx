@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { FolderPlus, Home, MessageSquarePlus, Repeat2, Search, SquarePlus } from "lucide-react";
 import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
@@ -146,6 +146,10 @@ export function ProjectsRailSections({
   const bandSet = new Set(
     projectsHomeActive ? (["projects", "sessions"] as const) : bands,
   );
+  const rowFocus = useProjectRowFocusHandoff(
+    projectRailScope?.project.id ?? null,
+    onOpenProjectDashboard,
+  );
 
   if (projectRailScope) {
     return (
@@ -162,7 +166,8 @@ export function ProjectsRailSections({
         onGenerateSessionName={onGenerateSessionName}
         onMoveSessionToProject={onMoveSessionToProject}
         onNewChatInProject={onStartNewChat}
-        onOpenProjectDashboard={onOpenProjectDashboard}
+        onOpenProjectDashboard={rowFocus.openFromRow}
+        projectButtonRef={rowFocus.projectButtonRef}
         onOpenSession={onOpenSession}
         onRemoveSessionFromProject={onRemoveSessionFromProject}
         onRenameSession={onRenameSession}
@@ -337,7 +342,7 @@ export function ProjectsRailSections({
                   {projectsHomeActive ? (
                     <ProjectHomeIndex
                       groups={projectGroups}
-                      onOpenProjectDashboard={onOpenProjectDashboard}
+                      onOpenProjectDashboard={rowFocus.openFromRow}
                     />
                   ) : projectGroups.length === 0 ? (
                     <div className="lens-rail-meta lens-rail-note lens-rail-muted">
@@ -370,7 +375,7 @@ export function ProjectsRailSections({
                         onDeleteSession={onDeleteSession}
                         deletingSessionIds={deletingSessionIds}
                         activeAncestorIds={activeAncestorIds}
-                        onOpenProjectDashboard={onOpenProjectDashboard}
+                        onOpenProjectDashboard={rowFocus.openFromRow}
                         onOpenSession={onOpenSession}
                       />
                     ))
@@ -466,12 +471,54 @@ export function ProjectsRailSections({
   );
 }
 
+/**
+ * A rail row that opens a project (a default-rail project row, a Projects home
+ * row, a Switch project row) is gone once the rail swaps to that project's
+ * scoped view, which would drop the row's focus to <body>. When the row held
+ * focus in an active window (keyboard activation, or a click that focused
+ * it), focus moves to the scoped view's project button as soon as that view
+ * commits, unless focus has meanwhile gone anywhere else. A click that left
+ * focus elsewhere, or an inactive window, moves nothing.
+ */
+function useProjectRowFocusHandoff(
+  scopedProjectId: string | null,
+  openProjectDashboard: (projectId: string | null) => void,
+) {
+  const pendingRef = useRef<{ projectId: string; row: HTMLElement } | null>(null);
+  const projectButtonRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingRef.current;
+    if (!pending) return;
+    const focused = document.activeElement;
+    if (scopedProjectId === pending.projectId && projectButtonRef.current) {
+      pendingRef.current = null;
+      if (!focused || focused === document.body || focused === pending.row) {
+        projectButtonRef.current.focus();
+      }
+      return;
+    }
+    // Keep waiting only while the row itself still holds focus.
+    if (focused !== pending.row) pendingRef.current = null;
+  });
+
+  const openFromRow = (projectId: string | null, row?: HTMLElement) => {
+    pendingRef.current =
+      projectId && row && document.hasFocus() && document.activeElement === row
+        ? { projectId, row }
+        : null;
+    openProjectDashboard(projectId);
+  };
+
+  return { openFromRow, projectButtonRef };
+}
+
 function ProjectHomeIndex({
   groups,
   onOpenProjectDashboard,
 }: {
   groups: ProjectSessionGroup[];
-  onOpenProjectDashboard(projectId: string | null): void;
+  onOpenProjectDashboard(projectId: string | null, row?: HTMLElement): void;
 }) {
   const [query, setQuery] = useState("");
   const normalized = query.trim().toLocaleLowerCase();
@@ -510,7 +557,7 @@ function ProjectHomeIndex({
           <button
             key={project.id}
             className="lens-projects-home-rail-row"
-            onClick={() => onOpenProjectDashboard(project.id)}
+            onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
             type="button"
           >
             <span
@@ -554,6 +601,7 @@ function ProjectScopedRail({
   onRemoveSessionFromProject,
   onRenameSession,
   onTogglePin,
+  projectButtonRef,
   projectNameById,
   projectOptions,
   projects,
@@ -574,11 +622,13 @@ function ProjectScopedRail({
   onGenerateSessionName: (session: SessionMeta) => void;
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onNewChatInProject: (project?: ProjectMeta | null) => void;
-  onOpenProjectDashboard: (projectId: string | null) => void;
+  onOpenProjectDashboard: (projectId: string | null, row?: HTMLElement) => void;
   onOpenSession: (sessionId: string) => void;
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onRenameSession: (session: SessionMeta) => void;
   onTogglePin: (sessionId: string) => void;
+  /** The project button below; a row that opened this project hands focus to it. */
+  projectButtonRef: RefObject<HTMLButtonElement>;
   projectNameById: Map<string, string>;
   projectOptions: ProjectMeta[];
   projects: ProjectMeta[];
@@ -621,6 +671,7 @@ function ProjectScopedRail({
               Action Board). Canonical navigation: already on that dashboard,
               it records nothing. */}
           <button
+            ref={projectButtonRef}
             type="button"
             className="lens-rail-project-scope-chip"
             aria-current={dashboardActive ? "page" : "true"}
@@ -756,7 +807,7 @@ function ProjectScopedRail({
                 variant="ghost"
                 size="xs"
                 className="lens-rail-label lens-rail-switch-project lens-rail-muted"
-                onClick={() => onOpenProjectDashboard(project.id)}
+                onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
               >
                 <Icon
                   className="lens-rail-icon-sm"

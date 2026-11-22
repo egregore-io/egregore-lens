@@ -54,7 +54,7 @@ export function ProjectGroup({
   onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
-  onOpenProjectDashboard: (projectId: string) => void;
+  onOpenProjectDashboard: (projectId: string, row?: HTMLElement) => void;
   onOpenSession: (id: string) => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -88,7 +88,7 @@ export function ProjectGroup({
             type="button"
             className="lens-rail-project-open"
             title="Open project dashboard"
-            onClick={() => onOpenProjectDashboard(project.id)}
+            onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
           >
             <span
               aria-hidden="true"

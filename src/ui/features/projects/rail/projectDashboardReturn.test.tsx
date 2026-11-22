@@ -57,6 +57,8 @@ const other: ProjectMeta = { ...project, id: "p2", name: "Other" } as ProjectMet
 
 type RailOptions = {
   scoped?: boolean;
+  /** Scope the rail to this project (overrides `scoped`). */
+  scopeProject?: ProjectMeta | null;
   homeActive?: boolean;
   activeDashboardProjectId?: string | null;
   onOpenProjectDashboard?: (projectId: string | null) => void;
@@ -84,9 +86,11 @@ function rail(options: RailOptions = {}) {
       projectsError: null,
       projectsHomeActive: options.homeActive ?? false,
       projectsOpen: true,
-      projectRailScope: options.scoped
-        ? { project, sessions: [], runningSessions: [] }
-        : null,
+      projectRailScope: options.scopeProject
+        ? { project: options.scopeProject, sessions: [], runningSessions: [] }
+        : options.scoped
+          ? { project, sessions: [], runningSessions: [] }
+          : null,
       runningSessions: [],
       sessionSectionSessions: [],
       sessionSectionSummary: null,
@@ -163,6 +167,108 @@ describe("default rail project rows", () => {
     fireEvent.click(screen.getByRole("button", { name: /^⊞\s*Projects/ }));
     fireEvent.click(screen.getByRole("button", { name: /^LE\s*Lens/ }));
     expect(onOpenProjectDashboard.mock.calls).toEqual([[null], ["p1"]]);
+  });
+});
+
+// Opening a project from a rail row swaps the rail to that project's scoped
+// view, so the row itself is gone. Focus that was on the row must land on the
+// scoped view's project button (same project, the current page), not on
+// <body>. Focus that was elsewhere is never taken.
+describe("focus after a rail row opens its project", () => {
+  type SwapState = { scopeProject: ProjectMeta | null; homeActive: boolean };
+
+  function SwapHost({ start, onOpened }: { start: SwapState; onOpened?: () => void }) {
+    const [state, setState] = React.useState<SwapState>(start);
+    return rail({
+      scopeProject: state.scopeProject,
+      homeActive: state.homeActive,
+      activeDashboardProjectId: state.scopeProject?.id ?? null,
+      onOpenProjectDashboard: (projectId) => {
+        onOpened?.();
+        setState({
+          scopeProject: [project, other].find((candidate) => candidate.id === projectId) ?? null,
+          homeActive: projectId === null,
+        });
+      },
+    }).element;
+  }
+
+  // What a browser does for Enter or Space on a focused button: the key
+  // events, then a click with detail 0.
+  function pressOnFocused(key: "Enter" | " ") {
+    const target = document.activeElement as HTMLElement;
+    fireEvent.keyDown(target, { key });
+    fireEvent.click(target, { detail: 0 });
+    fireEvent.keyUp(target, { key });
+  }
+
+  const starts: Array<[string, SwapState, RegExp]> = [
+    ["a default-rail project row", { scopeProject: null, homeActive: false }, /^Other/],
+    ["a Projects home index row", { scopeProject: null, homeActive: true }, /^OT\s*Other/],
+    ["a Switch project row", { scopeProject: project, homeActive: false }, /^Other$/],
+  ];
+
+  for (const [label, start, rowName] of starts) {
+    for (const key of ["Enter", " "] as const) {
+      it(`${JSON.stringify(key)} on ${label} lands on that project's button`, () => {
+        render(<SwapHost start={start} />);
+        const row = screen.getByRole("button", { name: rowName });
+        act(() => row.focus());
+        act(() => pressOnFocused(key));
+        const chip = screen.getByRole("button", { name: "Other" });
+        expect(chip.classList.contains("lens-rail-project-scope-chip")).toBe(true);
+        expect(chip.getAttribute("aria-current")).toBe("page");
+        expect(document.activeElement).toBe(chip);
+      });
+    }
+  }
+
+  it("leaves focus where it was after a mouse click that did not focus the row", () => {
+    render(
+      <>
+        <input aria-label="composer" />
+        <SwapHost start={{ scopeProject: null, homeActive: false }} />
+      </>,
+    );
+    const composer = screen.getByRole("textbox", { name: "composer" });
+    act(() => composer.focus());
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /^Other/ }), { detail: 1 });
+    });
+    expect(screen.getByRole("button", { name: "Other" }).getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("does not take focus that moved elsewhere while the project opened", () => {
+    let composer: HTMLElement | null = null;
+    render(
+      <>
+        <input aria-label="composer" />
+        <SwapHost
+          start={{ scopeProject: null, homeActive: false }}
+          onOpened={() => composer?.focus()}
+        />
+      </>,
+    );
+    composer = screen.getByRole("textbox", { name: "composer" });
+    act(() => screen.getByRole("button", { name: /^Other/ }).focus());
+    act(() => pressOnFocused("Enter"));
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("does nothing while the window is inactive", () => {
+    render(<SwapHost start={{ scopeProject: null, homeActive: false }} />);
+    const row = screen.getByRole("button", { name: /^Other/ });
+    act(() => row.focus());
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      act(() => pressOnFocused("Enter"));
+    } finally {
+      hasFocus.mockRestore();
+    }
+    const chip = screen.getByRole("button", { name: "Other" });
+    expect(chip.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).not.toBe(chip);
   });
 });
 

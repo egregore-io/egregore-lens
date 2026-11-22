@@ -287,6 +287,17 @@ export function makeConversation(
           : EMPTY_SESSION_MODEL_SNAPSHOT,
       () => EMPTY_SESSION_MODEL_SNAPSHOT,
     );
+    const catalogAgentId = sessionAuthority?.agentId;
+    const catalogSessionId = sessionAuthority?.sessionId;
+    const catalogGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
+    useEffect(() => {
+      if (!active || linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
+      // Eagerly read once for the mounted exact lane; picker opens can refresh
+      // it. The runtime stores errors and fences stale request completions.
+      void ui.refreshSessionModelCatalog(target, {
+        agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
+      }).catch(() => {});
+    }, [active, catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, runtimeSessionId, target, ui]);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
     useEffect(() => {

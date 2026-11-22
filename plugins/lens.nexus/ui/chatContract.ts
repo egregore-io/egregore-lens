@@ -11,7 +11,7 @@ import type {
   ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type { ChatInput, ChatMediaAttachment } from "@/ports/chat/ChatPort";
+import type { ChatInput, ChatMediaAttachment, ReasoningEffort } from "@/ports/chat/ChatPort";
 import type { ProviderGroup, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
@@ -504,27 +504,38 @@ export function createNexusSessionModelProfile(options: {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
   const reported = composerReportedModel(options.runtimeSnapshot);
-  const reportedActive = options.runtimeSnapshot === undefined
-    ? options.snapshot.reportedActive : reported;
+  const catalog = options.snapshot.acpCatalog;
+  const configured = catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
+    ? catalog.current : null;
+  const reportedActive = reported ?? (configured ? { modelId: configured.id }
+    : options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null);
+  const effort = configured && configured.id === reportedActive?.modelId &&
+    (!reported || options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId)
+    ? catalog?.effort : null;
   const desired = options.snapshot.desired;
   const refresh = async () => {
     await options.refreshCatalog();
   };
   return {
     activeModel: reportedActive
-      ? { provider: reportedActive.modelId, reasoningEffort: "auto" }
+      ? { provider: reportedActive.modelId, reasoningEffort: profileEffort(effort?.id) }
       : null,
     ...(reported ? {
-      activeModelDescription: reported.description,
+      activeModelDescription: [reported.description, effort?.label].filter(Boolean).join(" · "),
       activeModelBrand: reported.brand,
+    } : configured ? {
+      activeModelDescription: [configured.label, "configured", effort?.label].filter(Boolean).join(" · "),
     } : {}),
     desiredModel: desired
       ? { provider: desired.modelId, reasoningEffort: "auto" }
       : null,
     activeProfile: null,
     apiMode: "stream",
-    listModelGroups: async () =>
-      sessionModelGroups((await options.refreshCatalog()).catalog),
+    listModelGroups: async () => {
+      const snapshot = await options.refreshCatalog();
+      if (snapshot.catalogError) throw new Error(snapshot.catalogError);
+      return sessionModelGroups(snapshot.catalog);
+    },
     refreshProfiles: refresh,
     setApiMode() {
       throw new Error("Nexus session model routing does not change API mode");
@@ -553,6 +564,26 @@ export function createNexusSessionModelProfile(options: {
       throw new Error("Nexus session model routing has no profile authority");
     },
   };
+}
+
+function catalogRuntimeCurrent(runtimeId: string, snapshot: RuntimeSnapshotState | null | undefined): boolean {
+  if (snapshot?.closed || snapshot?.phase === "disconnected") return false;
+  // The runtime report stream and exact-session catalog are independent reads.
+  // Only a complete live roster can establish that this runtime has retired.
+  if (snapshot?.phase !== "ready") return true;
+  const runtime = snapshot.runtimes
+    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
+    : snapshot.runtime;
+  return runtime?.runtimeId === runtimeId && runtime.active && runtime.presence !== "offline" && runtime.stoppedAt == null;
+}
+
+function profileEffort(value: string | undefined): ReasoningEffort {
+  switch (value) {
+    case "none": case "minimal": case "low": case "medium": case "high": case "xhigh":
+      return value;
+    default:
+      return "auto";
+  }
 }
 
 function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined) {

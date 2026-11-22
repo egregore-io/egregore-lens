@@ -14,6 +14,7 @@ import { NexusUi } from "./runtime";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
+import modelCatalog from "../tests/fixtures/session-model-catalog-v1.json";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -37,7 +38,7 @@ afterEach(() => {
 
 type Pending = { resolve(value: unknown): void };
 
-async function harness(initialGateway = A) {
+async function harness(initialGateway = A, models?: unknown) {
   const backend = { gateway: initialGateway, holdTranscript: false };
   const held: Pending[] = [];
   // The SAME agent name and ids exist on both Gateways.
@@ -48,6 +49,7 @@ async function harness(initialGateway = A) {
     }
     if (verb === "members") return roster;
     if (verb === "threads") return { threads: [] };
+    if (verb === "models") return models ?? {};
     if (verb === "observe_tail") {
       return { events: [{ id: `live-${backend.gateway}`, role: "agent", when: 2, text: `live from ${backend.gateway}` }], turnActive: false };
     }
@@ -98,6 +100,18 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it.each([false, true])("loads the configured model before the picker opens (linked %s)", async linked => {
+    const { ui, invoke } = await harness(A, {
+      ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS }, methods: [],
+    });
+    const Conversation = makeConversation(ui);
+    render(<Conversation active params={linked ? LINKED : { mode: "session", target: "one" }} updateParams={() => {}} />);
+    expect(await screen.findByText("m/a")).toBeTruthy();
+    expect(calls(invoke, "models")).toEqual([
+      { name: "one", ...IDS, gateway: A, expectedGatewayUrl: A },
+    ]);
+  });
+
   it("carries the captured Gateway on history, queue and live reads, sends, steer and stop", async () => {
     const { ui, invoke } = await harness();
     await mount(ui, LINKED);

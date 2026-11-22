@@ -169,6 +169,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-23 — C33 documents the v1 ACP model projection, exact binding,
+  configured model and effort, and advertised switching methods. The July
+  catalog continues to supply frozen next-prompt selections.
+
 - 2026-11-23 — C35/C37 Overview previews three tasks per status, collapses
   empty stages and switches to List below 28rem of widget width. The project
   tab retains every task. Overflowing boards snap between whole columns and

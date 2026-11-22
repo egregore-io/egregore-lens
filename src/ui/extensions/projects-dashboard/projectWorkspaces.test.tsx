@@ -83,12 +83,25 @@ describe("workspace resources", () => {
 });
 
 describe("WorkspaceChip", () => {
-  it("names the kind by icon, shows trust and detaches", () => {
+  it("marks only a read-only folder", () => {
+    const ro = { ...lens, id: "ro", trust_level: "read-only" };
+    const ask = { ...lens, id: "ask", trust_level: "ask" };
+    const { unmount } = render(<WorkspaceChip workspace={ask} onDetach={() => {}} />);
+    expect(screen.queryByText("read-only")).toBeNull();
+    expect(screen.queryByText("ask first")).toBeNull();
+    unmount();
+    render(<WorkspaceChip workspace={ro} onDetach={() => {}} />);
+    expect(screen.getByText("read-only")).toBeTruthy();
+  });
+
+  it("names the kind by icon, shows no trust label and detaches", () => {
     const onDetach = vi.fn();
     render(<WorkspaceChip workspace={lens} onDetach={onDetach} />);
     expect(screen.getByRole("img", { name: "Repository" })).toBeTruthy();
     expect(screen.getByText("lens")).toBeTruthy();
-    expect(screen.getByText("trusted")).toBeTruthy();
+    // "trusted" and "ask" change nothing, so they are not shown.
+    expect(screen.queryByText("trusted")).toBeNull();
+    expect(screen.queryByText("ask first")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Detach lens from the project" }));
     expect(onDetach).toHaveBeenCalledWith("lens");
   });
@@ -115,9 +128,9 @@ describe("ProjectReposPanel", () => {
     expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);
     expect(within(rows[0]).getByRole("img", { name: "Repository" })).toBeTruthy();
     expect(within(rows[1]).getByRole("img", { name: "Folder" })).toBeTruthy();
-    // The trust sentence is an explanation behind an info button, not body text.
+    // No trust sentence and no trust button: trust changes nothing for these rows.
     expect(within(region).queryByText("Repository and folder trust remains controlled by Projects.")).toBeNull();
-    expect(within(region).getByRole("button", { name: "About trust" })).toBeTruthy();
+    expect(within(region).queryByRole("button", { name: "About trust" })).toBeNull();
   });
 
   it("says nothing is linked in one quiet line, with the action", () => {

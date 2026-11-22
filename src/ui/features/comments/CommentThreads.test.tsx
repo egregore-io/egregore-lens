@@ -943,10 +943,18 @@ function identiconFill(box: HTMLElement | null) {
   return box?.querySelector("svg g")?.getAttribute("fill") ?? null;
 }
 
-/** The tooltip a trigger shows on keyboard focus; blurred and closed afterwards. */
+/**
+ * The tooltip a trigger shows on keyboard focus; blurred and closed
+ * afterwards. The tooltip must be anchored to its trigger: unanchored popper
+ * content stays parked off screen at `translate(0, -200%)`.
+ */
 async function tooltipOnFocus(trigger: HTMLElement) {
   act(() => trigger.focus());
-  const text = (await screen.findByRole("tooltip")).textContent;
+  const tooltip = await screen.findByRole("tooltip");
+  const text = tooltip.textContent;
+  const wrapper = tooltip.closest<HTMLElement>("[data-radix-popper-content-wrapper]");
+  expect(wrapper).not.toBeNull();
+  await waitFor(() => expect(wrapper!.style.transform).not.toBe("translate(0, -200%)"));
   act(() => trigger.blur());
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   return text;

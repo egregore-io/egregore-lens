@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+// The Popover trigger wrapper forwards its DOM ref. React 18 drops a ref given
+// to a plain function component, so a Slot that wraps the trigger (a tooltip
+// trigger, as in the comments provenance icons) would never reach the button:
+// the tooltip could show its text without being anchored to it.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef } from "react";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { Button } from "../controls/Button";
+import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
+import { TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from "./Tooltip";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const REF_WARNING = /cannot be given refs|forwardRef/i;
+
+function refWarnings(spy: MockInstance<(...args: unknown[]) => void>) {
+  return spy.mock.calls.filter((args) =>
+    args.some((arg) => typeof arg === "string" && REF_WARNING.test(arg)),
+  );
+}
+
+describe("PopoverTrigger ref forwarding", () => {
+  // First in this file on purpose: React reports a dropped ref once per site.
+  it("hands a wrapping tooltip trigger's ref to the actual button, anchoring the tooltip, with no React ref warning", async () => {
+    const errors = vi.spyOn(console, "error");
+    const tooltipRef = createRef<HTMLButtonElement>();
+    render(
+      <TooltipProvider>
+        <Popover>
+          <TooltipRoot>
+            <TooltipTrigger asChild ref={tooltipRef}>
+              <PopoverTrigger asChild>
+                <Button aria-label="Explain">i</Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent>Explains</TooltipContent>
+          </TooltipRoot>
+          <PopoverContent>Details</PopoverContent>
+        </Popover>
+      </TooltipProvider>,
+    );
+    const button = screen.getByRole("button", { name: "Explain" });
+    expect(tooltipRef.current).toBe(button);
+    act(() => button.focus());
+    const wrapper = (await screen.findByRole("tooltip")).closest<HTMLElement>(
+      "[data-radix-popper-content-wrapper]",
+    );
+    // Unanchored popper content stays parked off screen at this transform.
+    await waitFor(() => expect(wrapper?.style.transform).not.toBe("translate(0, -200%)"));
+    expect(refWarnings(errors)).toEqual([]);
+  });
+
+  it("forwards its own ref to the actual button", () => {
+    const errors = vi.spyOn(console, "error");
+    const ref = createRef<HTMLButtonElement>();
+    render(
+      <Popover>
+        <PopoverTrigger ref={ref}>Open</PopoverTrigger>
+        <PopoverContent>Details</PopoverContent>
+      </Popover>,
+    );
+    expect(ref.current).toBe(screen.getByRole("button", { name: "Open" }));
+    expect(ref.current?.tagName).toBe("BUTTON");
+    expect(refWarnings(errors)).toEqual([]);
+  });
+
+  it("still opens on click, closes on Escape and returns focus to the trigger", async () => {
+    const ref = createRef<HTMLButtonElement>();
+    render(
+      <Popover>
+        <PopoverTrigger asChild ref={ref}>
+          <Button>Open</Button>
+        </PopoverTrigger>
+        <PopoverContent>Details</PopoverContent>
+      </Popover>,
+    );
+    const button = screen.getByRole("button", { name: "Open" });
+    expect(ref.current).toBe(button);
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() =>
+      expect(document.getElementById(button.getAttribute("aria-controls") ?? "")?.textContent).toBe("Details"),
+    );
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(button.getAttribute("aria-expanded")).toBe("false"));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+});

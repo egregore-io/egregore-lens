@@ -30,6 +30,8 @@ from lens.schemas import (
     ActionTracksReorderArgs,
     ActionTrackUpdateArgs,
     AddProjectResourceArgs,
+    LinkProjectFolderArgs,
+    LinkProjectFolderResult,
     AddProjectRuntimeLinkArgs,
     AddScopedProjectRuntimeLinkArgs,
     CreateProjectArgs,
@@ -213,6 +215,12 @@ class ProjectsService(CommandService):
         """wire: projects.add_project_resource"""
         from lens.domains.projects.crud import add_project_resource_impl
         return await add_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def link_project_folder(self, body: LinkProjectFolderArgs, app_handle: "AppHandle") -> LinkProjectFolderResult:
+        """wire: projects.link_project_folder"""
+        from lens.domains.projects.folders import link_project_folder_impl
+        return await link_project_folder_impl(body, app_handle)
 
     @register_command
     async def update_project_resource(self, body: UpdateProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:

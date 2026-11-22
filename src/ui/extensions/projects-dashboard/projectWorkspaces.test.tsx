@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The Overview's REPOS panel (C44): it lists the project's linked repos and
 // folders with the same row as the header strip, and links a folder by
-// Browse or by a typed/pasted absolute path. The renderer checks only what
+// Browse or by a typed/pasted full path. The renderer checks only what
 // it can (empty, absolute, already linked here); the host checks existence,
 // directory and decides repo or folder, and its refusal is shown verbatim.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -76,8 +76,8 @@ describe("workspace resources", () => {
   it("checks only what the renderer can know about a typed path", () => {
     expect(folderPathProblem("")).toBe("Enter a folder path.");
     expect(folderPathProblem("   ")).toBe("Enter a folder path.");
-    expect(folderPathProblem("Projects/lens")).toBe("Use an absolute path, starting with /.");
-    expect(folderPathProblem("~/Projects")).toBe("Use an absolute path, starting with /.");
+    expect(folderPathProblem("Projects/lens")).toBe("Use a full path, starting with /.");
+    expect(folderPathProblem("~/Projects")).toBe("Use a full path, starting with /.");
     expect(folderPathProblem("/home/u/Projects/lens")).toBeNull();
   });
 });
@@ -129,7 +129,7 @@ describe("ProjectReposPanel", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link repo" }));
   });
 
-  it("refuses a relative path inline without asking the host", async () => {
+  it("refuses a path without a leading slash inline without asking the host", async () => {
     const { onLinkPath } = panel();
     const input = await openForm();
     fireEvent.change(input, { target: { value: "Projects/lens" } });
@@ -137,7 +137,7 @@ describe("ProjectReposPanel", () => {
       fireEvent.submit(input.closest("form")!);
     });
     expect(onLinkPath).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toBe("Use an absolute path, starting with /.");
+    expect(screen.getByRole("alert").textContent).toBe("Use a full path, starting with /.");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
   });

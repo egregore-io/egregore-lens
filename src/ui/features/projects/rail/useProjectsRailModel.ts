@@ -36,7 +36,6 @@ import {
   findProjectByName,
   groupByProvider,
   normalizeProjectName,
-  projectFolderResourceInput,
 } from "../projectRailUtils";
 import { usePinnedSessions } from "../usePinnedSessions";
 import { usePinnedExtensions } from "../usePinnedExtensions";
@@ -502,10 +501,10 @@ export function useProjectsRailModel() {
       const folderPath = await pickFolderPath(windows.pickFolderPath);
       if (!folderPath) return;
       setProjectsError(null);
-      const input = projectFolderResourceInput(project.name, folderPath);
-      if (!input) return;
       try {
-        await archivePort.addProjectResource(project.id, input);
+        // The project page's link (C44): the host validates the path and
+        // decides repo or folder; a folder already linked is not added twice.
+        await archivePort.linkProjectFolder(project.id, folderPath);
         await refresh();
       } catch (e) {
         setProjectsError(`Add folder failed: ${String(e)}`);

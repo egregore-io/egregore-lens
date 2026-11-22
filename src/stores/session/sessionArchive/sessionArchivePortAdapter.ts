@@ -9,6 +9,7 @@ export function useSessionArchivePort(): SessionArchivePort {
   return useMemo(
     () => ({
       addProjectResource: runtime.projects.addResource,
+      linkProjectFolder: runtime.projects.linkFolder,
       archiveSession: runtime.sessions.archive,
       createProject: runtime.projects.create,
       deleteSession: runtime.sessions.delete,

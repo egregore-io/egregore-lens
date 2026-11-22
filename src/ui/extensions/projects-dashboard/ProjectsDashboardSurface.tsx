@@ -29,7 +29,6 @@ import {
   listProjects,
   openProjectWorkspaceFolder,
   pickFolderPath,
-  projectGitChanges,
   projectStatusDigest,
   readProjectDashboardLayout,
   registeredExtensionIsDisabled,
@@ -91,6 +90,12 @@ import {
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
 import type { DashboardWidgetId } from "./dashboardLayout";
+import {
+  isWorkspaceResource,
+  ProjectReposPanel,
+  WorkspaceChip,
+  type FolderLinkOutcome,
+} from "./projectWorkspaces";
 import "./projects-dashboard.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
@@ -437,8 +442,24 @@ export function ProjectsDashboardSurface({
     },
     [loadProjectDetail, runtime, scope],
   );
-  const attachFolder = useCallback(async () => {
-    if (scope.kind !== "project") return;
+  // The one folder link of the page (C44): a typed path, Browse and the
+  // header strip's "+ attach folder" all end here. The host validates the
+  // path and decides repo or folder (a `.git` entry); nothing here runs git.
+  const linkFolder = useCallback(
+    async (path: string): Promise<FolderLinkOutcome> => {
+      if (scope.kind !== "project") return { status: "refused", reason: "No project is shown." };
+      try {
+        const result = await runtime.projects.linkFolder(scope.projectId, path);
+        await loadProjectDetail(scope.projectId);
+        return { status: result.status, resourceId: result.resource.id };
+      } catch (err) {
+        return { status: "refused", reason: hostRefusalText(err) };
+      }
+    },
+    [loadProjectDetail, runtime, scope],
+  );
+  const browseFolder = useCallback(async (): Promise<FolderLinkOutcome | null> => {
+    if (scope.kind !== "project") return null;
     let folder: string | null = null;
     try {
       folder = await pickFolderPath(
@@ -448,34 +469,13 @@ export function ProjectsDashboardSurface({
     } catch {
       folder = null;
     }
-    const normalized = (folder ?? "").trim().replace(/\/+$/, "");
-    if (!normalized) return;
-    // Attach the folder; whether it's a git repo is DETECTED, not declared.
-    let isRepo = false;
-    try {
-      const git = await projectGitChanges({ repo_path: normalized });
-      isRepo = !git.error;
-    } catch {
-      isRepo = false;
-    }
-    try {
-      await runtime.projects.addResource(scope.projectId, {
-        kind: isRepo ? "repo" : "folder",
-        label: normalized.split("/").filter(Boolean).pop() ?? "folder",
-        uri: normalized.startsWith("/") ? `file://${normalized}` : normalized,
-        path: normalized,
-        external_source: null,
-        external_id: null,
-        role: "",
-        trust_level:
-          projectDetail?.project.trust_policy.default_resource_trust || "trusted",
-        metadata: {},
-      });
-      await loadProjectDetail(scope.projectId);
-    } catch (err) {
-      setError(errorMessage(err, "Could not attach the folder."));
-    }
-  }, [loadProjectDetail, projectDetail, runtime, scope]);
+    if (!folder?.trim()) return null;
+    return linkFolder(folder);
+  }, [linkFolder, runtime, scope]);
+  const attachFolder = useCallback(async () => {
+    const outcome = await browseFolder();
+    if (outcome?.status === "refused") setError(`Could not attach the folder: ${outcome.reason}`);
+  }, [browseFolder]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
       if (!sessionCapability?.newChat) {
@@ -605,13 +605,12 @@ export function ProjectsDashboardSurface({
                     <h3>Project signals</h3>
                     <p>Plan, issue, and external tracker links stay scoped to this project.</p>
                   </article>
-                  <article>
-                    <span className="lens-projects-kicker">REPOS</span>
-                    <h3>
-                      {projectDetail?.resources.filter(isWorkspaceResource).length ?? 0} linked workspaces
-                    </h3>
-                    <p>Repository and folder trust remains controlled by Projects.</p>
-                  </article>
+                  <ProjectReposPanel
+                    workspaces={projectDetail?.resources.filter(isWorkspaceResource) ?? []}
+                    onBrowse={browseFolder}
+                    onDetach={(resourceId) => void detachFolder(resourceId)}
+                    onLinkPath={linkFolder}
+                  />
                 </section>
                 <ProjectActivity
                   actions={scopedActions}
@@ -1145,15 +1144,13 @@ function nerveCenterRoot(layoutPath: string): string {
   return layoutPath.replace(/[\\/]ui[\\/]dashboard\.json$/, "");
 }
 
-// User-attached workspaces only. The backend also registers bookkeeping
-// folders (the project nerve center, every session's .internal) as resources;
-// same exclusion rule the backend uses in part_05.
-function isWorkspaceResource(resource: ProjectDetail["resources"][number]): boolean {
-  if (resource.kind !== "repo" && resource.kind !== "folder") return false;
-  if (resource.role === "internal" || resource.role === "session_internal") {
-    return false;
-  }
-  return resource.metadata?.lens_internal !== true;
+/** The host's words without the transport prefixes Electron and the bridge add. */
+function hostRefusalText(error: unknown): string {
+  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
 }
 
 function HomeHero({
@@ -1359,39 +1356,9 @@ function RepoStrip({
   return (
     <section className="lens-projects-repo-strip">
       {workspaces.length ? (
-        workspaces.map((workspace) => {
-          const readOnly = /^(read[-_ ]?only|ro)$/i.test(
-            workspace.trust_level || "",
-          );
-          return (
-            <span key={workspace.id} className="lens-projects-repo-chip">
-              <span className="lens-projects-repo-glyph">
-                {workspace.kind === "repo" ? "⌥" : "▤"}
-              </span>
-              <span className="lens-projects-repo-name">
-                {workspace.label || workspace.path || workspace.uri}
-              </span>
-              <span className="lens-projects-repo-role">
-                {workspace.role || (workspace.kind === "repo" ? "repo" : "folder")}
-              </span>
-              <span
-                className="lens-projects-trust"
-                data-trust={readOnly ? "read-only" : "trusted"}
-              >
-                {readOnly ? "read-only" : "trusted"}
-              </span>
-              <button
-                type="button"
-                className="lens-projects-repo-remove"
-                title={`Detach ${workspace.label || "folder"}`}
-                aria-label={`Detach ${workspace.label || "folder"} from the project`}
-                onClick={() => onDetachFolder(workspace.id)}
-              >
-                ×
-              </button>
-            </span>
-          );
-        })
+        workspaces.map((workspace) => (
+          <WorkspaceChip key={workspace.id} workspace={workspace} onDetach={onDetachFolder} />
+        ))
       ) : (
         <span className="lens-projects-muted">No folders linked yet.</span>
       )}

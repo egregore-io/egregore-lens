@@ -749,6 +749,25 @@ class RemoveProjectResourceArgs(BaseModel):
     resource_id: str
 
 
+class LinkProjectFolderArgs(BaseModel):
+    """Link a local directory to a project (C44). The host validates the path
+    and decides repo or folder; the caller sends nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    path: StrictStr
+
+
+class LinkProjectFolderResult(BaseModel):
+    """`linked`: a new row. `already_linked`: the same directory was linked to
+    this project already; `resource` is that row and nothing was written."""
+
+    status: Literal["linked", "already_linked"]
+    resource: ProjectResource
+    detail: ProjectDetail
+
+
 class AddProjectRuntimeLinkArgs(BaseModel):
     """Add a runtime link through the trusted Projects path (no owner stamp).
 

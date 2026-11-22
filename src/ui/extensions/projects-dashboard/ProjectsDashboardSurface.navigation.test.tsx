@@ -61,6 +61,9 @@ vi.mock("@/ui/design/primitives", () => ({
     React.createElement("button", props, children),
   Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
     React.createElement("textarea", props),
+  Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>((props, ref) =>
+    React.createElement("input", { ...props, ref }),
+  ),
   Disclosure: ({ label, children }: { label: React.ReactNode; children: React.ReactNode }) =>
     React.createElement("details", null, React.createElement("summary", null, label), children),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,

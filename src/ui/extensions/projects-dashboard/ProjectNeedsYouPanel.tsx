@@ -25,102 +25,133 @@ const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren
  * (row 2, column 3) is reserved for Approve and Change (S3) and is empty.
  */
 export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDecisions }) {
-  const { view, retry } = decisions;
   const baseId = useId();
   const headingId = `${baseId}-heading`;
-  const reasonId = `${baseId}-reason`;
-  const count = needsYouCount(view);
-
   return (
     <TooltipProvider>
       <HomeConsolePanel
         title="Needs you"
         meta="decisions · oldest first"
         headingId={headingId}
-        adornment={
-          <>
-            {count.text !== null ? (
-              <StatusBadge role="img" aria-label={count.name}>
-                {count.text}
-              </StatusBadge>
-            ) : null}
-            {view.state === "stale" ? (
-              <>
-                <Tooltip label={`Not current, last read ${clockTime(view.readAt)}: ${view.error ?? ""}`}>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    className="lens-projects-decisions-stale"
-                    aria-label={`Not current, last read ${clockTime(view.readAt)}. Retry`}
-                    aria-describedby={reasonId}
-                    disabled={!retry}
-                    onClick={() => retry?.()}
-                  >
-                    <History aria-hidden="true" className="lens-projects-button-icon" />
-                  </Button>
-                </Tooltip>
-                <span id={reasonId} hidden>
-                  {view.error}
-                </span>
-              </>
-            ) : null}
-          </>
-        }
+        adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
       >
-        {view.state === "unavailable" ? (
-          <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
-            <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
-            <span>Decisions are not available in this window.</span>
-          </div>
-        ) : view.state === "loading" ? (
-          <LoadingPlaceholder
-            className="lens-projects-home-empty lens-projects-decisions-note"
-            label="Loading decisions…"
-          />
-        ) : view.state === "failed" ? (
-          <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
-            <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
-            <span>Couldn't read decisions.</span>
-            {retry ? (
-              <Tooltip label={view.error}>
-                <Button variant="ghost" size="xs" aria-describedby={reasonId} onClick={retry}>
-                  <RotateCw aria-hidden="true" className="lens-projects-button-icon" />
-                  Retry
-                </Button>
-              </Tooltip>
-            ) : null}
-            <span id={reasonId} hidden>
-              {view.error}
-            </span>
-          </div>
-        ) : view.decisions.length === 0 && view.openTotal === 0 ? (
-          <p className="lens-projects-home-empty lens-projects-decisions-quiet">
-            <CircleCheck aria-hidden="true" className="lens-projects-button-icon" />
-            <span>Nothing needs you</span>
-            <Tooltip label={EMPTY_REASON}>
-              <Button variant="ghost" size="icon-xs" aria-label={EMPTY_REASON}>
-                <Info aria-hidden="true" className="lens-projects-button-icon" />
-              </Button>
-            </Tooltip>
-          </p>
-        ) : (
-          <>
-            <ul
-              className="lens-projects-home-rows lens-projects-decisions"
-              aria-label="Open decisions, oldest first"
-              data-stale={view.state === "stale" || undefined}
-            >
-              {view.decisions.map((decision) => (
-                <li key={decision.id}>
-                  <DecisionCard decision={decision} baseId={baseId} />
-                </li>
-              ))}
-            </ul>
-            <MoreLine count={needsYouMore(view)} />
-          </>
-        )}
+        <NeedsYouBody decisions={decisions} baseId={baseId} />
       </HomeConsolePanel>
     </TooltipProvider>
+  );
+}
+
+/**
+ * Beside the "Needs you" heading: the open count and, when the last re-read
+ * failed, the "not current" retry. Shared by the Decisions tab's panel and
+ * the Overview's rail widget (one `baseId` per mounted heading and body).
+ * Render inside a TooltipProvider.
+ */
+export function NeedsYouAdornment({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+  const { view, retry } = decisions;
+  const reasonId = `${baseId}-reason`;
+  const count = needsYouCount(view);
+  return (
+    <>
+      {count.text !== null ? (
+        <StatusBadge role="img" aria-label={count.name}>
+          {count.text}
+        </StatusBadge>
+      ) : null}
+      {view.state === "stale" ? (
+        <>
+          <Tooltip label={`Not current, last read ${clockTime(view.readAt)}: ${view.error ?? ""}`}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="lens-projects-decisions-stale"
+              aria-label={`Not current, last read ${clockTime(view.readAt)}. Retry`}
+              aria-describedby={reasonId}
+              disabled={!retry}
+              onClick={() => retry?.()}
+            >
+              <History aria-hidden="true" className="lens-projects-button-icon" />
+            </Button>
+          </Tooltip>
+          <span id={reasonId} hidden>
+            {view.error}
+          </span>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The open decisions themselves (or the unavailable, loading, failed or
+ * quiet state), oldest first. Shared like {@link NeedsYouAdornment}.
+ */
+export function NeedsYouBody({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+  const { view, retry } = decisions;
+  const reasonId = `${baseId}-reason`;
+  if (view.state === "unavailable") {
+    return (
+      <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
+        <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
+        <span>Decisions are not available in this window.</span>
+      </div>
+    );
+  }
+  if (view.state === "loading") {
+    return (
+      <LoadingPlaceholder
+        className="lens-projects-home-empty lens-projects-decisions-note"
+        label="Loading decisions…"
+      />
+    );
+  }
+  if (view.state === "failed") {
+    return (
+      <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
+        <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
+        <span>Couldn't read decisions.</span>
+        {retry ? (
+          <Tooltip label={view.error}>
+            <Button variant="ghost" size="xs" aria-describedby={reasonId} onClick={retry}>
+              <RotateCw aria-hidden="true" className="lens-projects-button-icon" />
+              Retry
+            </Button>
+          </Tooltip>
+        ) : null}
+        <span id={reasonId} hidden>
+          {view.error}
+        </span>
+      </div>
+    );
+  }
+  if (view.decisions.length === 0 && view.openTotal === 0) {
+    return (
+      <p className="lens-projects-home-empty lens-projects-decisions-quiet">
+        <CircleCheck aria-hidden="true" className="lens-projects-button-icon" />
+        <span>Nothing needs you</span>
+        <Tooltip label={EMPTY_REASON}>
+          <Button variant="ghost" size="icon-xs" aria-label={EMPTY_REASON}>
+            <Info aria-hidden="true" className="lens-projects-button-icon" />
+          </Button>
+        </Tooltip>
+      </p>
+    );
+  }
+  return (
+    <>
+      <ul
+        className="lens-projects-home-rows lens-projects-decisions"
+        aria-label="Open decisions, oldest first"
+        data-stale={view.state === "stale" || undefined}
+      >
+        {view.decisions.map((decision) => (
+          <li key={decision.id}>
+            <DecisionCard decision={decision} baseId={baseId} />
+          </li>
+        ))}
+      </ul>
+      <MoreLine count={needsYouMore(view)} />
+    </>
   );
 }
 

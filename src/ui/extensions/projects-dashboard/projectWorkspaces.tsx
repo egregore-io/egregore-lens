@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Folder, FolderGit2, Plus } from "lucide-react";
+import { Folder, FolderGit2, Plus, X } from "lucide-react";
 import { Button, Input, TooltipProvider } from "@/ui/design/primitives";
 import type { ProjectDetail } from "@/ui/extensions/host";
 import { CopyPathButton } from "./copyPathButton";
@@ -62,7 +62,7 @@ function isReadOnlyTrust(level: string): boolean {
 /**
  * One linked repo or folder: its kind by icon (named), its name (never the
  * whole path: the path is in the copy button's tooltip), copy path, a
- * read-only mark when it applies, and detach. The header strip and the REPOS panel both use this row.
+ * read-only mark when it applies, and detach: one row of the Repos widget.
  */
 export function WorkspaceChip({
   workspace,
@@ -96,7 +96,7 @@ export function WorkspaceChip({
         aria-label={`Detach ${workspace.label || "folder"} from the project`}
         onClick={() => onDetach(workspace.id)}
       >
-        ×
+        <X aria-hidden="true" className="lens-projects-button-icon" />
       </button>
     </span>
   );
@@ -104,9 +104,10 @@ export function WorkspaceChip({
 
 
 /**
- * The Overview's REPOS card (C44): the project's linked repos and folders,
- * and "Link repo": a typed or pasted full path (Enter links, Escape
- * cancels) or Browse, both through the one host link.
+ * The inside of the Overview's Repos widget (C44): the project's linked
+ * repos and folders, one row each, and "Link repo": a typed or pasted full
+ * path (Enter links, Escape cancels) or Browse, both through the one host
+ * link. The widget frame draws the heading and the count.
  */
 export function ProjectReposPanel({
   workspaces,
@@ -121,7 +122,6 @@ export function ProjectReposPanel({
   onLinkPath(path: string): Promise<FolderLinkOutcome>;
 }) {
   const baseId = useId();
-  const kickerId = `${baseId}-kicker`;
   const errorId = `${baseId}-error`;
   const [open, setOpen] = useState(false);
   const [path, setPath] = useState("");
@@ -210,13 +210,7 @@ export function ProjectReposPanel({
 
   return (
     <TooltipProvider>
-      <article className="lens-projects-repos" aria-labelledby={kickerId}>
-        <div className="lens-projects-repos-head">
-          <span className="lens-projects-kicker" id={kickerId}>
-            Repos
-          </span>
-        </div>
-        <h3>{workspaces.length} linked</h3>
+      <div className="lens-projects-repos">
         {workspaces.length > 0 ? (
           <ul className="lens-projects-repo-list" aria-label="Linked repos and folders">
             {workspaces.map((workspace) => (
@@ -296,7 +290,7 @@ export function ProjectReposPanel({
             Link repo
           </Button>
         )}
-      </article>
+      </div>
     </TooltipProvider>
   );
 }

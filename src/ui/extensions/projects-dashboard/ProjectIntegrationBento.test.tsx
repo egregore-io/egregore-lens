@@ -224,6 +224,71 @@ describe("ProjectIntegrationBento", () => {
   });
 });
 
+describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
+  function renderFixed(props: Partial<React.ComponentProps<typeof ProjectIntegrationBento>> = {}) {
+    return render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract: integration }}
+        expanded
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+        {...props}
+      />,
+    );
+  }
+
+  it("is a section named by its title heading, in the form the host gives, with no expand control", () => {
+    const { rerender } = renderFixed();
+    const region = screen.getByRole("region", { name: "Action Board" });
+    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
+    expect(screen.getByText("expanded content")).toBeTruthy();
+    rerender(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract: integration }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+      />,
+    );
+    expect(screen.getByText("summary content")).toBeTruthy();
+    // Go to stays the explicit navigation.
+    expect(screen.getByRole("button", { name: "Go to Action Board" })).toBeTruthy();
+  });
+
+  it("leaves Escape to the content and the page", () => {
+    renderFixed();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    screen.getByTestId("project-integration-bento").dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+  });
+
+  it("names a reduced state by the integration's title and draws the host's header end", () => {
+    render(
+      <ProjectIntegrationBento
+        state={{ status: "missing", pluginId: "lens.nexus" }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onNavigate={() => undefined}
+        headerEnd={<button type="button">Remove Agents and threads widget</button>}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "Agents and threads" });
+    expect(region.textContent).toContain("lens.nexus adds this view.");
+    const header = region.querySelector("header")!;
+    expect(within(header).getByRole("button", { name: "Remove Agents and threads widget" })).toBeTruthy();
+  });
+});
+
 describe("ProjectIntegrationBento runtime link door and open seat", () => {
   const actions: ProjectRuntimeLinkActions = {
     add: vi.fn(),

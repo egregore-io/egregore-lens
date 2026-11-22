@@ -13,7 +13,6 @@
   }
 
   .lens-projects-hero,
-  .lens-projects-repo-strip,
   .lens-projects-widget {
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-lg);
@@ -104,15 +103,6 @@
     color: var(--lens-danger);
   }
 
-  .lens-projects-repo-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-2);
-    align-items: center;
-    margin-top: var(--lens-space-4);
-    padding: var(--lens-space-3);
-  }
-
   .lens-projects-repo-chip,
   .lens-projects-pill {
     border: 1px solid var(--lens-border-subtle);
@@ -166,18 +156,6 @@
     color: var(--lens-danger);
   }
 
-  .lens-projects-repo-attach {
-    border-style: dashed;
-    color: var(--lens-text-faint);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-projects-repo-attach:hover {
-    color: var(--lens-text-secondary);
-  }
-
   .lens-projects-trust {
     border: 1px solid color-mix(in srgb, var(--lens-good) 35%, transparent);
     border-radius: 999px;
@@ -216,17 +194,11 @@
     display: none;
   }
 
-  .lens-projects-repos-head {
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-1);
-  }
-
+  /* The Repos widget: one row per linked repo or folder, its controls
+     hard right; no chip border inside the widget. */
   .lens-projects-repo-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-2);
-    margin: var(--lens-space-2) 0 0;
+    display: grid;
+    margin: 0;
     padding: 0;
     list-style: none;
   }
@@ -236,8 +208,29 @@
     border-radius: var(--lens-radius-control);
   }
 
-  .lens-projects-repo-list > li[data-highlight="true"] .lens-projects-repo-chip {
-    border-color: var(--lens-accent);
+  .lens-projects-repo-list > li[data-highlight="true"] {
+    background: var(--lens-row-selected);
+  }
+
+  .lens-projects-repos .lens-projects-repo-chip {
+    display: flex;
+    width: 100%;
+    min-height: 2rem;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0;
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-projects-repos .lens-projects-repo-name {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-projects-repo-list > li:focus-visible {
@@ -245,19 +238,19 @@
     outline-offset: 2px;
   }
 
-  .lens-projects-reference-grid .lens-projects-repos-empty,
-  .lens-projects-reference-grid .lens-projects-repos-notice {
-    margin: var(--lens-space-2) 0 0;
+  .lens-projects-repos .lens-projects-repos-empty,
+  .lens-projects-repos .lens-projects-repos-notice {
+    margin: var(--lens-space-1) 0 0;
     color: var(--lens-text-faint);
     font-size: var(--lens-text-xs);
   }
 
-  .lens-projects-reference-grid .lens-projects-repos-notice:empty {
+  .lens-projects-repos .lens-projects-repos-notice:empty {
     display: none;
   }
 
   .lens-projects-repos-link {
-    margin-top: var(--lens-space-2);
+    margin-top: var(--lens-space-1);
   }
 
   .lens-projects-repos-form {
@@ -272,7 +265,7 @@
     gap: var(--lens-space-1);
   }
 
-  .lens-projects-reference-grid .lens-projects-repos-error {
+  .lens-projects-repos .lens-projects-repos-error {
     margin: 0;
     color: var(--lens-danger);
     font-size: var(--lens-text-xs);
@@ -299,10 +292,6 @@
 
   .lens-projects-widget-host {
     margin-top: var(--lens-space-4);
-  }
-
-  .lens-projects-project-activity {
-    margin-top: var(--lens-space-3);
   }
 
   .lens-projects-home-console {
@@ -1061,17 +1050,17 @@
     color: var(--lens-text-faint);
   }
 
+  /* The Nerve center footer: one line under a rule, below every widget. */
   .lens-projects-nerve {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--lens-space-3);
-    margin-top: var(--lens-space-4);
-    border: 1px dashed var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
-    padding: var(--lens-space-2) var(--lens-space-3);
+    margin-top: var(--lens-space-5);
+    border-top: 1px solid var(--lens-border-default);
+    padding: var(--lens-space-2) 0 0;
     font-size: var(--lens-text-xs);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-muted);
   }
 
   .lens-projects-nerve > button {
@@ -1877,44 +1866,347 @@
     display: flow-root;
   }
 
-  .lens-projects-now {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-4);
-    margin-top: var(--lens-space-4);
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-tertiary);
-    padding: var(--lens-space-4);
-  }
-
-  .lens-projects-now h2,
-  .lens-projects-reference-grid h3 {
-    margin: var(--lens-space-1) 0 0;
-    font-size: var(--lens-text-lg);
-  }
-
-  .lens-projects-integration-grid,
-  .lens-projects-reference-grid {
+  /* --- The project Overview: a widget dashboard (prototype C, focus + rail).
+     The stat strip spans the page; the Action Board is the main area with
+     Trackers and Activity below it; a slim rail of compact widgets sits on
+     the right and drops below the main area in a narrow pane (the page
+     often shares the window with a chat panel). Widgets have no border of
+     their own: section headings, thin rules and spacing keep them apart. */
+  .lens-projects-overview {
+    container-type: inline-size;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
-    gap: var(--lens-space-3);
+    gap: var(--lens-space-4);
     margin-top: var(--lens-space-3);
   }
 
-  .lens-projects-reference-grid article {
-    min-width: 0;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-tertiary);
-    padding: var(--lens-space-4);
+  .lens-projects-overview-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "main rail"
+      "below rail";
+    gap: var(--lens-space-5);
+    align-items: start;
   }
 
-  .lens-projects-reference-grid p {
-    margin: var(--lens-space-2) 0 0;
+  .lens-projects-overview-main,
+  .lens-projects-overview-below,
+  .lens-projects-overview-rail {
+    display: grid;
+    min-width: 0;
+    align-content: start;
+  }
+
+  .lens-projects-overview-main {
+    grid-area: main;
+  }
+
+  .lens-projects-overview-below {
+    grid-area: below;
+    grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+    gap: var(--lens-space-5);
+    border-top: 1px solid var(--lens-border-default);
+    padding-top: var(--lens-space-3);
+  }
+
+  .lens-projects-overview-rail {
+    grid-area: rail;
+    border-left: 1px solid var(--lens-border-default);
+    padding-left: var(--lens-space-4);
+  }
+
+  .lens-projects-overview-rail > * + * {
+    margin-top: var(--lens-space-3);
+    border-top: 1px solid var(--lens-border-default);
+    padding-top: var(--lens-space-3);
+  }
+
+  @container (max-width: 56rem) {
+    .lens-projects-overview-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+      grid-template-areas:
+        "main"
+        "rail"
+        "below";
+    }
+
+    /* Full width now: the compact widgets sit side by side where they fit. */
+    .lens-projects-overview-rail {
+      grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+      column-gap: var(--lens-space-5);
+      border-left: 0;
+      padding-left: 0;
+    }
+
+    .lens-projects-overview-rail > *,
+    .lens-projects-overview-rail > * + * {
+      margin-top: 0;
+      border-top: 1px solid var(--lens-border-default);
+      padding-top: var(--lens-space-3);
+      padding-bottom: var(--lens-space-3);
+    }
+  }
+
+  /* One widget: heading hard left (with its count), controls hard right. */
+  .lens-projects-widget-frame {
+    min-width: 0;
+  }
+
+  .lens-projects-widget-head {
+    display: flex;
+    min-height: 2rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-1);
+  }
+
+  .lens-projects-widget-title,
+  .lens-project-integration-title {
+    margin: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-base);
+    font-weight: 650;
+    letter-spacing: 0;
+  }
+
+  .lens-projects-widget-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-projects-widget-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-start: auto;
+  }
+
+  .lens-projects-widget-empty {
+    margin: 0;
+    padding-block: var(--lens-space-1);
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-sm);
+  }
+
+  /* A contributed widget (the integration bento) in a fixed Overview slot:
+     the same heading row, no card of its own. */
+  .lens-project-integration-bento[data-slotted="true"] {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .lens-project-integration-bento[data-slotted="true"] > .lens-project-integration-header {
+    min-height: 2rem;
+    justify-content: flex-start;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-2);
+    border-bottom: 0;
+  }
+
+  .lens-project-integration-bento[data-slotted="true"] .lens-project-integration-goto {
+    min-height: 2rem;
+    margin-inline-start: auto;
+    border-left: 0;
+    padding-inline: var(--lens-space-1);
+  }
+
+  .lens-project-integration-bento[data-slotted="true"] > .lens-project-integration-body {
+    padding: 0;
+  }
+
+  /* The stat strip: one row, label hard left and number hard right per
+     cell; zero and unknown are muted. */
+  .lens-projects-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0;
+    border-bottom: 1px solid var(--lens-border-default);
+  }
+
+  .lens-projects-stats > div {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    border-left: 1px solid var(--lens-border-default);
+    padding: var(--lens-space-2) var(--lens-space-4);
+  }
+
+  .lens-projects-stats > div:first-child {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .lens-projects-stats dt {
+    min-width: 0;
+    overflow: hidden;
     color: var(--lens-text-muted);
     font-size: var(--lens-text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-stats dd,
+  .lens-projects-metric-rows dd {
+    margin: 0;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-projects-stats dd {
+    font-size: var(--lens-text-base);
+    font-weight: 650;
+  }
+
+  .lens-projects-stats > div[data-zero="true"] dd,
+  .lens-projects-stats > div[data-unknown="true"] dd,
+  .lens-projects-metric-rows > div[data-unknown="true"] dd {
+    color: var(--lens-text-faint);
+    font-weight: 400;
+  }
+
+  @container (max-width: 40rem) {
+    .lens-projects-stats {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .lens-projects-stats > div:nth-child(odd) {
+      border-left: 0;
+      padding-left: 0;
+    }
+  }
+
+  /* Metrics: label hard left, value hard right; an unreported value is a
+     muted dash, never a drawn chart. */
+  .lens-projects-metric-rows {
+    display: grid;
+    margin: 0;
+  }
+
+  .lens-projects-metric-rows > div {
+    display: flex;
+    min-height: 2rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-projects-metric-rows > div + div {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-projects-metric-rows dt {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  /* Rows of a compact widget (Trackers, Activity): glyph or avatar, the
+     subject, and the facts hard right. */
+  .lens-projects-widget-rows {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-projects-widget-rows > li + li {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-projects-tracker-row,
+  .lens-projects-activity-row {
+    display: flex;
+    width: 100%;
+    min-height: 2.25rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: var(--lens-space-1) 0;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-projects-tracker-row:hover,
+  .lens-projects-activity-row:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-projects-tracker-row:focus-visible,
+  .lens-projects-activity-row:focus-visible {
+    outline: 1px solid var(--lens-accent);
+    outline-offset: 2px;
+  }
+
+  .lens-projects-row-glyph {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-projects-avatar {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+  }
+
+  .lens-projects-activity-name {
+    max-width: 10rem;
+    flex: 0 0 auto;
+    overflow: hidden;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-row-age,
+  .lens-projects-row-comments {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-projects-row-comments {
+    color: var(--lens-text-muted);
+  }
+
+  /* Needs you in the rail: the ref beside a title that may wrap to two
+     lines, the options under it; the age stays on the Decisions tab. */
+  .lens-projects-overview-rail .lens-projects-decision {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "ref title"
+      ". options"
+      ". details";
+    column-gap: var(--lens-space-2);
+  }
+
+  .lens-projects-overview-rail .lens-projects-decision-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .lens-projects-overview-rail .lens-projects-decision-age {
+    display: none;
   }
 
   .lens-projects-metrics {
@@ -2047,8 +2339,6 @@
       grid-template-columns: 1fr;
     }
 
-    .lens-projects-integration-grid,
-    .lens-projects-reference-grid,
     .lens-projects-metrics {
       grid-template-columns: 1fr;
     }

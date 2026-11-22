@@ -27,6 +27,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
+| `getReplyStatus()` (optional) | `comments.getReplyStatus()` returns current listener availability and its diagnostic |
 | `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
 | `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
 | `subjectKey(subject)` | the backend's key: task id, or `"<projectId or empty>:<path>"` |
@@ -57,7 +58,8 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   - `local_reply_door` with its stored evidence (a `reply_capability_id` and
     a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
     label or id): a reply for that captured recipient (`reply_door`; the
-    label is the captured author label, else its id).
+    display name is the captured author label, or “Agent” when the label is
+    missing or repeats the agent ID). Relay authors follow the same name rule.
   - Anything else (an unknown or missing source, a relay without its ids or
     agent author, malformed or incomplete door evidence): `unrecognised`,
     never falling through to the user or to a verified agent. Its view
@@ -77,9 +79,12 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
   maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
   state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
-  (the frozen label, else the target id), targetId, state, detail,
+  (the original label used for replay), recipient (exact identity), targetId, state, detail,
   messageId}` (`messageId` is the latest receipt's bus message id, else
   `null`).
+  For a historical receipt whose label is missing or repeats a link kind
+  or target ID, the thread uses the linked agent's display name. When
+  that name is unavailable, it shows the stored link label or “Agent”.
 - The send side (both optional, so a read-only or legacy port can omit them
   and then offers no agent send; the runtime adapter is a
   `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
@@ -147,15 +152,17 @@ It must behave as follows; each line is tested.
 4. Append acknowledgement is not delivery. After a successful append the UI
    says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
    sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the
-   row shows the send). A user comment with no delivery record shows "Saved
-   here. Not sent to an agent yet." A recorded receipt shows its own state;
+   row shows the send). A user comment with no delivery record shows a muted
+   icon and "not sent", with "Saved here. Not sent to an agent yet." on hover.
+   A recorded receipt shows its own state;
    `unknown` (or any unrecognised state) is never presented as sent; only a
    recorded `accepted_by_bus` receipt is. These delivery states stay as
    visible words, never folded into an icon.
-5. Recipients are shown read-only, as the thread's selection ("Selected for
-   this thread"), and only when the thread has some. They are never shown as
-   proof of delivery. The only choice of recipient is the target picker of
-   "Sending to an agent" (below).
+5. Each selected recipient has a read-only chip with an Identicon seeded by
+   the target ID and the linked agent's Fleet name. An unavailable name falls
+   back to the exact project link's stored label, then “Agent”. The target ID
+   is available in the chip's hover title. Link kinds and raw agent IDs stay
+   out of visible labels. The target picker changes who receives a send.
 6. No pending send and no automatic replay: reopening a thread sends nothing
    and queues nothing; a send happens only on the person's Send (with a
    target shown) or on a comment's own send or Retry button. Nothing in the
@@ -362,6 +369,8 @@ provider: the host passes a `CommentDelivery`
 - `projectManagerLinkId`: the C41 designation's row id when its project,
   kind, source and target id match a current delivery target, else `null`.
 - `unavailableReason`: why there is nothing to send to, else `null`.
+- `storedRecipientLabel(recipient)` (optional) reads the exact link's saved
+  label, including when its delivery provider is unavailable.
 - `send(target, {text, key})` → `{status: "accepted", providerId,
   messageId}` | `{status: "refused" | "unknown", reason}`.
 
@@ -369,7 +378,11 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
 
 1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
    and `recordReceipt`), and only on an open thread while comments are
-   writable.
+   writable. On load the panel reads `getReplyStatus()` when provided.
+   If replies are off, the active composer shows one warning above the
+   input, “Agent replies are off”, with the backend's diagnostic on hover.
+   A failed status read says “Reply status unavailable” with its error on
+   hover. Local saving remains available in both cases.
 2. The target is explicit and visible before every send. The full panel
    places its "Send to" picker beside Send. The compact presentation names
    the target on Send and opens the same picker from Change recipient.
@@ -399,18 +412,15 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    reply key that is not ready (`replyProblem`: withdrawn, already replied,
    unavailable, expired) is recorded `failed` with that reason, and nothing
    is sent.
-5. The row: "Sending to trisha…" (status) while out; then one line per
-   recipient, "trisha: Accepted by the bus · m_42" (the receipt), "trisha:
-   Not sent: failed · <reason>", "trisha: Delivery unknown · <reason>" or
-   "trisha: No receipt yet" (admitted, send interrupted). A failed, unknown or
-   receipt-less record offers Retry ("Send TH-1#2 to trisha again"): the same
-   admission replays (same snapshot, same message, same key, so the bus never
-   delivers it twice). A refused admission (the reply door not running,
-   frozen, the thread closed) shows "Not sent." with the backend's words
-   under the comment; nothing was sent. A receipt that cannot be recorded
-   after an accepted send says "The provider accepted it (<id>), but Lens
-   could not save the receipt, so it is not shown as sent."; the row stays
-   unsent.
+5. The row shows “Sending to trisha…” during the send. An accepted receipt
+   shows “trisha: Accepted by the bus · m_42”. A refused admission or failed
+   send shows a warning icon, “Not sent” and Retry on the affected comment.
+   Unknown delivery keeps its own “Delivery unknown” state. The reason is
+   available in the hover title and expandable Details. Retry uses the same
+   saved comment and original recipient even if the picker has changed.
+   Once admitted, it reuses the frozen snapshot, message and idempotency key.
+   An interrupted send with no receipt offers Retry. A receipt-write failure
+   shows “Receipt unavailable” and preserves the provider outcome in Details.
 6. The store-unavailable latch holds: a latched owner sends nothing (checked
    in the hook), any refusal during a send latches it, and the send and
    retry buttons are hidden while read-only.

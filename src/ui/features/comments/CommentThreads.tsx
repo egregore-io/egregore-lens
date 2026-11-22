@@ -8,10 +8,11 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { ChevronDown, MessageSquarePlus } from "lucide-react";
+import { ChevronDown, MessageSquarePlus, TriangleAlert } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
+  CommentRecipientInput,
   CommentSubjectInput,
   CommentThreadView,
   CommentsPort,
@@ -26,7 +27,7 @@ import {
   settleCommentDraft,
   type CommentDrafts,
 } from "./commentDrafts";
-import { NOT_SENT_MARKER, unavailableText } from "./commentFormat";
+import { NOT_SENT_TOOLTIP, unavailableText } from "./commentFormat";
 import {
   CommentComposer,
   CommentDeliveryNote,
@@ -168,6 +169,10 @@ function CommentThreadsPanel({
     typeof port.admitForDelivery === "function" &&
     typeof port.recordReceipt === "function";
   const targets = deliveryOn ? delivery.targets : [];
+  const nameForRecipient = (recipient: CommentRecipientInput) =>
+    delivery?.targets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
+    ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
+  const replyWarning = useReplyWarning(canWrite && deliveryOn ? port : null);
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
   const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
@@ -229,7 +234,7 @@ function CommentThreadsPanel({
       ? sending
         ? `Saved as ${entry.alias}.`
         : `Saved as ${entry.alias}. Not sent to an agent yet.`
-      : NOT_SENT_MARKER;
+      : NOT_SENT_TOOLTIP;
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
@@ -342,6 +347,7 @@ function CommentThreadsPanel({
           onSend={() => void sendTo(thread, target)}
           target={picker(key, target)}
           note={deliveryNote}
+          warning={active ? replyWarning : null}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
@@ -353,21 +359,12 @@ function CommentThreadsPanel({
             <CommentDeliveryNote
               entry={comment}
               controls={{
+                nameForRecipient,
                 sendingTo: entry.sending[comment.id] ?? null,
                 notice: entry.deliveryNotices[comment.id] ?? null,
                 sendTargets,
                 canAct,
-                onSend: (target) =>
-                  void threads.deliver(thread.id, comment.id, { kind: "target", target }, delivery),
-                onRetry: (record) => {
-                  if (record.threadRecipientId === null) return;
-                  void threads.deliver(
-                    thread.id,
-                    comment.id,
-                    { kind: "retry", threadRecipientId: record.threadRecipientId, label: record.recipientLabel },
-                    delivery,
-                  );
-                },
+                onDeliver: (request) => void threads.deliver(thread.id, comment.id, request, delivery),
               }}
             />
           )
@@ -378,7 +375,7 @@ function CommentThreadsPanel({
           preview={compact}
           thread={thread}
           entries={entry.entries}
-          recipients={entry.recipients}
+          recipients={entry.recipients.map((recipient) => ({ ...recipient, label: nameForRecipient(recipient) }))}
           recipientsError={entry.recipientsError}
           error={entry.error}
           actions={<>
@@ -455,6 +452,7 @@ function CommentThreadsPanel({
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
             note={deliveryNote}
+            warning={replyWarning}
             onCancel={
               (compact ? replyThread : state.threads.length)
                 ? () => setComposingNew((current) => (current === identity ? null : current))
@@ -490,6 +488,31 @@ function CommentThreadsPanel({
       ) : null}
     </section>
   );
+}
+
+function useReplyWarning(port: CommentsPort | null) {
+  const [warning, setWarning] = useState<{ port: CommentsPort; label: string; reason: string } | null>(null);
+  useEffect(() => {
+    if (!port?.getReplyStatus) return;
+    let current = true;
+    port.getReplyStatus().then(
+      ({ available, reason }) => {
+        if (current) setWarning(available ? null : { port, label: "Agent replies are off", reason });
+      },
+      (error: unknown) => {
+        if (current) {
+          const reason = error instanceof Error ? error.message : String(error);
+          setWarning({ port, label: "Reply status unavailable", reason });
+        }
+      },
+    );
+    return () => { current = false; };
+  }, [port]);
+  return warning && warning.port === port ? (
+    <span className="lens-comments-delivery-mark" data-tone="warning" title={warning.reason} role="status">
+      <TriangleAlert className="lens-comments-mark-icon" aria-hidden="true" />{warning.label}
+    </span>
+  ) : null;
 }
 
 /**

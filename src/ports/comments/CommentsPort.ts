@@ -55,9 +55,11 @@ export type CommentDeliveryView = {
   snapshotId: string;
   /** The thread recipient it was admitted for, or `null` (a mention, or legacy). */
   threadRecipientId: string | null;
-  /** The frozen label, else the target id. */
+  /** The original admission label for replay. Older records can carry a raw id. */
   recipientLabel: string;
   targetId: string;
+  /** Exact identity for resolving a display name on historical unlabelled receipts. */
+  recipient?: CommentRecipientInput;
   /** The latest recorded receipt, or `null` when none was recorded. Never "delivered". */
   state: CommentReceiptStateView | null;
   detail: string;
@@ -116,9 +118,8 @@ export type CommentEntryView = {
   number: number;
   threadId: string;
   /**
-   * `label` is the stored author label (for `reply_door`, the captured
-   * recipient's label, or its id). For `unrecognised` it is empty: no stored
-   * label is exposed.
+   * Recognised agent authors use the stored name when available and "Agent"
+   * otherwise. Unrecognised authors have an empty label.
    *
    * `id` is the stored author id, present only on recognised agent rows
    * (`agent`, `reply_door`) that have one. It is display seed material for an
@@ -224,6 +225,8 @@ export class CommentsPortError extends Error {
 }
 
 export interface CommentsPort {
+  /** Live local reply availability. Independent of the comment store and agent presence. */
+  getReplyStatus?(): Promise<{ available: boolean; reason: string }>;
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   /** The key the backend files a subject's threads under (for matching changes). */

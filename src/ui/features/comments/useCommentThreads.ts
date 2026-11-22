@@ -77,13 +77,19 @@ export type CommentThreadState = {
   /** Comments being sent to an agent right now: comment id → the target's label. */
   sending: Readonly<Record<string, string>>;
   /** A send's outcome that is not a receipt (refused admission, unsaved receipt): comment id → notice. */
-  deliveryNotices: Readonly<Record<string, CommentNotice>>;
+  deliveryNotices: Readonly<Record<string, CommentDeliveryIssue>>;
 };
 
 /** What to send a saved comment to: a target now, or the recipient it was admitted for. */
 export type CommentDeliveryRequest =
   | { kind: "target"; target: CommentDeliveryTarget }
-  | { kind: "retry"; threadRecipientId: string; label: string };
+  | { kind: "retry"; threadRecipientId: string; label: string; displayLabel: string };
+
+export type CommentDeliveryIssue = {
+  summary: "Not sent" | "Receipt unavailable";
+  detail: string;
+  request: CommentDeliveryRequest;
+};
 
 /** Send a comment, once saved, to this target through the host's delivery. */
 export type CommentSendIntent = { target: CommentDeliveryTarget; delivery: CommentDelivery };
@@ -685,12 +691,13 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         return { ok: false, error: { message: "This comment is already being sent.", detail: null } };
       }
       const label = request.kind === "target" ? request.target.label : request.label;
+      const displayLabel = request.kind === "target" ? request.target.label : request.displayLabel;
       updateThread(controller, threadId, (state) => ({
         ...state,
-        sending: { ...state.sending, [entryId]: label },
+        sending: { ...state.sending, [entryId]: displayLabel },
         deliveryNotices: without(state.deliveryNotices, entryId),
       }));
-      const finish = (problem: CommentNotice | null, recorded?: CommentDeliveryView) =>
+      const finish = (problem: CommentDeliveryIssue | null, recorded?: CommentDeliveryView) =>
         updateThread(controller, threadId, (state) => ({
           ...state,
           sending: without(state.sending, entryId),
@@ -712,6 +719,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             : state.entries,
         }));
       let sent: CommentDeliveryOutcome | null = null;
+      // Keep the original target if linking fails. Once linked, replay that exact recipient.
+      let retry = request;
       try {
         let threadRecipientId: string;
         if (request.kind === "target") {
@@ -722,6 +731,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         } else {
           threadRecipientId = request.threadRecipientId;
         }
+        retry = { kind: "retry", threadRecipientId, label, displayLabel };
         const admission = await contained(() =>
           admit.call(current, entryId, [{ threadRecipientId, label }]),
         );
@@ -729,7 +739,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         const admitted = admission.recipients[0];
         if (!admitted) {
           const problem: CommentNotice = { message: "Not sent: Lens admitted it for no agent.", detail: null };
-          finish(problem);
+          finish({ summary: "Not sent", detail: problem.message, request: retry });
           return { ok: false, error: problem };
         }
         if (admitted.deliveryState === "accepted_by_bus") {
@@ -760,7 +770,12 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
               ? `The provider accepted it (${sent.messageId}), but Lens could not save the receipt, so it is not shown as sent.`
               : "Lens could not save what happened to this send.";
           const result = notice(words, problem);
-          finish(result);
+          finish({
+            summary: receipt.state === "failed" ? "Not sent" : "Receipt unavailable",
+            detail: [receipt.state !== "accepted_by_bus" && receipt.detail, words, result.detail]
+              .filter(Boolean).join(" "),
+            request: retry,
+          });
           void runRefresh(controller);
           return { ok: false, error: result };
         }
@@ -770,6 +785,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           threadRecipientId,
           recipientLabel: admitted.label,
           targetId: admitted.recipient.targetId,
+          recipient: admitted.recipient,
           state: receipt.state,
           detail: receipt.state === "accepted_by_bus" ? "" : receipt.detail,
           messageId: receipt.state === "accepted_by_bus" ? receipt.messageId : null,
@@ -784,7 +800,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           problem.code === "thread_closed" ? "Not sent: this thread is closed." : "Not sent.",
           problem,
         );
-        finish(result);
+        finish({ summary: "Not sent", detail: result.detail || result.message, request: retry });
         void runRefresh(controller);
         return { ok: false, error: result };
       }

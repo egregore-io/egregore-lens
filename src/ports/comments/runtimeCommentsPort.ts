@@ -2,6 +2,7 @@
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
 import { useMemo } from "react";
+import { agentDisplayName } from "./CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
@@ -49,9 +50,10 @@ const TASK_SUMMARIES_MAX = 200;
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries">> {
+  Required<Pick<CommentsPort, "listTaskSummaries" | "getReplyStatus">> {
   return {
     subjectKey,
+    getReplyStatus: () => call(() => runtime.getReplyStatus()),
     listTaskSummaries: (taskIds) =>
       call(async () => {
         const ids = [...new Set(taskIds)];
@@ -239,7 +241,7 @@ const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
 const FALLBACK_LABEL: Record<CommentProvenance, string> = {
   local: "User",
   relay: "Agent",
-  reply_door: "",
+  reply_door: "Agent",
   unrecognised: "",
 };
 
@@ -272,9 +274,11 @@ type AuthorEvidence = Pick<CommentEntryPreview,
 function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
   const kind = AUTHOR_KIND[provenance];
   if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
-  const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
   const storedId = entry.author?.id;
   const agentRow = provenance === "relay" || provenance === "reply_door";
+  const label = agentRow
+    ? agentDisplayName(entry.author?.label, storedId) ?? FALLBACK_LABEL[provenance]
+    : entry.author?.label || storedId || FALLBACK_LABEL[provenance];
   return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
 }
 
@@ -328,6 +332,7 @@ function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
     threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
     recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
     targetId: recipient.recipient?.target_id ?? "",
+    recipient: recipientIdentity(recipient.recipient),
     state: receiptState(recipient.delivery?.state),
     detail: recipient.delivery?.detail ?? "",
     messageId: present(messageId) ? messageId : null,

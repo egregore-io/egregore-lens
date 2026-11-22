@@ -8,7 +8,8 @@ import type {
 // read-only states, one constant each, so wording is a one-line change.
 
 /** The quiet marker for a user comment with no recorded receipt. */
-export const NOT_SENT_MARKER = "Saved here. Not sent to an agent yet.";
+export const NOT_SENT_MARKER = "not sent";
+export const NOT_SENT_TOOLTIP = "Saved here. Not sent to an agent yet.";
 
 /** Accessible name and tooltip of the verified relay icon. */
 export const RELAY_PROVENANCE_LABEL = "Sent by the agent over Nexus";
@@ -75,14 +76,14 @@ export function sendingWords(label: string): string {
 
 /**
  * One delivery record, in words: the recipient, the receipt's own words, then
- * the receipt (the bus message id) or the reason it was not sent.
+ * the bus message id for an accepted receipt. Diagnostics live in Details.
  */
-export function deliveryLine(recipient: CommentDeliveryView): string {
-  const words = `${recipient.recipientLabel}: ${deliveryWords(recipient.state)}`;
+export function deliveryLine(recipient: CommentDeliveryView, displayLabel: string): string {
+  const words = `${displayLabel}: ${deliveryWords(recipient.state)}`;
   if (recipient.state === "accepted_by_bus") {
     return recipient.messageId ? `${words} · ${recipient.messageId}` : words;
   }
-  return recipient.detail ? `${words} · ${recipient.detail}` : words;
+  return words;
 }
 
 /** Accessible name of the local reply command icon: the full phrase. */
@@ -107,7 +108,6 @@ export function deliveryWords(state: CommentDeliveryView["state"]): string {
     case "accepted_by_bus":
       return "Accepted by the bus";
     case "failed":
-      return "Not sent: failed";
     case "not_sent":
       return "Not sent";
     case "unknown":

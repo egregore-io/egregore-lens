@@ -268,6 +268,7 @@ def test_failed_refresh_is_consumed_without_replay_or_new_family(setup):
     assert [r.url.path for r in setup.requests].count("/api/v1/auth/operator-token") == 1
 
 
+@pytest.mark.loopback
 def test_disposable_http_peer_proves_mints_and_receives_one_attributed_write(setup, monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading

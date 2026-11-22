@@ -162,6 +162,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-23 — C35/C37 Overview Action Board panel: a task expands under
+  its own row. It was mounted after the whole list (below the cards, in a
+  fixed-height box), so it read as detached. Now, in List, the collapsed
+  rows and Board, the task's region is the element right after its row (a
+  card's head, inside the card), in the row's own item; the row is its
+  header (caret, `aria-expanded`, region labelled by the row's title); the
+  height animates open and closed except under reduced motion; the row is
+  kept in view. The detail's content is unchanged; no port change.
+
 - 2026-11-22 — C35 Overview edit mode (prototype C, edit slice). "Edit
   widgets" at the end of the tab row (Overview only; view state, ended by
   another tab or project) shows a Remove control on every widget (the

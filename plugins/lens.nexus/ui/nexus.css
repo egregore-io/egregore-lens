@@ -2438,6 +2438,20 @@
   white-space: normal;
 }
 
+/* Harness notice tiles carry longer field labels (task-id, output-file):
+   labels stay on one line, values wrap, nothing overflows a narrow pane.
+   Bus tiles keep the shared envelope grid untouched. */
+.nx-signal-body .lens-tool-envelope[data-variant="notice"] {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.nx-signal-body .lens-tool-envelope[data-variant="notice"] dt {
+  white-space: nowrap;
+}
+.nx-signal-body .lens-tool-envelope[data-variant="notice"] dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,
 .nx-search-btn:focus-visible,

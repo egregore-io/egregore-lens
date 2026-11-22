@@ -1,0 +1,225 @@
+// Harness notices in an agent session lane (background-task notifications
+// and agent messages, alone or in a system reminder) render as the SAME
+// D5 signal tile as bus messages: the shared SignalTileShell, collapsed by
+// default. A notice shares the shell, not broker provenance: an agent
+// message's `from` is reported text (a plain monospace chip, no person
+// chip, no lane link, no side chat). The complete original row is kept
+// once, verbatim, in a `source` row.
+import { Fragment, useState } from "react";
+import { StatusBadge, type StatusBadgeTone } from "@/ui/design/patterns";
+import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
+import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import {
+  parseHarnessNotice,
+  type HarnessAgentMessage,
+  type HarnessTask,
+  type NoticeChild,
+} from "./harnessNoticeParser";
+import { SignalTileShell } from "./signalTileShell";
+
+export const NEXUS_HARNESS_NOTICE_KIND = "nexus_harness_notice";
+
+function statusTone(status: string): StatusBadgeTone {
+  if (/^(complete|completed|done|success|succeeded|ok|passed)$/i.test(status)) return "good";
+  if (/^(fail|failed|failure|error|errored|crashed|killed|timeout|timed[ _-]?out)$/i.test(status)) {
+    return "danger";
+  }
+  return "default";
+}
+
+function shortId(id: string): string {
+  return id.length > 24 ? `${id.slice(0, 12)}…${id.slice(-6)}` : id;
+}
+
+/** A child's value for the details list; a child holding only simple
+ * elements reads "name value · name value". */
+function childValue(child: NoticeChild): string {
+  const body = child.body.trim();
+  const parts = Array.from(body.matchAll(/<([A-Za-z_][\w.-]*)>([^<]*)<\/\1>/g));
+  const flat = parts.length > 0 && body.replace(/<([A-Za-z_][\w.-]*)>[^<]*<\/\1>/g, "").trim() === "";
+  const value = flat ? parts.map((part) => `${part[1]} ${part[2]!.trim()}`).join(" · ") : body;
+  return child.attrs ? `${child.attrs} · ${value}` : value;
+}
+
+function SourceRow({ original }: { original: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <dt>source</dt>
+      <dd>
+        <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+          <summary className="lens-tool-envelope-sent">original</summary>
+          {open ? <pre className="lens-raw-code">{original}</pre> : null}
+        </details>
+      </dd>
+    </>
+  );
+}
+
+function TrailingRows({
+  context,
+  contextLabel = "note",
+  layoutWidth,
+  original,
+}: {
+  context: string | null;
+  contextLabel?: string;
+  layoutWidth?: number;
+  original: string | null;
+}) {
+  return (
+    <>
+      {context ? (
+        <>
+          <dt>{contextLabel}</dt>
+          <dd className="lens-tool-envelope-msg">
+            <AssistantMarkdown content={context} layoutWidth={layoutWidth} />
+          </dd>
+        </>
+      ) : null}
+      {original !== null ? <SourceRow original={original} /> : null}
+    </>
+  );
+}
+
+function TaskTile({
+  context,
+  layoutWidth,
+  original,
+  task,
+  wrapped,
+}: {
+  context: string | null;
+  layoutWidth?: number;
+  original: string | null;
+  task: HarnessTask;
+  wrapped: boolean;
+}) {
+  const title = task.title ?? "task notification";
+  return (
+    <SignalTileShell
+      tone="post"
+      glyph="◷"
+      tag="task"
+      toggleLabel={`Task notification: ${title}${task.status ? `, ${task.status}` : ""}`}
+      summary={
+        <>
+          <span className="u-min-w-0 u-truncate">{title}</span>
+          {task.status ? (
+            <StatusBadge className="u-shrink-0" tone={statusTone(task.status)}>
+              {task.status}
+            </StatusBadge>
+          ) : null}
+        </>
+      }
+      body={() => (
+        <dl className="lens-tool-envelope" data-variant="notice">
+          {task.result !== null ? (
+            <>
+              <dt>result</dt>
+              <dd className="lens-tool-envelope-msg">
+                <AssistantMarkdown content={task.result} layoutWidth={layoutWidth} />
+              </dd>
+            </>
+          ) : null}
+          {task.children
+            .filter((child) => child.name.toLowerCase() !== "result")
+            .map((child, index) => (
+              <Fragment key={`${child.name}-${index}`}>
+                <dt>{child.name}</dt>
+                <dd className="lens-tool-envelope-sent">{childValue(child)}</dd>
+              </Fragment>
+            ))}
+          <TrailingRows
+            context={context}
+            contextLabel={wrapped ? "reminder" : "note"}
+            layoutWidth={layoutWidth}
+            original={original}
+          />
+        </dl>
+      )}
+    />
+  );
+}
+
+function AgentTile({
+  agent,
+  context,
+  layoutWidth,
+  original,
+}: {
+  agent: HarnessAgentMessage;
+  context: string | null;
+  layoutWidth?: number;
+  original: string | null;
+}) {
+  // Reported sender: plain monospace text, not a person chip or a link.
+  const reported = (
+    <StatusBadge className="u-shrink-0 lens-tool-envelope-sent" title={`reported sender ${agent.from}`}>
+      {shortId(agent.from)}
+    </StatusBadge>
+  );
+  return (
+    <SignalTileShell
+      tone="dm"
+      glyph="◈"
+      tag="agent"
+      toggleLabel={`Agent message, reported sender ${agent.from}`}
+      summary={
+        <>
+          agent message {reported}
+        </>
+      }
+      body={() => (
+        <dl className="lens-tool-envelope" data-variant="notice">
+          <dt>reported</dt>
+          <dd className="lens-tool-envelope-sent">{agent.attrs}</dd>
+          <dt>msg</dt>
+          <dd className="lens-tool-envelope-msg">
+            <AssistantMarkdown content={agent.body.trim()} layoutWidth={layoutWidth} />
+          </dd>
+          <TrailingRows context={context} layoutWidth={layoutWidth} original={original} />
+        </dl>
+      )}
+    />
+  );
+}
+
+export function HarnessNoticeTurn({ content, layoutWidth }: SpecialChatRowRendererProps) {
+  const notice = parseHarnessNotice(content);
+  if (!notice) {
+    // Not a supported notice after all: readable markdown, never blank.
+    return (
+      <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-notice">
+        <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+      </div>
+    );
+  }
+  return (
+    <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-notice">
+      {notice.items.map((item, index) => {
+        // The harness prose and the verbatim row ride the first tile once.
+        const context = index === 0 && notice.context ? notice.context : null;
+        const original = index === 0 ? content : null;
+        return item.kind === "task" ? (
+          <TaskTile
+            key={`task-${index}`}
+            context={context}
+            layoutWidth={layoutWidth}
+            original={original}
+            task={item}
+            wrapped={notice.wrapper !== null}
+          />
+        ) : (
+          <AgentTile
+            key={`agent-${index}`}
+            agent={item}
+            context={context}
+            layoutWidth={layoutWidth}
+            original={original}
+          />
+        );
+      })}
+    </div>
+  );
+}

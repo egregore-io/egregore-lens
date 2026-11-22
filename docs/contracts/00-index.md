@@ -189,6 +189,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   available). Runtime types follow in the next S1 commit; no UI, import,
   agent door, comments or sending.
 
+- 2026-11-22 — C3 consumer: Nexus harness notice tiles. Agent session
+  input rows that are wholly a background-task notification or an agent
+  message (alone or in a system reminder) rendered as an unfoldable text
+  wall: the projection stamped no kind for non-bus rows. The Nexus plugin
+  now owns the harness grammar (bounded, complete-parse, 262,144-character
+  and 4,194,304-step budgets), stamps its own registered kind
+  `nexus_harness_notice` after the bus check, and draws each notice with
+  the bus tile's shared shell, collapsed, with the verbatim row once. Core
+  rendering is unchanged. Spec:
+  [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) §6.
+
 - 2026-11-22 — C35 fixed param reasons. The two invalid-param refusal
   reasons (non-string value, over-long value) still interpolated the
   provider's param key, although C35 promises fixed reasons; they no longer

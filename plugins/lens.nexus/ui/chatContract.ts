@@ -31,6 +31,8 @@ import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { parseHarnessNotice } from "./harnessNoticeParser";
 import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
 
 export type NexusConversationRow = {
@@ -334,7 +336,9 @@ export function buildNexusChatContract(options: {
     );
     messages.push(message);
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
-    // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
+    // only the turns that carry <nexus …> bus blocks to the D5 signal tile
+    // (checked first), and input rows that are wholly one supported harness
+    // notice to the notice tile (presentation only, never authority).
     const renderKind =
       row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
         ? "provider_reasoning"
@@ -342,7 +346,9 @@ export function buildNexusChatContract(options: {
         ? NEXUS_CHANNEL_MESSAGE_KIND
         : hasNexusTag(row.body)
           ? NEXUS_SIGNAL_KIND
-          : null;
+          : row.mine && parseHarnessNotice(row.body)
+            ? NEXUS_HARNESS_NOTICE_KIND
+            : null;
     rows.push({
       ...message,
       kind: "message" as const,

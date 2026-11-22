@@ -75,7 +75,30 @@ remains done; absence of output alone never implies unknown. Shell output
 selection preserves exact command/current-slot/history precedence even when
 the available structured output is truncated.
 
-## 6. Out of scope
+## 6. Consumer: Nexus harness notice rows
+
+The Nexus plugin registers the row kind `nexus_harness_notice` through
+this registry (register on activation, dispose on deactivation; no core
+kind, no height estimate, no manifest change). Its session projection
+(`plugins/lens.nexus/ui/chatContract.ts`) stamps it, after the bus-tile
+check, only on an input-lane row whose WHOLE trimmed body parses
+completely with the plugin's harness grammar
+(`plugins/lens.nexus/ui/harnessNoticeParser.ts`): one
+`<task-notification>`, task notifications in one `<system-reminder>`,
+or one agent message (bounded lead-in line, one `<agent-message from=…>`,
+plain trailing prose), alone or in a system reminder whose close may
+repeat its opener's attributes exactly. Any leftover markup, an unclosed
+or second block, input over 262,144 characters, or more than 4,194,304
+parse steps keeps the ordinary row. Presentation only: the agent's
+`from` is reported text, never a verified sender.
+
+The renderer (`plugins/lens.nexus/ui/harnessNotice.tsx`) draws each
+notice with the same `SignalTileShell` as bus tiles, collapsed by
+default, and keeps the complete original row once, verbatim, in a
+`source` row. Per §2 the kind is measured live, and per I3 an unloaded
+plugin leaves the row on the default message path (readable plain text).
+
+## 7. Out of scope
 
 The estimator-extension design (versioned kernel-API change when a plugin
 needs it); lane decoration rules (owned by

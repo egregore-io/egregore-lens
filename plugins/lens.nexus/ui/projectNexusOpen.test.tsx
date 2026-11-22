@@ -7,7 +7,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
-import { makeConversation } from "./components/Conversation";
+import { makeSideChat } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
@@ -81,10 +81,13 @@ function transcriptReads(invoke: ReturnType<typeof vi.fn>) {
 it("renders the opened agent link on the exact captured gateway, agent and session", async () => {
   const { ui, invoke, binding } = await harness();
   const target = binding.open({ projectId: "project-7", selectedId: "link-ada", runtimeLinks: [link] });
-  expect(target.surfaceId).toBe("nexus-conversation");
+  // Changed: the agent's chat opens as its own right-panel tab.
+  expect(target.surfaceId).toBe("nexus-side-chat");
 
-  const Conversation = makeConversation(ui);
-  render(<Conversation params={target.params} active updateParams={() => {}} />);
+  const SideChat = makeSideChat(ui);
+  render(
+    <SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />,
+  );
   await act(async () => {});
 
   const reads = transcriptReads(invoke);
@@ -97,8 +100,10 @@ it("renders the opened agent link on the exact captured gateway, agent and sessi
 it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures S2", async () => {
   const { ui, invoke, roster, binding } = await harness();
   const first = binding.open({ projectId: "project-7", selectedId: "link-ada", runtimeLinks: [link] });
-  const Conversation = makeConversation(ui);
-  render(<Conversation params={first.params} active updateParams={() => {}} />);
+  const SideChat = makeSideChat(ui);
+  render(
+    <SideChat params={first.params} chatBinding={first.chatBinding} active updateParams={() => {}} />,
+  );
   await act(async () => {});
 
   roster.members = [{ name: "ada", agentId: "a_ada", sessionId: "s_2", agent: "claude", presence: "online" }];
@@ -110,4 +115,7 @@ it("keeps an open S1 pane on S1 when the agent moves to S2; a new open captures 
   const second = binding.open({ projectId: "project-7", selectedId: "link-ada", runtimeLinks: [link] });
   expect(second.params).toMatchObject({ agentId: "a_ada", sessionId: "s_2", gatewayUrl: GATEWAY });
   expect(first.params.sessionId).toBe("s_1");
+  // S2 is another identity, so another tab (another binding).
+  expect(second.chatBinding?.target).toEqual({ mode: "session", gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s_2" });
+  expect(first.chatBinding?.target).toMatchObject({ sessionId: "s_1" });
 });

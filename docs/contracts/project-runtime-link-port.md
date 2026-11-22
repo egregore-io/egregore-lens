@@ -392,8 +392,10 @@ navigation keeps the title out of `viewRefKey`. Like any opened pane title
 it is kept in the pane's layout state, and nothing new stores it. The
 not-ready fallback and every unavailable `open` carry no title. The Nexus
 provider returns `conversationTitle("session", <current name>)`, the same
-formatter as its own open. A mounted pane is not retitled when the agent is
-renamed later, the same as for the plugin's own opens.
+formatter as its own open. A mounted centre pane is not retitled when the
+agent is renamed later, the same as for the plugin's own opens. The Nexus
+side-chat tab opened from a project follows the agent's current name (C13
+§5); its identity does not change.
 
 ## Legacy links
 
@@ -429,13 +431,23 @@ types in this note.
   retried.
 - **Open.** `selectedId` is a link id, resolved from the `runtimeLinks` of the
   open input. It must belong to `projectId` and be a Nexus kind. An agent link
-  captures the member's current `sessionId` and returns
-  `nexus-conversation` with `{mode: "session", target: <current name>,
-  agentId, sessionId, gatewayUrl, projectId}`. In any other case, including
-  every thread link, `open` returns `nexus` with `{projectId}` only. A pane
-  that is already open keeps its session. Opening never launches, revives,
-  attaches a terminal or sends. The first-thread fallback for unmatched
-  selections is removed.
+  captures the member's current `sessionId` and returns a side target:
+  `nexus-side-chat` (slot `right`) with `{mode: "session", target: <current
+  name>, agentId, sessionId, gatewayUrl, projectId}`, the title
+  `conversationTitle("session", <current name>)`, and the exact binding
+  `{resolverId: "lens.nexus.conversation", target: {mode: "session",
+  gatewayUrl, agentId, sessionId}, bindingRef: {subject: {kind:
+  "lens.plugins.nexus.agent", id: agentId, label: <name>}, title: <name>}}`
+  (C13 §5). The host opens it as the agent's own right-panel tab and the
+  dashboard stays in the centre; opening the same exact agent session again
+  refocuses that tab. A link made outside this panel (unstamped) opens the
+  same way; it only lacks Unlink. In any other case, including every thread
+  link, `open` returns `nexus` with `{projectId}` only. A tab that is already
+  open keeps its session (a new session of the agent is another identity and
+  another tab). Opening never launches, revives, attaches a terminal or
+  sends. The first-thread fallback for unmatched selections is removed.
+  `nexus-side-chat` declares `projectId` as a restorable param
+  (provenance, not identity).
 - **Receiver (requirement, implemented).** A session conversation whose
   surface params carry a non-empty `gatewayUrl` is bound to the CAPTURED
   `{gatewayUrl, agentId, sessionId}`, for the pane, its history, composer and
@@ -659,6 +671,9 @@ links that providers declare as Fleet members (for example linked agents).
   `ProjectsRailSections.tsx` (tests: `projectFleet.test.ts`,
   `useProjectLinkedFleet.test.tsx`, `ProjectDashboardWidgets.fleet.test.tsx`,
   `rail/projectFleetRail.test.tsx`, `registerManifestPlugins.test.tsx`).
-- Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx`
+- Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx` and
+  `plugins/lens.nexus/ui/exactAgentSideChat.ts`
   (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the
-  opened target through the real conversation surface).
+  opened target through the real side chat and conversation surface;
+  `exactAgentSideChat.test.tsx` pins the identity, the 2 KiB fit, manifest
+  parity, tuple agreement on restore, retitle and the inspect scope).

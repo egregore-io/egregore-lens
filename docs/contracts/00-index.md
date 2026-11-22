@@ -159,6 +159,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C35 + C13 Nexus agent chat opens in the right panel from a
+  project. The Nexus provider's agent-link `open` now returns a side target:
+  `nexus-side-chat` with a name-free exact binding (Gateway + agent +
+  session) and the same tuple in params, so the dashboard stays in the
+  centre and the same agent session refocuses its tab. `nexus-side-chat`
+  declares `projectId` restorable (provenance, not identity). The side chat
+  enforces exact tuple agreement between binding and params on every render
+  (open and restore), follows the agent's current name without changing
+  identity, and scopes the tab-inspect gesture by the exact ids. C13 §5
+  documents the exact side-chat form.
+
 - 2026-11-22 — C35 runtime link row opens. Selecting a runtime link row in
   the dashboard Bento now calls the integration's `open` for that link at
   once; only a side acknowledgement counts there, so a row never navigates

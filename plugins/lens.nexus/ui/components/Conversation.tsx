@@ -17,6 +17,8 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
+import { conversationTitle } from "../runtime";
+import { classifySideChatBinding, exactAgentParamsAgree } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
@@ -1087,6 +1089,27 @@ export function makeSideChat(ui: NexusUi) {
         ? params.mode
         : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    // An exact agent tab (opened from a project): the conversation reads its
+    // authority from params, so they must name exactly the binding's
+    // Gateway, agent and session, on open and on restore.
+    const bindingKind = classifySideChatBinding(props.chatBinding);
+    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
+    const mismatched =
+      bindingKind.kind === "malformed" || (exact !== null && !exactAgentParamsAgree(exact, params));
+    // The tab follows the agent's CURRENT name (found by the exact ids on
+    // the same Gateway); identity never changes.
+    const snapshot = useNexusSnapshot(ui.store);
+    const currentName =
+      exact && !mismatched &&
+      snapshot.status?.connected === true && snapshot.status.gatewayUrl === exact.gatewayUrl
+        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
+        : "";
+    const { updateParams } = props;
+    useEffect(() => {
+      if (currentName && currentName !== target) {
+        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
+      }
+    }, [currentName, target, updateParams]);
     // view:"brief" in the surface params opens straight onto the agent brief
     // (the header ⓘ path) — works for a fresh mount and a live retarget.
     const [brief, setBrief] = useState<string | null>(() =>
@@ -1124,11 +1147,15 @@ export function makeSideChat(ui: NexusUi) {
         ) {
           return;
         }
+        // The exact ids too: two agents can share a display name.
         if (
           detail.params &&
           (detail.params.mode !== params.mode ||
             detail.params.target !== params.target ||
-            detail.params.me !== params.me)
+            detail.params.me !== params.me ||
+            detail.params.agentId !== params.agentId ||
+            detail.params.sessionId !== params.sessionId ||
+            detail.params.gatewayUrl !== params.gatewayUrl)
         ) {
           return;
         }
@@ -1147,8 +1174,11 @@ export function makeSideChat(ui: NexusUi) {
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
     }, [
       mode,
+      params.agentId,
+      params.gatewayUrl,
       params.me,
       params.mode,
+      params.sessionId,
       params.target,
       props.chatBinding,
       target,
@@ -1170,6 +1200,16 @@ export function makeSideChat(ui: NexusUi) {
       return () =>
         window.removeEventListener("lens:session-inspect", onSessionInspect);
     }, [mode, target]);
+    if (mismatched) {
+      // Nothing loads: no history read, observer, composer or controls.
+      return (
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+          <div className="nx-banner" role="status">
+            Unavailable. Reopen this agent from its project.
+          </div>
+        </div>
+      );
+    }
     if (brief) {
       return (
         <div className="nx-side" data-testid="nexus-side-chat-brief">

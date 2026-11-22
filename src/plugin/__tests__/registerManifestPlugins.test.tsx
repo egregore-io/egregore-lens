@@ -147,7 +147,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "right",
     chrome: "inspector",
     listed: false,
-    restorableParams: ["mode", "target", "me", "view", "agentId", "sessionId", "gatewayUrl"],
+    restorableParams: ["mode", "target", "me", "view", "agentId", "sessionId", "gatewayUrl", "projectId"],
   });
   expect(byId.get("nexus-agent-brief")).toMatchObject({
     slot: "right",

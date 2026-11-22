@@ -179,6 +179,13 @@ export type ProjectIntegrationOpenTarget = {
    * absent means the surface's own label, as before.
    */
   title?: string;
+  /**
+   * Side target: the chat binding of this plugin's OWN declared right-slot
+   * surface. The host copies it as bounded plain data (at most 2 KiB UTF-8),
+   * checks its resolver belongs to this activation, and opens the surface in
+   * the right panel itself. Never on a main target.
+   */
+  chatBinding?: ChatPaneBinding;
 };
 
 export type ProjectIntegrationOpenInput = {

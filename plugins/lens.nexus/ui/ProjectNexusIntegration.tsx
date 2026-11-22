@@ -16,8 +16,8 @@ import {
   type NexusMember,
 } from "./model";
 import type { NexusSnapshot } from "./store";
-import { conversationTitle } from "./runtime";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
+import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -191,23 +191,14 @@ export function openProjectNexusLink(
   const resolution = resolveNexusLink(link, snapshot);
   // Only an exactly resolved AGENT link opens; thread links never resolve.
   if (resolution.state !== "resolved") return home;
-  {
-    const { member, gatewayUrl } = resolution;
-    return {
-      extensionId: NEXUS_PLUGIN_ID,
-      surfaceId: "nexus-conversation",
-      params: {
-        mode: "session",
-        target: member.name,
-        agentId: member.agentId!,
-        sessionId: member.sessionId,
-        gatewayUrl,
-        projectId: input.projectId,
-      },
-      // The same title the plugin's own open gives the conversation.
-      title: conversationTitle("session", member.name),
-    };
-  }
+  // The agent's chat opens as its own RIGHT-panel tab, one per exact
+  // Gateway + agent + session; the dashboard stays in the centre.
+  const { member, gatewayUrl } = resolution;
+  return exactAgentSideChatTarget(
+    { gatewayUrl, agentId: member.agentId!, sessionId: member.sessionId },
+    member.name,
+    input.projectId,
+  );
 }
 
 /**

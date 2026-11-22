@@ -401,7 +401,9 @@ describe("Nexus project integration: open", () => {
     params: { projectId: "project-7" },
   };
 
-  it("opens an agent link in session mode on the captured current session and Gateway", () => {
+  // Changed (was the centre `nexus-conversation`): an agent link opens the
+  // agent's chat as its own right-panel tab, bound to the exact identity.
+  it("opens an agent link as a side chat bound to the captured current session and Gateway", () => {
     const harness = mutableUi({
       members: [member({ name: "ada", agentId: "a_ada", sessionId: "s_ada_1" })],
     });
@@ -416,7 +418,7 @@ describe("Nexus project integration: open", () => {
       }),
     ).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-conversation",
+      surfaceId: "nexus-side-chat",
       params: {
         mode: "session",
         target: "ada-renamed",
@@ -426,7 +428,27 @@ describe("Nexus project integration: open", () => {
         projectId: "project-7",
       },
       title: "ada-renamed",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "session", gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s_ada_2" },
+        bindingRef: {
+          subject: { kind: "lens.plugins.nexus.agent", id: "a_ada", label: "ada-renamed" },
+          title: "ada-renamed",
+        },
+      },
     });
+  });
+
+  it("opens a link made outside this panel the same way, by its exact agent", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({ members: [member({ name: "ada", agentId: "a_ada", sessionId: "s_ada" })] }),
+    );
+    const external = agentLink("a_ada", { provider_id: null, integration_id: null });
+    const own = agentLink("a_ada");
+    const open = (link: typeof own) =>
+      binding.open({ projectId: "project-7", selectedId: link.id, runtimeLinks: [link] });
+    expect(open(external)).toEqual(open(own));
+    expect(open(external)).toMatchObject({ surfaceId: "nexus-side-chat" });
   });
 
   it.each<[string, Parameters<ReturnType<typeof createProjectNexusIntegrationBinding>["open"]>[0], Partial<NexusSnapshot>?]>([

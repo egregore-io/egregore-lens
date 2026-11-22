@@ -83,7 +83,8 @@
           "view",
           "agentId",
           "sessionId",
-          "gatewayUrl"
+          "gatewayUrl",
+          "projectId"
         ]
       },
       {

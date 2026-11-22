@@ -158,6 +158,39 @@ only a name: exact briefs do not read that name-bound endpoint or inherit its
 cache until an exact-source artifact API exists. This limitation does not
 hide tool outputs in the transcript or change recorded history.
 
+### Exact agent side chats (opened from a project)
+
+An agent's chat opened from a project (C35 side targets) is a
+`nexus-side-chat` tab with a name-free binding:
+`{resolverId: "lens.nexus.conversation", target: {mode: "session",
+gatewayUrl, agentId, sessionId}, bindingRef: {subject: {kind:
+"lens.plugins.nexus.agent", id: agentId, label: <name>}, title: <name>}}`.
+
+- **Identity.** Exactly those four target keys; the name is never in the
+  target. A rename therefore never changes the tab's id, dedupe or restore;
+  a new runtime session of the same agent is another identity and another
+  tab, and the old tab stays on its session.
+- **Tuple agreement.** The conversation reads its authority from params, so
+  the plugin builds binding and params from one value, and the side chat
+  renders nothing (no history read, observer, composer or controls; one
+  short "Unavailable" status) when the params' `mode`, `gatewayUrl`,
+  `agentId` or `sessionId` differ from the binding's, when params carry an
+  agent-viewpoint `me`, or when a `lens.nexus.conversation` binding is
+  neither this form nor the older name-bearing form. The check runs on every
+  render, so it covers a restored tab. `target`, `view` and `projectId` are
+  display or provenance params, not identity.
+- **Name.** The tab follows the agent's current name, read by the exact ids
+  from a roster of the captured Gateway only; it updates the `target`
+  display param and the title, never the binding.
+- **Inspect.** The tab-inspect gesture compares the exact params too, so two
+  tabs of agents sharing a display name never both react.
+- **Restore.** Unchanged (I6, I7): the binding is checked by shape; the
+  resolver is not consulted by the side chat, so a restored tab whose
+  resolver is unknown or retired stays mounted and renders from its agreeing
+  params, captured Gateway rules included (C35 receiver).
+- **Older bindings.** Name-bearing side chats (`openSideChat`) are
+  unchanged.
+
 ## 6. Out of scope
 
 This contract does not define Nexus thread target fields, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.

@@ -62,6 +62,15 @@ export function ProjectIntegrationBento({
     [projectId, runtimeLinks],
   );
   const openInput = projectOpenInput(selection, projectId, selectedId, projectLinks);
+  // Selecting a runtime link row opens it at once, but only as a side target
+  // the host opened or refocused: a row never moves the dashboard out of the
+  // centre. `null` means the host refused and already reported it.
+  const select = (id: string) => {
+    onSelect(id);
+    if (selection !== "runtime-link" || state.status !== "ready") return;
+    const input = projectOpenInput(selection, projectId, id, projectLinks);
+    if (input && id) state.contract.open(input);
+  };
   const writer =
     state.status === "ready" && state.contract.runtimeLinkWrite
       ? runtimeLinkActions
@@ -129,7 +138,7 @@ export function ProjectIntegrationBento({
               projectId={projectId}
               runtimeLinks={projectLinks}
               selectedId={selectedId}
-              onSelect={onSelect}
+              onSelect={select}
               {...(writer ? { runtimeLinkActions: writer } : {})}
             />
           </RegionErrorBoundary>

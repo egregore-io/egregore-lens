@@ -159,6 +159,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C35 runtime link row opens. Selecting a runtime link row in
+  the dashboard Bento now calls the integration's `open` for that link at
+  once; only a side acknowledgement counts there, so a row never navigates
+  the centre away from the dashboard. Go-to and item selection unchanged.
+
 - 2026-11-22 — C35 side targets and the host acknowledgement (the
   side-chat unit). A ready provider's `open` may now name its OWN declared
   right-slot surface with a `chatBinding`. The adapter reads the binding

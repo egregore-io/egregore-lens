@@ -256,7 +256,13 @@ compile unchanged.
 
 - **Runtime link selection (the Nexus slot).** `selectedId` is a link id. The
   host calls `open` only when that id belongs to a link of the rendered
-  project. Otherwise Go-to is disabled and nothing opens.
+  project. Otherwise Go-to is disabled and nothing opens. Selecting a row
+  (the provider's `onSelect`, a click or Enter/Space on its button) also
+  calls `open` once for that link at once. From a row only a side
+  acknowledgement counts: a main target is not navigated, so a row never
+  moves the dashboard out of the centre; `null` was already reported. The
+  Go-to button keeps its behaviour. Item selection is unchanged and opens
+  nothing on select.
 - **Item selection (the Action Board slot).** This is unchanged: `selectedId`
   is an item id and Action Board's `open` behaves as before.
 - **Provider not ready.** The adapter opens the provider's first declared

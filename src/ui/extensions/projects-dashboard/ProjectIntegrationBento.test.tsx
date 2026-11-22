@@ -302,6 +302,60 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     },
   );
 
+  it("opens a selected runtime link row at once, and never moves the dashboard", () => {
+    const own = runtimeLink("nexus-agent", "a_ada");
+    const onSelect = vi.fn();
+    const onNavigate = vi.fn();
+    const results: Array<ReturnType<ProjectIntegrationContribution["open"]>> = [
+      { status: "opened", surfaceId: "side-1" },
+      { status: "refocused", surfaceId: "side-1" },
+      null,
+      { extensionId: "lens.nexus", surfaceId: "nexus", params: { projectId: "project-7" } },
+    ];
+    const open = vi.fn(() => results.shift() ?? null);
+    const Render = ({ onSelect: select }: { onSelect(id: string): void }) => (
+      <button type="button" onClick={() => select(own.id)}>
+        ada
+      </button>
+    );
+    renderBento(
+      { ...nexusIntegration, Render, open },
+      { selection: "runtime-link", runtimeLinks: [own], onSelect, onNavigate },
+    );
+
+    for (let click = 0; click < 4; click += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "ada" }));
+    }
+
+    expect(onSelect).toHaveBeenCalledTimes(4);
+    expect(onSelect).toHaveBeenCalledWith(own.id);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(open).toHaveBeenCalledWith({ projectId: "project-7", selectedId: own.id, runtimeLinks: [own] });
+    // A side acknowledgement is done, a refusal was already reported, and a
+    // main target from a row never navigates the centre.
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing when a row selects a link that is not this project's, or for item selection", () => {
+    const open = vi.fn(() => null);
+    const foreign = { ...runtimeLink("nexus-agent", "elsewhere"), project_id: "project-8" };
+    const Render = ({ onSelect: select }: { onSelect(id: string): void }) => (
+      <button type="button" onClick={() => select(foreign.id)}>
+        row
+      </button>
+    );
+    renderBento(
+      { ...nexusIntegration, Render, open },
+      { selection: "runtime-link", runtimeLinks: [foreign] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "row" }));
+    cleanup();
+    renderBento({ ...nexusIntegration, Render, open }, { runtimeLinks: [foreign] });
+    fireEvent.click(screen.getByRole("button", { name: "row" }));
+
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("does not open a runtime link selection that is not a link of this project", () => {
     const open = vi.fn(nexusIntegration.open);
     const onNavigate = vi.fn();

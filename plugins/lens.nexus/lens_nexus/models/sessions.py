@@ -194,6 +194,13 @@ class SessionModelCatalog(WireModel):
     active: AppliedSessionModel | None = None
     reason: SessionModelCatalogReason | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _unversioned_catalog(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "version" in value:
+            raise ValueError("the legacy session model catalog is unversioned")
+        return value
+
     @field_validator(
         "agent_id",
         "session_id",
@@ -228,6 +235,55 @@ class SessionModelCatalog(WireModel):
                 "adapter generation, and revision"
             )
         return self
+
+
+class SessionModelCatalogBinding(WireModel):
+    agent_id: StrictStr = Field(alias="agentId", min_length=1)
+    runtime_id: StrictStr = Field(alias="runtimeId", min_length=1)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1)
+
+
+class ConfiguredSessionModelOption(WireModel):
+    # Forwarded from the native selector; missing native keys are omitted in JSON.
+    config_id: Any = Field(default=None, alias="configId")
+    value: Any = None
+
+
+class SessionModelCatalogV1(WireModel):
+    """Gateway projection of native ACP configuration for the exact binding."""
+
+    version: Literal[1]
+    binding: SessionModelCatalogBinding
+    backend: Literal["acp", "headed", "unsupported"]
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    availability: Literal["available", "unsupported"]
+    reason: Literal["headed_config_unsupported", "native_model_catalog_unavailable"] | None
+    # Gateway retains the raw native options, including groups and ACP extensions.
+    config_options: list[Any] = Field(alias="configOptions")
+    selectors: list[dict[str, Any]]
+    configured: list[ConfiguredSessionModelOption]
+    models: Any = None
+    reported_active: None = Field(alias="reportedActive")
+    methods: list[StrictStr]
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _supported_version(cls, version: Any) -> int:
+        if type(version) is not int or version != 1:
+            raise ValueError("unsupported session model catalog version; expected integer 1")
+        return version
+
+    @property
+    def agent_id(self) -> str:
+        return self.binding.agent_id
+
+    @property
+    def session_id(self) -> str:
+        return self.binding.session_id
+
+    @property
+    def runtime_id(self) -> str:
+        return self.binding.runtime_id
 
 
 class FrozenSessionModelSelection(WireModel):

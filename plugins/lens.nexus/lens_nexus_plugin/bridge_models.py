@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -27,6 +28,7 @@ from lens_nexus.models import (
     AppliedSessionModel,
     FrozenSessionModelSelection,
     SessionModelCatalog,
+    SessionModelCatalogV1,
 )
 from lens_nexus.models.sessions import QueueTurnObservation, PromptOutcome
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
@@ -358,67 +360,12 @@ class NexusSessionModelsArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     pass
 
 
-class NexusSessionModelCatalogResult(SessionModelCatalog):
-    """Target-returned exact-session catalog; Lens adds no model authority."""
+class NexusSessionModelCatalogResult(RootModel[SessionModelCatalogV1 | SessionModelCatalog]):
+    """IPC returns the validated Gateway payload, preserving absent native fields."""
 
     @model_serializer
     def _serialize_catalog(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "agentId": self.agent_id,
-            "sessionId": self.session_id,
-            "runtimeId": self.runtime_id,
-            "adapterGeneration": self.adapter_generation,
-            "catalogRevision": self.catalog_revision,
-            "availability": self.availability,
-        }
-        if "models" in self.model_fields_set:
-            payload["models"] = []
-            for model in self.models:
-                item: dict[str, Any] = {
-                    "id": model.id,
-                    "displayName": model.display_name,
-                }
-                if "provider_id" in model.model_fields_set:
-                    item["providerId"] = model.provider_id
-                if "description" in model.model_fields_set:
-                    item["description"] = model.description
-                if "options" in model.model_fields_set:
-                    item["options"] = [
-                        {
-                            "id": option.id,
-                            "displayName": option.display_name,
-                            **(
-                                {"values": option.values}
-                                if "values" in option.model_fields_set
-                                else {}
-                            ),
-                        }
-                        for option in model.options
-                    ]
-                payload["models"].append(item)
-        if "active" in self.model_fields_set:
-            if self.active is None:
-                payload["active"] = None
-            else:
-                payload["active"] = {
-                    "catalogRevision": self.active.catalog_revision,
-                    "modelId": self.active.model_id,
-                    **(
-                        {"options": self.active.options}
-                        if "options" in self.active.model_fields_set
-                        else {}
-                    ),
-                    "runtimeId": self.active.runtime_id,
-                    "adapterGeneration": self.active.adapter_generation,
-                    "nativeAckId": self.active.native_ack_id,
-                }
-        if "reason" in self.model_fields_set:
-            payload["reason"] = (
-                self.reason.model_dump(by_alias=True)
-                if self.reason is not None
-                else None
-            )
-        return payload
+        return self.root.model_dump(by_alias=True, exclude_unset=True)
 
 
 class NexusAppliedSessionModel(AppliedSessionModel):

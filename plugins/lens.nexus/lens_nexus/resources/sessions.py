@@ -20,6 +20,7 @@ from ..models import (
     PromptOutcome,
     QueueSnapshot,
     SessionModelCatalog,
+    SessionModelCatalogV1,
     SteerResult,
 )
 from ..transport.websocket import SessionStream, SessionTarget
@@ -297,17 +298,24 @@ class BoundSession:
                 clientMessageId=correlation,
             )
 
-    async def models(self) -> SessionModelCatalog:
+    async def models(self) -> SessionModelCatalog | SessionModelCatalogV1:
         transport = await self._client._transport()
         payload = await transport.get(
             f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/models",
             params={"agentId": self.target.agent_id},
         )
         try:
-            catalog = SessionModelCatalog.model_validate(payload)
+            catalog_type = (
+                SessionModelCatalogV1
+                if isinstance(payload, dict) and "version" in payload
+                else SessionModelCatalog
+            )
+            catalog = catalog_type.model_validate(payload)
         except ValidationError as error:
+            issue = error.errors(include_input=False, include_url=False)[0]
+            field = ".".join(str(part) for part in issue["loc"]) or "catalog"
             raise NexusProtocolError(
-                "Nexus returned an invalid exact-session model catalog"
+                f"Nexus returned an invalid exact-session model catalog ({field}: {issue['msg']})"
             ) from error
         if (
             catalog.agent_id != self.target.agent_id

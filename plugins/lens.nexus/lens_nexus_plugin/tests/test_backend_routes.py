@@ -751,6 +751,27 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("optional_fields", [{}, {"models": None}])
+def test_models_forwards_the_v1_projection_to_the_renderer(monkeypatch, optional_fields):
+    from lens.json_safety import to_jsonable
+
+    backend = _backend(monkeypatch)
+    fixture = Path(__file__).resolve().parents[2] / "tests/fixtures/session-model-catalog-v1.json"
+    catalog = {**json.loads(fixture.read_text()), **optional_fields}
+    gateway = "http://localhost:19999"
+
+    def receive(request):
+        assert request.method == "GET"
+        assert str(request.url) == gateway + "/api/v1/sessions/s_target/models?agentId=a_target"
+        return httpx.Response(200, json={**catalog, "futureField": True})
+
+    _mock_async_client(monkeypatch, receive)
+    args = bridge_models_module.NexusSessionModelsArgs(
+        name="target", agentId="a_target", sessionId="s_target", expectedGatewayUrl=gateway,
+    )
+    assert to_jsonable(_run(backend.models(args, object()))) == catalog
+
+
 def _session_read_fence_backend(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []
@@ -831,7 +852,7 @@ def test_session_reads_accept_matching_or_omitted_gateway_once(monkeypatch, rout
     ))
     assert resolves == [True]
     if route == "models":
-        assert result.agent_id == "a_otto"
+        assert result.model_dump()["agentId"] == "a_otto"
         assert [call[0] for call in calls] == ["bind", "models"]
         assert calls[0][2] == {"agent_id": "a_otto", "session_id": "s_otto", "name": "otto"}
     else:
@@ -927,7 +948,7 @@ def test_models_checks_real_http_request_against_captured_portable_scope(monkeyp
         assert requests == []
     else:
         result = _run(pending)
-        assert result.catalog_revision == "rev-1"
+        assert result.model_dump()["catalogRevision"] == "rev-1"
         assert len(requests) == 1
         assert str(requests[0].url) == gateway + "/api/v1/sessions/s_otto/models?agentId=a_otto"
         if auth_kind == "bearer":

@@ -2079,12 +2079,7 @@ class NexusBackend:
             catalog = await bound.models()
         except RuntimeError as err:
             raise PluginCommandError(str(err), kind="upstream") from err
-        payload = (
-            catalog.model_dump(by_alias=True, exclude_unset=True)
-            if hasattr(catalog, "model_dump")
-            else catalog
-        )
-        return NexusSessionModelCatalogResult.model_validate(payload)
+        return NexusSessionModelCatalogResult.model_validate(catalog)
 
     async def _session_reader(
         self,

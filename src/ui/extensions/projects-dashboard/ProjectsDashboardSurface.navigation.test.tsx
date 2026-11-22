@@ -548,7 +548,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     // In place: the Overview stays, the tab is not shown, nothing navigates.
     expect(overviewTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByTestId("board-view")).toBeNull();
-    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Ship it" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close Ship it" }).getAttribute("aria-expanded")).toBe("true");
     expect(open).not.toHaveBeenCalled();
     expect(mockTo).not.toHaveBeenCalled();

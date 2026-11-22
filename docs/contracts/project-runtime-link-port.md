@@ -894,9 +894,15 @@ through the port; Projects still imports no Action Board code.
   a card's title is a real disclosure button ("Open <title>" / "Close
   <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
   the task INSIDE the panel: the same detail panel as the tab (details and
-  comment threads over the same comments port), below the cards, in one
-  bounded box (`lens-project-action-panel-open`: the cards and the detail
-  scroll inside it) that returns to its size on close. One task at a time;
+  comment threads over the same comments port), in place under the row or
+  card that opened it: part of that row's own item (a card's own card),
+  directly after the row (the card's head), full width, later rows pushed
+  down; never after the list or in an overlay. The row is the block's
+  header (a caret turns; the region is labelled by the row's title); the
+  block's height animates open and closed (rows 0fr to 1fr,
+  `--lens-duration-standard`; none under `prefers-reduced-motion`), and once
+  open the nearest scroller moves the least it needs to show the row and as
+  much of the task as fits, never the row out of view. One task at a time;
   a second click, the detail's Close or Escape closes it (an Escape a
   control already consumed is left alone, by the panel and by the bento);
   focus moves into the detail and back to the card. The card's status

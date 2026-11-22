@@ -9,7 +9,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { ArrowUpRight, CalendarDays, Clock, UserRound } from "lucide-react";
+import { ArrowUpRight, CalendarDays, ChevronRight, Clock, UserRound } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import {
   TaskDiscussionMark,
@@ -40,6 +40,7 @@ import {
   subscribeOverviewPanelView,
   updateActionBoardItem,
   writeOverviewPanelView,
+  type ActionBoardSelection,
   type OverviewPanelView,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -49,6 +50,7 @@ import {
   ActionBoardViewToggles,
   VIEW_TOGGLES,
 } from "./ActionBoardSurface";
+import { EXPAND_MS, ExpandInPlace, revealExpanded, useExpandMotion } from "./ActionBoardExpand";
 
 export type ProjectActionStage = "staged" | "doing" | "blocked" | "done";
 
@@ -186,9 +188,10 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
-  const task = usePanelTask(projectId, selectedId, onSelect);
+  const animate = useExpandMotion();
+  const task = usePanelTask(projectId, selectedId, onSelect, animate);
   // One code path for every card form: its title is a real disclosure
-  // button for the task's detail, expanded in place below the cards.
+  // button for the task's detail, expanded in place right under it.
   const cardToggle = (row: ProjectActionRow) => {
     const open = task.openId === row.id;
     const title = actionDisplayTitle(row);
@@ -197,7 +200,7 @@ export function ActionBoardProjectIntegrationView({
       type: "button" as const,
       "aria-label": `${open ? "Close" : "Open"} ${title}`,
       "aria-expanded": open,
-      ...(open ? { "aria-controls": task.detailId } : {}),
+      ...(open ? { "aria-controls": task.detailId(row.id) } : {}),
       "data-selected": open ? ("true" as const) : undefined,
       onClick: () => task.toggle(row.id),
     };
@@ -211,21 +214,42 @@ export function ActionBoardProjectIntegrationView({
   // A row or card's description: its stage (a heading or chip already on
   // screen), its assignee (avatar: named in a visually hidden label) and age.
   const describedBy = (row: ProjectActionRow, stageId: string) => `${stageId} ${ownerId(row)} ${ageId(row)}`;
+  // The row's title names its expanded task (the region is labelled by the row).
+  const titleId = (row: ProjectActionRow) => `${baseId}-title-${row.id}`;
+  // The task, expanded in place right after its row (or card head), as part
+  // of that row's own item: never after the list, never in an overlay.
+  const expansion = (row: ProjectActionRow) => (
+    <ExpandInPlace
+      open={task.openId === row.id}
+      animate={animate}
+      id={task.detailId(row.id)}
+      labelledBy={titleId(row)}
+      className="lens-project-action-detail"
+    >
+      <RowTaskDetail selection={task.selection} taskId={row.id} onClose={task.close} />
+    </ExpandInPlace>
+  );
   const listRow = (row: ProjectActionRow, grouped: boolean) => {
     const stageId = grouped ? stageLabelId(row.stage) : `${baseId}-row-stage-${row.id}`;
     return (
-      <button key={row.id} {...cardToggle(row)} aria-describedby={describedBy(row, stageId)}>
-        <AssigneeMark row={row} labelId={ownerId(row)} />
-        <span className="lens-project-action-title" title={actionDisplayTitle(row)}>{actionDisplayTitle(row)}</span>
-        <TaskDiscussionMark taskId={row.id} />
-        <ActionTracker row={row} />
-        <ActionAge row={row} id={ageId(row)} />
-        {grouped ? null : (
-          <span id={stageId} className="lens-project-action-stage" data-stage={row.stage}>
-            {STAGE_LABEL[row.stage]}
+      <div key={row.id} className="lens-project-action-item" data-open={task.openId === row.id ? "true" : undefined}>
+        <button {...cardToggle(row)} className="lens-project-action-row" aria-describedby={describedBy(row, stageId)}>
+          <ChevronRight aria-hidden="true" className="lens-board-outline-chevron lens-project-action-caret" />
+          <AssigneeMark row={row} labelId={ownerId(row)} />
+          <span id={titleId(row)} className="lens-project-action-title" title={actionDisplayTitle(row)}>
+            {actionDisplayTitle(row)}
           </span>
-        )}
-      </button>
+          <TaskDiscussionMark taskId={row.id} />
+          <ActionTracker row={row} />
+          <ActionAge row={row} id={ageId(row)} />
+          {grouped ? null : (
+            <span id={stageId} className="lens-project-action-stage" data-stage={row.stage}>
+              {STAGE_LABEL[row.stage]}
+            </span>
+          )}
+        </button>
+        {expansion(row)}
+      </div>
     );
   };
 
@@ -275,7 +299,12 @@ export function ActionBoardProjectIntegrationView({
         {STAGE_ORDER.map((stage) => {
           const staged = rows.filter((row) => row.stage === stage);
           return (
-            <section key={stage} className="lens-project-action-column" data-stage={stage}>
+            <section
+              key={stage}
+              className="lens-project-action-column"
+              data-stage={stage}
+              data-open={staged.some((row) => row.id === task.openId) ? "true" : undefined}
+            >
               <header className="lens-project-action-column-head">
                 <StageDot stage={stage} />
                 <h4 id={stageLabelId(stage)}>{STAGE_LABEL[stage]}</h4>
@@ -284,33 +313,37 @@ export function ActionBoardProjectIntegrationView({
               <div className="lens-project-action-column-cards">
                 {staged.map((row) => (
                   <article key={row.id} data-selected={task.openId === row.id ? "true" : undefined}>
-                    <AssigneeMark row={row} labelId={ownerId(row)} />
-                    <div className="lens-project-action-card-main">
-                      <button
-                        {...cardToggle(row)}
-                        data-selected={undefined}
-                        aria-describedby={describedBy(row, stageLabelId(stage))}
-                      >
-                        {row.stage === "blocked" ? <StageDot stage="blocked" /> : null}
-                        {actionDisplayTitle(row)}
-                      </button>
-                      <div className="lens-project-action-card-meta">
-                        <ActionAge row={row} id={ageId(row)} />
-                        <TaskDiscussionMark taskId={row.id} />
-                        <ActionTracker row={row} />
-                        <select
-                          aria-label={`Move ${actionDisplayTitle(row)}`}
-                          value={row.stage}
-                          onChange={(event) => move(row, event.target.value as ProjectActionStage)}
+                    <div className="lens-project-action-card-head">
+                      <AssigneeMark row={row} labelId={ownerId(row)} />
+                      <div className="lens-project-action-card-main">
+                        <button
+                          {...cardToggle(row)}
+                          data-selected={undefined}
+                          aria-describedby={describedBy(row, stageLabelId(stage))}
                         >
-                          {STAGE_ORDER.map((target) => (
-                            <option key={target} value={target}>
-                              {STAGE_LABEL[target]}
-                            </option>
-                          ))}
-                        </select>
+                          <ChevronRight aria-hidden="true" className="lens-board-outline-chevron lens-project-action-caret" />
+                          {row.stage === "blocked" ? <StageDot stage="blocked" /> : null}
+                          <span id={titleId(row)}>{actionDisplayTitle(row)}</span>
+                        </button>
+                        <div className="lens-project-action-card-meta">
+                          <ActionAge row={row} id={ageId(row)} />
+                          <TaskDiscussionMark taskId={row.id} />
+                          <ActionTracker row={row} />
+                          <select
+                            aria-label={`Move ${actionDisplayTitle(row)}`}
+                            value={row.stage}
+                            onChange={(event) => move(row, event.target.value as ProjectActionStage)}
+                          >
+                            {STAGE_ORDER.map((target) => (
+                              <option key={target} value={target}>
+                                {STAGE_LABEL[target]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     </div>
+                    {expansion(row)}
                   </article>
                 ))}
               </div>
@@ -339,17 +372,6 @@ export function ActionBoardProjectIntegrationView({
       <TaskDiscussionSummaries tasks={visibleRows}>
         <div className="lens-project-action-cards">{cards}</div>
       </TaskDiscussionSummaries>
-      {task.openId !== null ? (
-        <section
-          ref={task.detailRef}
-          id={task.detailId}
-          aria-label="Task detail"
-          className="lens-project-action-detail"
-          tabIndex={-1}
-        >
-          <ActionBoardDetailPanel selection={task.selection} onClose={task.close} />
-        </section>
-      ) : null}
     </div>
   );
 }
@@ -359,17 +381,26 @@ export function ActionBoardProjectIntegrationView({
  * selection for the project (`projectPanelSelection`), never the project
  * tab's scope nor the global `selected` key. One task at a time. While a
  * task is open it is also the panel's selection for the host, so "Go to
- * Action Board" opens the same task in the tab. Focus moves into the detail
- * when the user opens it and back to its card when they close it.
+ * Action Board" opens the same task in the tab. Focus moves into the task
+ * when the user opens it (the row then scrolled into view, the least it
+ * needs, once the block has expanded) and back to its row when they close
+ * it. When the open task's row moves (its stage changed: another group or
+ * column), its block moves with it and is kept in view.
  */
-function usePanelTask(projectId: string, selectedId: string | null, onSelect: (id: string) => void) {
+function usePanelTask(
+  projectId: string,
+  selectedId: string | null,
+  onSelect: (id: string) => void,
+  animate: boolean,
+) {
   const selection = useMemo(() => projectPanelSelection(projectId), [projectId]);
   const openId = useSyncExternalStore(selection.subscribe, selection.read, selection.read);
   const baseId = useId();
-  const detailId = `${baseId}-task-detail`;
+  const detailId = useCallback((id: string) => `${baseId}-task-detail-${id}`, [baseId]);
   const cardId = useCallback((id: string) => `${baseId}-card-${id}`, [baseId]);
-  const detailRef = useRef<HTMLElement | null>(null);
   const pendingFocus = useRef<{ to: "detail" } | { to: "card"; id: string } | null>(null);
+  const shown = useRef<{ id: string; region: HTMLElement } | null>(null);
+  const revealTimer = useRef<number | undefined>(undefined);
   const reportRef = useRef(onSelect);
   reportRef.current = onSelect;
 
@@ -377,13 +408,33 @@ function usePanelTask(projectId: string, selectedId: string | null, onSelect: (i
     if (openId !== null && openId !== selectedId) reportRef.current(openId);
   }, [openId, selectedId]);
 
+  useEffect(() => () => window.clearTimeout(revealTimer.current), []);
+
+  // After every commit: the open task's region, as mounted now.
   useEffect(() => {
+    const region = openId === null ? null : document.getElementById(detailId(openId));
+    const last = shown.current;
+    shown.current = openId !== null && region ? { id: openId, region } : null;
     const focus = pendingFocus.current;
     pendingFocus.current = null;
-    if (!focus) return;
-    if (focus.to === "detail") detailRef.current?.focus();
-    else document.getElementById(cardId(focus.id))?.focus();
-  }, [cardId, openId]);
+    if (focus?.to === "card") {
+      document.getElementById(cardId(focus.id))?.focus();
+      return;
+    }
+    if (openId === null || !region) return;
+    const moved = last !== null && last.id === openId && last.region !== region;
+    if (focus?.to !== "detail" && !moved) return;
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (focus?.to === "detail" || lost) region.focus({ preventScroll: true });
+    const id = openId;
+    const reveal = () => {
+      const current = document.getElementById(detailId(id));
+      if (current && selection.read() === id) revealExpanded(current, animate);
+    };
+    window.clearTimeout(revealTimer.current);
+    if (animate) revealTimer.current = window.setTimeout(reveal, EXPAND_MS + 20);
+    else reveal();
+  });
 
   const close = useCallback(() => {
     const id = selection.read();
@@ -404,7 +455,51 @@ function usePanelTask(projectId: string, selectedId: string | null, onSelect: (i
     [close, selection],
   );
 
-  return { selection, openId, detailId, detailRef, cardId, close, toggle };
+  return { selection, openId, detailId, cardId, close, toggle };
+}
+
+/**
+ * The selection a row's expanded task reads: the panel's, pinned to that
+ * row's task. A collapsing block keeps showing its own task while the next
+ * row opens (the panel's selection has already moved on); its writes are the
+ * panel's. One per panel selection and task, so a task's unsaved draft is
+ * kept across visits as before.
+ */
+const rowSelections = new WeakMap<ActionBoardSelection, Map<string, ActionBoardSelection>>();
+
+function rowSelection(panel: ActionBoardSelection, taskId: string): ActionBoardSelection {
+  let rows = rowSelections.get(panel);
+  if (!rows) {
+    rows = new Map();
+    rowSelections.set(panel, rows);
+  }
+  let row = rows.get(taskId);
+  if (!row) {
+    row = Object.freeze({
+      read: () => taskId,
+      write: (id: string) => panel.write(id),
+      clear: () => {
+        if (panel.read() === taskId) panel.clear();
+      },
+      subscribe: (listener: () => void) => panel.subscribe(listener),
+    });
+    rows.set(taskId, row);
+  }
+  return row;
+}
+
+/** The board's own task detail (read-only view, thread, Edit), for one row's task. */
+function RowTaskDetail({
+  selection,
+  taskId,
+  onClose,
+}: {
+  selection: ActionBoardSelection;
+  taskId: string;
+  onClose(): void;
+}) {
+  const pinned = useMemo(() => rowSelection(selection, taskId), [selection, taskId]);
+  return <ActionBoardDetailPanel selection={pinned} onClose={onClose} />;
 }
 
 function clearOptimisticStage(

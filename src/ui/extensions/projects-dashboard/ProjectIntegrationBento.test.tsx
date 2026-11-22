@@ -556,7 +556,9 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     return { ...view, open, onSelect, onNavigate, onGoTo, onToggle };
   }
 
-  const detail = () => screen.queryByRole("region", { name: "Task detail" });
+  // The open task's region, named by its row (the task's title).
+  const TASK_REGION = { name: /^(Wire it|Ship it)$/ };
+  const detail = () => screen.queryByRole("region", TASK_REGION);
   const panelRoot = () => screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-panel")!;
 
   it.each([
@@ -583,7 +585,7 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
       expect(title.getAttribute("aria-expanded")).toBe("true");
       expect(title.getAttribute("aria-controls")).toBe(region.id);
       expect(screen.getByRole("button", { name: "Close Ship it" })).toBe(title);
-      // Focus moves into the detail; the open card is marked; the panel is a bounded box.
+      // Focus moves into the detail; the open card is marked; so is the panel.
       expect(region.contains(document.activeElement)).toBe(true);
       expect(title.closest("[data-selected]")?.getAttribute("data-selected")).toBe("true");
       expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(true);
@@ -599,7 +601,7 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     const { onToggle } = renderCards("expanded");
     fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
     fireEvent.click(screen.getByRole("button", { name: "Open Ship it" }));
-    expect(screen.getAllByRole("region", { name: "Task detail" })).toHaveLength(1);
+    expect(screen.getAllByRole("region", TASK_REGION)).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Open Wire it" }).getAttribute("aria-expanded")).toBe("false");
     const ship = screen.getByRole("button", { name: "Close Ship it" });
     expect(detail()!.id).toBe(ship.getAttribute("aria-controls"));
@@ -808,13 +810,13 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     renderPanel("expanded");
     fireEvent.click(header().getByRole("button", { name: "List view" }));
     fireEvent.click(screen.getByRole("button", { name: "Open Shipped" }));
-    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Shipped" })).toBeTruthy();
     fireEvent.click(header().getByRole("button", { name: "Board view" }));
-    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Shipped" })).toBeTruthy();
     const card = screen.getByRole("button", { name: "Close Shipped" });
     expect(card.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(card);
-    expect(screen.queryByRole("region", { name: "Task detail" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Shipped" })).toBeNull();
   });
 
   it("stores the view as the panel's own, so it is back on the next visit, in every project's panel", () => {

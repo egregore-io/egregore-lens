@@ -28,6 +28,20 @@ describe("signal tile disclosure caret", () => {
   });
 });
 
+describe("harness notice tile envelope", () => {
+  it("keeps notice labels on one line and wraps values, scoped away from bus tiles", () => {
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"]')).toMatch(
+      /grid-template-columns:\s*max-content minmax\(0, 1fr\)/,
+    );
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"] dt')).toMatch(
+      /white-space:\s*nowrap/,
+    );
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"] dd')).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+  });
+});
+
 describe("threads rail and header chrome styles", () => {
   it("renders context menus fixed so rail overflow cannot clip them", () => {
     const rule = cssRule(".nx-menu");

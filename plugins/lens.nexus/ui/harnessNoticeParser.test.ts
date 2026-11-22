@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import {
+  AGENT,
+  AGENT_ID,
+  AGENT_SHAPE_A,
+  AGENT_SHAPE_B,
+  ATTACHMENTS,
+  reminder,
+  TASK,
+  WRAPPED_TASK,
+} from "./harnessNoticeFixtures";
+import {
+  createNoticeParseBudget,
+  MAX_NOTICE_INPUT_CHARS,
+  MAX_NOTICE_PARSE_STEPS,
+  parseHarnessNotice,
+} from "./harnessNoticeParser";
+
+describe("harness notice grammar — supported notices", () => {
+  it("reads a standalone task notification with every child in source order", () => {
+    const notice = parseHarnessNotice(TASK)!;
+    expect(notice.wrapper).toBeNull();
+    expect(notice.context).toBe("");
+    const [task] = notice.items;
+    expect(task).toMatchObject({
+      kind: "task",
+      title: 'Agent "ACP branch: carry cap fix, classify failures" finished',
+      status: "completed",
+    });
+    if (task?.kind !== "task") throw new Error("expected a task");
+    expect(task.children.map((child) => child.name)).toEqual([
+      "task-id",
+      "tool-use-id",
+      "output-file",
+      "status",
+      "summary",
+      "note",
+      "result",
+      "usage",
+    ]);
+    expect(task.children[5]).toMatchObject({ name: "note", attrs: 'kind="hint"' });
+    expect(task.result).toContain("<b>bold</b>");
+  });
+
+  it("reads tasks in a reminder with its text as context", () => {
+    const notice = parseHarnessNotice(`\n${WRAPPED_TASK}\n`)!;
+    expect(notice.wrapper).toEqual({ attrs: "" });
+    expect(notice.items).toHaveLength(1);
+    expect(notice.context).toContain("[SYSTEM NOTIFICATION - NOT USER INPUT]");
+    const two = parseHarnessNotice(reminder(`${TASK}\n${TASK.replace("ACP branch", "Docs branch")}`))!;
+    expect(two.items).toHaveLength(2);
+    const quoted = parseHarnessNotice(reminder(TASK, '<system-reminder source="board" note="a>b">'))!;
+    expect(quoted.wrapper).toEqual({ attrs: 'source="board" note="a>b"' });
+    const untitled = parseHarnessNotice("<task-notification>\n<task-id>t9</task-id>\n</task-notification>")!;
+    expect(untitled.items[0]).toMatchObject({ kind: "task", title: null, status: null });
+  });
+
+  it("reads both observed agent-message shapes; from is reported text", () => {
+    const a = parseHarnessNotice(AGENT_SHAPE_A)!;
+    expect(a.wrapper).toBeNull();
+    expect(a.items).toEqual([
+      expect.objectContaining({ kind: "agent", from: AGENT_ID, attrs: `from="${AGENT_ID}"` }),
+    ]);
+    expect(a.context).toMatch(/^Another Claude session sent a message:\n\nThat "other Claude session"/);
+    const b = parseHarnessNotice(AGENT_SHAPE_B)!;
+    expect(b.wrapper).toEqual({ attrs: 'id="r-7f3a"' });
+    expect(b.items[0]).toMatchObject({ kind: "agent", from: AGENT_ID });
+    expect(b.context).toContain("while you were working:");
+    expect(b.context).toContain("reply via SendMessage");
+    expect(parseHarnessNotice(AGENT)).not.toBeNull();
+  });
+});
+
+describe("harness notice grammar — everything else stays ordinary", () => {
+  it.each([
+    ["custom markup in prose", "Use <my-widget>example</my-widget> for the toolbar."],
+    ["an unmatched custom tag in a paste", '<pasted_content id="1">\nlog <my-widget>\n</pasted_content>'],
+    ["a quoted notice", `> ${TASK.split("\n").join("\n> ")}`],
+    ["a code-fenced notice", `\`\`\`\n${TASK}\n\`\`\``],
+    ["a notice mixed with user prose", `Please read this:\n${TASK}`],
+    ["an unclosed final message", WRAPPED_TASK.replace("</task-notification>\n</system-reminder>", "")],
+    ["a bare system reminder", "<system-reminder>\nMemory index: 40 entries\n</system-reminder>"],
+    ["a reminder with an extra ordinary element", reminder(`${TASK}\n<note>ordinary note</note>`)],
+    ["a reminder with a second unclosed task", reminder(`${TASK}\n<task-notification>\n<status>running</status>`)],
+    ["an attributed task close", TASK.replace(/<\/task-notification>$/, '</task-notification foo="x">')],
+    ["generic markup in reminder text", reminder(TASK).replace("[SYSTEM", "Array<string> [SYSTEM")],
+    ["a notice followed by an attachment footer", `${TASK}\n\n${ATTACHMENTS}`],
+    ["markup in agent trailing prose", `${AGENT_SHAPE_A} See <b>this</b>.`],
+    ["two agent messages", `${AGENT_SHAPE_A}\n${AGENT}`],
+    ["an unclosed agent message", AGENT_SHAPE_A.replace("</agent-message>", "")],
+    ["a mismatched reminder close id", AGENT_SHAPE_B.replace('</system-reminder id="r-7f3a">', '</system-reminder id="r-0000">')],
+    ["an attributed close on a task reminder", reminder(TASK, "<system-reminder>", '</system-reminder id="x">')],
+    ["an unknown lead-in line", AGENT_SHAPE_A.replace("Another Claude session sent a message:", "Someone sent a message:")],
+    ["an agent message without a sender", AGENT_SHAPE_A.replace(` from="${AGENT_ID}"`, "")],
+    ["user prose before an agent message", `Look at this:\n${AGENT_SHAPE_A}`],
+    ["an empty row", "   "],
+  ])("%s", (_label, body) => {
+    expect(parseHarnessNotice(body)).toBeNull();
+  });
+});
+
+describe("harness notice grammar — budgets", () => {
+  function padTask(length: number): string {
+    const shell = TASK.replace("LAST-LINE-SENTINEL", "");
+    return TASK.replace("LAST-LINE-SENTINEL", "x".repeat(length - shell.length));
+  }
+
+  it("parses input at the limit and leaves limit + 1 ordinary", () => {
+    expect(padTask(MAX_NOTICE_INPUT_CHARS).length).toBe(MAX_NOTICE_INPUT_CHARS);
+    expect(parseHarnessNotice(padTask(MAX_NOTICE_INPUT_CHARS))).not.toBeNull();
+    expect(parseHarnessNotice(padTask(MAX_NOTICE_INPUT_CHARS + 1))).toBeNull();
+  });
+
+  it("spends a bounded number of steps, deterministically", () => {
+    const valid = reminder(padTask(200_000));
+    const budget = createNoticeParseBudget();
+    expect(parseHarnessNotice(valid, budget)).not.toBeNull();
+    expect(budget.limit).toBe(MAX_NOTICE_PARSE_STEPS);
+    expect(budget.steps).toBeLessThanOrEqual(4 * valid.length);
+
+    // Many unmatched openers: rejected in one pass, not one pass per opener.
+    const pathological = `<system-reminder>\n${"<task-notification><x>".repeat(10_000)}`;
+    const spent = createNoticeParseBudget();
+    expect(parseHarnessNotice(pathological, spent)).toBeNull();
+    expect(spent.steps).toBeLessThanOrEqual(4 * pathological.length);
+
+    const small = createNoticeParseBudget(1_000);
+    expect(parseHarnessNotice(padTask(2_000), small)).toBeNull();
+    const enough = createNoticeParseBudget(10_000);
+    expect(parseHarnessNotice(TASK, enough)).not.toBeNull();
+    expect(enough.steps).toBeGreaterThan(0);
+  });
+});

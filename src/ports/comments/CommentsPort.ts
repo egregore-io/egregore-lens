@@ -95,7 +95,7 @@ export type CommentReceiptInputView =
 /**
  * Who a comment is from, as its stored provenance shows (C40 mapping rule):
  * - `user`: typed here; the only kind that is the user's.
- * - `agent`: verified relay ingress (relay ids and an agent author).
+ * - `agent`: a relayed comment or an agent named by the local reply script.
  * - `reply_door`: a reply the local reply command delivered for a captured
  *   recipient, with its stored evidence. Possession of the comment's reply
  *   key, not authenticated authorship.
@@ -104,8 +104,7 @@ export type CommentReceiptInputView =
  */
 export type CommentAuthorKind = "user" | "agent" | "reply_door" | "unrecognised";
 
-/** One to one with `CommentAuthorKind`: `local` is `user`, `relay` is `agent`. */
-export type CommentProvenance = "local" | "relay" | "reply_door" | "unrecognised";
+export type CommentProvenance = "local" | "relay" | "script" | "reply_door" | "unrecognised";
 
 export type CommentEntryView = {
   id: string;

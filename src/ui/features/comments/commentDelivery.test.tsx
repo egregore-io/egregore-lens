@@ -337,7 +337,15 @@ describe("CommentThreads: sending to an agent", () => {
     const [target, message] = host.send.mock.calls[0];
     expect(target).toEqual(TRISHA);
     expect(message.key).toBe("lens-comment:snap-1");
-    expect(message.text).toBe('{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Can you check the query string?"}}');
+    expect(JSON.parse(message.text)).toEqual({
+      type: "message-thread",
+      source: "action-board",
+      payload: {
+        id: "T-1/TH-1", type: "task", seq: 0, content: "Can you check the query string?",
+        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
+        history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
+      },
+    });
     expect(wire("comments.receipt_record")).toEqual([]);
 
     await act(async () => answer({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" }));

@@ -166,6 +166,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
 export function domainCommentsRuntime(): LensCommentsRuntime {
   return {
     getReplyStatus: domain.getCommentReplyStatus,
+    latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,
     listTaskSummaries: domain.listCommentTaskSummaries,
     listEntries: domain.listCommentEntries,

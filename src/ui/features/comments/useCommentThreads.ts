@@ -48,6 +48,7 @@ import {
   type CommentSubjectInput,
   type CommentThreadPageView,
   type CommentThreadView,
+  type CommentThreadsPageView,
   type CommentsPort,
 } from "@/ports/comments/CommentsPort";
 
@@ -433,14 +434,20 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           // Only a read that starts after the latest refusal may clear it.
           const refusalAtStart = controller.refused ? controller.refusalSeq : null;
           const loaded = storeRef.current.threads.length;
-          let page;
+          let page: CommentThreadsPageView;
           try {
-            page = await contained(() =>
+            const read = (threadLimit: number, olderThan?: number) =>
               current.listThreads(controller.subject, {
-                entryLimit: ENTRY_PAGE_SIZE,
-                threadLimit: Math.max(THREAD_PAGE_SIZE, loaded),
-              }),
-            );
+                entryLimit: ENTRY_PAGE_SIZE, threadLimit, olderThan,
+              });
+            page = await read(Math.max(THREAD_PAGE_SIZE, loaded));
+            // A refresh must also reach visible threads beyond the store's
+            // per-call limit. Stop at the window the reader already opened.
+            while (!controller.disposed && page.olderThreads !== null && page.threads.length < loaded) {
+              const older = await read(loaded - page.threads.length, page.olderThreads);
+              page = { threads: [...page.threads, ...older.threads], olderThreads: older.olderThreads };
+              if (!older.threads.length) break;
+            }
           } catch (error) {
             // Nothing was applied, so the requirement waits for the next read.
             keep();

@@ -162,7 +162,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             : { state: receipt.state, detail: receipt.detail },
         );
       }),
-    subscribe: subscribeToChanges,
+    subscribe: (listener) => subscribeToChanges(runtime, listener),
   };
 }
 
@@ -233,6 +233,7 @@ function threadPageView(page: CommentThreadPage): CommentThreadPageView {
 const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
   local: "user",
   relay: "agent",
+  script: "agent",
   reply_door: "reply_door",
   unrecognised: "unrecognised",
 };
@@ -240,6 +241,7 @@ const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
 const FALLBACK_LABEL: Record<CommentProvenance, string> = {
   local: "User",
   relay: "Agent",
+  script: "Agent",
   reply_door: "Agent",
   unrecognised: "",
 };
@@ -262,7 +264,7 @@ function entryView(entry: CommentEntry): CommentEntryView {
 /**
  * The author as the view may show it. An unrecognised row exposes neither its
  * stored label nor its stored id. Only a recognised agent row (a verified
- * relay or a door reply) carries the stored author id, as avatar seed
+ * relay, script or door reply) carries the stored author id, as avatar seed
  * material: it is read from the stored author alone, never from a capability,
  * relay or request id, and it is not authenticated caller proof.
  */
@@ -274,6 +276,7 @@ function authorView(entry: AuthorEvidence, provenance: CommentProvenance): Comme
   const kind = AUTHOR_KIND[provenance];
   if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
   const storedId = entry.author?.id;
+  if (provenance === "script") return { kind, id: storedId, label: entry.author.label || storedId };
   const agentRow = provenance === "relay" || provenance === "reply_door";
   const label = agentRow
     ? agentDisplayName(entry.author?.label, storedId) ?? FALLBACK_LABEL[provenance]
@@ -298,6 +301,9 @@ function provenanceOf(entry: AuthorEvidence): CommentProvenance {
       return hasRelayIds(entry.relay) && entry.author?.type === "agent" ? "relay" : "unrecognised";
     case "local_reply_door":
       return hasDoorEvidence(entry) ? "reply_door" : "unrecognised";
+    case "local_script":
+      return entry.kind === "reply" && entry.author?.type === "agent" && present(entry.author.id)
+        && !entry.relay && !entry.reply_to_entry_id && !entry.reply_capability_id ? "script" : "unrecognised";
     default:
       return "unrecognised";
   }
@@ -378,7 +384,58 @@ function recipientLabel(identity: CommentRecipientIdentity | undefined): string 
   return identity?.target_id || identity?.kind || "recipient";
 }
 
-function subscribeToChanges(listener: (change: CommentsChange) => void): () => void {
+type ChangeListener = (change: CommentsChange) => void;
+type EntryWatch = { listeners: Set<ChangeListener>; stop: () => void };
+const entryWatches = new WeakMap<CommentsRuntime, EntryWatch>();
+
+// A helper process can commit without a Lens event. All panels and cards
+// sharing a runtime need only one indexed probe per interval.
+function watchEntries(runtime: CommentsRuntime, listener: ChangeListener): () => void {
+  let watch = entryWatches.get(runtime);
+  if (!watch) {
+    const listeners = new Set<ChangeListener>();
+    let latest: string | null | undefined;
+    let pending = false;
+    const poll = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      let id: string | null;
+      try {
+        id = await runtime.latestEntryId();
+      } catch {
+        // A busy or unavailable store is retried on the next visible tick.
+        return;
+      } finally {
+        pending = false;
+      }
+      if (document.hidden || id === latest) return;
+      // Invalidate even on the first sample: the initial page read may
+      // already have completed before an external write and this sample.
+      latest = id;
+      for (const notify of listeners) {
+        notify({ threadId: null, subjectKind: null, subjectKey: null, change: "appended" });
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    document.addEventListener("visibilitychange", poll);
+    watch = {
+      listeners,
+      stop: () => {
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", poll);
+        entryWatches.delete(runtime);
+      },
+    };
+    entryWatches.set(runtime, watch);
+  }
+  watch.listeners.add(listener);
+  return () => {
+    watch.listeners.delete(listener);
+    if (!watch.listeners.size) watch.stop();
+  };
+}
+
+function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => undefined;
   }
@@ -394,11 +451,13 @@ function subscribeToChanges(listener: (change: CommentsChange) => void): () => v
     });
   };
   window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
+  const unwatch = watchEntries(runtime, (change) => listener(change));
   let subscribed = true;
   return () => {
     if (!subscribed) return;
     subscribed = false;
     window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
+    unwatch();
   };
 }
 

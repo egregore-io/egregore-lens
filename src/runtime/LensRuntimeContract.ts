@@ -189,6 +189,7 @@ export interface LensActionItemsRuntime {
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
   getReplyStatus: typeof Domain.getCommentReplyStatus;
+  latestEntryId: typeof Domain.latestCommentEntryId;
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;

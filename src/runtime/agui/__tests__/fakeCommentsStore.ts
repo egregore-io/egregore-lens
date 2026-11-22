@@ -137,6 +137,8 @@ export function createFakeCommentsStore({
       fail(command, `comment store unavailable: ${refusal.reason}`);
     }
     switch (command) {
+      case "comments.latest_entry_id":
+        return { id: counters.entry ? `entry-${counters.entry}` : null };
       case "comments.task_summaries": {
         const summaries: CommentTaskSummariesResult["summaries"] = [];
         const ids = args.task_ids;
@@ -340,6 +342,8 @@ export function createFakeCommentsStore({
           admissions.set(entry.id, digest);
           changed(thread, "admitted", { entryId: entry.id });
         }
+        const discussionId = `${thread.subject_ref}/${thread.ref}`;
+        const threadCommand = "python3 -I /test/lens_thread.py --home /test/data";
         return {
           entry_id: entry.id,
           entry_ref: entry.ref,
@@ -353,10 +357,12 @@ export function createFakeCommentsStore({
               type: "message-thread",
               source: "action-board",
               payload: {
-                id: `${thread.subject_ref}/${thread.ref}`,
+                id: discussionId,
                 type: thread.subject_kind,
                 seq: entry.number - 1,
                 content: entry.body,
+                reply: `${threadCommand} reply ${discussionId} "<your reply>"`,
+                history: `${threadCommand} history ${discussionId}`,
               },
             }),
           })),

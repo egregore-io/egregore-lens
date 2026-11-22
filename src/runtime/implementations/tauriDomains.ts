@@ -842,7 +842,7 @@ export interface CommentMetadata {
  * author is the capability's captured recipient. It is not broker-authenticated
  * proof of authorship.
  */
-export type CommentEntrySource = "local_user" | "relay" | "local_reply_door";
+export type CommentEntrySource = "local_user" | "relay" | "local_reply_door" | "local_script";
 
 /** `thread`: a thread recipient; `mention`: named by that comment only. */
 export type CommentSnapshotOrigin = "thread" | "mention";
@@ -874,7 +874,7 @@ export interface CommentAuthor {
 }
 
 export type CommentKind = "note" | "ask" | "reply" | "system";
-/** Kinds the local append verb accepts; `reply` arrives only through a relay. */
+/** Kinds accepted by the user-facing append verb. */
 export type CommentLocalKind = "note" | "ask" | "system";
 
 /** Append-only: body and authorship never change. */
@@ -1670,6 +1670,11 @@ export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<C
 
 export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {
   return invokeBackend("comments.reply_status", {});
+}
+
+export async function latestCommentEntryId(): Promise<string | null> {
+  const { id } = await invokeBackend<{ id: string | null }>("comments.latest_entry_id", {});
+  return id;
 }
 
 /** Older comments of a thread: the newest `limit` numbered below `before`. */

@@ -19,6 +19,7 @@ import {
   RotateCw,
   Send,
   SquareTerminal,
+  Terminal,
   TriangleAlert,
   UserRound,
   type LucideIcon,
@@ -41,6 +42,7 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { Chip } from "@/ui/design/patterns";
 import type {
   CommentEntryView,
+  CommentProvenance,
   CommentRecipientInput,
   CommentRecipientView,
   CommentSubjectInput,
@@ -53,6 +55,7 @@ import {
   NOT_SENT_MARKER,
   NOT_SENT_TOOLTIP,
   RELAY_PROVENANCE_LABEL,
+  SCRIPT_PROVENANCE_LABEL,
   REPLY_DOOR_PROVENANCE_NOTE,
   REPLY_DOOR_TOOLTIP,
   STORE_DETAILS_LABEL,
@@ -203,7 +206,7 @@ function CommentExplainButton({
   /** The popover's first line, which labels it. */
   title: string;
   /** Which provenance case the icon stands for (entry rows only). */
-  provenance?: "relay" | "reply_door" | "unrecognised";
+  provenance?: Exclude<CommentProvenance, "local">;
   /** For a caller that must move focus to the button. */
   handleRef?: Ref<ExplainButtonHandle>;
   children?: ReactNode;
@@ -346,9 +349,19 @@ export function CommentAuthorAvatar({ author }: { author: CommentEntryView["auth
 }
 
 /** One icon per non-user provenance case, distinct by shape and by name. */
-function CommentProvenanceMark({ author }: { author: CommentEntryView["author"] }) {
-  switch (author.kind) {
-    case "agent":
+function CommentProvenanceMark({ author, provenance }: Pick<CommentEntryView, "author" | "provenance">) {
+  switch (provenance) {
+    case "script":
+      return (
+        <CommentExplainButton
+          icon={Terminal}
+          provenance="script"
+          name={SCRIPT_PROVENANCE_LABEL}
+          tooltip={SCRIPT_PROVENANCE_LABEL}
+          title={SCRIPT_PROVENANCE_LABEL}
+        />
+      );
+    case "relay":
       return (
         <CommentExplainButton
           icon={RadioTower}
@@ -409,7 +422,7 @@ export function CommentEntryRow({
           <span className="lens-comments-author">
             {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
           </span>
-          <CommentProvenanceMark author={author} />
+          <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
         <span className="lens-comments-entry-meta">
           <time

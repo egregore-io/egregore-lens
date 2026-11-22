@@ -172,6 +172,19 @@ describe("comments port: wire arguments", () => {
 });
 
 describe("comments port: mapping stored rows", () => {
+  it("preserves the script speaker's name on both the entry and the discussion mark", async () => {
+    const thread = await port.openThread(taskSubject);
+    backend.comments.storeEntry(thread.id, {
+      kind: "reply", source: "local_script", body: "Checked",
+      author: { type: "agent", id: "trisha", label: "trisha" },
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    const author = { kind: "agent", id: "trisha", label: "trisha" };
+    expect(page.entries[0]).toMatchObject({ provenance: "script", author, delivery: [] });
+    const [summary] = await port.listTaskSummaries(["a1"]);
+    expect(summary.latest?.author).toEqual(author);
+  });
+
   it("maps threads and entries into the UI's types with their aliases", async () => {
     const opened = await port.openThread(taskSubject);
     expect(opened).toMatchObject({
@@ -468,7 +481,15 @@ describe("comments port: the send side", () => {
       recipient: trisha,
       deliveryState: null,
     });
-    expect(recipient.message).toBe('{"type":"message-thread","source":"action-board","payload":{"id":"T-4/TH-1","type":"task","seq":0,"content":"Check the redirect"}}');
+    expect(JSON.parse(recipient.message)).toEqual({
+      type: "message-thread",
+      source: "action-board",
+      payload: {
+        id: "T-4/TH-1", type: "task", seq: 0, content: "Check the redirect",
+        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-4/TH-1 "<your reply>"',
+        history: "python3 -I /test/lens_thread.py --home /test/data history T-4/TH-1",
+      },
+    });
     // No wire field and no capability id or secret crosses the port.
     expect(Object.keys(recipient).sort()).toEqual(
       ["deliveryState", "label", "message", "recipient", "snapshotId"].sort(),

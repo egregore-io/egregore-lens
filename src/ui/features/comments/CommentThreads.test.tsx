@@ -469,7 +469,20 @@ describe("CommentThreads: writing", () => {
 });
 
 describe("CommentThreads: provenance, recipients and receipts", () => {
-  it("marks agent rows only for relayed comments", async () => {
+  it("shows a script reply with its chosen name and local provenance", async () => {
+    const thread = await openThreadWith("a1", ["Please review"]);
+    backend.comments.storeEntry(thread.id, {
+      kind: "reply", source: "local_script", body: "Looks good",
+      author: { type: "agent", label: "trisha", id: "trisha" },
+    });
+    render(<CommentThreads subject={subjectA} />);
+    const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
+    expect(within(row).getByText("trisha")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Posted with the thread reply script" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeNull();
+  });
+
+  it("distinguishes a relayed comment from a local user comment", async () => {
     const thread = await openThreadWith("a1", []);
     backend.comments.relayEntry(thread.id, {
       body: "Done on my side",

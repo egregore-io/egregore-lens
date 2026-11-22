@@ -49,11 +49,13 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   full entry. An empty thread has no latest entry. A task without threads
   is omitted. Cards refresh summaries through the existing change event.
   Legacy thread-only ports may omit this read.
-- Mapping rules: an entry's provenance has four explicit cases, and only the
+- Mapping rules: an entry's provenance has five explicit cases, and only the
   first is the user's.
   - `local_user`: the user (`author.kind` `user`, provenance `local`).
   - `relay` with its relay ids (provider and message) and an agent author: a
     verified agent (`agent`, `relay`).
+  - `local_script`: an agent-authored reply posted directly to the thread store.
+    The view carries the supplied speaker name and ID (`agent`, `script`).
   - `local_reply_door` with its stored evidence (a `reply_capability_id` and
     a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
     label or id): a reply for that captured recipient (`reply_door`; the
@@ -108,7 +110,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 
 ## Change event
 
-The backend emits `comment_threads_changed` after every committed thread
+The backend emits `comment_threads_changed` after each in-process thread
 write, and with `change: "subject_deleted"` when a task is deleted with its
 threads (C39). It is sent only as an AG-UI `CUSTOM` event on the global
 `agui` channel, the same path as `action_items_changed` (C38):
@@ -120,6 +122,11 @@ threads (C39). It is sent only as an AG-UI `CUSTOM` event on the global
 `src/lib/protocol.ts`) with the payload as `detail` → `CommentsPort.subscribe`
 listeners, as `{threadId, subjectKind, subjectKey, change}` (`null` for a
 missing field).
+
+Mounted subscriptions share one check of `comments.latest_entry_id` every three
+seconds per runtime while the document is visible. The first sample and a changed
+ID refresh the open thread and task summaries through their existing reads.
+Visibility restoration checks immediately. The final unsubscribe stops the watcher.
 
 ## Shared UI behaviour
 
@@ -161,12 +168,12 @@ It must behave as follows; each line is tested.
    and queues nothing; a send happens only on the person's Send (with a
    target shown) or on a comment's own send or Retry button. Nothing in the
    UI calls a relay verb.
-7. Provenance is shown by the port's four cases and nothing else, visually:
+7. Provenance is shown by the port's five cases and nothing else, visually:
    every comment shows an avatar and a name, then at most one provenance
    icon, then its time and alias. No provenance phrase or explanation is
    inline in the row.
    - Avatars are decorative beside the name. The user: a neutral user glyph
-     and the stored name. A verified relay agent and a door reply: the shared
+     and the stored name. Script, relay and door replies use the shared
      identicon (`Identicon` from `@/ui/design/primitives`, never a plugin
      import) seeded from the view's stored author `id`, else the label.
      That id is not qualified by source, so marks can collide across
@@ -183,8 +190,8 @@ It must behave as follows; each line is tested.
      provenance note (possession of the comment's reply key and local-user
      access in this profile, not which process or agent wrote it); an
      unrecognised source has a warning icon named "Unrecognised source"
-     (tooltip the same). Agent rows appear only for verified relay ingress;
-     the UI has no way to create one. A door reply is never shown as the
+     (tooltip the same). A script reply shows a terminal glyph labelled
+     "Posted with the thread reply script" beside the supplied speaker name. A door reply is never shown as the
      user, never as a relay, never as verified or authenticated, has no
      delivery marker, and never shows the capability id.
    - Each icon is a native button: its tooltip shows on a deliberate hover
@@ -346,9 +353,8 @@ It must behave as follows; each line is tested.
 ## Sending to an agent
 
 The person sends a saved comment to one of the subject's linked agents; the
-agent receives the C39 message-thread envelope in an ordinary DM. A reply
-filed through C35 appears in that discussion with its relay provenance
-(rule 7). Core comments code never imports a
+agent receives the C39 message-thread envelope in an ordinary DM. The agent runs the embedded script command to post a reply directly to
+that discussion (rule 7). Core comments code never imports a
 provider: the host passes a `CommentDelivery`
 (`src/ports/comments/CommentDeliveryPort.ts`):
 
@@ -412,14 +418,15 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
 6. The store-unavailable latch holds: a latched owner sends nothing (checked
    in the hook), any refusal during a send latches it, and the send and
    retry buttons are hidden while read-only.
-7. Delivery records appear on the user's outgoing comments. Incoming messages
-   filed by the integration show the stored agent identity and relay provenance.
+7. Delivery records appear on the user's outgoing comments. Direct replies
+   show the script speaker and local provenance.
    Historical local reply-door rows keep their original provenance.
 
 In Nexus chat, the plugin opts into the message-thread envelope through its
 notice tile parser. A recognised Action Board message uses the existing
 signal tile shell. Its task and thread refs form a compact task-opening
-control followed by the text from the envelope. A malformed or unrelated
+control followed by the text from the envelope. Its `reply` and `history`
+commands are agent-facing and stay out of the tile. A malformed or unrelated
 message uses the ordinary text renderer.
 
 Host: the Action Board task detail passes `useProjectCommentDelivery({
@@ -446,7 +453,7 @@ this window.", "No agent is linked to this project yet."
   drafts surviving refresh and never crossing threads, subjects or panels;
   Ctrl+Enter, saved-not-sent wording and zero send/admit/relay calls; closed
   thread refusal shown with the text kept; reopen sends nothing; New thread
-  after close and focus; plain-text bodies; relay-only agent rows; selection
+  after close and focus; plain-text bodies; script and relay agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list. Visual rows: avatar and name for every kind (the
@@ -558,7 +565,7 @@ this window.", "No agent is linked to this project yet."
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
-  aliases, relay authorship and receipts; the four provenance cases (door
+  aliases, relay authorship and receipts; the five provenance cases (script authors retain their chosen names, door
   replies with their label, malformed door evidence, unknown sources and
   relays without evidence as unrecognised); the stored author id only on
   recognised agent rows (none on the user's rows, none without a stored id,
@@ -618,12 +625,10 @@ this window.", "No agent is linked to this project yet."
 
 ## Known limits
 
-- Verified by TypeScript tests through a fake Electron backend in jsdom;
-  not in the running app or over Tauri. Sending is not verified against a
-  running Lens, Gateway or agent: the message an agent receives, the enveloped
-  reply sent by a real agent, and Nexus's handling of an offline agent's DM
-  are covered by tests of each side only (C39 Python, C35 provider and
-  plugin backend). Visual review (the rows at 117,
+- The mounted thread, board marks and compact tile have jsdom coverage.
+  The outgoing Nexus message was verified live before the command fields
+  were added. A real agent running the embedded command against an open
+  desktop board still needs end-to-end verification. Visual review (the rows at 117,
   216 and 314 px panels, the rings on the info button and the heading),
   real keyboard and mouse use (Send's focus loss on disable, the second
   Escape reaching the host) and real screen-reader output (one name per

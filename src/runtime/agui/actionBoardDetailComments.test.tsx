@@ -355,14 +355,26 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       expectedGatewayUrl: GATEWAY,
       idempotencyKey: "lens-comment:snap-1",
     });
-    expect(sent.message).toBe('{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Can you check the query string?"}}');
-
-    act(() => {
-      backend.comments.relayEntry("thread-1", { author: { type: "agent", id: "a_trisha", label: "trisha" }, body: "Checked: the redirect drops it." });
+    expect(JSON.parse(sent.message)).toEqual({
+      type: "message-thread",
+      source: "action-board",
+      payload: {
+        id: "T-1/TH-1", type: "task", seq: 0, content: "Can you check the query string?",
+        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
+        history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
+      },
     });
+
+    backend.comments.storeEntry("thread-1", {
+      kind: "reply", source: "local_script", author: { type: "agent", id: "trisha", label: "trisha" },
+      body: "Checked: the redirect drops it.",
+    });
+    // A direct write has no renderer event. Returning to the board polls the store.
+    fireEvent(document, new Event("visibilitychange"));
     const reply = await within(panel()).findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
-    expect(within(reply).getByRole("button", { name: "Sent by the agent over Nexus" })).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: "Posted with the thread reply script" })).toBeTruthy();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1);
     const summary = (await preview("Checked: the redirect drops it.")).closest("summary")!;
     expect(within(summary).getByText("trisha")).toBeTruthy();
   });

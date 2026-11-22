@@ -250,6 +250,7 @@ describe("comments runtime domain", () => {
     const comments = createTauriPythonRuntime().comments;
 
     await comments.getReplyStatus();
+    await comments.latestEntryId();
     await comments.listTaskSummaries(["a", "b"]);
     await comments.listThreads({ project_id: "p" });
     await comments.listEntries("thread-1");
@@ -265,6 +266,7 @@ describe("comments runtime domain", () => {
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
       "comments.reply_status",
+      "comments.latest_entry_id",
       "comments.task_summaries",
       "comments.threads_list",
       "comments.entries_list",

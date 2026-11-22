@@ -54,7 +54,9 @@ async function refusedEditor(expected: RegExp) {
   await settle();
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toMatch(expected);
-  expect(alert.textContent).toMatch(/fix the install \(npm ci\), restart the dev server, then save your work and reload Lens/);
+  // Save comes first; a shared install is never the user's to reinstall.
+  expect(alert.textContent).toMatch(/Save your draft before anything else\..*restart the dev server.*reload Lens/);
+  expect(alert.textContent).toMatch(/never reinstall an install other sessions share/);
   expect(alert.querySelector("button")).toBeNull();
   const view = viewOf(container);
   act(() => view.dispatch({ changes: { from: 5, insert: "!" }, userEvent: "input.type" }));

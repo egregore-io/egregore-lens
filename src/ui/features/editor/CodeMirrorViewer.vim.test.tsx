@@ -168,7 +168,7 @@ describe("vim loading is fenced to the live editor and the latest request", () =
     await settle();
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Failed to fetch dynamically imported module: x.js");
-    expect(alert.textContent).toMatch(/save your work, then reload Lens/);
+    expect(alert.textContent).toMatch(/Save your draft first, then reload Lens to try again/);
     expect(alert.querySelector("button")).toBeNull();
     const view = viewOf(container);
     expect(getCM(view)).toBeNull();
@@ -370,4 +370,185 @@ describe("vim and Lens's keys (real propagation)", () => {
     expect(overlays.opened).toBe(1);
   });
 
+});
+
+// Text the input method produces goes through CodeMirror's input path (the
+// inputHandler facet, as CodeMirror's DOM observer calls it), not a direct
+// dispatch: the vim adapter's own handler sits on that path.
+const inputText = (view: EditorView, text: string, from = view.state.selection.main.head) => {
+  const insert = () => view.state.update({ changes: { from, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.type.compose" });
+  act(() => {
+    if (!view.state.facet(EditorView.inputHandler).some((handler) => handler(view, from, from, text, insert))) view.dispatch(insert());
+  });
+};
+
+describe("composition stays text, through the input path", () => {
+  for (const composed of ["x", "あ", "日本"]) {
+    it(`Normal mode: composing ${composed} inserts it once, runs no vim command, leaves the registers alone`, async () => {
+      const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
+      await settle();
+      const view = viewOf(container);
+      expect(getCM(view)).not.toBeNull();
+      Vim.getRegisterController().pushText('"', "yank", "kept", false, false);
+      act(() => {
+        fireEvent.compositionStart(view.contentDOM);
+      });
+      inputText(view, composed, 0);
+      act(() => {
+        fireEvent.compositionEnd(view.contentDOM, { data: composed });
+      });
+      expect(view.state.doc.toString()).toBe(`${composed}one`);
+      expect(Vim.getRegisterController().getRegister('"').toString()).toBe("kept");
+    });
+  }
+
+  it("the same through CodeMirror's DOM observer: the composed x is read from the DOM and kept as text", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => view.focus());
+    act(() => {
+      fireEvent.compositionStart(view.contentDOM);
+    });
+    const textNode = view.contentDOM.querySelector(".cm-line")!.firstChild as globalThis.Text;
+    await act(async () => {
+      textNode.data = "xone";
+      document.getSelection()!.collapse(textNode, 1);
+      (view as never as { observer: { flush(): void } }).observer.flush();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(view.state.doc.toString()).toBe("xone");
+  });
+
+  it("a composition update then a cancel (nothing committed) changes nothing", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => {
+      fireEvent.compositionStart(view.contentDOM);
+      fireEvent.compositionUpdate(view.contentDOM, { data: "x" });
+      fireEvent.compositionEnd(view.contentDOM, { data: "" });
+    });
+    expect(view.state.doc.toString()).toBe("one");
+  });
+
+  it("controls: an ordinary Normal x is vim's delete, also right after a composition; Insert-mode text is inserted once", async () => {
+    const { container } = render(<CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "x" });
+    });
+    expect(view.state.doc.toString()).toBe("ne");
+    act(() => {
+      fireEvent.compositionStart(view.contentDOM);
+    });
+    inputText(view, "あ", 0);
+    act(() => {
+      fireEvent.compositionEnd(view.contentDOM, { data: "あ" });
+    });
+    expect(view.state.doc.toString()).toBe("あne");
+    // jsdom reports Safari's navigator.vendor, so CodeMirror drops a key event
+    // within 100 ms of compositionend (its Safari Enter-ordering workaround);
+    // Chromium does not. Wait past it.
+    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "x" });
+    });
+    expect(view.state.doc.toString()).toBe("あe");
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "i" });
+    });
+    inputText(view, "z", 1);
+    expect(view.state.doc.toString()).toBe("あze");
+  });
+});
+
+describe("read-only motions land on character boundaries", () => {
+  const readOnly = async (contents: string) => {
+    const { container } = render(<CodeMirrorViewer contents={contents} path="/w/a.md" />);
+    await settle();
+    const view = viewOf(container);
+    const press = (...sequence: Array<string | KeyboardEventInit>) =>
+      act(() => {
+        for (const key of sequence) fireEvent.keyDown(view.contentDOM, typeof key === "string" ? { key } : key);
+      });
+    const head = () => view.state.selection.main.head;
+    const put = (pos: number) => act(() => view.dispatch({ selection: { anchor: pos } }));
+    return { view, press, head, put };
+  };
+
+  it("l, h and $ step over a whole supplementary-plane character", async () => {
+    const { press, head } = await readOnly("😀b");
+    press("l");
+    expect(head()).toBe(2);
+    press("h");
+    expect(head()).toBe(0);
+    press("$");
+    expect(head()).toBe(2);
+    press("0");
+    expect(head()).toBe(0);
+  });
+
+  it("words step over emoji whole", async () => {
+    const { press, head } = await readOnly("😀 b 😀");
+    press("w");
+    expect(head()).toBe(3);
+    press("w");
+    expect(head()).toBe(5);
+    press("b");
+    expect(head()).toBe(3);
+    press("e");
+    expect(head()).toBe(5);
+  });
+
+  it("vertical moves never land inside a character, and keep a goal column across a short line", async () => {
+    const landing = await readOnly("ab\n😀x");
+    landing.put(1);
+    landing.press("j");
+    // Character column 1 is the x; never offset 4, inside the emoji. (The
+    // goal column counts characters, not display width.)
+    expect(landing.head()).toBe(5);
+    cleanup();
+    const goal = await readOnly("abcd\nx\nabcd");
+    goal.put(3);
+    goal.press("j");
+    expect(goal.head()).toBe(5);
+    goal.press("j");
+    expect(goal.head()).toBe(10);
+    goal.press("k", "k");
+    expect(goal.head()).toBe(3);
+    cleanup();
+    const end = await readOnly("ab\nabcd");
+    end.press("$", "j");
+    expect(end.head()).toBe(6);
+  });
+
+  it("w and e never move backwards from the final empty line; w stops on it", async () => {
+    const { press, head, put } = await readOnly("a\n");
+    press("w");
+    expect(head()).toBe(2);
+    press("w");
+    expect(head()).toBe(2);
+    press("e");
+    expect(head()).toBe(2);
+    put(0);
+    press("e");
+    expect(head()).toBe(0);
+  });
+
+  it("gg and G go to the first non-blank, as vim's default does", async () => {
+    const { press, head } = await readOnly("  one\ntwo\n  three");
+    press("G");
+    expect(head()).toBe(12);
+    press("g", "g");
+    expect(head()).toBe(2);
+  });
+
+  it("Ctrl-F opens Find in a read-only editor (Find is on in this file)", async () => {
+    const { view, press } = await readOnly("cat");
+    press({ key: "f", code: "KeyF", ctrlKey: true });
+    expect(view.dom.querySelector(".cm-search")).not.toBeNull();
+  });
 });

@@ -211,6 +211,12 @@ describe("known gaps (the library differs from vim; each is for the kernel revie
     press(cm, 'da"');
     expect(text(view)).toBe("last end");
   });
+
+  it('control: what da" actually leaves (a named preview limitation, not parity)', async () => {
+    const { view, cm } = await editor('last "quoted text" end', 0, 7);
+    press(cm, 'da"');
+    expect(text(view)).toBe("last  end");
+  });
 });
 
 describe("registers", () => {

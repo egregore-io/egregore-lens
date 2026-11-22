@@ -1,6 +1,16 @@
-import { CharCategory, Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin, keymap, type Command } from "@codemirror/view";
+import {
+  CharCategory,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  findClusterBreak,
+  type Extension,
+  type Line,
+  type Text,
+} from "@codemirror/state";
+import { EditorView, keymap, type Command } from "@codemirror/view";
 import { loadVimModule, type VimModule } from "../vim";
+import { composedTextStaysText } from "./composition";
 
 // Vim for one Lens editor: loaded lazily on opt-in, applied through its own
 // compartment, and fenced so a late load or failure only ever reaches the
@@ -17,91 +27,123 @@ export type VimStatus =
   | { kind: "motions" }
   | { kind: "failed"; reason: string; recovery: VimRecovery };
 
-// Keys typed while an input method is composing belong to the IME. They are
-// stopped at the editor's root before vim, the editor's keymaps and Lens's
-// shortcuts (all below it) see them, and are never canceled, so native
-// composition goes on. Chrome marks the key that starts a composition with
-// keyCode 229 before isComposing is set.
-const imeKeysStayWithTheIme = ViewPlugin.fromClass(
-  class {
-    constructor(readonly view: EditorView) {
-      view.dom.addEventListener("keydown", this.onKeyDown, true);
-    }
-    onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) event.stopPropagation();
-    };
-    destroy() {
-      this.view.dom.removeEventListener("keydown", this.onKeyDown, true);
-    }
-  },
-);
-
-// Read-only motions: vim's movement keys, as plain cursor moves. Counts,
-// searches, marks and jumps are not offered here.
-const moveTo = (view: EditorView, pos: number) => {
+// Read-only motions: a small named set of vim's movement keys, as plain
+// cursor moves on character (grapheme cluster) boundaries: h l 0 ^ $ w b e
+// j k gg G. No counts, searches, marks, jumps or operators. Differences from
+// vim, by design: the goal column of j and k counts characters, not display
+// width (a wide character or a tab is one column), and j and k move by
+// logical line.
+type Head = { view: EditorView; head: number };
+// The column j and k keep while moving through shorter lines, as vim's does;
+// $ asks for the end of every line. Remembered for the position it put the
+// cursor at, so any other move forgets it.
+const goals = new WeakMap<EditorView, { at: number; column: number }>();
+const moveTo = (view: EditorView, pos: number, column?: number) => {
+  if (column === undefined) goals.delete(view);
+  else goals.set(view, { at: pos, column });
   view.dispatch({ selection: EditorSelection.cursor(pos), scrollIntoView: true, userEvent: "select" });
   return true;
 };
-const head = (state: EditorState) => state.selection.main.head;
-// The last character of a line (vim's Normal-mode cursor never sits past it).
-const lastOf = (line: { from: number; to: number }) => Math.max(line.from, line.to - 1);
-// 0 a line break or space, 1 a word character, 2 other punctuation, -1 the end.
+const at = (view: EditorView): Head => ({ view, head: view.state.selection.main.head });
+const nextIn = (line: Line, pos: number) => line.from + findClusterBreak(line.text, pos - line.from, true);
+const prevIn = (line: Line, pos: number) => line.from + findClusterBreak(line.text, pos - line.from, false);
+// The start of a line's last character (vim's Normal-mode cursor never sits past it).
+const lastOf = (line: Line) => (line.length ? prevIn(line, line.to) : line.from);
+const firstNonBlank = (line: Line) => Math.min(lastOf(line), line.from + line.text.search(/\S|$/));
+const columnOf = (line: Line, pos: number) => {
+  let column = 0;
+  for (let p = line.from; p < pos; p = nextIn(line, p)) column += 1;
+  return column;
+};
+const atColumn = (line: Line, column: number) => {
+  let pos = line.from;
+  for (let c = 0; c < column && pos < lastOf(line); c += 1) pos = nextIn(line, pos);
+  return pos;
+};
+// Across the whole document, a line break counting as one character.
+const next = (doc: Text, pos: number) => {
+  if (pos >= doc.length) return doc.length;
+  const line = doc.lineAt(pos);
+  return pos >= line.to ? pos + 1 : nextIn(line, pos);
+};
+const prev = (doc: Text, pos: number) => {
+  if (pos <= 0) return 0;
+  const line = doc.lineAt(pos);
+  return pos <= line.from ? pos - 1 : prevIn(line, pos);
+};
+// 0 a line break or space, 1 a word character, 2 anything else, -1 the end.
 const kindAt = (state: EditorState, pos: number) => {
-  const char = state.sliceDoc(pos, pos + 1);
-  if (char === "") return -1;
-  if (/\s/.test(char)) return 0;
+  const { doc } = state;
+  if (pos >= doc.length) return -1;
+  const line = doc.lineAt(pos);
+  if (pos >= line.to) return 0;
+  const char = doc.sliceString(pos, nextIn(line, pos));
+  if (/^\s/.test(char)) return 0;
   return state.charCategorizer(pos)(char) === CharCategory.Word ? 1 : 2;
 };
+const isEmptyLineStart = (doc: Text, pos: number) => {
+  const line = doc.lineAt(pos);
+  return line.from === pos && line.length === 0;
+};
+// The last place the cursor can be, and never behind where it started.
+const forwardTo = ({ view, head }: Head, pos: number) => {
+  const { doc } = view.state;
+  return moveTo(view, Math.max(head, Math.min(pos, lastOf(doc.line(doc.lines)))));
+};
+
 const horizontal = (step: 1 | -1): Command => (view) => {
-  const line = view.state.doc.lineAt(head(view.state));
-  return moveTo(view, Math.min(lastOf(line), Math.max(line.from, head(view.state) + step)));
+  const { head } = at(view);
+  const line = view.state.doc.lineAt(head);
+  return moveTo(view, step > 0 ? Math.min(lastOf(line), nextIn(line, head)) : Math.max(line.from, prevIn(line, head)));
 };
 const vertical = (step: 1 | -1): Command => (view) => {
+  const { head } = at(view);
   const { doc } = view.state;
-  const line = doc.lineAt(head(view.state));
+  const line = doc.lineAt(head);
   const number = line.number + step;
   if (number < 1 || number > doc.lines) return true;
-  const target = doc.line(number);
-  return moveTo(view, Math.min(lastOf(target), target.from + (head(view.state) - line.from)));
+  const remembered = goals.get(view);
+  const column = remembered && remembered.at === head ? remembered.column : columnOf(line, head);
+  return moveTo(view, atColumn(doc.line(number), column), column);
 };
 const wordForward: Command = (view) => {
+  const start = at(view);
   const { state } = view;
-  let pos = head(state);
-  const start = kindAt(state, pos);
-  if (start > 0) while (kindAt(state, pos) === start) pos += 1;
-  while (kindAt(state, pos) === 0) pos += 1;
-  return moveTo(view, Math.min(pos, Math.max(0, state.doc.length - 1)));
+  let pos = start.head;
+  const kind = kindAt(state, pos);
+  if (kind > 0) while (kindAt(state, pos) === kind) pos = next(state.doc, pos);
+  while (kindAt(state, pos) === 0) {
+    pos = next(state.doc, pos);
+    if (isEmptyLineStart(state.doc, pos)) break;
+  }
+  return forwardTo(start, pos);
 };
 const wordEnd: Command = (view) => {
+  const start = at(view);
   const { state } = view;
-  let pos = head(state) + 1;
-  while (kindAt(state, pos) === 0) pos += 1;
+  let pos = next(state.doc, start.head);
+  while (kindAt(state, pos) === 0) pos = next(state.doc, pos);
   const kind = kindAt(state, pos);
-  if (kind > 0) while (kindAt(state, pos + 1) === kind) pos += 1;
-  return moveTo(view, Math.min(pos, Math.max(0, state.doc.length - 1)));
+  if (kind < 0) return true;
+  while (kindAt(state, next(state.doc, pos)) === kind) pos = next(state.doc, pos);
+  return forwardTo(start, pos);
 };
 const wordBackward: Command = (view) => {
   const { state } = view;
-  let pos = head(state) - 1;
-  while (pos > 0 && kindAt(state, pos) === 0) pos -= 1;
+  let pos = prev(state.doc, at(view).head);
+  while (pos > 0 && kindAt(state, pos) === 0 && !isEmptyLineStart(state.doc, pos)) pos = prev(state.doc, pos);
   const kind = kindAt(state, pos);
-  if (kind > 0) while (pos > 0 && kindAt(state, pos - 1) === kind) pos -= 1;
+  if (kind > 0) while (pos > 0 && kindAt(state, prev(state.doc, pos)) === kind) pos = prev(state.doc, pos);
   return moveTo(view, Math.max(0, pos));
 };
-const lineStart: Command = (view) => moveTo(view, view.state.doc.lineAt(head(view.state)).from);
-const lineFirstNonBlank: Command = (view) => {
-  const line = view.state.doc.lineAt(head(view.state));
-  return moveTo(view, line.from + Math.min(line.length, line.text.search(/\S|$/)));
-};
-const lineEnd: Command = (view) => moveTo(view, lastOf(view.state.doc.lineAt(head(view.state))));
-const docStart: Command = (view) => moveTo(view, 0);
-const docLastLine: Command = (view) => {
-  const line = view.state.doc.line(view.state.doc.lines);
-  return moveTo(view, line.from + Math.min(line.length, line.text.search(/\S|$/)));
-};
+const lineStart: Command = (view) => moveTo(view, view.state.doc.lineAt(at(view).head).from);
+const lineFirstNonBlank: Command = (view) => moveTo(view, firstNonBlank(view.state.doc.lineAt(at(view).head)));
+const lineEnd: Command = (view) => moveTo(view, lastOf(view.state.doc.lineAt(at(view).head)), Infinity);
+const docFirstLine: Command = (view) => moveTo(view, firstNonBlank(view.state.doc.line(1)));
+const docLastLine: Command = (view) => moveTo(view, firstNonBlank(view.state.doc.line(view.state.doc.lines)));
 
-// Ctrl-F and Ctrl-B are left to Find here: a read-only editor has no Insert
-// mode to reach Find from.
+// Not bound here: Ctrl-F, so it reaches Find when Find is available; and
+// Ctrl-B, which is no Find key and keeps whatever the host gives it.
 const readOnlyMotions: Extension = [
   // Focusable, so the motions can be used from the keyboard.
   EditorView.contentAttributes.of({ tabindex: "0" }),
@@ -116,7 +158,7 @@ const readOnlyMotions: Extension = [
     { key: "0", run: lineStart },
     { key: "^", run: lineFirstNonBlank },
     { key: "$", run: lineEnd },
-    { key: "g g", run: docStart },
+    { key: "g g", run: docFirstLine },
     { key: "G", run: docLastLine },
   ]),
 ];
@@ -212,7 +254,7 @@ export class VimMode {
       return;
     }
     if (!this.editable) {
-      view.dispatch({ effects: this.compartment.reconfigure([imeKeysStayWithTheIme, readOnlyMotions]) });
+      view.dispatch({ effects: this.compartment.reconfigure(readOnlyMotions) });
       this.setStatus({ kind: "motions" });
       return;
     }
@@ -226,7 +268,7 @@ export class VimMode {
         saveFor.set(view, this.save);
         view.dispatch({
           effects: this.compartment.reconfigure([
-            imeKeysStayWithTheIme,
+            composedTextStaysText,
             // Visual block (Ctrl-V) is one selection range per line; without
             // this CodeMirror merges them into one. Only while vim is on.
             EditorState.allowMultipleSelections.of(true),

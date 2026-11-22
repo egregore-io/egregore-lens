@@ -21,6 +21,7 @@ import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
 import { VimMode, type VimRecovery } from "./features/vimMode";
+import { compositionKeysStayWithTheIme } from "./features/composition";
 import { effectivePreview, effectiveVim } from "./vimSettings";
 import { EDITOR_SCOPE_ATTRIBUTE } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import {
@@ -33,9 +34,9 @@ const readPreviewOn = () => effectivePreview(readExperimentalSettings());
 
 // What the editor says after a failed vim load (editing always keeps working).
 const VIM_RECOVERY: Record<VimRecovery, string> = {
-  reload: "Editing works as usual. To try again, save your work, then reload Lens.",
+  reload: "Editing works as usual. Save your draft first, then reload Lens to try again.",
   restart:
-    "Editing works as usual. To use Vim keys, fix the install (npm ci), restart the dev server, then save your work and reload Lens.",
+    "Editing works as usual. Save your draft before anything else. Vim keys need this checkout's own verified install (never reinstall an install other sessions share); once it is in place, restart the dev server and reload Lens.",
 };
 
 export default function CodeMirrorViewer({
@@ -61,6 +62,8 @@ export default function CodeMirrorViewer({
   const onSaveRef = useRef(onSave);
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
+  // With the editor preview on, composition keys stay with the input method.
+  const previewCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
   // The file's own line break. The editor always holds canonical lines;
   // this separator is applied only when text leaves it (onChange, save).
@@ -73,6 +76,8 @@ export default function CodeMirrorViewer({
   // With the preview on, the editor marks its scope so window-wide listeners
   // let it handle its keys first (afterEditorKeyHandled).
   const previewOn = useSyncExternalStore(subscribeExperimentalSettings, readPreviewOn, readPreviewOn);
+  const previewOnRef = useRef(previewOn);
+  previewOnRef.current = previewOn;
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -99,6 +104,7 @@ export default function CodeMirrorViewer({
           "aria-label": editable ? `Edit ${path}` : `View ${path}`,
         }),
       ]),
+      previewCompartment.of(previewOnRef.current ? compositionKeysStayWithTheIme : []),
       appearanceCompartment.of(
         EditorView.darkTheme.of(document.documentElement.dataset.theme !== "light"),
       ),
@@ -159,6 +165,12 @@ export default function CodeMirrorViewer({
       view.destroy();
     };
   }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: previewCompartment.reconfigure(previewOn ? compositionKeysStayWithTheIme : []),
+    });
+  }, [previewCompartment, previewOn]);
 
   useEffect(() => {
     vimMode.setEditable(editable);

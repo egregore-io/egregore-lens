@@ -185,6 +185,34 @@ class CommentThreadsListResult(BaseModel):
     threads_before: int | None = None
 
 
+class CommentTaskSummariesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class CommentEntryPreview(BaseModel):
+    id: str
+    preview: str
+    created_at: int
+    kind: str
+    author: CommentAuthor
+    source: str
+    relay: CommentRelayRef | None = None
+    reply_to_entry_id: str | None = None
+    reply_capability_id: str | None = None
+
+
+class CommentTaskSummary(BaseModel):
+    task_id: str
+    count: int
+    latest: CommentEntryPreview | None
+
+
+class CommentTaskSummariesResult(BaseModel):
+    summaries: list[CommentTaskSummary]
+
+
 class CommentEntriesListArgs(BaseModel):
     """Comments numbered below ``before``; the newest comments when omitted."""
 

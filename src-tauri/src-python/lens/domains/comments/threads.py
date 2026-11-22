@@ -61,6 +61,7 @@ from lens.schemas import (
     CommentEntriesListResult,
     CommentEntry,
     CommentEntryAppendArgs,
+    CommentEntryPreview,
     CommentEntryRecipient,
     CommentReceipt,
     CommentReceiptArgs,
@@ -70,6 +71,9 @@ from lens.schemas import (
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
     CommentRelayRef,
+    CommentTaskSummariesArgs,
+    CommentTaskSummariesResult,
+    CommentTaskSummary,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadPage,
@@ -467,6 +471,43 @@ def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, 
 # ---------------------------------------------------------------------------
 # Reads
 # ---------------------------------------------------------------------------
+
+def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummariesResult:
+    ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
+    marks = ", ".join("?" for _ in ids)
+    # Count on the (thread_id, number) index, then fetch only the last appended
+    # entry per task. A single snapshot includes closed and still-empty threads.
+    with _comment_read() as conn:
+        rows = conn.execute(
+            f"""
+            WITH totals AS (
+                SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row
+                FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
+                WHERE t.subject_kind = 'task' AND t.subject_key IN ({marks})
+                GROUP BY t.subject_key
+            )
+            SELECT totals.subject_key, totals.count, e.id, substr(e.body, 1, 160), e.created_at,
+                   e.kind, e.author_type, e.author_id, e.author_label, e.source,
+                   e.relay_provider_id, e.relay_message_id, e.reply_to_entry_id, e.reply_capability_id
+            FROM totals LEFT JOIN comment_entries e ON e.rowid = totals.last_row
+            """,
+            ids,
+        ).fetchall()
+    summaries = []
+    for (task_id, count, entry_id, preview, created_at, kind, author_type, author_id, label,
+         source, provider_id, message_id, reply_to, capability_id) in rows:
+        latest = None
+        if entry_id is not None:
+            latest = CommentEntryPreview(
+                id=entry_id, preview=preview, created_at=_project_ms(created_at), kind=kind,
+                author=CommentAuthor(type=author_type, id=author_id, label=label), source=source,
+                relay=CommentRelayRef(provider_id=provider_id, message_id=message_id)
+                if provider_id is not None and message_id is not None else None,
+                reply_to_entry_id=reply_to, reply_capability_id=capability_id,
+            )
+        summaries.append(CommentTaskSummary(task_id=task_id, count=count, latest=latest))
+    return CommentTaskSummariesResult(summaries=summaries)
+
 
 async def comment_threads_list_impl(
     body: CommentThreadsListArgs,

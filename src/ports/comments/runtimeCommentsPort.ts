@@ -8,6 +8,7 @@ import {
   isCommentStoreUnavailableError,
   type CommentDeliveryRecipient,
   type CommentEntry,
+  type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentRecipientIdentity,
   type CommentSubject,
@@ -33,6 +34,7 @@ import {
   type CommentsPort,
   type CommentsPortErrorCode,
   type DeliveringCommentsPort,
+  type TaskDiscussionSummary,
 } from "./CommentsPort";
 
 type CommentsRuntime = LensRuntimeContract["comments"];
@@ -42,12 +44,34 @@ type CommentsRuntime = LensRuntimeContract["comments"];
 const ENTRY_LIMIT_MAX = 100;
 const THREAD_LIMIT_MAX = 50;
 const ENTRIES_PAGE_MAX = 200;
+const TASK_SUMMARIES_MAX = 200;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
-export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort {
+export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
+  Required<Pick<CommentsPort, "listTaskSummaries">> {
   return {
     subjectKey,
+    listTaskSummaries: (taskIds) =>
+      call(async () => {
+        const ids = [...new Set(taskIds)];
+        const summaries: TaskDiscussionSummary[] = [];
+        for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+          const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+          for (const { task_id, count, latest } of batch.summaries) {
+            summaries.push({
+              taskId: task_id, count,
+              latest: latest && {
+                id: latest.id,
+                createdAt: latest.created_at,
+                preview: latest.preview,
+                author: authorView(latest, provenanceOf(latest)),
+              },
+            });
+          }
+        }
+        return summaries;
+      }),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -241,7 +265,11 @@ function entryView(entry: CommentEntry): CommentEntryView {
  * material: it is read from the stored author alone, never from a capability,
  * relay or request id, and it is not authenticated caller proof.
  */
-function authorView(entry: CommentEntry, provenance: CommentProvenance): CommentEntryView["author"] {
+type AuthorEvidence = Pick<CommentEntryPreview,
+  "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
+>;
+
+function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
   const kind = AUTHOR_KIND[provenance];
   if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
   const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
@@ -259,7 +287,7 @@ function authorView(entry: CommentEntry, provenance: CommentProvenance): Comment
  * other source (one added later included) or incomplete evidence is
  * unrecognised: it never falls through to the user or to a verified agent.
  */
-function provenanceOf(entry: CommentEntry): CommentProvenance {
+function provenanceOf(entry: AuthorEvidence): CommentProvenance {
   switch (entry.source) {
     case "local_user":
       return "local";
@@ -278,7 +306,7 @@ function hasRelayIds(relay: CommentEntry["relay"] | undefined): boolean {
 
 // `reply_capability_id` is a provenance reference, read here only to recognise
 // the row. It is never copied into the view, so no component can display it.
-function hasDoorEvidence(entry: CommentEntry): boolean {
+function hasDoorEvidence(entry: AuthorEvidence): boolean {
   return (
     present(entry.reply_capability_id) &&
     present(entry.reply_to_entry_id) &&

@@ -7,6 +7,7 @@ export type {
   CommentAuthor,
   CommentEntriesListResult,
   CommentEntry,
+  CommentEntryPreview,
   CommentEntryRecipient,
   CommentEntrySource,
   CommentFileRange,

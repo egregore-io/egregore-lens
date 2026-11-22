@@ -20,6 +20,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 
 | Port call | Runtime call (C39) |
 |---|---|
+| `listTaskSummaries(taskIds)` | `comments.listTaskSummaries(taskIds)`, in batches of up to 200 distinct IDs |
 | `listThreads(subject, {entryLimit?, threadLimit?, olderThan?})` | `comments.listThreads({subject: key fields}, {entry_limit, thread_limit, threads_before})` |
 | `listEntries(threadId, {olderThan?, limit?})` | `comments.listEntries(thread_id, {before, limit})` |
 | `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?})` (no recipients) |
@@ -43,6 +44,11 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   the backend; undefined optional fields are not sent.
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
+- Each task summary carries `{taskId, count, latest}`. The latest entry
+  has `{id, createdAt, preview, author}` using the same author mapping as a
+  full entry. An empty thread has no latest entry. A task without threads
+  is omitted. Cards refresh summaries through the existing change event.
+  Legacy thread-only ports may omit this read.
 - Mapping rules: an entry's provenance has four explicit cases, and only the
   first is the user's.
   - `local_user`: the user (`author.kind` `user`, provenance `local`).

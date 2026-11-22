@@ -487,6 +487,7 @@ bus); a second door kind or a non-Linux door; grant-based authority kinds
 
 | Wire | Arguments | Result |
 |---|---|---|
+| `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, latest}]}` for tasks with at least one thread |
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
 | `comments.thread_open` | `{subject, title?, recipients?}` | `CommentThread` |
@@ -497,6 +498,12 @@ bus); a second door kind or a non-Linux door; grant-based authority kinds
 | `comments.recipient_remove` | `{thread_id, recipient_id}` | the tombstoned recipient |
 | `comments.entry_admit` | `{entry_id, recipients: [{thread_recipient_id, label}]}` (1-32) | `{entry_id, entry_ref, replayed, recipients: [{snapshot_id, recipient, label, request_id, capability_state, expires_at_ms, credential, reply_ready, delivery_state, message}]}` |
 | `comments.receipt_record` | `{entry_recipient_id, state, provider_id?, message_id?, detail?}` | `CommentReceipt` (the stored row; identical evidence returns the latest) |
+
+The summary count includes entries in every open and closed thread. A task
+with empty threads has count zero and `latest: null`. In one indexed read,
+the store finds the most recently appended entry across those threads by
+insertion order and projects its ID, creation time, first 160 Unicode code
+points and the authorship evidence used by C40.
 
 No wire verb edits or deletes a comment, writes a relayed comment, or
 records an agent reply: a reply arrives only through the local reply door.

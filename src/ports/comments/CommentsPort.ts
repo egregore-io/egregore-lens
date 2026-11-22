@@ -133,6 +133,13 @@ export type CommentEntryView = {
   delivery: CommentDeliveryView[];
 };
 
+export type TaskDiscussionSummary = {
+  taskId: string;
+  count: number;
+  /** Null if all of this task's threads are empty. */
+  latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
+};
+
 export type CommentThreadView = {
   id: string;
   /** Display alias `TH-<n>`. */
@@ -217,6 +224,8 @@ export class CommentsPortError extends Error {
 }
 
 export interface CommentsPort {
+  /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
+  listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(

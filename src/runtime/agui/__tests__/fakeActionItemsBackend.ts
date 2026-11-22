@@ -166,6 +166,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
 export function domainCommentsRuntime(): LensCommentsRuntime {
   return {
     listThreads: domain.listCommentThreads,
+    listTaskSummaries: domain.listCommentTaskSummaries,
     listEntries: domain.listCommentEntries,
     openThread: domain.openCommentThread,
     append: domain.appendComment,

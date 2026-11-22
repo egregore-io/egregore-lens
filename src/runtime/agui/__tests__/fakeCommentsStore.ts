@@ -15,6 +15,7 @@
 import type {
   CommentEntry,
   CommentReceipt,
+  CommentTaskSummariesResult,
   CommentThread,
   CommentThreadRecipient,
   PersistedActionItem,
@@ -146,6 +147,30 @@ export function createFakeCommentsStore({
       fail(command, `comment store unavailable: ${refusal.reason}`);
     }
     switch (command) {
+      case "comments.task_summaries": {
+        const summaries: CommentTaskSummariesResult["summaries"] = [];
+        const ids = args.task_ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 task ids");
+        for (const taskId of new Set(ids)) {
+          const matching = [...threads.values()].filter(
+            (thread) => thread.subject_kind === "task" && thread.subject_key === taskId,
+          );
+          if (!matching.length) continue;
+          const entries = matching.flatMap((thread) => thread.entries);
+          // Fake entry ids carry the global insertion ordinal, just like SQL rowids.
+          const last = entries.sort((a, b) => Number(b.id.slice(6)) - Number(a.id.slice(6)))[0];
+          summaries.push({
+            task_id: taskId, count: entries.length,
+            latest: last ? {
+              id: last.id, preview: [...last.body].slice(0, 160).join(""), created_at: last.created_at,
+              source: last.source, kind: last.kind, author: last.author, relay: last.relay,
+              reply_to_entry_id: last.reply_to_entry_id, reply_capability_id: last.reply_capability_id,
+            } : null,
+          });
+        }
+        await maybeHold(command);
+        return clone({ summaries });
+      }
       case "comments.threads_list": {
         if (args.subject === undefined && args.project_id === undefined) {
           fail(command, "list comment threads by subject, project_id or both");

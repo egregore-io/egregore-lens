@@ -295,6 +295,7 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     names = {name for name in _REGISTRY if name.startswith("comments.")}
     assert names == {
         "comments.threads_list",
+        "comments.task_summaries",
         "comments.entries_list",
         "comments.thread_open",
         "comments.entry_append",
@@ -309,6 +310,35 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.entry_admit",
         "comments.receipt_record",
     }, "no edit, delete, relay or agent-reply wire exists"
+
+
+def test_task_summaries_count_across_threads_and_only_read_latest_preview(events):
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentTaskSummariesArgs
+
+    task = _task()
+    first = _open_task(task.id)
+    second = _open_task(task.id)
+    _append(second.id)
+    _close(second.id)
+    last = _append(first.id, body="z" * 1000)
+    _append(_open(_file_subject()).id)
+    _append(_open_task().id)
+    empty = _task()
+    _open_task(empty.id)
+    no_thread = _task()
+    args = CommentTaskSummariesArgs(task_ids=[task.id, empty.id, no_thread.id, task.id])
+    page = _run(CommentsService().task_summaries(args, _FakeHandle()))
+    rows = {row.task_id: row for row in page.summaries}
+    assert set(rows) == {task.id, empty.id}
+    assert rows[empty.id].count == 0 and rows[empty.id].latest is None
+    assert rows[task.id].count == 2
+    assert rows[task.id].latest.id == last.id
+    assert rows[task.id].latest.preview == "z" * 160
+    assert rows[task.id].latest.author == last.author
+    assert rows[task.id].latest.created_at == last.created_at
+    with pytest.raises(pydantic.ValidationError):
+        CommentTaskSummariesArgs(task_ids=["a"] * 201)
 
 
 # ---------------------------------------------------------------------------

@@ -52,6 +52,31 @@ afterEach(() => {
 });
 
 describe("comments port: wire arguments", () => {
+  it("batches unique task IDs, never paging threads, and maps the newest author with C40 provenance", async () => {
+    const thread = await port.openThread(taskSubject);
+    const entry = await port.appendComment(thread.id, "Question");
+    const parallel = await port.openThread(taskSubject);
+    await port.appendComment(parallel.id, "Separate discussion");
+    await port.closeThread(parallel.id);
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "Review complete",
+      author: { type: "agent", id: "paul", label: "Paul" },
+      replyTo: entry.id,
+      capabilityId: "private-provenance-ref",
+    });
+    const taskIds = ["a1", ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
+    const summaries = await port.listTaskSummaries([...taskIds, "a1"]);
+    expect(summaries).toEqual([{
+      taskId: "a1", count: 3,
+      latest: { id: expect.any(String), createdAt: expect.any(Number), preview: "Review complete",
+        author: { kind: "reply_door", id: "paul", label: "Paul" } },
+    }]);
+    expect(wire("comments.task_summaries")).toEqual([
+      { task_ids: taskIds.slice(0, 200) }, { task_ids: taskIds.slice(200) },
+    ]);
+    expect(wire("comments.threads_list")).toHaveLength(0);
+  });
+
   it("lists a task's threads by its key fields only, with bounded limits", async () => {
     await port.listThreads(taskSubject);
     await port.listThreads(taskSubject, { entryLimit: 500, threadLimit: 0, olderThan: 9 });

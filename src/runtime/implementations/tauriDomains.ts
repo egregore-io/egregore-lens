@@ -928,6 +928,14 @@ export interface CommentThreadsListResult {
   threads_before: number | null;
 }
 
+export type CommentEntryPreview = Pick<CommentEntry,
+  "id" | "created_at" | "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
+> & { preview: string };
+
+export interface CommentTaskSummariesResult {
+  summaries: { task_id: string; count: number; latest: CommentEntryPreview | null }[];
+}
+
 export interface CommentEntriesListResult {
   thread_id: string;
   entries: CommentEntry[];
@@ -1653,6 +1661,11 @@ export async function listCommentThreads(
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
   };
+}
+
+/** Counts and bounded latest previews across all threads of the requested tasks. */
+export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<CommentTaskSummariesResult> {
+  return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
 }
 
 /** Older comments of a thread: the newest `limit` numbered below `before`. */

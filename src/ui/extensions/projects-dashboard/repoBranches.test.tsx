@@ -184,6 +184,30 @@ describe("RepoBranches", () => {
     expect(h.fleetCalls.every((projectId) => projectId === null)).toBe(true);
   });
 
+  it("counts the same branch, detached worktree and clone rows before and after opening", async () => {
+    const result = branchesResult();
+    const branches = Array.from({ length: 15 }, (_, index) => ({
+      ...result.branches[0]!, name: `topic-${index}`,
+    }));
+    repoBranches.mockResolvedValue(branchesResult({
+      branches,
+      worktrees: [worktree("/w/detached", { detached: true })],
+      clones: [{
+        path: "/w/clone", name: "clone", resource_id: "clone", branch: "main", commit: "abcd", detached: false, assigned: null,
+      }],
+    }));
+    renderBranches();
+    const toggle = await screen.findByRole("button", { name: "Branches of lens: 17 branches" });
+    expect(toggle.textContent).toBe("17");
+    fireEvent.click(toggle);
+    const list = await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Show all 17" }));
+    expect(within(list).getAllByRole("row").slice(1)).toHaveLength(17);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Branches of lens: 17 branches");
+    expect(toggle.textContent).toBe("17");
+  });
+
   it("opens to rows: name, HEAD mark, owner by the rule, age; agent-owned first", async () => {
     renderBranches();
     const list = await open();
@@ -228,7 +252,8 @@ describe("RepoBranches", () => {
     expect(within(main).getByRole("img", { name: "Main checkout" })).toBeTruthy();
     // Checked out nowhere: the last commit's author, never an owner.
     const author = within(rowOf(list, "old-idea")).getByRole("img", { name: "Last commit by Grace Hopper" });
-    expect(author.textContent).toBe("G");
+    expect(author.querySelector("svg.lens-repo-branch-avatar")).toBeTruthy();
+    expect(within(author).getByText("by Grace")).toBeTruthy();
     expect(author.title).toBe("Last commit by Grace Hopper");
   });
 

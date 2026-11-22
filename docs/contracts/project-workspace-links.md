@@ -206,8 +206,9 @@ worktree, the main checkout, or a linked clone), in this order:
    with an "assigned" mark (a user-check icon), distinct from a detected one.
 3. (b) **Worktree**: the directory's name with a folder icon ("Worktree",
    "Main checkout" or "Clone"; a folder-x icon when the directory is gone).
-4. (c) A branch checked out nowhere shows the commit author's initial. Its
-   accessible name and hover title read "Last commit by <author name>".
+4. (c) A branch checked out nowhere shows a muted avatar for its last commit
+   author, with “by <first name>” when the table has room. Its accessible
+   name and hover title read "Last commit by <author name>".
 
 An agent is never guessed from a branch name or a commit author. An
 assignment whose agent is no longer linked to the project is STALE: the row
@@ -267,7 +268,8 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
   a note "Worktree of <repo>, on <branch>; its branches are listed under
   <repo>".
 - The table "Branches of <repo>" has five aligned columns. Branch shows
-  the name in monospace with middle truncation, the full name on hover,
+  the name in monospace with middle truncation that favors the final path
+  segment, the full name on hover,
   the branch/detached/clone mark and the current-HEAD mark. Ahead / behind
   shows both available counts in separate numeric positions, with direction
   arrows and the full comparison on hover. Checkout shows the directory name,
@@ -275,7 +277,10 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
   shows the identity above and any assignment controls. Age shows the
   relative last-commit time (`5m`, `2h`, `2d`, `3w`, `2mo`), with the absolute
   timestamp on hover.
-- The first eight matching rows appear at a uniform height. “Show all N”
+- The badge, toggle name and disclosure count the same projected rows,
+  including detached checkouts and linked clones. While filtering, the
+  count reflects the matching rows. The first eight matching rows appear
+  at a uniform height. “Show all N”
   expands the remaining rows into the page and “Show fewer” restores the
   preview. Agent-owned rows come first, then checked-out worktrees, then
   the rest, each by most recent commit. Detached worktrees and linked clones

@@ -111,10 +111,10 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .lens-repo-col-delta { width: clamp(3.25rem, 18%, 6rem); }
-  .lens-repo-col-place { width: 20%; }
-  .lens-repo-col-owner { width: clamp(3.25rem, 22%, 8rem); }
-  .lens-repo-col-age { width: 2.3rem; }
+  .lens-repo-col-delta { width: 4.25rem; }
+  .lens-repo-col-place { width: 18%; }
+  .lens-repo-col-owner { width: clamp(3.25rem, 20%, 8rem); }
+  .lens-repo-col-age { width: 2rem; }
 
   .lens-repo-branches-list th,
   .lens-repo-branches-list td {
@@ -150,6 +150,7 @@
   .lens-repo-branch-owner,
   .lens-repo-branch-checkout,
   .lens-repo-branch-agent,
+  .lens-repo-branch-last,
   .lens-repo-branch-place,
   .lens-repo-branch-stale {
     display: flex;
@@ -160,6 +161,7 @@
 
   .lens-repo-branch-label {
     display: inline-flex;
+    flex: 1 1 auto;
     min-width: 0;
     white-space: nowrap;
   }
@@ -171,9 +173,17 @@
     overflow: hidden;
   }
 
+  /* Keep the final path segment intact when it fits. Reserve room for
+     the leading namespace even when the final segment alone is too long. */
+  .lens-repo-branch-label > span:last-child {
+    flex: none;
+    max-width: clamp(55%, calc(100% - 5ch), 75%);
+  }
+
   .lens-repo-branch-label > span:first-child,
   .lens-repo-branch-checkout > span,
   .lens-repo-branch-agent-name,
+  .lens-repo-branch-byline,
   .lens-repo-branches-of > span,
   .lens-repo-branch-stale > span,
   .lens-repo-branch-place > span {
@@ -213,19 +223,16 @@
     flex: none;
   }
 
-  .lens-repo-branch-avatar,
-  .lens-repo-branch-last {
+  .lens-repo-branch-avatar {
     width: 1rem;
     height: 1rem;
     flex: none;
     border-radius: var(--lens-radius-xs);
   }
 
-  .lens-repo-branch-last {
-    display: inline-grid;
-    place-items: center;
+  .lens-repo-branch-last .lens-repo-branch-avatar {
     border-radius: 50%;
-    background: var(--lens-bg-tertiary);
+    filter: grayscale(1);
   }
 
   .lens-repo-branch-checkout,
@@ -253,6 +260,7 @@
   .lens-repo-branches-more { justify-self: start; }
 
   @container repo-branches (max-width: 24rem) {
+    .lens-repo-col-delta { width: 3.15rem; }
     /* The header arrows continue to label the same two numeric columns. */
     td .lens-repo-branch-delta svg,
     .lens-repo-branch-name > .lucide-git-branch,
@@ -262,6 +270,7 @@
   }
 
   @container repo-branches (max-width: 20rem) {
+    .lens-repo-branch-byline { display: none; }
     .lens-repo-branch-owner:has(.lens-repo-branch-stale) > .lens-repo-branch-place,
     .lens-repo-branch-stale > :is(.lens-repo-branch-avatar, span) { display: none; }
   }

@@ -43,6 +43,7 @@ import {
   registeredExtensionsRevision,
   requestFleetChatWindow,
   subscribeRegisteredExtensions,
+  TaskDiscussionSummaries,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
@@ -72,6 +73,7 @@ import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
+import { ProjectCommentThreads, projectCommentThreadRows } from "./ProjectCommentThreads";
 import { ProjectOverview } from "./ProjectOverview";
 import {
   PROJECT_DASHBOARD_TABS,
@@ -167,23 +169,23 @@ export function ProjectsDashboardSurface({
     ({ extension: owner, integration }) =>
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
+  const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
   const [dashboardTab, setDashboardTab] =
     useState<ProjectDashboardTab>("overview");
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  // The task the Overview's Action Board panel hands to the Action Board tab
-  // ("Go to Action Board" with a selection); none when the tab is chosen.
-  const [boardOpenItemId, setBoardOpenItemId] = useState<string | null>(null);
+  // Detail handed to the Action Board by the Overview or a comment-thread row.
+  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
   const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
-    setBoardOpenItemId(null);
+    setBoardTarget(null);
     setDashboardTab(tab);
     if (tab !== "overview") setOverviewEditing(false);
   }, []);
-  const openActionBoardTab = useCallback((selectedId: string | null) => {
-    setBoardOpenItemId(selectedId);
+  const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
+    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
     setDashboardTab("action-board");
     setOverviewEditing(false);
   }, []);
@@ -220,7 +222,7 @@ export function ProjectsDashboardSurface({
     setOverviewEditing(false);
     setSelectedActionId(null);
     setSelectedThreadId(null);
-    setBoardOpenItemId(null);
+    setBoardTarget(null);
   }, [projectGeneration]);
 
   useEffect(() => {
@@ -239,6 +241,7 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     if (!actionItemsSource) {
+      setLoadedActionSource(undefined);
       setActions([]);
       setActionsUnavailable(true);
       return;
@@ -253,6 +256,7 @@ export function ProjectsDashboardSurface({
       (items) => {
         if (!cancelled) {
           setActions([...items]);
+          setLoadedActionSource(actionItemsSource);
           setActionsUnavailable(false);
         }
       },
@@ -377,9 +381,16 @@ export function ProjectsDashboardSurface({
   const selectedProject =
     projectDetail?.project ?? projects.find((project) => project.id === projectId);
   const scopedActions = useMemo(() => {
-    if (scope.kind === "home") return actions;
-    return actions.filter((item) => item.egregoreProjectId === scope.projectId);
-  }, [actions, scope]);
+    if (!projectId) return actions;
+    return actions.filter((item) => item.egregoreProjectId === projectId);
+  }, [actions, projectId]);
+  const discussions = TaskDiscussionSummaries.useProject(projectId || null, scopedActions);
+  const commentsUnavailable = !actionItemsSource || actionsUnavailable ||
+    actionItemsSource.readStatus?.()?.state === "stale" || discussions.unavailable;
+  const commentRows = useMemo(() => {
+    if (!discussions.threads || commentsUnavailable || loadedActionSource !== actionItemsSource) return null;
+    return projectCommentThreadRows(discussions.threads, scopedActions);
+  }, [discussions.threads, commentsUnavailable, loadedActionSource, actionItemsSource, scopedActions]);
   const openSession = useCallback(
     (nextSessionId: string) => {
       navigation.to({ kind: "session", sessionId: nextSessionId });
@@ -590,6 +601,7 @@ export function ProjectsDashboardSurface({
             <ProjectDashboardTabs
               active={dashboardTab}
               decisions={openDecisions}
+              openCommentCount={commentRows?.filter(row => row.state === "open").length ?? null}
               onChange={chooseDashboardTab}
             />
             {dashboardTab === "overview" ? (
@@ -648,10 +660,13 @@ export function ProjectsDashboardSurface({
             ) : dashboardTab === "action-board" ? (
               <ProjectActionBoardTab
                 integrations={projectIntegrations}
-                openItemId={boardOpenItemId}
+                openItemId={boardTarget?.taskId ?? null}
+                commentThreadId={boardTarget?.threadId}
                 projectId={scope.projectId}
                 projectName={selectedProject?.name ?? "Project"}
               />
+            ) : dashboardTab === "threads" ? (
+              <ProjectCommentThreads key={scope.projectId} rows={commentRows} unavailable={commentsUnavailable} onOpen={openActionBoardTab} />
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel decisions={openDecisions} />
@@ -827,14 +842,22 @@ function HomeWidgetProjection({
 function ProjectDashboardTabs({
   active,
   decisions,
+  openCommentCount,
   onChange,
 }: {
   active: ProjectDashboardTab;
   decisions: ProjectOpenDecisions;
+  openCommentCount: number | null;
   onChange(tab: ProjectDashboardTab): void;
 }) {
   const tabs = PROJECT_DASHBOARD_TABS;
-  const decisionsCount = decisionsTabCount(decisions.view);
+  const counts: Partial<Record<ProjectDashboardTab, ReturnType<typeof decisionsTabCount>>> = {
+    decisions: decisionsTabCount(decisions.view),
+    threads: {
+      text: String(openCommentCount ?? "?"),
+      name: openCommentCount === null ? "Comment threads, open count unknown" : `Comment threads, ${openCommentCount} open`,
+    },
+  };
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
       {tabs.map((tab, index) => (
@@ -862,12 +885,13 @@ function ProjectDashboardTabs({
           role="tab"
           tabIndex={active === tab ? 0 : -1}
           type="button"
-          {...(tab === "decisions" ? { "aria-label": decisionsCount.name } : {})}
+          aria-label={counts[tab]?.name}
+          title={tab === "threads" ? "Project comment threads" : undefined}
         >
           {projectDashboardTabLabel(tab)}
-          {tab === "decisions" && decisionsCount.text !== null ? (
+          {counts[tab]?.text != null ? (
             <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
-              {decisionsCount.text}
+              {counts[tab].text}
             </StatusBadge>
           ) : null}
         </button>
@@ -909,11 +933,13 @@ function ProjectMetrics({ sessionCount }: { sessionCount: number | null }) {
 function ProjectActionBoardTab({
   integrations,
   openItemId,
+  commentThreadId,
   projectId,
   projectName,
 }: {
   integrations: readonly OwnedProjectIntegration[];
   openItemId: string | null;
+  commentThreadId?: string;
   projectId: string;
   projectName: string;
 }) {
@@ -926,10 +952,15 @@ function ProjectActionBoardTab({
       </div>
     );
   }
+  const board = <View projectId={projectId} projectName={projectName} openItemId={openItemId} />;
   return (
     <div className="lens-projects-board-tab">
       <RegionErrorBoundary label="Action Board" resetKey={projectId}>
-        <View projectId={projectId} projectName={projectName} openItemId={openItemId} />
+        {openItemId && commentThreadId ? (
+          <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: openItemId, threadId: commentThreadId }}>
+            {board}
+          </TaskDiscussionSummaries>
+        ) : board}
       </RegionErrorBoundary>
     </div>
   );

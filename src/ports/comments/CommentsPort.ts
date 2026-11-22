@@ -132,8 +132,17 @@ export type CommentEntryView = {
 export type TaskDiscussionSummary = {
   taskId: string;
   count: number;
+  /** State of the latest entry's comment thread, or unknown if a legacy lookup raced an append. */
+  state?: CommentThreadView["state"] | "unknown";
   /** Null if all of this task's threads are empty. */
   latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
+};
+
+/** One comment thread on a current project task, including empty discussions. */
+export type ProjectTaskCommentThread = TaskDiscussionSummary & {
+  threadId: string;
+  state: CommentThreadView["state"];
+  createdAt: number;
 };
 
 export type CommentThreadView = {
@@ -222,6 +231,7 @@ export class CommentsPortError extends Error {
 export interface CommentsPort {
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
+  listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(

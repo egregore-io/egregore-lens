@@ -21,6 +21,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | Port call | Runtime call (C39) |
 |---|---|
 | `listTaskSummaries(taskIds)` | `comments.listTaskSummaries(taskIds)`, in batches of up to 200 distinct IDs |
+| `listTaskCommentThreads(taskIds)` | The same task summary read. For tasks with multiple comment threads or an older summary without a thread identity, page `comments.listThreads` by task subject, requesting one entry per comment thread. |
 | `listThreads(subject, {entryLimit?, threadLimit?, olderThan?})` | `comments.listThreads({subject: key fields}, {entry_limit, thread_limit, threads_before})` |
 | `listEntries(threadId, {olderThan?, limit?})` | `comments.listEntries(thread_id, {before, limit})` |
 | `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?})` (no recipients) |
@@ -44,11 +45,14 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   the backend; undefined optional fields are not sent.
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
-- Each task summary carries `{taskId, count, latest}`. The latest entry
+- Each task summary carries `{taskId, count, state, latest}`. The latest entry
   has `{id, createdAt, preview, author}` using the same author mapping as a
   full entry. An empty thread has no latest entry. A task without threads
   is omitted. Cards refresh summaries through the existing change event.
-  Legacy thread-only ports may omit this read.
+  For older summaries without state, the adapter reads the comment threads
+  on the task. If the displayed entry has changed between reads, its mark
+  stays quiet until a refresh establishes its state. Legacy thread-only
+  ports may omit the summary read.
 - Mapping rules: an entry's provenance has five explicit cases, and only the
   first is the user's.
   - `local_user`: the user (`author.kind` `user`, provenance `local`).
@@ -147,7 +151,7 @@ It must behave as follows; each line is tested.
    comment alias `TH-<n>#<m>`. Comment bodies render as plain text, never as
    HTML or markdown.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
-   Close thread, Reopen and New thread. A closed thread has no composer; if
+   Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the
    refusal is shown and the text is kept.
 4. Append acknowledgement is not delivery. After a successful append the UI
@@ -311,8 +315,8 @@ It must behave as follows; each line is tested.
 
       While latched, the new-thread and
       reply composers, Send,
-      Close/Reopen, New thread, the "Start a thread" empty state, "Show
-      older threads" and "Show earlier comments" are hidden (the panel has
+      Close/Reopen, New comment thread, the "Start a comment thread" empty state, "Show
+      older comment threads" and "Show earlier comments" are hidden (the panel has
       no recipient actions), and the hook itself refuses append, start,
       close, reopen and older pages, so a retained callback writes nothing.
       A new thread's first comment re-checks the latch when the open
@@ -582,21 +586,36 @@ this window.", "No agent is linked to this project yet."
 
 - The shared panel's `discussion` presentation uses the host's task heading
   and description. Each thread initially shows a “Discuss · N” disclosure,
-  last speaker and a single-line preview. Expanding it shows the thread's
-  entries, provenance, receipts, paging and lifecycle controls in place.
-  One composer is available even while history is folded. It replies to the
-  selected open thread, initially the newest open thread, or starts a thread
-  when all are closed. Reply and New thread select a different composer,
-  each with its own draft. The send button names the recipient or says
+  last speaker and a single-line preview. A “Close comment thread” icon on
+  that line calls `closeThread`. A closed comment thread shows a muted Closed
+  mark and a Reopen button that calls `reopenThread`. History, provenance,
+  receipts and paging stay available through the disclosure. The composer
+  can reply to an open comment thread while history is folded. Closing the
+  last open comment thread hides the composer. Reopen restores its draft.
+  New comment thread explicitly starts a separate discussion.
+  The send button names the recipient or says
   “Save comment”. Change recipient opens the existing picker. Both presentations
   use the same target resolution, delivery, refusal and receipt handling.
 - Task cards use the batched summaries above. The mark shows the count,
   last speaker's avatar and a plain-text preview on hover. An incoming
-  reply has the waiting-on-you accent. Reply-door authors retain their muted
-  avatar and provenance label. The reader's local profile remembers
+  reply on an open comment thread has the waiting-on-you accent. A closed
+  comment thread uses the quiet mark even for an unseen agent reply.
+  Reply-door authors retain their muted avatar and provenance label. The reader's local profile remembers
   entry IDs shown in a focused, visible detail. A later entry gets the new
   accent until seen. If storage is unavailable, the current window keeps
   read state in memory.
+- The project page labels its tab **Threads**. The filter defaults to Open.
+  The tab names the open count for assistive technology. Its badge counts
+  individual open comment threads on current tasks, including moved tasks.
+  Open, Closed and All filter the rows independently of the badge. Rows
+  sort by latest message time, or by creation time for an empty comment
+  thread. Each shows the task ref and title, a one-line preview, last
+  speaker’s avatar, message count and age. A reply from an agent on an
+  open comment thread carries the waiting-on-you mark.
+  The badge and list share one subscription through
+  `TaskDiscussionSummaries.useProject`. Selecting a row opens that task
+  in the project’s Action Board tab with
+  the chosen comment thread expanded, including older paged history.
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
   `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
   (not the unsaved draft), panel label "Task comments". Selecting another

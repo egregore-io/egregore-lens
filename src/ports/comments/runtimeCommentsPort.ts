@@ -35,6 +35,7 @@ import {
   type CommentsPort,
   type CommentsPortErrorCode,
   type DeliveringCommentsPort,
+  type ProjectTaskCommentThread,
   type TaskDiscussionSummary,
 } from "./CommentsPort";
 
@@ -49,30 +50,91 @@ const TASK_SUMMARIES_MAX = 200;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
+type TaskSummaryRow = Awaited<ReturnType<CommentsRuntime["listTaskSummaries"]>>["summaries"][number] & {
+  state?: CommentThread["state"];
+  only_thread?: { id: string; created_at: number } | null;
+};
+
+async function readTaskSummaries(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<TaskSummaryRow[]> {
+  const ids = [...new Set(taskIds)];
+  const rows: TaskSummaryRow[] = [];
+  for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+    const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+    rows.push(...batch.summaries);
+  }
+  return rows;
+}
+
+function taskSummaryView(row: TaskSummaryRow) {
+  return {
+    taskId: row.task_id, count: row.count,
+    latest: row.latest && entryPreview(row.latest, row.latest.preview),
+  };
+}
+
+async function readSubjectDiscussions(runtime: CommentsRuntime, taskId: string): Promise<ProjectTaskCommentThread[]> {
+  const rows: ProjectTaskCommentThread[] = [];
+  let before: number | null = null;
+  do {
+    const page = await runtime.listThreads({ subject: { kind: "task", taskId: taskId } }, {
+      entry_limit: 1, thread_limit: THREAD_LIMIT_MAX, threads_before: before ?? undefined,
+    });
+    for (const { thread, entries } of page.threads) {
+      if (thread.subject_kind !== "task" || thread.subject_key !== taskId) continue;
+      const entry = entries[0];
+      rows.push({
+        threadId: thread.id, taskId: thread.subject_key, state: thread.state,
+        count: thread.entry_count, createdAt: thread.created_at,
+        latest: entry ? entryPreview(entry, Array.from(entry.body).slice(0, 160).join("")) : null,
+      });
+    }
+    const next = page.threads_before;
+    if (next !== null && (!Number.isSafeInteger(next) || next < 1 || (before !== null && next >= before))) {
+      throw new Error("Invalid comment thread page cursor.");
+    }
+    before = next;
+  } while (before !== null);
+  return rows;
+}
+
+async function legacySummaryState(runtime: CommentsRuntime, row: TaskSummaryRow) {
+  const discussions = await readSubjectDiscussions(runtime, row.task_id);
+  if (row.latest) {
+    const latestId = row.latest.id;
+    // A newer entry can supersede the preview between these two reads.
+    return discussions.find(({ latest }) => latest?.id === latestId)?.state ?? "unknown";
+  }
+  if (!discussions.length) return "unknown";
+  return discussions.some(({ state }) => state === "open") ? "open" : "closed";
+}
+
+async function readTaskMarks(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<TaskDiscussionSummary[]> {
+  const marks: TaskDiscussionSummary[] = [];
+  for (const row of await readTaskSummaries(runtime, taskIds)) {
+    marks.push({ ...taskSummaryView(row), state: row.state ?? await legacySummaryState(runtime, row) });
+  }
+  return marks;
+}
+
+/** Multiple discussions on one task cannot share a count, last speaker or position in the list. */
+async function readTaskCommentThreads(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]> {
+  const rows: ProjectTaskCommentThread[] = [];
+  for (const row of await readTaskSummaries(runtime, taskIds)) {
+    if (row.only_thread && row.state) {
+      rows.push({ ...taskSummaryView(row), state: row.state, threadId: row.only_thread.id, createdAt: row.only_thread.created_at });
+    } else {
+      for (const discussion of await readSubjectDiscussions(runtime, row.task_id)) rows.push(discussion);
+    }
+  }
+  return rows;
+}
+
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries">> {
+  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads">> {
   return {
     subjectKey,
-    listTaskSummaries: (taskIds) =>
-      call(async () => {
-        const ids = [...new Set(taskIds)];
-        const summaries: TaskDiscussionSummary[] = [];
-        for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
-          const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
-          for (const { task_id, count, latest } of batch.summaries) {
-            summaries.push({
-              taskId: task_id, count,
-              latest: latest && {
-                id: latest.id,
-                createdAt: latest.created_at,
-                preview: latest.preview,
-                author: authorView(latest, provenanceOf(latest)),
-              },
-            });
-          }
-        }
-        return summaries;
-      }),
+    listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
+    listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -271,6 +333,13 @@ function entryView(entry: CommentEntry): CommentEntryView {
 type AuthorEvidence = Pick<CommentEntryPreview,
   "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
 >;
+
+function entryPreview(entry: CommentEntryPreview | CommentEntry, preview: string): NonNullable<TaskDiscussionSummary["latest"]> {
+  return {
+    id: entry.id, createdAt: entry.created_at, preview,
+    author: authorView(entry, provenanceOf(entry)),
+  };
+}
 
 function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
   const kind = AUTHOR_KIND[provenance];

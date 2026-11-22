@@ -73,7 +73,7 @@ function row(alias: string) {
 }
 
 async function startThread(body: string, sendName: string) {
-  fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), { target: { value: body } });
+  fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), { target: { value: body } });
   fireEvent.click(screen.getByRole("button", { name: sendName }));
 }
 
@@ -120,7 +120,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     backend.comments.stopReplyDoor();
     const host = delivery({ projectManagerLinkId: TRISHA.linkId });
     render(<CommentThreads subject={subject} delivery={host} presentation={presentation} />);
-    await screen.findByRole("textbox", { name: "Start a thread" });
+    await screen.findByRole("textbox", { name: "Start a comment thread" });
     expect(screen.queryByText("Agent replies are off")).toBeNull();
     expect(wire("comments.reply_status")).toEqual([]);
   });
@@ -129,7 +129,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const emptyReason = "No agent is linked to this project yet.";
     const host = delivery({ targets: [], loading: true, unavailableReason: emptyReason });
     const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
-    const draft = await screen.findByRole("textbox", { name: "Start a thread" });
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
     expect(screen.queryByText(emptyReason)).toBeNull();
     fireEvent.change(draft, { target: { value: "Check the release" } });
     fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
@@ -148,7 +148,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     render(<CommentThreads subject={subject} delivery={host} />);
     const choice = await screen.findByRole("combobox", { name: "Send to" });
     fireEvent.change(choice, { target: { value: "" } });
-    await startThread("For my notes", "Send first comment of a new thread");
+    await startThread("For my notes", "Send first comment of a new comment thread");
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     expect(host.send).not.toHaveBeenCalled();
   });
@@ -226,7 +226,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
     expect(picker.value).toBe(TRISHA.linkId);
     fireEvent.change(picker, { target: { value: BOB.linkId } });
-    await startThread("For Bob", "Send first comment of a new thread to bob");
+    await startThread("For Bob", "Send first comment of a new comment thread to bob");
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(BOB);
   });
@@ -270,7 +270,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
     expect(picker.value).toBe("link-t");
     expect([...picker.options].map((option) => option.text)).toEqual(["Save only", "trisha", "bob (offline)"]);
-    expect(screen.getByRole("button", { name: "Send first comment of a new thread to trisha" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send first comment of a new comment thread to trisha" })).toBeTruthy();
   });
 
   it("never picks a target silently: without an exact assignee, Send saves only", async () => {
@@ -283,12 +283,12 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
     expect(picker.value).toBe("");
 
-    await startThread("Check the redirect", "Send first comment of a new thread");
+    await startThread("Check the redirect", "Send first comment of a new comment thread");
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     expect(within(row("TH-1#1")).getByText(NOT_SENT_MARKER)).toBeTruthy();
     expect(wire("comments.entry_admit")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
-    // No target chosen for this thread: the unsent comment offers no send.
+    // No target chosen for this comment thread: the unsent comment offers no send.
     expect(within(row("TH-1#1")).queryByRole("button", { name: /^Send TH-1#1 to/ })).toBeNull();
 
     // Choosing a target offers it on the saved comment, explicitly.
@@ -305,7 +305,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
         delivery={delivery({ targets: [], unavailableReason: "No agent is linked to this project yet." })}
       />,
     );
-    await screen.findByRole("textbox", { name: "Start a thread" });
+    await screen.findByRole("textbox", { name: "Start a comment thread" });
     expect(screen.queryByRole("combobox", { name: "Send to" })).toBeNull();
     expect(screen.getByText("No agent is linked to this project yet.")).toBeTruthy();
   });
@@ -324,7 +324,7 @@ describe("CommentThreads: sending to an agent", () => {
       </Bridge>,
     );
 
-    await startThread("Can you check the query string?", "Send first comment of a new thread to trisha");
+    await startThread("Can you check the query string?", "Send first comment of a new comment thread to trisha");
     await screen.findByText("Saved as TH-1#1.");
     await waitFor(() => expect(within(row("TH-1#1")).getByRole("status").textContent).toBe("Sending to trisha…"));
 
@@ -391,7 +391,7 @@ describe("CommentThreads: sending to an agent", () => {
         <CommentThreads subject={subject} delivery={host} />
       </Bridge>,
     );
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
     const failed = await within(await screen.findByRole("listitem", { name: "Comment TH-1#1" })).findByTitle("Nexus is not connected.");
     expect(failed.textContent).toBe("Not sent");
     expect(failed.querySelector("svg")).not.toBeNull();
@@ -417,7 +417,7 @@ describe("CommentThreads: sending to an agent", () => {
       send: async () => ({ status: "accepted" }) as unknown as CommentDeliveryOutcome,
     });
     render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
     await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Delivery unknown")).toBeTruthy());
     expect(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to trisha again" })).toBeTruthy();
     expect(wire("comments.receipt_record")[0]).toMatchObject({ state: "unknown" });
@@ -428,7 +428,7 @@ describe("CommentThreads: sending to an agent", () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     vi.spyOn(port, "admitForDelivery").mockRejectedValueOnce(new Error("The agent link is unavailable."));
     render(<CommentThreads subject={subject} port={port} delivery={host} />);
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
 
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     const warning = await within(entry).findByTitle(/agent link is unavailable/);
@@ -453,7 +453,7 @@ describe("CommentThreads: sending to an agent", () => {
     backend.comments.stopReplyDoor();
     const host = delivery({ assigneeLinkId: "link-t" });
     render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     await within(entry).findByText("trisha: Accepted by the bus · m_42");
     expect(host.send).toHaveBeenCalledTimes(1);
@@ -469,7 +469,7 @@ describe("CommentThreads: sending to an agent", () => {
       },
     });
     render(<Bridge><CommentThreads subject={subject} delivery={host} /></Bridge>);
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
 
     await waitFor(() => expect(within(row("TH-1#1")).getByTitle(/accepted it \(m_44\), but Lens could not save the receipt/)).toBeTruthy());
     expect(within(row("TH-1#1")).queryByText(/Accepted by the bus/)).toBeNull();
@@ -493,7 +493,7 @@ describe("CommentThreads: sending to an agent", () => {
       },
     });
     render(<CommentThreads subject={subject} delivery={host} />);
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     const status = await within(entry).findByTitle(/The gateway is offline/);
     expect(status.textContent).toBe("Not sent");
@@ -510,7 +510,7 @@ describe("CommentThreads: sending to an agent", () => {
         <CommentThreads subject={subject} delivery={host} />
       </Bridge>,
     );
-    await startThread("Ping", "Send first comment of a new thread");
+    await startThread("Ping", "Send first comment of a new comment thread");
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: "link-t" } });
 
@@ -530,7 +530,7 @@ describe("CommentThreads: sending to an agent", () => {
         <CommentThreads subject={subject} delivery={host} />
       </Bridge>,
     );
-    await startThread("Can you check the query string?", "Send first comment of a new thread to trisha");
+    await startThread("Can you check the query string?", "Send first comment of a new comment thread to trisha");
     await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Accepted by the bus · m_42")).toBeTruthy());
 
     act(() => {
@@ -554,9 +554,9 @@ describe("CommentThreads: sending to an agent", () => {
         <CommentThreads subject={subject} delivery={host} />
       </Bridge>,
     );
-    await startThread("Ping", "Send first comment of a new thread to trisha");
+    await startThread("Ping", "Send first comment of a new comment thread to trisha");
     await waitFor(() => expect(within(row("TH-1#1")).getByTitle("No.")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Close thread TH-1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close comment thread TH-1" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Send TH-1#1 to trisha again" })).toBeNull());
   });
 });

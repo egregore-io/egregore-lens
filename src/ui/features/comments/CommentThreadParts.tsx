@@ -700,7 +700,7 @@ export function CommentRecipientSelection({
   error: string | null;
 }) {
   if (error) {
-    return <p className="lens-comments-recipients">Could not read this thread's recipients.</p>;
+    return <p className="lens-comments-recipients">Could not read this comment thread's recipients.</p>;
   }
   if (!recipients.length) return null;
   return (
@@ -785,7 +785,7 @@ export function CommentEntryList({
   entries: readonly CommentEntryView[];
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
 }) {
-  if (!entries.length) return <p className="lens-comments-empty">No comments in this thread yet.</p>;
+  if (!entries.length) return <p className="lens-comments-empty">No comments in this comment thread yet.</p>;
   return (
     <ol className="lens-comments-entries">
       {entries.map((entry) => (
@@ -815,6 +815,8 @@ export function CommentThreadCard({
   earlier,
   entryDelivery,
   preview = false,
+  initiallyExpanded = false,
+  previewActions,
 }: {
   thread: CommentThreadView;
   entries: readonly CommentEntryView[];
@@ -827,10 +829,12 @@ export function CommentThreadCard({
   /** The host's delivery line for each of the user's comments. */
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
   preview?: boolean;
+  initiallyExpanded?: boolean;
+  previewActions?: ReactNode;
 }) {
   const head = (
     <div className="lens-comments-thread-head">
-      <CopyAlias alias={thread.alias} what="thread" />
+      <CopyAlias alias={thread.alias} what="comment thread" />
       <span className="lens-comments-state" data-state={thread.state}>
         {thread.state === "open" ? "Open" : "Closed"}
       </span>
@@ -850,12 +854,13 @@ export function CommentThreadCard({
   if (preview) {
     const latest = entries.at(-1);
     return (
-      <article className="lens-comments-discussion-thread" aria-label={`Thread ${thread.alias}`}>
+      <article className="lens-comments-discussion-thread" aria-label={`Comment thread ${thread.alias}`}>
         <Disclosure
           className="lens-comments-fold lens-comments-preview"
-          defaultOpen={false}
+          defaultOpen={initiallyExpanded}
           label={<>
             <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
+            {thread.state === "closed" && <span className="lens-comments-state" data-state="closed">Closed</span>}
             {latest && <>
               <span className="lens-comments-preview-author"
                 title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
@@ -868,6 +873,7 @@ export function CommentThreadCard({
           {head}
           {body}
         </Disclosure>
+        {previewActions && <span className="lens-comments-preview-actions">{previewActions}</span>}
         {feedback}
         {composer}
       </article>
@@ -875,7 +881,7 @@ export function CommentThreadCard({
   }
   if (thread.state === "closed") {
     return (
-      <article className="lens-comments-thread" data-state="closed" aria-label={`Thread ${thread.alias}`}>
+      <article className="lens-comments-thread" data-state="closed" aria-label={`Comment thread ${thread.alias}`}>
         <Disclosure
           className="lens-comments-fold"
           defaultOpen={false}
@@ -891,7 +897,7 @@ export function CommentThreadCard({
     );
   }
   return (
-    <article className="lens-comments-thread" data-state="open" aria-label={`Thread ${thread.alias}`}>
+    <article className="lens-comments-thread" data-state="open" aria-label={`Comment thread ${thread.alias}`}>
       {head}
       {body}
       {feedback}

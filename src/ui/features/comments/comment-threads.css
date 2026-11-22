@@ -657,27 +657,43 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-comments[data-presentation="discussion"] .lens-comments-new {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    z-index: 1;
-  }
-
   .lens-comments[data-presentation="discussion"] .lens-comments-head:has(.lens-comments-sr-only) {
     margin-block-end: calc(-1 * var(--lens-space-2));
   }
 
   .lens-comments-discussion-thread {
     display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--lens-space-2);
     min-width: 0;
   }
 
+  .lens-comments-discussion-thread > * {
+    grid-column: 1 / -1;
+  }
+
+  .lens-comments-discussion-thread > .lens-comments-preview {
+    display: grid;
+    grid-area: 1 / 1 / auto / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .lens-comments-discussion-thread > .lens-comments-preview-actions {
+    grid-area: 1 / 2;
+    display: inline-flex;
+    align-self: start;
+    gap: var(--lens-space-1);
+  }
+
   .lens-comments-preview > summary {
+    grid-column: 1;
     min-height: var(--lens-space-6);
     padding: 0;
-    padding-inline-end: var(--lens-space-8);
+  }
+
+  .lens-comments-preview::details-content {
+    display: block;
+    grid-column: 1 / -1;
   }
 
   .lens-comments-preview .lens-disclosure-label {

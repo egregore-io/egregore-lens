@@ -67,7 +67,7 @@ describe("comments port: wire arguments", () => {
     const taskIds = ["a1", ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
     const summaries = await port.listTaskSummaries([...taskIds, "a1"]);
     expect(summaries).toEqual([{
-      taskId: "a1", count: 3,
+      taskId: "a1", state: "open", count: 3,
       latest: { id: expect.any(String), createdAt: expect.any(Number), preview: "Review complete",
         author: { kind: "reply_door", id: "paul", label: "Paul" } },
     }]);
@@ -75,6 +75,81 @@ describe("comments port: wire arguments", () => {
       { task_ids: taskIds.slice(0, 200) }, { task_ids: taskIds.slice(200) },
     ]);
     expect(wire("comments.threads_list")).toHaveLength(0);
+    await port.closeThread(thread.id);
+    expect((await port.listTaskSummaries(["a1"]))[0].state).toBe("closed");
+  });
+
+  it("reads previews in one task batch, paging only tasks with several comment threads, including moved tasks", async () => {
+    const first = await port.openThread(taskSubject);
+    const body = "🪁".repeat(170);
+    await port.appendComment(first.id, "First question");
+    const reply = backend.comments.relayEntry(first.id, {
+      body, author: { type: "agent", id: "paul", label: "Paul" },
+    });
+    await port.closeThread(first.id);
+    const second = await port.openThread(taskSubject);
+    for (let i = 0; i < 50; i++) await port.openThread(taskSubject);
+    await port.openThread(fileSubject);
+
+    backend.table.set("moved", storedTask({ id: "moved", ref: "T-9", title: "Moved", egregoreProjectId: "p2" }));
+    const only = await port.openThread({ kind: "task", taskId: "moved" });
+    await port.appendComment(only.id, "Before moving");
+    backend.table.set("moved", storedTask({ id: "moved", ref: "T-9", title: "Moved", egregoreProjectId: "p1" }));
+    const rows = await port.listTaskCommentThreads(["a1", "moved", "no-discussion", "a1"]);
+
+    expect(rows).toHaveLength(53);
+    expect(rows).toContainEqual({
+      taskId: "a1", threadId: first.id, state: "closed", count: 2, createdAt: first.createdAt,
+      latest: { id: reply.id, preview: "🪁".repeat(160), createdAt: reply.created_at,
+        author: { id: "paul", label: "Paul", kind: "agent" } },
+    });
+    expect(rows).toContainEqual({
+      taskId: "a1", threadId: second.id, state: "open", count: 0, createdAt: second.createdAt, latest: null,
+    });
+    expect(rows.find((row) => row.taskId === "moved")).toMatchObject({
+      threadId: only.id, state: "open", count: 1, createdAt: only.createdAt, latest: { preview: "Before moving" },
+    });
+    expect(wire("comments.task_summaries")).toEqual([{ task_ids: ["a1", "moved", "no-discussion"] }]);
+    expect(wire("comments.threads_list")).toEqual([
+      { subject: { kind: "task", taskId: "a1" }, entry_limit: 1, thread_limit: 50 },
+      { subject: { kind: "task", taskId: "a1" }, entry_limit: 1, thread_limit: 50, threads_before: 3 },
+    ]);
+  });
+
+  it("refuses a non-advancing older-page cursor", async () => {
+    await port.openThread(taskSubject);
+    await port.openThread(taskSubject);
+    const runtime = domainCommentsRuntime();
+    const repeating = createRuntimeCommentsPort({ ...runtime, listThreads: async () => ({ threads: [], threads_before: 4 }) });
+    await expect(repeating.listTaskCommentThreads(["a1"])).rejects.toThrow(/cursor/i);
+  });
+
+  it("recovers a legacy task mark's state by its displayed entry and stays quiet when the entry is superseded", async () => {
+    await port.openThread(taskSubject);
+    const discussion = await port.openThread(taskSubject);
+    const reply = backend.comments.relayEntry(discussion.id, {
+      body: "Ready for review", author: { type: "agent", id: "paul", label: "Paul" },
+    });
+    await port.closeThread(discussion.id);
+    const runtime = domainCommentsRuntime();
+    // The pre-state wire returned only these three fields. Hold this snapshot
+    // while a later author appends between the batch and subject reads.
+    const { summaries } = await runtime.listTaskSummaries(["a1"]);
+    const legacy = createRuntimeCommentsPort({
+      ...runtime,
+      listTaskSummaries: async () => ({ summaries: summaries.map(({ task_id, count, latest }) => ({ task_id, count, latest })) }),
+    });
+    const displayed = {
+      taskId: "a1", count: 1, latest: {
+        id: reply.id, preview: "Ready for review", createdAt: reply.created_at,
+        author: { kind: "agent", id: "paul", label: "Paul" },
+      },
+    };
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "closed" }]);
+    await port.reopenThread(discussion.id);
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "open" }]);
+    await port.appendComment(discussion.id, "Reviewed");
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "unknown" }]);
   });
 
   it("lists a task's threads by its key fields only, with bounded limits", async () => {

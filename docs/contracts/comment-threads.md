@@ -488,7 +488,7 @@ and a capability never answers another thread (`invalid_capability`).
 | Wire | Arguments | Result |
 |---|---|---|
 | `comments.latest_entry_id` | `{}` | `{id}` with the last inserted comment's ID, or `{id: null}` for an empty store |
-| `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, latest}]}` for tasks with at least one thread |
+| `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, state, only_thread, latest}]}` for tasks with at least one thread |
 | `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
@@ -505,7 +505,12 @@ The summary count includes entries in every open and closed thread. A task
 with empty threads has count zero and `latest: null`. In one indexed read,
 the store finds the most recently appended entry across those threads by
 insertion order and projects its ID, creation time, first 160 Unicode code
-points and the authorship evidence used by C40.
+points and the authorship evidence used by C40. The summary carries the state
+of that entry’s comment thread. For tasks with only empty comment threads,
+the state is open if any is open. A task with exactly one comment thread
+also carries its ID and creation time in `only_thread: {id, created_at}`.
+For multiple comment threads, `only_thread` is null. Projects uses the
+existing subject-filtered `comments.threads_list` to distinguish those rows.
 
 No wire verb edits or deletes a comment, writes a relayed comment, or
 records an agent reply. The agent reply script writes to the local store.

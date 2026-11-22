@@ -52,6 +52,15 @@ function declarations(selector: string, css: string = CSS): Record<string, strin
 }
 
 describe("comment threads stylesheet", () => {
+  it("shares the summary line with lifecycle actions while the open history spans the entire task", () => {
+    const preview = declarations(".lens-comments-discussion-thread > .lens-comments-preview");
+    expect(preview["grid-area"]).toBe("1 / 1 / auto / -1");
+    expect(preview["grid-template-columns"]).toBe("subgrid");
+    expect(declarations(".lens-comments-preview > summary")["grid-column"]).toBe("1");
+    expect(declarations(".lens-comments-discussion-thread > .lens-comments-preview-actions")["grid-area"]).toBe("1 / 2");
+    expect(declarations(".lens-comments-preview::details-content")["grid-column"]).toBe("1 / -1");
+  });
+
   it("colours the unrecognised icon and the banner lock with the warning token that is defined at runtime", () => {
     const tokens = read("src/ui/design/foundations/tokens.css");
     expect(tokens).toMatch(/^\s*--lens-warning\s*:/m);

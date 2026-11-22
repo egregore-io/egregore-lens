@@ -602,6 +602,30 @@
     white-space: nowrap;
   }
 
+  .lens-projects-comment-row {
+    cursor: pointer;
+  }
+
+  .lens-projects-comment-row:is(:hover, :focus-visible) {
+    background: var(--lens-panel-quiet);
+  }
+
+  .lens-projects-comment-title {
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-projects-comment-preview {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-comment-row time {
+    flex: 0 0 4ch;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
   .lens-projects-tab-count {
     margin-left: var(--lens-space-1);
   }

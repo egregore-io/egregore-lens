@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from lens.domains.comments.summary_types import TaskDiscussionSummaries
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     CommentEntriesListArgs,
@@ -20,7 +21,6 @@ from lens.schemas import (
     CommentRecipientsListResult,
     CommentReplyStatus,
     CommentTaskSummariesArgs,
-    CommentTaskSummariesResult,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadRecipient,
@@ -55,7 +55,7 @@ class CommentsService(CommandService):
         return reply_status()
 
     @register_command
-    async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> CommentTaskSummariesResult:
+    async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> TaskDiscussionSummaries:
         """wire: comments.task_summaries"""
         from lens.domains.comments.threads import comment_task_summaries
         return comment_task_summaries(body)

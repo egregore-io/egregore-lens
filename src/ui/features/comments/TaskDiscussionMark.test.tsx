@@ -16,7 +16,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
 
 const tasks = [{ id: "discussed" }, { id: "quiet" }];
 const agentReply: TaskDiscussionSummary = {
-  taskId: "discussed", count: 3,
+  taskId: "discussed", count: 3, state: "open",
   latest: { id: "reply", createdAt: 7, preview: "Ready for review", author: { kind: "agent", label: "Trisha", id: "trisha" } },
 };
 
@@ -45,6 +45,37 @@ afterEach(() => {
 });
 
 describe("task discussion marks", () => {
+  it("makes a closed discussion quiet immediately on refresh, including an unseen agent reply", async () => {
+    render(<BoardMarks />);
+    const mark = await screen.findByTitle("Ready for review");
+    expect(mark.dataset.turn).toBe("you");
+    port.listTaskSummaries.mockResolvedValue([{ ...agentReply, state: "closed" }]);
+    act(() => changed("discussed"));
+    await waitFor(() => expect(mark.dataset.turn).toBe("closed"));
+    expect(mark.dataset.unread).toBe("false");
+    expect(mark.getAttribute("aria-label")).toContain("Closed comment thread");
+    expect(mark.getAttribute("aria-label")).not.toMatch(/waiting on you|new discussion/i);
+    expect(mark.querySelector('[data-avatar="identicon"]')).toBeTruthy();
+  });
+
+  it("keeps historical evidence quiet when a legacy read cannot establish the current state", async () => {
+    port.listTaskSummaries.mockResolvedValue([{ ...agentReply, state: "unknown" }]);
+    render(<BoardMarks />);
+    const mark = await screen.findByTitle("Ready for review");
+    expect(mark.dataset.turn).toBe("unknown");
+    expect(mark.dataset.unread).toBe("false");
+    expect(mark.getAttribute("aria-label")).toContain("Last from Trisha");
+    expect(mark.getAttribute("aria-label")).not.toMatch(/waiting on you|closed|new discussion/i);
+  });
+
+  it("uses the explicit project row's speaker and keeps user messages quiet", () => {
+    render(<TaskDiscussionMark taskId="discussed" summary={{
+      ...agentReply, latest: { ...agentReply.latest!, author: { kind: "user", label: "User" } },
+    }} />);
+    const mark = screen.getByRole("img", { name: /Last from you/ });
+    expect(mark.dataset.turn).toBe("agent");
+    expect(mark.dataset.unread).toBe("false");
+  });
   it("reads one batch, shows only tasks with threads and uses the last agent's avatar, preview and turn", async () => {
     render(<BoardMarks />);
     const mark = await screen.findByTitle("Ready for review");

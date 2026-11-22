@@ -13,7 +13,7 @@ export const NOT_SENT_TOOLTIP = "Saved here. Not sent to an agent yet.";
 
 /** Accessible name and tooltip of the verified relay icon. */
 export const RELAY_PROVENANCE_LABEL = "Sent by the agent over Nexus";
-export const SCRIPT_PROVENANCE_LABEL = "Posted with the thread reply script";
+export const SCRIPT_PROVENANCE_LABEL = "Posted with the comment thread reply script";
 
 /** Tooltip and popover title of the local reply command icon. */
 export const REPLY_DOOR_TOOLTIP = "Answered with the Lens reply command";

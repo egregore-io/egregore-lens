@@ -140,7 +140,10 @@ export function createFakeCommentsStore({
       case "comments.latest_entry_id":
         return { id: counters.entry ? `entry-${counters.entry}` : null };
       case "comments.task_summaries": {
-        const summaries: CommentTaskSummariesResult["summaries"] = [];
+        const summaries: (CommentTaskSummariesResult["summaries"][number] & {
+          state: CommentThread["state"];
+          only_thread: { id: string; created_at: number } | null;
+        })[] = [];
         const ids = args.task_ids;
         if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 task ids");
         for (const taskId of new Set(ids)) {
@@ -151,8 +154,12 @@ export function createFakeCommentsStore({
           const entries = matching.flatMap((thread) => thread.entries);
           // Fake entry ids carry the global insertion ordinal, just like SQL rowids.
           const last = entries.sort((a, b) => Number(b.id.slice(6)) - Number(a.id.slice(6)))[0];
+          const state = last ? threads.get(last.thread_id)!.state : undefined;
+          const only = matching.length === 1 ? matching[0] : null;
           summaries.push({
             task_id: taskId, count: entries.length,
+            state: state ?? (matching.some((thread) => thread.state === "open") ? "open" : "closed"),
+            only_thread: only && { id: only.id, created_at: only.created_at },
             latest: last ? {
               id: last.id, preview: [...last.body].slice(0, 160).join(""), created_at: last.created_at,
               source: last.source, kind: last.kind, author: last.author, relay: last.relay,

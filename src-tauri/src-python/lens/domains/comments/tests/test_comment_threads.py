@@ -343,6 +343,34 @@ def test_task_summaries_count_across_threads_and_only_read_latest_preview(events
         CommentTaskSummariesArgs(task_ids=["a"] * 201)
 
 
+def test_task_summary_state_follows_displayed_entry_or_any_open_empty_thread(events):
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentTaskSummariesArgs
+
+    task = _task()
+    older = _open_task(task.id)
+    args = CommentTaskSummariesArgs(task_ids=[task.id])
+
+    def mark():
+        return _run(CommentsService().task_summaries(args, _FakeHandle())).model_dump()["summaries"][0]
+
+    assert mark()["only_thread"] == {"id": older.id, "created_at": older.created_at}
+    newer = _open_task(task.id)
+    assert mark()["only_thread"] is None
+    _close(newer.id)
+    assert mark()["state"] == "open"
+    _close(older.id)
+    assert mark()["state"] == "closed"
+    _reopen(older.id)
+    latest = _append(older.id)
+    _reopen(newer.id)
+    _close(older.id)
+    closed = mark()
+    assert closed["state"] == "closed" and closed["latest"]["id"] == latest.id
+    _reopen(older.id)
+    assert mark()["state"] == "open"
+
+
 # ---------------------------------------------------------------------------
 # Subjects
 # ---------------------------------------------------------------------------

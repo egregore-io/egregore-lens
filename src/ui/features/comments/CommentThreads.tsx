@@ -8,7 +8,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { ChevronDown, MessageSquarePlus } from "lucide-react";
+import { ChevronDown, CircleCheck, MessageSquarePlus } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -45,6 +45,7 @@ import {
 } from "./CommentThreadParts";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
 import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
+import { useInitialCommentThread } from "./TaskDiscussionMark";
 import {
   sameRecipient,
   useCommentThreads,
@@ -129,14 +130,25 @@ function CommentThreadsPanel({
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
-  const openThreads = state.threads.filter((entry) => entry.thread.state === "open");
-  const replyThread = openThreads.find((entry) => entry.thread.id === replyThreads[identity]) ?? openThreads[0];
+  const taskId = compact && subject.kind === "task" ? subject.taskId : null;
+  const initialId = useInitialCommentThread(taskId);
+  const initial = state.threads.find((entry) => entry.thread.id === initialId);
+  const selectedId = replyThreads[identity] ?? initialId;
+  const replyThread = selectedId
+    ? state.threads.find((entry) => entry.thread.id === selectedId)
+    : state.threads.find((entry) => entry.thread.state === "open");
   const showNewComposer =
     canWrite &&
-    (composingNew === identity || (state.phase === "ready" && !state.loadError &&
-      (compact ? !replyThread : state.threads.length === 0)));
+    (composingNew === identity || (state.phase === "ready" && !state.loadError && state.threads.length === 0));
 
-  const taskId = compact && subject.kind === "task" ? subject.taskId : null;
+  // A project row can point past the first page of this task's discussions.
+  const { loadOlderThreads } = threads;
+  useEffect(() => {
+    if (initialId && !initial && canPage && state.phase === "ready" && state.olderThreads !== null
+      && !state.loadingOlderThreads && !state.loadError) {
+      void loadOlderThreads();
+    }
+  }, [initialId, initial, canPage, state.phase, state.olderThreads, state.loadingOlderThreads, state.loadError, loadOlderThreads]);
   useEffect(() => {
     if (!taskId || state.phase !== "ready" || unavailable) return;
     const visibleIds = state.threads.flatMap(({ entries }) => entries.at(-1)?.id ?? []);
@@ -280,7 +292,22 @@ function CommentThreadsPanel({
     }
   };
 
-  const renderThread = (entry: CommentThreadState) => {
+  const newThreadAction = canWrite && state.threads.length > 0 && composingNew !== identity ? (
+    <Button
+      variant="ghost"
+      size={compact ? "icon-xs" : "xs"}
+      className="lens-comments-new"
+      aria-label="New comment thread"
+      title="New comment thread"
+      onClick={() => {
+        setComposingNew(identity);
+        focus.request(newKey);
+      }}
+    >
+      {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New comment thread"}
+    </Button>
+  ) : null;
+  const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
     const target = targetFor(key, entry);
@@ -292,19 +319,21 @@ function CommentThreadsPanel({
       open ? (
         <Button
           variant="ghost"
-          size="xs"
+          size={compact ? "icon-xs" : "xs"}
           disabled={entry.busy !== null}
-          aria-label={`Close thread ${thread.alias}`}
+          aria-label={compact ? "Close comment thread" : `Close comment thread ${thread.alias}`}
+          title="Close comment thread"
           onClick={() => void threads.closeThread(thread.id)}
         >
-          Close thread
+          {compact ? <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" /> : "Close"}
         </Button>
       ) : (
         <Button
           variant="ghost"
           size="xs"
           disabled={entry.busy !== null}
-          aria-label={`Reopen thread ${thread.alias}`}
+          aria-label={compact ? "Reopen comment thread" : `Reopen comment thread ${thread.alias}`}
+          title="Reopen comment thread"
           onClick={() => {
             void threads.reopenThread(thread.id).then((ok) => {
               if (ok) {
@@ -371,6 +400,8 @@ function CommentThreadsPanel({
       <li key={thread.id} className="lens-comments-thread-item">
         <CommentThreadCard
           preview={compact}
+          initiallyExpanded={thread.id === initialId}
+          previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
           entries={entry.entries}
           recipients={entry.recipients.map((recipient) => ({ ...recipient, label: nameForRecipient(recipient) }))}
@@ -383,7 +414,7 @@ function CommentThreadsPanel({
                 focus.request(key);
               }}>Reply</Button>
             )}
-            {threadAction}
+            {!compact && threadAction}
           </>}
           composer={composer}
           earlier={earlier}
@@ -402,24 +433,10 @@ function CommentThreadsPanel({
         </h3>
         {!compact && state.threads.length ? (
           <span className="lens-comments-count">
-            {state.threads.length === 1 ? "1 thread" : `${state.threads.length} threads`}
+            {state.threads.length === 1 ? "1 comment thread" : `${state.threads.length} comment threads`}
           </span>
         ) : null}
-        {canWrite && state.threads.length > 0 && composingNew !== identity ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="lens-comments-new"
-            aria-label="New thread"
-            title="New thread"
-            onClick={() => {
-              setComposingNew(identity);
-              focus.request(newKey);
-            }}
-          >
-            {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New thread"}
-          </Button>
-        ) : null}
+        {!compact && newThreadAction}
       </header>
       {!compact && <CommentSubjectChip subject={subject} />}
       <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
@@ -432,14 +449,16 @@ function CommentThreadsPanel({
       ) : null}
       {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
       {compact && state.threads.length > 0 && (
-        <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
+        <ol className="lens-comments-threads">
+          {(initial ? [initial, ...state.threads.filter((entry) => entry !== initial)] : state.threads).map(renderThread)}
+        </ol>
       )}
       {showNewComposer ? (
         <div className="lens-comments-new-thread">
           <CommentComposer
             ref={focus.register(newKey)}
-            label={state.threads.length ? "First comment of a new thread" : "Start a thread"}
-            {...composerLabels("Send first comment of a new thread", newTarget)}
+            label={state.threads.length ? "First comment of a new comment thread" : "Start a comment thread"}
+            {...composerLabels("Send first comment of a new comment thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
             busy={state.openingThread || newTarget === undefined}
             acknowledgement={null}
@@ -451,7 +470,7 @@ function CommentThreadsPanel({
             target={picker(newKey, newTarget)}
             note={deliveryNote}
             onCancel={
-              (compact ? replyThread : state.threads.length)
+              state.threads.length
                 ? () => setComposingNew((current) => (current === identity ? null : current))
                 : undefined
             }
@@ -480,7 +499,7 @@ function CommentThreadsPanel({
           disabled={state.loadingOlderThreads}
           onClick={() => void threads.loadOlderThreads()}
         >
-          {state.loadingOlderThreads ? "Loading older threads" : "Show older threads"}
+          {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
         </Button>
       ) : null}
     </section>

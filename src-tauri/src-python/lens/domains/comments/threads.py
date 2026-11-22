@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
 from lens.domains.comments.subjects import subject_filter, validate_subject
+from lens.domains.comments.summary_types import OnlyCommentThread, TaskDiscussionSummaries, TaskDiscussionSummary
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -70,8 +71,6 @@ from lens.schemas import (
     CommentRecipientsListResult,
     CommentRelayRef,
     CommentTaskSummariesArgs,
-    CommentTaskSummariesResult,
-    CommentTaskSummary,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadPage,
@@ -489,7 +488,7 @@ def latest_entry_id() -> str | None:
     return row[0] if row else None
 
 
-def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummariesResult:
+def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSummaries:
     ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
     marks = ", ".join("?" for _ in ids)
     # Count on the (thread_id, number) index, then fetch only the last appended
@@ -498,21 +497,28 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummari
         rows = conn.execute(
             f"""
             WITH totals AS (
-                SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row
+                SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row,
+                       MAX(t.state = 'open') AS has_open,
+                       CASE WHEN MIN(t.ref_number) = MAX(t.ref_number) THEN MIN(t.ref_number) END AS only_ref
                 FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
                 WHERE t.subject_kind = 'task' AND t.subject_key IN ({marks})
                 GROUP BY t.subject_key
             )
-            SELECT totals.subject_key, totals.count, e.id, substr(e.body, 1, 160), e.created_at,
+            SELECT totals.subject_key, totals.count,
+                   COALESCE(t.state, CASE WHEN totals.has_open THEN 'open' ELSE 'closed' END),
+                   single_thread.id, single_thread.created_at,
+                   e.id, substr(e.body, 1, 160), e.created_at,
                    e.kind, e.author_type, e.author_id, e.author_label, e.source,
                    e.relay_provider_id, e.relay_message_id, e.reply_to_entry_id, e.reply_capability_id
             FROM totals LEFT JOIN comment_entries e ON e.rowid = totals.last_row
+            LEFT JOIN comment_threads t ON t.id = e.thread_id
+            LEFT JOIN comment_threads single_thread ON single_thread.ref_number = totals.only_ref
             """,
             ids,
         ).fetchall()
     summaries = []
-    for (task_id, count, entry_id, preview, created_at, kind, author_type, author_id, label,
-         source, provider_id, message_id, reply_to, capability_id) in rows:
+    for (task_id, count, state, thread_id, thread_created_at, entry_id, preview, created_at,
+         kind, author_type, author_id, label, source, provider_id, message_id, reply_to, capability_id) in rows:
         latest = None
         if entry_id is not None:
             source, relay = _provenance(entry_id, source, provider_id, message_id)
@@ -522,8 +528,13 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummari
                 relay=relay,
                 reply_to_entry_id=reply_to, reply_capability_id=capability_id,
             )
-        summaries.append(CommentTaskSummary(task_id=task_id, count=count, latest=latest))
-    return CommentTaskSummariesResult(summaries=summaries)
+        only_thread = None if thread_id is None else OnlyCommentThread(
+            id=thread_id, created_at=_project_ms(thread_created_at),
+        )
+        summaries.append(TaskDiscussionSummary(
+            task_id=task_id, count=count, state=state, only_thread=only_thread, latest=latest,
+        ))
+    return TaskDiscussionSummaries(summaries=summaries)
 
 
 async def comment_threads_list_impl(

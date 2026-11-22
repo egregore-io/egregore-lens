@@ -680,11 +680,7 @@ export function ActionDetail({
                 } and every comment in ${deleteState.count === 1 ? "it" : "them"}. This cannot be undone.`
               : undefined
           }
-          confirmLabel={
-            deleteState.phase === "confirm-threads" && deleteState.count !== null
-              ? `Delete task and ${deleteState.count === 1 ? "1 thread" : `${deleteState.count} threads`}`
-              : "Delete task and threads"
-          }
+          confirmLabel={`Delete task and ${threadCountText(deleteState.phase === "confirm-threads" ? deleteState.count : null)}`}
           destructive
           busy={deleteState.phase === "confirm-threads" && deleteState.busy}
           error={deleteState.phase === "confirm-threads" ? deleteState.error : null}

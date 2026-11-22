@@ -626,7 +626,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         loadingOlderThreads: false,
         loadError: isStoreRefusal(problem)
           ? state.loadError
-          : notice("Could not load older threads.", problem),
+          : notice("Could not load older comment threads.", problem),
       }));
     }
   }, [apply, latch, loadRecipients]);
@@ -802,7 +802,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         const problem = failure(error);
         if (isStoreRefusal(problem)) latch(controller, problem);
         const result = notice(
-          problem.code === "thread_closed" ? "Not sent: this thread is closed." : "Not sent.",
+          problem.code === "thread_closed" ? "Not sent: this comment thread is closed." : "Not sent.",
           problem,
         );
         finish({ summary: "Not sent", detail: result.detail || result.message, request: retry });
@@ -841,9 +841,9 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         const problem = failure(error);
         const message =
           problem.code === "thread_closed"
-            ? "Not saved: this thread is closed. Reopen it to add a comment."
+            ? "Not saved: this comment thread is closed. Reopen it to add a comment."
             : problem.code === "not_found"
-              ? "Not saved: this thread or its subject no longer exists."
+              ? "Not saved: this comment thread or its subject no longer exists."
               : "Not saved.";
         const result: CommentNotice = notice(message, problem);
         updateThread(controller, threadId, (state) => ({ ...state, busy: null, error: result }));
@@ -887,7 +887,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         return {
           ok: false,
           threadId: null,
-          error: { message: "A thread is already being started.", detail: null },
+          error: { message: "A comment thread is already being started.", detail: null },
         };
       }
       controller.starting = true;
@@ -903,7 +903,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           const result = notice(
             problem.code === "not_found"
               ? "Not saved: this subject no longer exists."
-              : "Could not start a thread.",
+              : "Could not start a comment thread.",
             problem,
           );
           apply(controller, (state) => ({
@@ -973,7 +973,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         updateThread(controller, threadId, (state) => ({
           ...state,
           busy: null,
-          error: notice(next === "close" ? "Could not close the thread." : "Could not reopen the thread.", problem),
+          error: notice(next === "close" ? "Could not close the comment thread." : "Could not reopen the comment thread.", problem),
         }));
         if (isStoreRefusal(problem)) latch(controller, problem);
         return false;

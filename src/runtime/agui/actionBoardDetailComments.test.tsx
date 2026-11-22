@@ -180,7 +180,7 @@ describe("Action Board task detail: comment threads", () => {
   it("saves a comment here without sending it anywhere", async () => {
     install();
     await renderDetailWithPanel();
-    const box = await within(panel()).findByRole("textbox", { name: "Start a thread" });
+    const box = await within(panel()).findByRole("textbox", { name: "Start a comment thread" });
     const before = backend.state.calls.length;
     fireEvent.change(box, { target: { value: "Check the totals" } });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
@@ -308,7 +308,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     installWithLinks({ hasManager: true });
     await renderDetailWithPanel();
     await within(panel()).findByPlaceholderText("Comment or ask trisha about this");
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please coordinate the review." },
     });
     fireEvent.click(await within(panel()).findByRole("button", { name: "Send to trisha" }));
@@ -338,7 +338,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     // The target is explicit and visible before sending: the assignee's agent.
     await within(panel()).findByPlaceholderText("Comment or ask trisha about this");
 
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
     });
     fireEvent.click(within(panel()).getByRole("button", { name: "Send to trisha" }));
@@ -373,7 +373,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent(document, new Event("visibilitychange"));
     const reply = await within(panel()).findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
-    expect(within(reply).getByRole("button", { name: "Posted with the thread reply script" })).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: "Posted with the comment thread reply script" })).toBeTruthy();
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1);
     const summary = (await preview("Checked: the redirect drops it.")).closest("summary")!;
     expect(within(summary).getByText("trisha")).toBeTruthy();
@@ -398,7 +398,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
 
     fireEvent.change(picker, { target: { value: "link-trisha" } });
     fireEvent.keyDown(picker, { key: "Escape" });
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), { target: { value: "Ping" } });
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
     fireEvent.click(within(panel()).getByRole("button", { name: "Send to trisha" }));
 
     await expandPreview("Ping");

@@ -207,7 +207,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
         expect(task.getByRole("button", { name: "Copy task alias T-2" })).toBeTruthy();
       }
       expect(region.querySelector('[style*="height"]')).toBeNull();
-      const discussion = await detail.findByRole("article", { name: "Thread TH-1" });
+      const discussion = await detail.findByRole("article", { name: "Comment thread TH-1" });
       expect(discussion.querySelector("summary")?.textContent).toContain("About shipping");
       expect(await detail.findByRole("textbox", { name: "Comment on TH-1" })).toBeTruthy();
       expect(onGoTo).not.toHaveBeenCalled();
@@ -226,7 +226,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     const { container: page } = render(<Bridge><Panel /></Bridge>);
     fireEvent.click(await panel().findByRole("button", { name: "Open Ship it" }));
     const detail = within(panelDetail()!);
-    const composer = await detail.findByRole("textbox", { name: "Start a thread" });
+    const composer = await detail.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(composer, { target: { value: "Before I send" } });
     // The reader is midway through this task. Only its page should move when Edit opens.
     page.style.overflowY = "auto";
@@ -246,7 +246,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     )).toBe(true);
     fireEvent.click(detail.getByRole("tab", { name: "Planning" }));
     fireEvent.click(detail.getByRole("button", { name: "Cancel" }));
-    expect((detail.getByRole("textbox", { name: "Start a thread" }) as HTMLTextAreaElement).value).toBe("Before I send");
+    expect((detail.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Before I send");
     fireEvent.click(detail.getByRole("button", { name: "Edit" }));
     expect(detail.getByRole("tab", { name: "Details" }).getAttribute("aria-selected")).toBe("true");
   });
@@ -286,7 +286,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     const dataTransfer = { getData: (type: string) => transfer.get(type), setData: transfer.set.bind(transfer) };
     fireEvent.drop(target, { dataTransfer });
     fireEvent.click(open);
-    const comment = await within(panelDetail()!).findByRole("textbox", { name: "Start a thread" });
+    const comment = await within(panelDetail()!).findByRole("textbox", { name: "Start a comment thread" });
     expect(comment.closest("[draggable=true]")).toBeNull();
     fireEvent.dragStart(comment, { dataTransfer });
     fireEvent.drop(target, { dataTransfer });

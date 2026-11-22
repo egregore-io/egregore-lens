@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const commentPort = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
+
 const {
   mockGetProject,
   mockListSessions,
@@ -76,22 +79,17 @@ vi.mock("@/runtime", () => ({
 
 vi.mock("@/ui/design/primitives", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/ui/design/primitives")>(),
-  Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
-    React.createElement("textarea", props),
   Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>((props, ref) =>
     React.createElement("input", { ...props, ref }),
   ),
-  Disclosure: ({ label, children }: { label: React.ReactNode; children: React.ReactNode }) =>
-    React.createElement("details", null, React.createElement("summary", null, label), children),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
   Identicon: ({ className }: { className?: string }) =>
     React.createElement("svg", { className, "aria-hidden": "true" }),
 }));
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
-  const { TaskDiscussionMark, TaskDiscussionSummaries } = await importOriginal<typeof import("@/ui/extensions/host")>();
+  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = await importOriginal<typeof import("@/ui/extensions/host")>();
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -111,6 +109,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     dispose: async () => {},
   };
   return {
+    CommentThreads,
     TaskDiscussionMark,
     TaskDiscussionSummaries,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
@@ -121,7 +120,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
         storageState.set(_key, value);
       },
       // The Action Board card view's detail reads its own keys.
-      readText: () => null,
+      readText: (key: string) => storageState.has(key) ? JSON.stringify(storageState.get(key)) : null,
       writeText: () => undefined,
       remove: () => undefined,
       subscribe: () => () => undefined,
@@ -222,6 +221,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     storageState.clear();
     projectIntegrations.splice(0);
     decisionsReader.current = null;
+    commentPort.current = null;
     mockLinkFolder.mockReset();
     mockAddResource.mockReset();
   });
@@ -402,6 +402,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "metrics",
       "decisions",
       "action-board",
+      "threads",
     ]);
     // The count is read while the tab is not selected, through the same owner.
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
@@ -426,9 +427,114 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("region", { name: "Needs you" }).closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+    const threads = screen.getByRole("tab", { name: /comment threads/i });
+    expect(threads.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(threads, { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(screen.getByRole("tab", { name: "Action Board" }), { key: "ArrowLeft" });
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("counts project comment threads, filters by state, and opens the selected discussion on its task", async () => {
+    const { EMPTY_DRAFT } = await import("../action-board/actionBoardModel");
+    const { ActionBoardProjectView } = await import("../action-board/ActionBoardSurface");
+    const { listActionItems } = await import("@/ui/extensions/host");
+    const items = [
+      { id: "a1", ref: "T-2", title: "Release notes", egregoreProjectId: "project-1" },
+      { id: "a2", ref: "T-113", title: "Ship it", egregoreProjectId: "project-1" },
+      { id: "other", ref: "T-99", title: "Moved task", egregoreProjectId: "project-2" },
+    ].map(item => ({ ...EMPTY_DRAFT, ...item, createdAt: 1, updatedAt: 1, metadata: {} }));
+    storageState.set("items:cache:v2", items);
+    vi.mocked(listActionItems).mockResolvedValueOnce({ items });
+    const now = Date.now();
+    const user = { kind: "user", label: "User" };
+    const agent = { kind: "agent", label: "Trisha", id: "trisha" };
+    const summaries = [
+      { taskId: "a1", threadId: "history", state: "open", count: 1, createdAt: 10,
+        latest: { id: "asked", author: user, preview: "Please check", createdAt: now - 7_200_000 } },
+      { taskId: "a2", threadId: "previous", state: "closed", count: 8, createdAt: 30,
+        latest: { id: "done", author: agent, preview: "Shipped", createdAt: now - 60_000 } },
+      { taskId: "other", threadId: "moved", state: "open", count: 0, createdAt: now, latest: null },
+      { taskId: "a2", threadId: "target", state: "open", count: 2, createdAt: 5,
+        latest: { id: "reply", author: agent, preview: "Ready to ship?", createdAt: now - 300_000 } },
+    ];
+    let finishTaskRead!: (rows: typeof items) => void;
+    const pendingTasks = new Promise<typeof items>(resolve => { finishTaskRead = resolve; });
+    const listTaskCommentThreads = vi.fn(async () => summaries);
+    const listeners = new Set<(event: { subjectKind: string; change: string }) => void>();
+    commentPort.current = {
+      listTaskCommentThreads,
+      subscribe: (listener: (event: { subjectKind: string; change: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      listRecipients: async () => [],
+      listThreads: async () => ({
+        threads: summaries.filter(row => row.taskId === "a2").map((row, i) => ({
+          thread: { id: row.threadId, alias: `TH-${i + 1}`, entryCount: row.count, createdAt: row.createdAt,
+            state: row.state, closedAt: row.state === "closed" ? now : null, title: null, subjectAlias: "T-113" },
+          entries: [{ id: row.latest!.id, alias: `TH-${i + 1}#1`, threadId: row.threadId, number: 1, author: row.latest!.author,
+            body: row.latest!.preview, provenance: "script", createdAt: row.latest!.createdAt, delivery: [] }],
+          olderEntries: null,
+        })), olderThreads: null,
+      }),
+    };
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+        goToLabel: "Go to Action Board", Render: () => null, open: vi.fn(),
+        actionItems: { getSnapshot: () => [], subscribe: () => () => {}, refresh: () => pendingTasks },
+        ProjectView: ActionBoardProjectView,
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(<Surface contract={{
+      actions: { updateParams: mockUpdateParams }, bus: { subscribe: () => () => {} },
+      capabilities: { layout: { available: true, openSurface: mockOpenSurface },
+        project: { available: true, projectId: "project-1" }, session: { available: false } },
+    }} extension={{ id: "lens.projects" }} pane={{ params: {} }} updateParams={mockUpdateParams} />);
+    const loadingTab = screen.getByRole("tab", { name: /comment threads/i });
+    fireEvent.click(loadingTab);
+    expect(loadingTab.textContent).toBe("Threads?");
+    expect(screen.getByText("Loading comment threads…")).toBeTruthy();
+    await act(async () => finishTaskRead(items));
+    const tab = await screen.findByRole("tab", { name: /comment threads.*2 open/i });
+    expect(tab.textContent).toBe("Threads2");
+    expect(tab.querySelector(".lens-projects-tab-count")).toBeTruthy();
+    fireEvent.click(tab);
+    const list = () => within(screen.getByRole("list", { name: "Project comment threads" }));
+    const rows = () => list().getAllByRole("button");
+    expect(rows().map(row => row.querySelector(".lens-projects-comment-title")?.textContent)).toEqual(["Ship it", "Release notes"]);
+    expect(list().queryByText("Moved task")).toBeNull();
+    expect(rows()[0].textContent).toContain("T-113");
+    expect(rows()[0].textContent).toContain("Ready to ship?");
+    expect(rows()[0].querySelector("time")?.textContent).toBe("5m");
+    expect(rows()[0].querySelector("[data-avatar=identicon]")).toBeTruthy();
+    expect(within(rows()[0]).getByRole("img", { name: /2 messages.*waiting on you/i }).dataset.turn).toBe("you");
+    expect(rows()[1].querySelector("[data-avatar=user]")).toBeTruthy();
+    expect(within(rows()[1]).getByRole("img").dataset.turn).toBe("agent");
+    expect(screen.getByRole("button", { name: "Open" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Closed" }));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("Shipped");
+    expect(within(rows()[0]).getByRole("img").getAttribute("aria-label")).not.toMatch(/waiting on you/i);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(rows()).toHaveLength(3);
+    expect(tab.textContent).toBe("Threads2");
+    fireEvent.click(rows()[1]);
+    expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    const detail = await screen.findByRole("region", { name: "Ship it" });
+    const target = await within(detail).findByRole("article", { name: "Comment thread TH-2" });
+    await waitFor(() => expect(target.querySelector("details")?.open).toBe(true));
+    expect(screen.getByRole("article", { name: "Comment thread TH-1" }).querySelector("details")?.open).toBe(false);
+    expect(listTaskCommentThreads).toHaveBeenCalledWith(["a1", "a2"]);
+    fireEvent.click(tab);
+    listTaskCommentThreads.mockResolvedValue(summaries.map(row => ({ ...row, state: "closed" })));
+    act(() => listeners.forEach(notify => notify({ subjectKind: "task", change: "closed" })));
+    const empty = await screen.findByText("No open comment threads.");
+    expect(empty.classList.contains("lens-projects-home-empty")).toBe(true);
+    expect(tab.textContent).toBe("Threads0");
   });
 
   it("shows the Action Board's own project view in the Action Board tab, and Go to Action Board selects that tab", async () => {

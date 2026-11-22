@@ -18,6 +18,7 @@ import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/Comment
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
+import { TaskDiscussionSummaries } from "./TaskDiscussionMark";
 import { hasSeenTaskEntry } from "./taskDiscussionSeen";
 import { identiconMark } from "@/ui/design/primitives";
 import {
@@ -66,7 +67,7 @@ function panel(name = "Comments") {
 }
 
 function threadCard(alias: string, scope: HTMLElement = document.body) {
-  return within(scope).getByRole("article", { name: `Thread ${alias}` });
+  return within(scope).getByRole("article", { name: `Comment thread ${alias}` });
 }
 
 function commandsSince(start: number) {
@@ -155,13 +156,13 @@ describe("CommentThreads: subject and threads", () => {
     const open = await waitFor(() => threadCard("TH-2"));
     const entries = within(open).getAllByRole("listitem").filter((node) => node.matches(".lens-comments-entry"));
     expect(entries.map((node) => node.getAttribute("aria-label"))).toEqual(["Comment TH-2#1", "Comment TH-2#2"]);
-    expect(within(open).getByRole("button", { name: "Copy thread alias TH-2" })).toBeTruthy();
+    expect(within(open).getByRole("button", { name: "Copy comment thread alias TH-2" })).toBeTruthy();
     expect(within(open).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
 
     const folded = threadCard("TH-1");
     expect(folded.querySelector("details")?.hasAttribute("open")).toBe(false);
     expect(within(folded).queryByRole("textbox")).toBeNull();
-    expect(within(folded).getByRole("button", { name: "Reopen thread TH-1" })).toBeTruthy();
+    expect(within(folded).getByRole("button", { name: "Reopen comment thread TH-1" })).toBeTruthy();
   });
 
   it("copies a thread alias", async () => {
@@ -169,7 +170,7 @@ describe("CommentThreads: subject and threads", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     await openThreadWith("a1", ["Hi"]);
     render(<CommentThreads subject={subjectA} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Copy thread alias TH-1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy comment thread alias TH-1" }));
     await flush();
     expect(writeText).toHaveBeenCalledWith("TH-1");
     expect(screen.getByText("Copied")).toBeTruthy();
@@ -220,15 +221,96 @@ describe("Compact discussion", () => {
     await waitFor(() => expect(within(fold).getByRole("listitem", { name: "Comment TH-1#3" })).toBeTruthy());
   });
 
-  it("opens a fresh composer when all threads are closed", async () => {
+  it("closes and reopens from the folded discussion header without losing history or the draft", async () => {
+    const thread = await openThreadWith("a1", ["Original", "Resolved"]);
+    render(<CommentThreads subject={subjectA} presentation="discussion" />);
+    const box = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "Follow up" } });
+    const card = box.closest("article")!;
+    const fold = card.querySelector("details")!;
+    const close = within(card).getByRole("button", { name: "Close comment thread" });
+    expect(close.closest("details")).toBeNull();
+    expect(close.textContent).toBe("");
+    const start = backend.state.calls.length;
+    fireEvent.click(close);
+    const reopen = await within(card).findByRole("button", { name: "Reopen comment thread" });
+    expect(reopen.textContent).toBe("Reopen");
+    expect(reopen.closest("details")).toBeNull();
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector('summary .lens-comments-state[data-state="closed"]')?.textContent).toBe("Closed");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(fold.querySelector("summary")!);
+    expect(fold.open).toBe(true);
+    expect(within(fold).getByText("Original")).toBeTruthy();
+    fireEvent.click(reopen);
+    expect((await within(card).findByRole("textbox") as HTMLTextAreaElement).value).toBe("Follow up");
+    expect(writesSince(start)).toEqual(["comments.thread_close", "comments.thread_reopen"]);
+    const writes = backend.state.calls.slice(start).filter(({ command }) => WRITE_VERBS.test(command));
+    expect(writes.map(({ args }) => args)).toEqual([{ thread_id: thread.id }, { thread_id: thread.id }]);
+  });
+
+  it("starts a separate discussion only when explicitly requested after closing", async () => {
     const thread = await openThreadWith("a1", ["Resolved"]);
     await domain.closeCommentThread(thread.id);
     render(<CommentThreads subject={subjectA} presentation="discussion" />);
-    const box = await screen.findByPlaceholderText("Write a comment");
+    fireEvent.click(await screen.findByRole("button", { name: "New comment thread" }));
+    const box = screen.getByPlaceholderText("Write a comment");
     fireEvent.change(box, { target: { value: "Next topic" } });
     fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
     await screen.findByRole("textbox", { name: "Comment on TH-2" });
     expect((await domain.listCommentThreads({ subject: { kind: "task", taskId: "a1" } })).threads).toHaveLength(2);
+  });
+
+  it("opens the chosen discussion even when its entry is on an older page", async () => {
+    const chosen = await openThreadWith("a1", ["Selected discussion"]);
+    for (let index = 0; index < 10; index++) await openThreadWith("a1", ["Newer discussion"]);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const list = port.listThreads;
+    let release!: () => void;
+    const olderPage = new Promise<void>((resolve) => { release = resolve; });
+    const loading = vi.spyOn(port, "listThreads").mockImplementation(async (subject, options) => {
+      if (options?.olderThan != null) await olderPage;
+      return list(subject, options);
+    });
+    render(
+      <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: "a1", threadId: chosen.id }}>
+        <TaskDiscussionSummaries tasks={[]}>
+          <CommentThreads port={port} subject={subjectA} presentation="discussion" />
+        </TaskDiscussionSummaries>
+      </TaskDiscussionSummaries>,
+    );
+    await waitFor(() => expect(loading.mock.calls.some(([, options]) => options?.olderThan != null)).toBe(true));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await act(async () => release());
+    const selected = await screen.findByRole("article", { name: "Comment thread TH-1" });
+    expect(selected.querySelector("details")?.open).toBe(true);
+    expect(within(selected).getByRole("textbox", { name: "Comment on TH-1" })).toBeTruthy();
+    expect(document.querySelectorAll("details[open]")).toHaveLength(1);
+  });
+
+  it("leaves the next older page to an explicit retry after a failed project handoff read", async () => {
+    const chosen = await openThreadWith("a1", ["Earlier discussion"]);
+    for (let index = 0; index < 10; index++) await openThreadWith("a1", ["Later discussion"]);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const list = port.listThreads;
+    let olderReads = 0;
+    vi.spyOn(port, "listThreads").mockImplementation(async (subject, options) => {
+      if (options?.olderThan != null && ++olderReads === 1) throw new Error("Page unavailable");
+      return list(subject, options);
+    });
+    render(
+      <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: "a1", threadId: chosen.id }}>
+        <CommentThreads port={port} subject={subjectA} presentation="discussion" />
+      </TaskDiscussionSummaries>,
+    );
+    await screen.findByText("Could not load older comment threads.");
+    await flush();
+    expect(olderReads).toBe(1);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show older comment threads" }));
+    const detail = await screen.findByRole("article", { name: "Comment thread TH-1" });
+    expect(detail.querySelector("details")?.open).toBe(true);
+    expect(olderReads).toBe(2);
   });
 });
 
@@ -353,16 +435,16 @@ describe("CommentThreads: live updates", () => {
 describe("CommentThreads: drafts across subjects", () => {
   it("keeps a new-thread draft with its subject when one panel switches subjects", async () => {
     const view = render(<CommentThreads subject={subjectA} />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Idea for A" },
     });
     view.rerender(<CommentThreads subject={subjectB} />);
     await waitFor(() =>
-      expect((screen.getByRole("textbox", { name: "Start a thread" }) as HTMLTextAreaElement).value).toBe(""),
+      expect((screen.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe(""),
     );
     view.rerender(<CommentThreads subject={subjectA} />);
     await waitFor(() =>
-      expect((screen.getByRole("textbox", { name: "Start a thread" }) as HTMLTextAreaElement).value).toBe(
+      expect((screen.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe(
         "Idea for A",
       ),
     );
@@ -406,14 +488,14 @@ describe("CommentThreads: writing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Not saved: this thread is closed. Reopen it to add a comment.");
+    expect(alert.textContent).toContain("Not saved: this comment thread is closed. Reopen it to add a comment.");
     expect(alert.textContent).toContain(`comment thread is closed: ${thread.id}`);
     // The panel learns the thread is closed: no composer, and Reopen keeps the text.
     await waitFor(() => expect(threadCard("TH-1").getAttribute("data-state")).toBe("closed"));
     expect(screen.queryByRole("textbox", { name: "Comment on TH-1" })).toBeNull();
 
     const before = backend.state.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Reopen thread TH-1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen comment thread TH-1" }));
     const reopened = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     expect((reopened as HTMLTextAreaElement).value).toBe("Too late?");
     await flush();
@@ -427,15 +509,15 @@ describe("CommentThreads: writing", () => {
   it("closes a thread and starts a new one after it", async () => {
     await openThreadWith("a1", ["Round one"]);
     render(<CommentThreads subject={subjectA} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Close thread TH-1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close comment thread TH-1" }));
     await waitFor(() => expect(threadCard("TH-1").getAttribute("data-state")).toBe("closed"));
     expect(screen.queryByRole("textbox", { name: "Comment on TH-1" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "New thread" }));
-    const box = screen.getByRole("textbox", { name: "First comment of a new thread" });
+    fireEvent.click(screen.getByRole("button", { name: "New comment thread" }));
+    const box = screen.getByRole("textbox", { name: "First comment of a new comment thread" });
     await waitFor(() => expect(document.activeElement).toBe(box));
     fireEvent.change(box, { target: { value: "Round two" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
 
     const fresh = await waitFor(() => threadCard("TH-2"));
     await waitFor(() => expect(within(fresh).getByText("Round two")).toBeTruthy());
@@ -448,9 +530,9 @@ describe("CommentThreads: writing", () => {
 
   it("starts the first thread from the empty panel", async () => {
     render(<CommentThreads subject={subjectA} />);
-    const box = await screen.findByRole("textbox", { name: "Start a thread" });
+    const box = await screen.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(box, { target: { value: "Kick off" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await waitFor(() => expect(within(threadCard("TH-1")).getByText("Kick off")).toBeTruthy());
     expect(backend.state.calls.find((call) => call.command === "comments.thread_open")?.args).toEqual({
       subject: { kind: "task", v: 1, taskId: "a1" },
@@ -478,7 +560,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     render(<CommentThreads subject={subjectA} />);
     const row = await screen.findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(row).getByText("trisha")).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Posted with the thread reply script" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Posted with the comment thread reply script" })).toBeTruthy();
     expect(within(row).queryByRole("button", { name: RELAY_PROVENANCE_LABEL })).toBeNull();
   });
 
@@ -626,9 +708,9 @@ describe("CommentThreads: pagination", () => {
     render(<CommentThreads subject={subjectA} />);
 
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(10));
-    fireEvent.click(screen.getByRole("button", { name: "Show older threads" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show older comment threads" }));
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(12));
-    expect(screen.queryByRole("button", { name: "Show older threads" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show older comment threads" })).toBeNull();
 
     const oldest = threadCard("TH-1");
     expect(within(oldest).queryByText("Comment 5")).toBeNull();
@@ -671,7 +753,7 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
     expect(await screen.findByText("This task was deleted.")).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Kept")).toBeTruthy());
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Close thread|New thread|Send/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Close comment thread|New comment thread|Send/ })).toBeNull();
   });
 
   it("turns read-only when the task is deleted with its threads", async () => {
@@ -695,9 +777,9 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
 
   it("turns read-only when the backend says the subject does not exist", async () => {
     render(<CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />);
-    const box = await screen.findByRole("textbox", { name: "Start a thread" });
+    const box = await screen.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(box, { target: { value: "Anyone?" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     expect((await screen.findByRole("alert")).textContent).toContain("action item not found: ghost");
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
     expect(
@@ -709,10 +791,10 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
     const view = render(
       <CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />,
     );
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Anyone?" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await screen.findByText("This task is no longer available. Its comments are read-only.");
     expect(screen.queryByText(STORE_UNAVAILABLE_TEXT)).toBeNull();
     view.unmount();
@@ -837,7 +919,7 @@ describe("CommentThreads: unavailable subjects, read-only views and isolation", 
     expect(within(legacy).getByText("Older note")).toBeTruthy();
     expect(within(legacy).queryByRole("textbox")).toBeNull();
     expect(
-      within(legacy).queryByRole("button", { name: /Send|Close thread|Reopen|New thread/ }),
+      within(legacy).queryByRole("button", { name: /Send|Close comment thread|Reopen|New comment thread/ }),
     ).toBeNull();
   });
 });
@@ -852,11 +934,11 @@ describe("CommentThreads: a refused comment store", () => {
     render(<CommentThreads subject={subjectA} />);
     const box = await screen.findByRole("textbox", { name: "Comment on TH-11" });
     fireEvent.change(box, { target: { value: "Unsent thought" } });
-    fireEvent.click(screen.getByRole("button", { name: "New thread" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "First comment of a new thread" }), {
+    fireEvent.click(screen.getByRole("button", { name: "New comment thread" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "First comment of a new comment thread" }), {
       target: { value: "New idea" },
     });
-    expect(screen.getByRole("button", { name: "Show older threads" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show older comment threads" })).toBeTruthy();
     expect(within(threadCard("TH-11")).getByRole("button", { name: "Show earlier comments" })).toBeTruthy();
 
     backend.comments.refuse(REFUSED_REASON);
@@ -873,7 +955,7 @@ describe("CommentThreads: a refused comment store", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(
       screen.queryByRole("button", {
-        name: /Send|Close thread|Reopen|New thread|Show older|Show earlier|Cancel|recipient/i,
+        name: /Send|Close comment thread|Reopen|New comment thread|Show older|Show earlier|Cancel|recipient/i,
       }),
     ).toBeNull();
     // The drafts are kept and shown as not sendable now.
@@ -892,7 +974,7 @@ describe("CommentThreads: a refused comment store", () => {
     expect(await screen.findByText(STORE_UNAVAILABLE_TEXT)).toBeTruthy();
     expect(panel().textContent).toContain(`comment store unavailable: ${REFUSED_REASON}`);
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Send|New thread/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send|New comment thread/ })).toBeNull();
     // It is not known to be empty, so it does not say so.
     expect(screen.queryByText("No comments.")).toBeNull();
     expect(screen.queryByText("Loading comments")).toBeNull();
@@ -901,11 +983,11 @@ describe("CommentThreads: a refused comment store", () => {
 
   it("does not send a new thread's first comment when the refusal arrives while the open is out", async () => {
     render(<CommentThreads subject={subjectA} />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Kick off" },
     });
     backend.comments.hold("comments.thread_open");
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await flush();
     expect(backend.comments.heldCount("comments.thread_open")).toBe(1);
 
@@ -1257,7 +1339,7 @@ describe("CommentThreads: visual rows and states", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(
       screen.queryByRole("button", {
-        name: /Send|Close thread|Reopen|New thread|Show older|Show earlier|Cancel|recipient/i,
+        name: /Send|Close comment thread|Reopen|New comment thread|Show older|Show earlier|Cancel|recipient/i,
       }),
     ).toBeNull();
     // The draft is kept, marked by a lock whose name and tooltip say so.
@@ -1276,10 +1358,10 @@ describe("CommentThreads: visual rows and states", () => {
 
   it("keeps a missing subject distinct from a refused store", async () => {
     render(<CommentThreads subject={{ kind: "task", taskId: "ghost", alias: "T-9", title: "Ghost" }} />);
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Anyone?" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     const missing = await screen.findByText("This task is no longer available. Its comments are read-only.");
     const state = missing.closest<HTMLElement>('[role="status"]');
     expect(state?.dataset.reason).toBe("subject");
@@ -1403,7 +1485,7 @@ describe("CommentThreads: one announcement and focus on a refused store", () => 
 
     // A focused control that stays in the panel keeps the focus.
     render(<CommentThreads subject={subjectA} />);
-    const copy = await within(panel()).findByRole("button", { name: "Copy thread alias TH-1" });
+    const copy = await within(panel()).findByRole("button", { name: "Copy comment thread alias TH-1" });
     act(() => copy.focus());
     backend.comments.refuse(REFUSED_REASON);
     refreshA1();
@@ -1430,11 +1512,11 @@ describe("CommentThreads: one announcement and focus on a refused store", () => 
         <CommentThreads subject={subjectA} />
       </Bridge>,
     );
-    fireEvent.change(await screen.findByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Kick off" },
     });
     backend.comments.hold("comments.thread_open");
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await flush();
     backend.comments.refuse(REFUSED_REASON);
     refreshA1();
@@ -1736,7 +1818,7 @@ describe("CommentThreads: send intent, quiet automatic focus, one name, recovery
     await openThreadWith("a1", ["About A"]);
     await openThreadWith("b1", ["About B"]);
     const view = render(<CommentThreads subject={subjectA} />);
-    const copy = await within(panel()).findByRole("button", { name: "Copy thread alias TH-1" });
+    const copy = await within(panel()).findByRole("button", { name: "Copy comment thread alias TH-1" });
     backend.comments.refuse(REFUSED_REASON);
     refreshA1();
     await within(panel()).findByRole("button", { name: STORE_DETAILS_LABEL });

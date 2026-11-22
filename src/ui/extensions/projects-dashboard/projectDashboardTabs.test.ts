@@ -15,14 +15,15 @@ describe("project dashboard tabs", () => {
   // Tab selection is view state: it is not persisted or restored (the
   // surface restores only projectId), so a project switch and a remount
   // always start at Overview, whatever tab was open.
-  it("lists Overview, Metrics, Decisions and Action Board in that order", () => {
-    expect(PROJECT_DASHBOARD_TABS).toEqual(["overview", "metrics", "decisions", "action-board"]);
+  it("lists Threads after the existing project tabs", () => {
+    expect(PROJECT_DASHBOARD_TABS).toEqual(["overview", "metrics", "decisions", "action-board", "threads"]);
     expect(Object.isFrozen(PROJECT_DASHBOARD_TABS)).toBe(true);
     expect(PROJECT_DASHBOARD_TABS.map(projectDashboardTabLabel)).toEqual([
       "Overview",
       "Metrics",
       "Decisions",
       "Action Board",
+      "Threads",
     ]);
   });
 });

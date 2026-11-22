@@ -108,38 +108,56 @@
     display: none;
   }
 
+  /* An unavailable state: an icon, then short words (C40 rule 10). */
   .lens-comments-unavailable {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-sm);
-    padding: var(--lens-space-2);
+    padding: var(--lens-space-1) var(--lens-space-2);
     color: var(--lens-text-secondary);
   }
 
-  /* A refused comment store: the copy, then the backend's reason. */
+  /* A refused comment store: lock, "Comments are read-only", info button. */
   .lens-comments-unavailable[data-reason="store"] {
-    display: flex;
-    flex-direction: column;
-    gap: var(--lens-space-1);
     border-color: var(--lens-status-warning);
   }
 
-  .lens-comments-unavailable-detail {
+  .lens-comments-unavailable-text {
+    min-width: 0;
+  }
+
+  .lens-comments-state-icon {
+    flex: none;
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
     color: var(--lens-text-muted);
-    overflow-wrap: anywhere;
+  }
+
+  .lens-comments-unavailable[data-reason="store"] .lens-comments-state-icon {
+    color: var(--lens-status-warning);
+  }
+
+  /* Announced with its status region, not drawn. */
+  .lens-comments-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .lens-comments-draft-kept {
     display: flex;
-    flex-direction: column;
-    gap: var(--lens-space-1);
+    align-items: flex-start;
+    gap: var(--lens-space-2);
     border: 1px dashed var(--lens-border-default);
     border-radius: var(--lens-radius-sm);
     padding: var(--lens-space-2);
     font-size: var(--lens-text-xs);
-  }
-
-  .lens-comments-draft-kept-label {
-    color: var(--lens-text-muted);
   }
 
   .lens-comments-draft-kept-text {
@@ -287,27 +305,9 @@
     font-weight: var(--lens-font-weight-regular);
   }
 
-  .lens-comments-provenance-toggle {
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-comments-provenance-note {
-    margin: 0;
-    border-radius: var(--lens-radius-sm);
-    background: var(--lens-surface-inset);
-    padding: var(--lens-space-1) var(--lens-space-2);
-    color: var(--lens-text-secondary);
-    font-size: var(--lens-text-xs);
-    line-height: var(--lens-line-normal);
-  }
-
-  .lens-comments-provenance-note[hidden] {
-    display: none;
-  }
-
   .lens-comments-entry-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
     gap: var(--lens-space-2);
   }
@@ -316,7 +316,97 @@
     font-weight: 600;
   }
 
-  .lens-comments-badge,
+  /* The author's avatar: decorative beside the name. */
+  .lens-comments-avatar {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    border-radius: var(--lens-radius-sm);
+    overflow: hidden;
+  }
+
+  .lens-comments-avatar[data-avatar="user"],
+  .lens-comments-avatar[data-avatar="unknown"] {
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-comments-avatar[data-avatar="unknown"] {
+    border: 1px dashed var(--lens-border-default);
+    color: var(--lens-text-muted);
+  }
+
+  /* A door reply's recipient mark: the shared muted treatment, never verified-looking. */
+  .lens-comments-avatar[data-tone="muted"] {
+    filter: grayscale(1);
+    opacity: var(--lens-mark-muted-opacity);
+  }
+
+  .lens-comments-avatar-mark {
+    width: 100%;
+    height: 100%;
+  }
+
+  .lens-comments-avatar-glyph {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  /* Provenance and info icons: buttons whose names say what they mean. */
+  .lens-comments-mark {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-mark[data-provenance="unrecognised"] {
+    color: var(--lens-status-warning);
+  }
+
+  .lens-comments-mark-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-comments-hint-mark {
+    flex: none;
+    display: inline-flex;
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-hint-mark:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 1px var(--lens-border-focus);
+  }
+
+  /* The popover an icon opens: its meaning, then any explanation. */
+  .lens-comments-explain {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-normal);
+  }
+
+  .lens-comments-explain-title {
+    margin: 0;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-comments-explain-note,
+  .lens-comments-explain-detail {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-comments-explain-detail {
+    color: var(--lens-text-muted);
+  }
+
   .lens-comments-time {
     color: var(--lens-text-muted);
     font-size: var(--lens-text-xs);

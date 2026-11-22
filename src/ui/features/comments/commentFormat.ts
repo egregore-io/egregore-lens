@@ -4,33 +4,53 @@ import type {
   CommentSubjectInput,
 } from "@/ports/comments/CommentsPort";
 
+// Every visible, accessible or tooltip string of the panel's provenance and
+// read-only states, one constant each, so wording is a one-line change.
+
 /** The quiet marker for a user comment with no recorded receipt. */
 export const NOT_SENT_MARKER = "Saved here. Not sent to an agent yet.";
 
+/** Accessible name and tooltip of the verified relay icon. */
+export const RELAY_PROVENANCE_LABEL = "Sent by the agent over Nexus";
+
+/** Tooltip and popover title of the local reply command icon. */
+export const REPLY_DOOR_TOOLTIP = "Answered with the Lens reply command";
+
 /**
- * PROVISIONAL copy (the product owner may reword it; this is the one place).
- * The provenance note of a reply accepted by the local reply command: honest
+ * The popover note of a reply accepted by the local reply command: honest
  * about possession of the reply key and local-user access, never claiming
- * which process or agent wrote it.
+ * which process or agent wrote it. Shown only when its icon is activated.
  */
 export const REPLY_DOOR_PROVENANCE_NOTE =
   "Accepted from a local reply command that held this comment's reply key, run under your user account in this Lens profile. Lens cannot verify which process or agent wrote it.";
 
+/** Accessible name, tooltip and popover title of the unrecognised-source icon. */
+export const UNRECOGNISED_SOURCE_TEXT = "Unrecognised source";
+
+/** The name shown for an unrecognised row (its stored label never is). */
+export const UNKNOWN_AUTHOR_NAME = "Unknown";
+
+/** The compact banner while this profile's comment store is refused. */
+export const STORE_READ_ONLY_TEXT = "Comments are read-only";
+
 /**
- * PROVISIONAL copy (the product owner may reword it; this is the one place).
- * The panel while this profile's comment store is refused. It does not say
- * "nothing was changed": a write already out may have committed.
+ * PROVISIONAL copy (a new short string; the product owner may reword it).
+ * Accessible name and tooltip of the banner's info button.
+ */
+export const STORE_DETAILS_LABEL = "Why comments are read-only";
+
+/**
+ * The full explanation of a refused comment store, announced with the
+ * banner and shown in its info popover with the backend's reason. It does
+ * not say "nothing was changed": a write already out may have committed.
  */
 export const STORE_UNAVAILABLE_TEXT =
   "Comments are unavailable in this Lens profile right now. The comment store could not be opened safely, so comments are read-only. Other features keep working.";
 
-/** A comment whose stored provenance is not one Lens recognises. */
-export const UNRECOGNISED_SOURCE_TEXT = "Unrecognised source";
-
-/** Label of a draft kept, not sendable, while the comment store is refused. */
+/** Accessible name and tooltip of the lock on a draft kept, not sendable, while the store is refused. */
 export const KEPT_DRAFT_LABEL = "Unsent text, kept while comments are unavailable";
 
-/** The author line of a reply accepted by the local reply command. */
+/** Accessible name of the local reply command icon: the full phrase. */
 export function replyDoorAuthorText(label: string): string {
   return `Reply for ${label} via Lens reply command`;
 }

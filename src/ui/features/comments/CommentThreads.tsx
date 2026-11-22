@@ -16,13 +16,15 @@ import {
   settleCommentDraft,
   type CommentDrafts,
 } from "./commentDrafts";
-import { NOT_SENT_MARKER, STORE_UNAVAILABLE_TEXT, unavailableText } from "./commentFormat";
+import { NOT_SENT_MARKER, unavailableText } from "./commentFormat";
 import {
   CommentComposer,
   CommentKeptDraft,
   CommentNoticeLine,
+  CommentStoreReadOnly,
   CommentSubjectChip,
   CommentThreadCard,
+  CommentUnavailableLine,
   useFocusRequest,
 } from "./CommentThreadParts";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
@@ -219,16 +221,12 @@ function CommentThreadsPanel({
         ) : null}
       </header>
       <CommentSubjectChip subject={subject} />
-      {storeRefused ? (
-        <div className="lens-comments-unavailable" data-reason="store" role="status">
-          <span>{STORE_UNAVAILABLE_TEXT}</span>
-          <span className="lens-comments-unavailable-detail">{storeRefused.reason}</span>
-        </div>
-      ) : null}
+      {storeRefused ? <CommentStoreReadOnly reason={storeRefused.reason} /> : null}
       {unavailable ? (
-        <p className="lens-comments-unavailable" role="status">
-          {unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
-        </p>
+        <CommentUnavailableLine
+          reason={unavailableReason || port ? "subject" : "port"}
+          text={unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
+        />
       ) : null}
       {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
       {showNewComposer ? (

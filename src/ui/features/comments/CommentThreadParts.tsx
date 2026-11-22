@@ -7,7 +7,30 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Button, Disclosure, Textarea } from "@/ui/design/primitives";
+import {
+  CircleHelp,
+  CircleSlash,
+  Info,
+  Lock,
+  RadioTower,
+  SquareTerminal,
+  TriangleAlert,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  Button,
+  Disclosure,
+  Identicon,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Textarea,
+  TooltipContent,
+  TooltipProvider,
+  TooltipRoot,
+  TooltipTrigger,
+} from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type {
   CommentEntryView,
@@ -18,7 +41,13 @@ import type {
 import {
   KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
+  RELAY_PROVENANCE_LABEL,
   REPLY_DOOR_PROVENANCE_NOTE,
+  REPLY_DOOR_TOOLTIP,
+  STORE_DETAILS_LABEL,
+  STORE_READ_ONLY_TEXT,
+  STORE_UNAVAILABLE_TEXT,
+  UNKNOWN_AUTHOR_NAME,
   UNRECOGNISED_SOURCE_TEXT,
   deliveryWords,
   fullTime,
@@ -104,39 +133,162 @@ export function CommentNoticeLine({
 }
 
 /**
- * One comment. Its author line follows the port's explicit provenance cases:
- * the user, a verified relay agent, a reply for a recipient via the Lens reply
- * command (with its provenance note), or an unrecognised source (no stored
- * label is shown as an identity).
+ * An icon button whose meaning is in its accessible name and in a tooltip on
+ * hover and keyboard focus, and whose explanation opens in a popover on click,
+ * Enter or Space (a native button). Escape closes the popover and focus
+ * returns to the button. Nothing it says is hover-only.
+ */
+function CommentExplainButton({
+  icon: Icon,
+  name,
+  tooltip,
+  title,
+  provenance,
+  children,
+}: {
+  icon: LucideIcon;
+  /** Accessible name: states the meaning on its own. */
+  name: string;
+  /** Hover and focus text. */
+  tooltip: string;
+  /** The popover's first line, which labels it. */
+  title: string;
+  /** Which provenance case the icon stands for (entry rows only). */
+  provenance?: "relay" | "reply_door" | "unrecognised";
+  children?: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <TooltipProvider>
+      <Popover>
+        <TooltipRoot>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="lens-comments-mark"
+                aria-label={name}
+                data-provenance={provenance}
+              >
+                <Icon aria-hidden="true" className="lens-comments-mark-icon" />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent>{tooltip}</TooltipContent>
+        </TooltipRoot>
+        <PopoverContent align="start" className="lens-comments-explain" aria-labelledby={titleId}>
+          <p id={titleId} className="lens-comments-explain-title">
+            {title}
+          </p>
+          {children}
+        </PopoverContent>
+      </Popover>
+    </TooltipProvider>
+  );
+}
+
+/** A standalone icon: its meaning is its accessible name and its tooltip (hover and focus). */
+function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
+  return (
+    <TooltipProvider>
+      <TooltipRoot>
+        <TooltipTrigger asChild>
+          <span role="img" aria-label={label} tabIndex={0} className="lens-comments-hint-mark">
+            <Icon aria-hidden="true" className="lens-comments-mark-icon" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </TooltipRoot>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * The author's avatar, decorative beside the name. An agent row draws the
+ * identicon from the stored author id (else the label); a door reply's is
+ * muted, so a captured recipient's mark never reads as verified authorship.
+ * The user gets a neutral user glyph; an unrecognised row a placeholder.
+ */
+function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
+  if (author.kind === "agent" || author.kind === "reply_door") {
+    return (
+      <span
+        className="lens-comments-avatar"
+        data-avatar="identicon"
+        data-tone={author.kind === "reply_door" ? "muted" : undefined}
+        aria-hidden="true"
+      >
+        <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
+      </span>
+    );
+  }
+  const user = author.kind === "user";
+  const Glyph = user ? UserRound : CircleHelp;
+  return (
+    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true">
+      <Glyph aria-hidden="true" className="lens-comments-avatar-glyph" />
+    </span>
+  );
+}
+
+/** One icon per non-user provenance case, distinct by shape and by name. */
+function CommentProvenanceMark({ author }: { author: CommentEntryView["author"] }) {
+  switch (author.kind) {
+    case "agent":
+      return (
+        <CommentExplainButton
+          icon={RadioTower}
+          provenance="relay"
+          name={RELAY_PROVENANCE_LABEL}
+          tooltip={RELAY_PROVENANCE_LABEL}
+          title={RELAY_PROVENANCE_LABEL}
+        />
+      );
+    case "reply_door":
+      return (
+        <CommentExplainButton
+          icon={SquareTerminal}
+          provenance="reply_door"
+          name={replyDoorAuthorText(author.label)}
+          tooltip={REPLY_DOOR_TOOLTIP}
+          title={REPLY_DOOR_TOOLTIP}
+        >
+          <p className="lens-comments-explain-note">{REPLY_DOOR_PROVENANCE_NOTE}</p>
+        </CommentExplainButton>
+      );
+    case "unrecognised":
+      return (
+        <CommentExplainButton
+          icon={TriangleAlert}
+          provenance="unrecognised"
+          name={UNRECOGNISED_SOURCE_TEXT}
+          tooltip={UNRECOGNISED_SOURCE_TEXT}
+          title={UNRECOGNISED_SOURCE_TEXT}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * One comment: avatar, name, provenance icon, time and alias. It follows the
+ * port's explicit provenance cases: the user (no icon), a verified relay
+ * agent, a reply for a recipient via the Lens reply command, or an
+ * unrecognised source (shown as "Unknown"; no stored label is shown).
  */
 export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
-  const kind = entry.author.kind;
-  const [noteOpen, setNoteOpen] = useState(false);
-  const noteId = useId();
-  const door = kind === "reply_door";
+  const { author } = entry;
+  const kind = author.kind;
   return (
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
+        <CommentAuthorAvatar author={author} />
         <span className="lens-comments-author">
-          {door
-            ? replyDoorAuthorText(entry.author.label)
-            : kind === "unrecognised"
-              ? UNRECOGNISED_SOURCE_TEXT
-              : entry.author.label}
+          {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
         </span>
-        {kind === "agent" ? <span className="lens-comments-badge">Agent, via relay</span> : null}
-        {door ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="lens-comments-provenance-toggle"
-            aria-expanded={noteOpen}
-            aria-controls={noteId}
-            onClick={() => setNoteOpen((open) => !open)}
-          >
-            About this reply
-          </Button>
-        ) : null}
+        <CommentProvenanceMark author={author} />
         <time
           className="lens-comments-time"
           dateTime={isoTime(entry.createdAt)}
@@ -146,23 +298,54 @@ export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
         </time>
         <span className="lens-comments-entry-alias">{entry.alias}</span>
       </div>
-      {door ? (
-        <p id={noteId} className="lens-comments-provenance-note" hidden={!noteOpen}>
-          {REPLY_DOOR_PROVENANCE_NOTE}
-        </p>
-      ) : null}
       <p className="lens-comments-body">{entry.body}</p>
       {entry.provenance === "local" ? <CommentDeliveryNote entry={entry} /> : null}
     </li>
   );
 }
 
-/** A draft kept while comments are read-only: shown, never sendable from here. */
+/**
+ * A refused comment store, compact: a lock and "Comments are read-only". The
+ * full sentences and the backend's reason are announced with the status
+ * region (a visually hidden line) and shown in the info button's popover.
+ */
+export function CommentStoreReadOnly({ reason }: { reason: string }) {
+  return (
+    <div className="lens-comments-unavailable" data-reason="store" role="status">
+      <Lock aria-hidden="true" data-icon="lock" className="lens-comments-state-icon" />
+      <span className="lens-comments-unavailable-text">{STORE_READ_ONLY_TEXT}</span>
+      <span className="lens-comments-sr-only">
+        <span>{STORE_UNAVAILABLE_TEXT}</span> <span>{reason}</span>
+      </span>
+      <CommentExplainButton
+        icon={Info}
+        name={STORE_DETAILS_LABEL}
+        tooltip={STORE_DETAILS_LABEL}
+        title={STORE_READ_ONLY_TEXT}
+      >
+        <p className="lens-comments-explain-note">{STORE_UNAVAILABLE_TEXT}</p>
+        <p className="lens-comments-explain-detail">{reason}</p>
+      </CommentExplainButton>
+    </div>
+  );
+}
+
+/** An unavailable subject (or no comments port): its own words, with a distinct icon. */
+export function CommentUnavailableLine({ text, reason }: { text: string; reason: "subject" | "port" }) {
+  return (
+    <p className="lens-comments-unavailable" data-reason={reason} role="status">
+      <CircleSlash aria-hidden="true" className="lens-comments-state-icon" />
+      <span>{text}</span>
+    </p>
+  );
+}
+
+/** A draft kept while comments are read-only: shown with a lock, never sendable from here. */
 export function CommentKeptDraft({ text }: { text: string }) {
   if (!text.trim()) return null;
   return (
     <div className="lens-comments-draft-kept" role="note" aria-label={KEPT_DRAFT_LABEL}>
-      <span className="lens-comments-draft-kept-label">{KEPT_DRAFT_LABEL}</span>
+      <CommentHintMark icon={Lock} label={KEPT_DRAFT_LABEL} />
       <p className="lens-comments-draft-kept-text">{text}</p>
     </div>
   );

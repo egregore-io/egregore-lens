@@ -120,24 +120,49 @@ It must behave as follows; each line is tested.
    says the comment is saved, never sent or delivered. A user comment with no
    recorded receipt shows "Saved here. Not sent to an agent yet." A recorded
    receipt shows its own state; `unknown` (or any unrecognised state) is never
-   presented as sent.
+   presented as sent. These delivery states stay as visible words, never
+   folded into an icon.
 5. Recipients are shown read-only, as the thread's selection ("Selected for
    this thread"), and only when the thread has some. They are never shown as
    proof of delivery. There is no recipient picker.
 6. No pending send and no replay: reopening a thread sends nothing and
    queues nothing; nothing in the UI calls a send, admit or relay verb.
-7. Provenance is shown by the port's four cases and nothing else. Agent rows
-   ("Agent, via relay") appear only for verified relay ingress; the UI has
-   no way to create one. A reply accepted by the local reply command reads
-   "Reply for <label> via Lens reply command", with "About this reply": a
-   real button (`aria-expanded`, `aria-controls`) that discloses the
-   provenance note (possession of the comment's reply key and local-user
-   access in this profile, not which process or agent wrote it). It is
-   never shown as the user, never as "Agent, via relay", never as verified
-   or authenticated, has no delivery marker, and never shows the capability
-   id. Any other provenance reads "Unrecognised source"; no stored label is
-   shown for it as an identity. The note's copy is provisional, in one
-   constant (`REPLY_DOOR_PROVENANCE_NOTE`, `commentFormat.ts`).
+7. Provenance is shown by the port's four cases and nothing else, visually:
+   every comment shows an avatar and a name, then at most one provenance
+   icon, then its time and alias. No provenance phrase or explanation is
+   inline in the row.
+   - Avatars are decorative beside the name. The user: a neutral user glyph
+     and the stored name. A verified relay agent and a door reply: the shared
+     identicon (`Identicon` from `@/ui/design/primitives`, never a plugin
+     import) seeded from the view's stored author `id`, else the label.
+     That id is not qualified by source, so marks can collide across
+     sources: the same mark never claims the same identity. A door reply's
+     identicon takes the shared muted treatment, so a captured recipient's
+     mark never reads as verified authorship. An unrecognised row: a
+     placeholder and the name "Unknown"; no stored label or id is shown (or
+     present in the view).
+   - Icons are distinct by shape and by accessible name, never by colour
+     alone: the user has none; a verified relay has a relay icon named "Sent
+     by the agent over Nexus" (tooltip the same); a door reply has a terminal
+     icon named "Reply for <label> via Lens reply command" with the tooltip
+     "Answered with the Lens reply command", whose popover holds the
+     provenance note (possession of the comment's reply key and local-user
+     access in this profile, not which process or agent wrote it); an
+     unrecognised source has a warning icon named "Unrecognised source"
+     (tooltip the same). Agent rows appear only for verified relay ingress;
+     the UI has no way to create one. A door reply is never shown as the
+     user, never as a relay, never as verified or authenticated, has no
+     delivery marker, and never shows the capability id.
+   - Each icon is a native button: its tooltip shows on hover and on
+     keyboard focus, and click, Enter or Space opens its popover (the
+     `Popover` primitive: `aria-expanded`, `aria-controls` naming the
+     popover, a dialog labelled by its first line, which restates the
+     meaning). Escape closes it and focus returns to the button. Nothing is
+     hover-only: the accessible name and the popover carry every tooltip's
+     meaning.
+   - Copy: one constant each in `commentFormat.ts` (`RELAY_PROVENANCE_LABEL`,
+     `replyDoorAuthorText`, `REPLY_DOOR_TOOLTIP`, `REPLY_DOOR_PROVENANCE_NOTE`,
+     `UNRECOGNISED_SOURCE_TEXT`, `UNKNOWN_AUTHOR_NAME`).
 8. Drafts belong to the user, per subject and thread (or per subject for a
    new thread). A draft typed in one thread or subject never appears in
    another; refreshes, change events and thread list changes never write over
@@ -152,6 +177,8 @@ It must behave as follows; each line is tested.
     - An unavailable subject (the host says so, the backend answers "not
       found", or the subject was deleted with its threads) shows "This task
       is no longer available" (or the file range's line) and is read-only.
+      Its words are unchanged; it has its own icon, distinct from the
+      store's lock.
     - A refused comment store (`store_unavailable` from any operation:
       first, replacement or change-event read, older page, recipient read,
       open, append, close, reopen) latches the owner that started it (the
@@ -159,10 +186,15 @@ It must behave as follows; each line is tested.
       list had superseded that read: a refusal is evidence about the store,
       so it latches before stale content is dropped (a superseded ordinary
       error is still dropped). A refusal answered for an owner that is no
-      longer current never latches the current one. The panel shows its
-      copy (provisional, one constant: `STORE_UNAVAILABLE_TEXT`,
-      `commentFormat.ts`; it never claims nothing was changed) with the
-      backend's reason as a detail line. While latched, the new-thread and
+      longer current never latches the current one. The panel shows a
+      compact banner: a lock icon and "Comments are read-only"
+      (`STORE_READ_ONLY_TEXT`) in a `role="status"` region that also
+      carries, visually hidden, the full sentences (`STORE_UNAVAILABLE_TEXT`;
+      they never claim nothing was changed) and the backend's reason, so both
+      are announced with the banner. An info button named "Why comments are
+      read-only" (`STORE_DETAILS_LABEL`, tooltip the same, on hover and
+      focus) opens a popover with those sentences and the reason; Escape
+      closes it and focus returns to the button. While latched, the new-thread and
       reply composers, Send,
       Close/Reopen, New thread, the "Start a thread" empty state, "Show
       older threads" and "Show earlier comments" are hidden (the panel has
@@ -172,7 +204,10 @@ It must behave as follows; each line is tested.
       returns: a refusal that arrived meanwhile means it is never sent (the
       open's result stands). Writes already dispatched keep their actual
       result; nothing is resent, retried or polled. Loaded threads and
-      comments stay; drafts stay in memory, shown read-only as kept text.
+      comments stay; drafts stay in memory, shown read-only as kept text
+      marked by a focusable lock whose accessible name and tooltip are
+      "Unsent text, kept while comments are unavailable"
+      (`KEPT_DRAFT_LABEL`).
       It opens only when a full refresh (a change event or a replacement
       read) that started after the latest refusal has its page adopted for
       the same current owner: the replacement state is built first, and the
@@ -211,13 +246,21 @@ It must behave as follows; each line is tested.
   after close and focus; plain-text bodies; relay-only agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
-  ports; the read-only list. Provenance: the door reply's wording and
-  disclosed note, no capability id in the markup, unrecognised rows. A
-  refused store: its copy and reason, no composer, actions or paging, content
-  and drafts kept, zero writes and no retry; the missing-subject copy kept
-  distinct; an open in flight when the refusal arrives never sends its first
-  comment; recovery on a change event with the draft intact; two panels
-  isolated.
+  ports; the read-only list. Visual rows: avatar and name for every kind (the
+  identicon seeded from the stored id, else the label; the door's muted; the
+  user glyph; the unrecognised placeholder and "Unknown"), one icon per case
+  with its exact accessible name and a distinct shape, no inline phrase or
+  note, saved-not-sent still in words; each icon's tooltip on focus, its
+  popover on activation (a native button; the click stands in for Enter and
+  Space, which jsdom does not synthesise), associated by `aria-controls` and
+  `aria-labelledby`, Escape closing it with focus back on the button; no
+  capability id and no unrecognised stored label in the DOM. A refused store:
+  the compact banner with its lock, the full copy and reason announced in
+  its status region and behind the info button, no composer, actions or
+  paging, content and drafts kept (the lock's name and tooltip), zero writes
+  and no retry; the missing-subject copy kept distinct with its own icon; an
+  open in flight when the refusal arrives never sends its first comment;
+  recovery on a change event with the draft intact; two panels isolated.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
 - `src/ui/features/comments/useCommentThreads.test.tsx`: operation ownership
   across a port and subject change (new thread, append, close), busy through
@@ -240,7 +283,9 @@ It must behave as follows; each line is tested.
   `reply_to_entry_id`, `reply_capability_id`, `local_reply_door`,
   `mention_ordinal`, `link_id`) only in the adapter, which reads the reply
   provenance names itself; the host door's exact named exports and no Action
-  Board import of core comments around it.
+  Board import of core comments around it; avatars drawn only through the
+  design-layer `Identicon` from `@/ui/design/primitives` (no plugin
+  exception).
 - `src/runtime/agui/actionBoardDetailComments.test.tsx`: the real mounted
   consumer (the Action Board detail importing through `host.ts`, the door not
   mocked): the selected task's threads, switching tasks, the editor's draft
@@ -283,8 +328,11 @@ It must behave as follows; each line is tested.
 
 ## Known limits
 
-- Verified by TypeScript tests through a fake Electron backend; not in the
-  running app or over Tauri.
-- The door reply's provenance note and the store-unavailable copy are
-  provisional, awaiting the owner's wording: one constant each in
-  `commentFormat.ts` (`REPLY_DOOR_PROVENANCE_NOTE`, `STORE_UNAVAILABLE_TEXT`).
+- Verified by TypeScript tests through a fake Electron backend in jsdom;
+  not in the running app or over Tauri. Visual review, real keyboard use
+  (Enter and Space activation, tab order, Escape in the app) and real
+  screen-reader output (including how the banner's status region is
+  announced) remain acceptance gates, not test claims.
+- The copy is the owner's except one new short string, provisional:
+  `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
+  `commentFormat.ts`.

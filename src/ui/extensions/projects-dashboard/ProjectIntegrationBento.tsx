@@ -137,7 +137,11 @@ export function ProjectIntegrationBento({
         )}
         {state.status === "ready" && state.contract.HeaderControls ? (
           <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
-            <state.contract.HeaderControls projectId={projectId} mode={expanded ? "expanded" : "summary"} />
+            <state.contract.HeaderControls
+              projectId={projectId}
+              mode={expanded ? "expanded" : "summary"}
+              {...(onGoTo ? { openProjectView: () => onGoTo(null) } : {})}
+            />
           </RegionErrorBoundary>
         ) : null}
         {state.status === "ready" && (

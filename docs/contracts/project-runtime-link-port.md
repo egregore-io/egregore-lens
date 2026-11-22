@@ -771,16 +771,31 @@ through the port; Projects still imports no Action Board code.
   expand and collapse) and Go to, inside a
   `RegionErrorBoundary`. It is host-only like `ProjectView` (omitted from
   the binding; the adapter builds contributions field by field; pinned).
-  The bundled Action Board supplies its view switch there: the board's own
-  `ActionBoardViewToggles`, compact (icon buttons "List view" / "Board
-  view", pressed state), shown while the panel is expanded. Board is the
-  columns; List is the same compact rows as the collapsed form, for every
-  task of the panel, scrolling inside it; the collapsed form is unchanged.
-  Cards and rows expand in place in every view. Calendar stays on the
-  Action Board tab (Go to Action Board): the board's calendar is a month
-  grid at least 928px wide with six rows of cells at least 128px high and
-  an Unscheduled column, and its items are not disclosure buttons, so at
-  panel size it would need new layout work. The view is the panel's own
+  The bundled Action Board supplies its views there, right after the
+  title: the board's own `ActionBoardViewToggles`, compact (icon buttons
+  "List view" / "Board view", pressed state), shown while the panel is
+  expanded, and, when the host passes the host-only hint
+  `openProjectView` (the page has the provider's tab; the bento passes
+  it only with `onGoTo`), a Calendar link: an icon button "Open Calendar
+  on the Action Board tab" (no pressed state) that sets the tab's
+  in-memory route to its Calendar view ([C37](./action-board-store.md))
+  and calls `openProjectView()`, which selects the tab with no selection.
+  The calendar itself stays on the tab: it is a month grid at least 928px
+  wide with six rows of cells at least 128px high and an Unscheduled
+  column, and its items are not disclosure buttons. Board is four columns
+  (Staged, Doing, Blocked, Done), each with a stage dot (grey; red only for
+  Blocked) and its count hard right, kept apart by column rules and each
+  scrolling on its own inside a bounded box; a card is the assignee's
+  avatar (the kernel identicon of the assignee, else a neutral person
+  glyph with no word on screen), the title (a red dot before it on a
+  Blocked card), the age with a small clock, a tracker key only when there
+  is one, and the quiet status select. List is the same anatomy in rows,
+  grouped by stage in the board's order (a group label with its dot and
+  count, no stage word per row), the age hard right, for every task of the
+  panel, scrolling inside it; the collapsed form keeps a stage word per
+  row. A card's or row's description is its stage, assignee and age. No
+  comment count is shown: neither the items nor the comments port carry
+  one without a new read. Cards and rows expand in place in every view. The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read
   validated, Board on any other value or an unreadable storage, kept for

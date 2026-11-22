@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ActionBoardProjectIntegrationView,
@@ -107,6 +107,115 @@ describe("Action Board project integration", () => {
     expect(screen.getByText("builder")).toBeTruthy();
     expect(screen.getByText("LENS-42")).toBeTruthy();
     expect(screen.getByText(/1m/)).toBeTruthy();
+  });
+});
+
+describe("Action Board project integration: the Overview's rows and cards", () => {
+  const PANEL_VIEW_KEY = "lens:extension:action-board:overview-panel:view:v1";
+  afterEach(() => window.localStorage.clear());
+
+  const items = () => [
+    action({ id: "a1", title: "Recording buffer overflowed", status: "todo", updatedAt: Date.now() - 26 * 60_000 }),
+    action({
+      id: "a2",
+      title: "Agent API design",
+      status: "in_progress",
+      assignee: { type: "profile", id: "paul" },
+      updatedAt: Date.now() - 60 * 60_000,
+    }),
+    action({ id: "a3", title: "F2: Lens adaptation", status: "blocked", updatedAt: Date.now() - 17 * 3_600_000 }),
+    action({ id: "a4", title: "Shipped docs", status: "done", updatedAt: Date.now() - 2 * 86_400_000 }),
+  ];
+  const renderPanel = (list = items()) =>
+    render(
+      <ActionBoardProjectIntegrationView
+        items={list}
+        mode="expanded"
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+      />,
+    );
+  /** Visible words only: visually hidden labels removed. */
+  const visibleText = (node: Element) => {
+    const copy = node.cloneNode(true) as Element;
+    copy.querySelectorAll(".lens-project-action-sr").forEach((hidden) => hidden.remove());
+    return copy.textContent ?? "";
+  };
+  const description = (node: Element) =>
+    (node.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "");
+
+  it("draws a card as its assignee's avatar, title, age with a clock and the status select", () => {
+    renderPanel();
+    const title = screen.getByRole("button", { name: "Open Agent API design" });
+    const card = title.closest("article")!;
+    expect(card.querySelector("svg.lens-project-action-avatar-mark")).toBeTruthy();
+    expect(card.querySelector(".lens-project-action-avatar")?.getAttribute("title")).toBe("paul");
+    expect(card.querySelector(".lens-project-action-age svg")).toBeTruthy();
+    expect(within(card).getByText("1h")).toBeTruthy();
+    // Stage, assignee and age describe the card for assistive technology.
+    expect(description(title)).toEqual(["Doing", "paul", "1h"]);
+    expect(within(card).getByRole("combobox", { name: "Move Agent API design" })).toBeTruthy();
+  });
+
+  it("shows a neutral glyph for an unassigned card, with no word for it on screen", () => {
+    renderPanel();
+    const title = screen.getByRole("button", { name: "Open Recording buffer overflowed" });
+    const card = title.closest("article")!;
+    expect(card.querySelector(".lens-project-action-avatar")?.getAttribute("data-empty")).toBe("true");
+    expect(card.querySelector("svg.lens-project-action-avatar-mark")).toBeNull();
+    expect(visibleText(card).toLowerCase()).not.toContain("unassigned");
+    expect(description(title)).toEqual(["Staged", "Unassigned", "26m"]);
+  });
+
+  it("puts each column's count beside its heading and colours only Blocked", () => {
+    renderPanel();
+    const heads = Array.from(document.querySelectorAll(".lens-project-action-column-head"));
+    expect(heads.map((head) => [head.querySelector("h4")?.textContent, head.querySelector(".lens-project-action-count")?.textContent])).toEqual([
+      ["Staged", "1"],
+      ["Doing", "1"],
+      ["Blocked", "1"],
+      ["Done", "1"],
+    ]);
+    expect(heads.map((head) => head.querySelector(".lens-project-action-dot")?.getAttribute("data-stage"))).toEqual([
+      "staged",
+      "doing",
+      "blocked",
+      "done",
+    ]);
+    // Only the blocked card carries a dot of its own.
+    const cardDots = Array.from(document.querySelectorAll("article .lens-project-action-dot"));
+    expect(cardDots.map((dot) => dot.getAttribute("data-stage"))).toEqual(["blocked"]);
+    expect(screen.getByRole("button", { name: "Open F2: Lens adaptation" }).contains(cardDots[0])).toBe(true);
+  });
+
+  it("groups the List view by stage with the same row anatomy, the age hard right and no stage word per row", () => {
+    window.localStorage.setItem(PANEL_VIEW_KEY, "list");
+    renderPanel();
+    const groups = screen.getAllByRole("group");
+    expect(groups.map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent)).toEqual([
+      "Staged",
+      "Doing",
+      "Blocked",
+      "Done",
+    ]);
+    const blocked = groups[2];
+    expect(blocked.querySelector(".lens-project-action-group-head .lens-project-action-dot")?.getAttribute("data-stage")).toBe("blocked");
+    expect(within(blocked).getByText("1", { selector: ".lens-project-action-count" })).toBeTruthy();
+    const row = within(groups[1]).getByRole("button", { name: "Open Agent API design" });
+    expect(row.querySelector("svg.lens-project-action-avatar-mark")).toBeTruthy();
+    expect(row.lastElementChild?.classList.contains("lens-project-action-age")).toBe(true);
+    expect(row.querySelector(".lens-project-action-stage")).toBeNull();
+    expect(description(row)).toEqual(["Doing", "paul", "1h"]);
+  });
+
+  it("shows a tracker key only when there is one, never a dash", () => {
+    renderPanel([action({ id: "a1", title: "Linked", linearKey: "LENS-42" }), action({ id: "a2", title: "Loose" })]);
+    expect(screen.getByText("LENS-42")).toBeTruthy();
+    expect(screen.queryByText("—")).toBeNull();
   });
 });
 

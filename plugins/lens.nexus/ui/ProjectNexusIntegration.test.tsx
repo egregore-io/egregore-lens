@@ -394,6 +394,84 @@ describe("Nexus project integration: linked agents", () => {
   });
 });
 
+describe("Nexus project integration: compact rows", () => {
+  /** Visible words only: visually hidden labels removed. */
+  const visibleText = (node: Element) => {
+    const copy = node.cloneNode(true) as Element;
+    copy.querySelectorAll(".nx-project-sr").forEach((hidden) => hidden.remove());
+    return copy.textContent ?? "";
+  };
+
+  it("draws a linked agent as its avatar, name and presence dot; the presence word is its hover and hidden label", () => {
+    render(
+      view({
+        ui: fakeUi({
+          members: [
+            member({ name: "paul", agentId: "a_paul", sessionId: "s_paul", presence: "online" }),
+            member({ name: "ray", agentId: "a_ray", sessionId: "s_ray", presence: "offline" }),
+          ],
+        }),
+        runtimeLinks: [agentLink("a_paul"), agentLink("a_ray")],
+      }),
+    );
+    const paul = screen.getByRole("button", { name: "paul, online" });
+    expect(paul.querySelector("svg.nx-identicon")).toBeTruthy();
+    expect(paul.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
+    expect(paul.getAttribute("title")).toBe("online");
+    expect(visibleText(paul)).toBe("paul");
+    const ray = screen.getByRole("button", { name: "ray, offline" });
+    expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
+    expect(visibleText(ray)).toBe("ray");
+  });
+
+  it("keeps a link's reason, a link made elsewhere and Unlink as glyphs with names, not inline words", () => {
+    render(
+      view({
+        ui: fakeUi({ members: [member({ name: "ada", agentId: "a_ada", sessionId: "s_ada" })] }),
+        runtimeLinks: [
+          agentLink("a_ada"),
+          agentLink("a_gone", { metadata: { label: "gone" } }),
+          agentLink("a_ext", { provider_id: null, integration_id: null, metadata: { label: "ext" } }),
+        ],
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    const unlink = screen.getByRole("button", { name: "Unlink ada" });
+    expect(visibleText(unlink)).toBe("");
+    expect(unlink.querySelector("svg")).toBeTruthy();
+    const gone = screen.getByText("gone").closest(".nx-project-link-main")!;
+    expect(gone.getAttribute("title")).toBe("Not on this Gateway");
+    expect(visibleText(gone)).toBe("gone");
+    const note = document.querySelector(".nx-project-link-note")!;
+    expect(note.getAttribute("title")).toBe("Linked outside this panel");
+    expect(visibleText(note)).toBe("");
+  });
+
+  it("lists a linked thread as a link glyph and its name, its reason on hover", () => {
+    render(view({ runtimeLinks: [runtimeLink("nexus-thread", "Lens Team")] }));
+    const row = screen.getByText("Lens Team").parentElement!;
+    expect(row.querySelector("svg")).toBeTruthy();
+    expect(row.getAttribute("title")).toBe(THREAD_LINK_UNAVAILABLE);
+    expect(visibleText(row)).toBe("Lens Team");
+  });
+
+  it("says no agent or thread is linked in one quiet line each, and keeps why linking is off behind hover", () => {
+    render(
+      view({
+        ui: fakeUi({ status: { configured: true, connected: false } as NexusStatus }),
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    expect(screen.getByText("No agents linked")).toBeTruthy();
+    expect(screen.getByText("No threads linked")).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Link agent" });
+    const reason = document.getElementById(button.getAttribute("aria-describedby")!)!;
+    expect(reason.textContent).toBe("Connect to a Nexus Gateway to link agents.");
+    expect(reason.classList.contains("nx-project-sr")).toBe(true);
+    expect(button.closest("[title]")?.getAttribute("title")).toBe("Connect to a Nexus Gateway to link agents.");
+  });
+});
+
 describe("Nexus project integration: open", () => {
   const HOME = {
     extensionId: "lens.nexus",

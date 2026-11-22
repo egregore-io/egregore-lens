@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { Link2, Plus, X } from "lucide-react";
 import type {
   ProjectFleetLinkRow,
   ProjectIntegrationBinding,
@@ -18,6 +19,7 @@ import {
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
+import { Identicon } from "./identicon";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -304,68 +306,72 @@ export function ProjectNexusIntegrationView({
 
   return (
     <div className="nx-project" data-mode={mode}>
-      <section className="nx-project-section" aria-label="Linked agents">
-        <span className="nx-project-section-title">Agents</span>
-        {agents.length === 0 ? (
-          <div className="nx-project-empty">No Nexus agents are linked to this project.</div>
-        ) : (
-          <ul className="nx-project-link-list">
-            {agents.map(({ link, resolution }) => (
-              <LinkedAgentRow
-                key={link.id}
-                link={link}
-                resolution={resolution}
-                selected={selectedId === link.id}
-                onSelect={onSelect}
-                onRemove={
-                  runtimeLinkActions && removableHere(link)
-                    ? (label) => void remove(link, label)
-                    : undefined
-                }
-                pending={pending}
-              />
-            ))}
-          </ul>
-        )}
-        {runtimeLinkActions ? (
-          <LinkAgentControl
-            actions={runtimeLinkActions}
-            linkedAgentIds={agents
-              .filter(({ link }) => link.source !== null)
-              .filter(({ link }) => link.source === snapshot.status?.gatewayUrl)
-              .map(({ link }) => link.target_id)}
-            pending={pending}
-            setPending={setPending}
-            setNotice={setNotice}
-            snapshot={snapshot}
-            ui={ui}
-          />
-        ) : null}
-        {notice ? (
-          <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>
-            {notice.text}
-          </div>
-        ) : null}
-      </section>
-      <section className="nx-project-section" aria-label="Linked threads">
-        <span className="nx-project-section-title">Threads</span>
-        {threads.length === 0 ? (
-          <div className="nx-project-empty">No Nexus threads are linked to this project.</div>
-        ) : (
-          // Linked threads are listed only: no selection, open or preview
-          // until thread routes are source-fenced (see THREAD_LINK_UNAVAILABLE).
-          <div className="nx-project-thread-list">
-            {threads.map(({ link, resolution }) => (
-              <div key={link.id} className="nx-project-link-unavailable">
-                <span>{link.target_id}</span>
-                <span className="nx-project-link-state" data-state={resolution.state}>
-                  {resolutionText(resolution)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      <div className="nx-project-columns">
+        <section className="nx-project-section" aria-label="Linked agents">
+          <span className="nx-project-section-title">Agents</span>
+          {agents.length === 0 ? (
+            <div className="nx-project-empty">No agents linked</div>
+          ) : (
+            <ul className="nx-project-link-list">
+              {agents.map(({ link, resolution }) => (
+                <LinkedAgentRow
+                  key={link.id}
+                  link={link}
+                  resolution={resolution}
+                  selected={selectedId === link.id}
+                  onSelect={onSelect}
+                  onRemove={
+                    runtimeLinkActions && removableHere(link)
+                      ? (label) => void remove(link, label)
+                      : undefined
+                  }
+                  pending={pending}
+                />
+              ))}
+            </ul>
+          )}
+          {runtimeLinkActions ? (
+            <LinkAgentControl
+              actions={runtimeLinkActions}
+              linkedAgentIds={agents
+                .filter(({ link }) => link.source !== null)
+                .filter(({ link }) => link.source === snapshot.status?.gatewayUrl)
+                .map(({ link }) => link.target_id)}
+              pending={pending}
+              setPending={setPending}
+              setNotice={setNotice}
+              snapshot={snapshot}
+              ui={ui}
+            />
+          ) : null}
+          {notice ? (
+            <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>
+              {notice.text}
+            </div>
+          ) : null}
+        </section>
+        <section className="nx-project-section" aria-label="Linked threads">
+          <span className="nx-project-section-title">Threads</span>
+          {threads.length === 0 ? (
+            <div className="nx-project-empty">No threads linked</div>
+          ) : (
+            // Linked threads are listed only: no selection, open or preview
+            // until thread routes are source-fenced (see THREAD_LINK_UNAVAILABLE).
+            // The reason is the row's hover and a visually hidden label.
+            <div className="nx-project-thread-list">
+              {threads.map(({ link, resolution }) => (
+                <div key={link.id} className="nx-project-link-unavailable" title={resolutionText(resolution)}>
+                  <Link2 aria-hidden="true" className="nx-project-glyph" />
+                  <span className="nx-project-link-name">{link.target_id}</span>
+                  <span className="nx-project-link-state nx-project-sr" data-state={resolution.state}>
+                    {resolutionText(resolution)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
@@ -416,6 +422,10 @@ function LinkedAgentRow({
   const label = resolved ? resolved.name : storedLabel(link);
   const stateText = resolutionText(resolution);
   const external = link.source !== null && link.provider_id === null;
+  // An agent is its avatar, name and presence dot; words (the presence, a
+  // reason it cannot be opened, "linked outside this panel") are the hover
+  // and a visually hidden label, never inline text.
+  const presence = resolved ? (isLivePresence(resolved.presence) ? "online" : "offline") : resolution.state;
   return (
     <li className="nx-project-link-row">
       {resolved ? (
@@ -424,34 +434,42 @@ function LinkedAgentRow({
           className="nx-project-link-main"
           aria-pressed={selected}
           aria-label={`${label}, ${stateText}`}
+          title={stateText}
           onClick={() => onSelect(link.id)}
         >
+          <Identicon name={label} className="nx-project-avatar" />
           <span className="nx-project-link-name">{label}</span>
-          <span
-            className="nx-project-link-state"
-            data-state={isLivePresence(resolved.presence) ? "online" : "offline"}
-          >
+          <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
+          <span className="nx-project-link-state nx-project-sr" data-state={presence}>
             {stateText}
           </span>
         </button>
       ) : (
-        <div className="nx-project-link-main nx-project-link-unavailable">
+        <div className="nx-project-link-main nx-project-link-unavailable" title={stateText}>
+          <Identicon name={label} className="nx-project-avatar" />
           <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-link-state" data-state={resolution.state}>
+          <span className="nx-project-presence" data-state={resolution.state} aria-hidden="true" />
+          <span className="nx-project-link-state nx-project-sr" data-state={resolution.state}>
             {stateText}
           </span>
         </div>
       )}
-      {external ? <span className="nx-project-link-note">Linked outside this panel</span> : null}
+      {external ? (
+        <span className="nx-project-link-note" title="Linked outside this panel">
+          <Link2 aria-hidden="true" className="nx-project-glyph" />
+          <span className="nx-project-sr">Linked outside this panel</span>
+        </span>
+      ) : null}
       {onRemove ? (
         <button
           type="button"
           className="nx-project-link-remove"
           aria-label={`Unlink ${label}`}
+          title={`Unlink ${label}`}
           disabled={pending}
           onClick={() => onRemove(label)}
         >
-          Unlink
+          <X aria-hidden="true" className="nx-project-glyph" />
         </button>
       ) : null}
     </li>
@@ -504,6 +522,7 @@ function LinkAgentControl({
   ui: ProjectNexusUi;
 }) {
   const [choice, setChoice] = useState("");
+  const reasonId = useId();
   const linked = useMemo(() => new Set(linkedAgentIds), [linkedAgentIds]);
   const options = agentOptions(snapshot, linked);
   const status = snapshot.status;
@@ -557,33 +576,44 @@ function LinkAgentControl({
     setNotice(refusalNotice(result, "add", member.name));
   };
 
+  // Why linking is unavailable is the row's hover and the button's
+  // description (a visually hidden line), not a visible sentence.
   return (
     <div className="nx-project-link-agent">
-      <div className="nx-project-link-agent-row">
-        <select
-          aria-label="Agent to link"
-          className="nx-project-link-agent-select"
-          disabled={Boolean(disabledReason) || pending}
-          value={selected}
-          onChange={(event) => setChoice(event.target.value)}
-        >
-          <option value="">Choose an agent</option>
-          {options.map((option) => (
-            <option key={option.agentId} value={option.agentId}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+      <div className="nx-project-link-agent-row" title={disabledReason ?? undefined}>
+        {/* Nothing to choose while linking is off: the picker shows only when it can be used. */}
+        {disabledReason ? null : (
+          <select
+            aria-label="Agent to link"
+            className="nx-project-link-agent-select"
+            disabled={pending}
+            value={selected}
+            onChange={(event) => setChoice(event.target.value)}
+          >
+            <option value="">Choose an agent</option>
+            {options.map((option) => (
+              <option key={option.agentId} value={option.agentId}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           className="nx-project-link-agent-button"
           disabled={Boolean(disabledReason) || pending || !selected}
+          aria-describedby={disabledReason ? reasonId : undefined}
           onClick={() => void link()}
         >
+          <Plus aria-hidden="true" className="nx-project-glyph" />
           {pending ? "Linking…" : "Link agent"}
         </button>
       </div>
-      {disabledReason ? <div className="nx-project-link-agent-reason">{disabledReason}</div> : null}
+      {disabledReason ? (
+        <div id={reasonId} className="nx-project-link-agent-reason nx-project-sr">
+          {disabledReason}
+        </div>
+      ) : null}
     </div>
   );
 }

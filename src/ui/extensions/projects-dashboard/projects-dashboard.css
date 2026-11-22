@@ -2190,7 +2190,7 @@
   /* Needs you in the rail: the ref beside a title that may wrap to two
      lines, the options under it; the age stays on the Decisions tab. */
   .lens-projects-overview-rail .lens-projects-decision {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(2.75rem, auto) minmax(0, 1fr);
     grid-template-areas:
       "ref title"
       ". options"
@@ -2236,88 +2236,6 @@
     font-weight: 500;
   }
 
-  .lens-project-action-counts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--lens-space-3);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-project-action-rows {
-    display: grid;
-    gap: 1px;
-    margin-top: var(--lens-space-3);
-    background: var(--lens-border-subtle);
-  }
-
-  .lens-project-action-rows button {
-    display: grid;
-    grid-template-columns: minmax(10rem, 1fr) repeat(4, minmax(0, auto));
-    align-items: center;
-    gap: var(--lens-space-3);
-    border: 0;
-    background: var(--lens-bg-primary);
-    padding: var(--lens-space-2) var(--lens-space-3);
-    color: var(--lens-text-primary);
-    text-align: left;
-  }
-
-  .lens-project-action-rows button span:last-child {
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-  }
-
-  .lens-project-action-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-project-action-board {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
-    gap: var(--lens-space-2);
-    overflow-x: visible;
-  }
-
-  .lens-project-action-column {
-    min-width: 0;
-    border-left: 1px solid var(--lens-border-subtle);
-    padding-left: var(--lens-space-2);
-  }
-
-  .lens-project-action-column h4 {
-    margin: 0 0 var(--lens-space-2);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-  }
-
-  .lens-project-action-column article {
-    display: grid;
-    gap: var(--lens-space-2);
-    margin-bottom: var(--lens-space-2);
-    border: 1px solid var(--lens-border-subtle);
-    padding: var(--lens-space-2);
-  }
-
-  .lens-project-action-column article > button {
-    border: 0;
-    background: transparent;
-    color: var(--lens-text-primary);
-    text-align: left;
-  }
-
-  .lens-project-action-column select {
-    width: 100%;
-    border: 1px solid var(--lens-border-subtle);
-    background: var(--lens-bg-primary);
-    color: var(--lens-text-muted);
-    font-size: var(--lens-text-xs);
-  }
-
   @media (max-width: 860px) {
     .lens-projects-dashboard-inner {
       padding: var(--lens-space-3);
@@ -2329,6 +2247,11 @@
 
     .lens-projects-hero {
       flex-direction: column;
+    }
+
+    /* Hard left when the header stacks: mark, name, then the actions. */
+    .lens-projects-hero[data-project="true"] {
+      align-items: flex-start;
     }
 
     .lens-projects-hero-actions {

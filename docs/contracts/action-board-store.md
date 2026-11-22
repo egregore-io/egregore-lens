@@ -265,7 +265,11 @@ an instance differs only in where its UI state lives.
   the panel's switch; a write the storage refuses keeps the choice for the
   session and is logged. Its subscribers are notified in memory (no window
   listener). It is never the surface's pane params nor a tab's scope, and
-  neither moves it.
+  neither moves it. The panel's Calendar link (C35 "Panel views") is the
+  one write from the panel to the tab: it sets the tab's in-memory route to
+  `view: calendar` (`projectTabBoardScope(projectId).writeParams`, nothing
+  stored) and asks the host to select the tab; the panel's own view is
+  unchanged.
 - **Data** is shared: every instance reads the one item and track cache
   under the store's one window listener (C38).
 

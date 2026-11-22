@@ -111,73 +111,170 @@ NETWORK_MODE_ENV = "LENS_PYTEST_NETWORK_MODE"
 CALLER_UID_ENV = "LENS_PYTEST_CALLER_UID"
 CALLER_GID_ENV = "LENS_PYTEST_CALLER_GID"
 NETWORK_MODES = ("none", "loopback")
-_IPV6_LOOPBACK = "0" * 31 + "1"
+
+_RT_TABLE_LOCAL = 255
+_RTN_LOCAL, _RTN_BROADCAST = 2, 3
+
+
+def _route_text(route: dict) -> str:
+    return (f"{route.get('dst')}/{route.get('dst_len')} table {route.get('table')} "
+            f"type {route.get('type')} oif {route.get('oif')}")
+
+
+def _loopback_local(route: dict, lo_index: int | None) -> bool:
+    """One of the kernel's own lo routes: 127.0.0.0/8 and ::1, local table, on lo."""
+
+    import ipaddress
+
+    if lo_index is None or route.get("oif") != lo_index:
+        return False
+    try:
+        network = ipaddress.ip_network(f"{route['dst']}/{route['dst_len']}")
+    except (KeyError, ValueError):
+        return False
+    if route.get("family") == "ipv4":
+        return (route.get("table") == _RT_TABLE_LOCAL and route.get("type") in (_RTN_LOCAL, _RTN_BROADCAST)
+                and network.subnet_of(ipaddress.ip_network("127.0.0.0/8")))
+    if route.get("family") == "ipv6":
+        return network == ipaddress.ip_network("::1/128") and route.get("type") in (_RTN_LOCAL, 1)
+    return False
 
 
 def network_problems_from(
     *,
     netns_inode: int,
     outer_inode: int | None,
-    dev: str,
-    route: str,
-    ipv6_route: str,
+    links: list[dict] | None,
+    routes: list[dict] | None,
     mode: str = "none",
-    lo_up: bool | None = None,
 ) -> list[str]:
-    """Judge a network namespace from what /proc says about it.
+    """Judge a network namespace from its measured interfaces and routes.
 
-    ``mode="none"`` (the default run): no interface but lo and no usable
-    route at all. ``mode="loopback"``: lo must be up, still no other
-    interface, no usable IPv4 route in the main table (the kernel's own
-    127.0.0.0/8 routes live in the local table) and no usable IPv6 route but
-    ::1 on lo.
+    ``links`` are every interface with its flags and ``routes`` every route in
+    every table, IPv4 and IPv6, as rtnetlink reports them; None means they
+    could not be read, which fails closed. ``mode="none"`` (the default run):
+    lo is the only interface, it is down, and there is no route at all.
+    ``mode="loopback"``: lo is the only interface, it is up, and every route
+    is one of the kernel's own loopback-local ones.
     """
 
-    problems: list[str] = []
     if mode not in NETWORK_MODES:
         return [f"{NETWORK_MODE_ENV}={mode!r} is not a known network mode"]
+    problems: list[str] = []
     if outer_inode is None:
         problems.append(f"{OUTER_NETNS_ENV} is not set, so the namespace cannot be compared with its caller's")
     elif netns_inode == outer_inode:
         problems.append("the tests run in the same network namespace as their caller")
-    interfaces = [line.split(":", 1)[0].strip() for line in dev.splitlines()[2:] if ":" in line]
-    extra = [name for name in interfaces if name != "lo"]
+    if links is None:
+        problems.append("the network interfaces and their flags could not be read; network isolation is unverifiable")
+    if routes is None:
+        problems.append("the routing tables could not be read; network isolation is unverifiable")
+    if links is None or routes is None:
+        return problems
+    extra = [link.get("name") for link in links if link.get("name") != "lo"]
     if extra:
         problems.append(f"network interfaces present besides lo: {extra}")
-    if mode == "loopback" and lo_up is not True:
-        problems.append("lo is down (or unreadable), so loopback mode has no loopback")
-    # A fresh namespace still lists the kernel's built-in IPv6 reject routes on
-    # lo (RTF_REJECT); they cannot carry traffic. Anything unparseable counts.
-    ipv4 = [line for line in route.splitlines()[1:] if line.strip() and _usable(line.split(), flags_at=3)]
-    if ipv4:
-        problems.append(f"{len(ipv4)} usable IPv4 route(s) present")
-    ipv6 = [line for line in ipv6_route.splitlines() if line.strip() and _usable(line.split(), flags_at=8)]
-    if mode == "loopback":
-        ipv6 = [line for line in ipv6 if not _ipv6_loopback_route(line.split())]
-        if ipv6:
-            problems.append(f"{len(ipv6)} usable IPv6 route(s) besides ::1 on lo present")
-    elif ipv6:
-        problems.append(f"{len(ipv6)} usable IPv6 route(s) present")
+    lo = next((link for link in links if link.get("name") == "lo"), None)
+    lo_index = lo.get("index") if lo else None
+    if mode == "loopback" and not (lo and lo.get("up")):
+        problems.append("lo is down (or missing), so loopback mode has no loopback")
+    if mode == "none" and lo and lo.get("up"):
+        problems.append("lo is up, but the default run must have no loopback either")
+    for family, label in (("ipv4", "IPv4"), ("ipv6", "IPv6")):
+        found = [route for route in routes if route.get("family") == family]
+        if mode == "loopback":
+            found = [route for route in found if not _loopback_local(route, lo_index)]
+            if found:
+                problems.append(f"{len(found)} {label} route(s) that are not loopback-local: "
+                                + "; ".join(map(_route_text, found)))
+        elif found:
+            problems.append(f"{len(found)} {label} route(s) present in the default run: "
+                            + "; ".join(map(_route_text, found)))
     return problems
 
 
-def _ipv6_loopback_route(fields: list[str]) -> bool:
-    return len(fields) >= 10 and fields[0] == _IPV6_LOOPBACK and fields[1] == "80" and fields[9] == "lo"
+# rtnetlink, read with the standard library only (no ip, no new tools).
+_NETLINK_ROUTE, _RTM_GETLINK, _RTM_GETROUTE = 0, 18, 26
+_NLM_F_REQUEST, _NLM_F_DUMP, _NLMSG_ERROR, _NLMSG_DONE = 0x1, 0x300, 2, 3
+_IFF_UP, _IFLA_IFNAME, _RTA_DST, _RTA_OIF, _RTA_TABLE = 0x1, 3, 1, 4, 15
 
 
-def _lo_is_up() -> bool | None:
-    """lo's IFF_UP flag in this namespace (SIOCGIFFLAGS); None if unreadable."""
+def _netlink_dump(message_type: int, payload: bytes) -> list[bytes]:
+    """One rtnetlink dump request; every reply body. Raises OSError on any failure."""
 
-    import fcntl
     import socket
     import struct
 
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            ifreq = fcntl.ioctl(sock.fileno(), 0x8913, struct.pack("16sh22x", b"lo", 0))
-    except OSError:
-        return None
-    return bool(struct.unpack("16sh22x", ifreq)[1] & 0x1)
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_ROUTE) as sock:
+        sock.settimeout(5)
+        sock.bind((0, 0))
+        sock.send(struct.pack("=LHHLL", 16 + len(payload), message_type, _NLM_F_REQUEST | _NLM_F_DUMP, 1, 0) + payload)
+        bodies: list[bytes] = []
+        while True:
+            data = sock.recv(1 << 16)
+            if not data:
+                raise OSError("rtnetlink closed before the dump finished")
+            offset = 0
+            while offset + 16 <= len(data):
+                length, kind, _flags, _seq, _pid = struct.unpack_from("=LHHLL", data, offset)
+                if length < 16 or offset + length > len(data):
+                    raise OSError("malformed rtnetlink message")
+                if kind == _NLMSG_DONE:
+                    return bodies
+                if kind == _NLMSG_ERROR:
+                    (error,) = struct.unpack_from("=i", data, offset + 16)
+                    if error:
+                        raise OSError(-error, "rtnetlink dump refused")
+                else:
+                    bodies.append(data[offset + 16: offset + length])
+                offset += (length + 3) & ~3
+
+
+def _netlink_attributes(body: bytes, start: int) -> dict[int, bytes]:
+    import struct
+
+    attributes: dict[int, bytes] = {}
+    offset = start
+    while offset + 4 <= len(body):
+        length, kind = struct.unpack_from("=HH", body, offset)
+        if length < 4:
+            raise OSError("malformed rtnetlink attribute")
+        attributes[kind & 0x3FFF] = body[offset + 4: offset + length]
+        offset += (length + 3) & ~3
+    return attributes
+
+
+def read_links() -> list[dict]:
+    """Every interface in this namespace with its index, name and IFF_UP flag."""
+
+    import struct
+
+    links = []
+    for body in _netlink_dump(_RTM_GETLINK, struct.pack("=BxHiII", 0, 0, 0, 0, 0)):
+        _family, _type, index, flags, _change = struct.unpack_from("=BxHiII", body, 0)
+        name = _netlink_attributes(body, 16).get(_IFLA_IFNAME, b"").rstrip(b"\0").decode("utf-8", "replace")
+        links.append({"index": index, "name": name, "up": bool(flags & _IFF_UP)})
+    return links
+
+
+def read_routes() -> list[dict]:
+    """Every IPv4 and IPv6 route in this namespace, in every table."""
+
+    import socket
+    import struct
+
+    routes = []
+    for family, label in ((socket.AF_INET, "ipv4"), (socket.AF_INET6, "ipv6")):
+        for body in _netlink_dump(_RTM_GETROUTE, struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)):
+            _family, dst_len, _src_len, _tos, table, _protocol, _scope, kind, _flags = struct.unpack_from("=BBBBBBBBI", body, 0)
+            attributes = _netlink_attributes(body, 12)
+            if _RTA_TABLE in attributes:
+                (table,) = struct.unpack("=I", attributes[_RTA_TABLE][:4])
+            dst = socket.inet_ntop(family, attributes[_RTA_DST]) if _RTA_DST in attributes else (
+                "0.0.0.0" if family == socket.AF_INET else "::")
+            oif = struct.unpack("=i", attributes[_RTA_OIF][:4])[0] if _RTA_OIF in attributes else None
+            routes.append({"family": label, "dst": dst, "dst_len": dst_len, "table": table, "type": kind, "oif": oif})
+    return routes
 
 
 def identity_problems_from(status: str, *, uid: int | None, gid: int | None) -> list[str]:
@@ -217,43 +314,33 @@ def identity_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
     )
 
 
-_RTF_REJECT = 0x0200
-
-
-def _usable(fields: list[str], *, flags_at: int) -> bool:
-    try:
-        return not int(fields[flags_at], 16) & _RTF_REJECT
-    except (IndexError, ValueError):
-        return True
-
-
 def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
     """Measure this process's network namespace against its mode.
 
-    The mode comes from the launcher, but nothing here trusts it: each mode
-    is checked against what /proc and the kernel report.
+    The mode comes from the launcher, but nothing here trusts it: interfaces,
+    their flags and every routing table are read from the kernel over
+    rtnetlink, and anything that cannot be read fails closed.
     """
 
     try:
         netns_inode = os.stat("/proc/self/ns/net").st_ino
-        dev = Path("/proc/self/net/dev").read_text()
-        route = Path("/proc/self/net/route").read_text()
     except OSError as err:
-        return [f"cannot inspect the network namespace ({err}); network isolation is unverifiable"]
+        return [f"cannot read /proc/self/ns/net ({err}); network isolation is unverifiable"]
     try:
-        ipv6_route = Path("/proc/self/net/ipv6_route").read_text()
-    except FileNotFoundError:
-        ipv6_route = ""  # IPv6 disabled in this namespace
+        links: list[dict] | None = read_links()
+    except (OSError, ValueError):
+        links = None
+    try:
+        routes: list[dict] | None = read_routes()
+    except (OSError, ValueError):
+        routes = None
     outer = env.get(OUTER_NETNS_ENV, "")
-    mode = env.get(NETWORK_MODE_ENV, "none")
     return network_problems_from(
         netns_inode=netns_inode,
         outer_inode=int(outer) if outer.isdigit() else None,
-        dev=dev,
-        route=route,
-        ipv6_route=ipv6_route,
-        mode=mode,
-        lo_up=_lo_is_up() if mode == "loopback" else None,
+        links=links,
+        routes=routes,
+        mode=env.get(NETWORK_MODE_ENV, "none"),
     )
 
 

@@ -36,9 +36,11 @@
 #      uid and gid. Before Python starts it verifies, and prints once: every
 #      uid and gid is the caller's, CapInh, CapPrm, CapEff and CapAmb are
 #      empty, the network namespace is not the caller's, lo is the only
-#      interface and is up, and every route is loopback-local. Any missing tool
-#      or failed step refuses; there is no fallback to the default mode or the
-#      host network. Tests marked loopback fail any session outside this mode.
+#      interface and is up, and every route is loopback-local. Only then does
+#      any Python run: the -I -S -B catalog check (step 3) and pytest both run
+#      in that same verified namespace and identity. Any missing tool or failed
+#      step refuses; there is no fallback to the default mode or the host
+#      network. Tests marked loopback fail any session outside this mode.
 #
 # Interpreter: LENS_TEST_PYTHON (absolute, executable), else the main
 # checkout's .venv/bin/python. Exit status: pytest's, or 3 when the launcher
@@ -141,17 +143,24 @@ mkdir -m 700 "$sandbox/home" "$sandbox/tmp" "$sandbox/roots" "$sandbox/lib"
 # The guard, loaded as a pytest plugin from a private copy of this checkout's file.
 cp -- "$guard" "$sandbox/lib/lens_test_sandbox_guard.py"
 if [[ "$network" == loopback ]]; then
-  # Loopback mode's two in-namespace steps, written into the private sandbox
-  # for this run only. Arguments: stage uid gid caller-netns ip unshare self -- command...
+  # Loopback mode's in-namespace steps, written into the private sandbox for
+  # this run only: raise (root: lo up) -> verify (dropped: measure) -> run
+  # (catalog check, then pytest). No Python runs before verify has passed.
   stage="$sandbox/lib/loopback-stage.bash"
   cat > "$stage" <<'STAGE'
 set -euo pipefail
 refuse() { printf 'test-python: refusing to run: loopback mode: %s\n' "$*" >&2; exit 3; }
-step=$1 uid=$2 gid=$3 caller_netns=$4 ip=$5 unshare=$6 self=$7
-shift 7
-[[ "${1:-}" == -- ]] || refuse "malformed stage arguments"
+step=$1
 shift
-netns=$(stat -L -c %i /proc/self/ns/net)
+case "$step" in
+  raise | verify)  # raise|verify uid gid caller-netns ip unshare self -- command...
+    uid=$1 gid=$2 caller_netns=$3 ip=$4 unshare=$5 self=$6
+    shift 6
+    [[ "${1:-}" == -- ]] || refuse "malformed stage arguments"
+    shift
+    netns=$(stat -L -c %i /proc/self/ns/net)
+    ;;
+esac
 case "$step" in
   raise)
     # Root of a fresh user+network namespace, used only to bring lo up.
@@ -214,6 +223,21 @@ case "$step" in
       "$uid" "$gid" "$netns" "$caller_netns" "$lo_flags" "${all_routes%; }" >&2
     exec "$@"
     ;;
+  run)  # run clean-env-file python guard catalog-or-empty err-file -- python-args...
+    # In the verified namespace, as the caller: first the -I -S -B catalog
+    # check, then pytest, each with the sandbox's clean environment only.
+    envfile=$1 python=$2 guard=$3 catalog=$4 errfile=$5
+    shift 5
+    [[ "${1:-}" == -- ]] || refuse "malformed run arguments"
+    shift
+    mapfile -d '' -t clean <"$envfile" || refuse "cannot read the sandbox environment"
+    catalog_args=()
+    if [[ -n "$catalog" ]]; then catalog_args=("$catalog"); fi
+    if ! models=$(env -i "${clean[@]}" "$python" -I -S -B "$guard" --check-catalog "${catalog_args[@]}" 2>"$errfile"); then
+      refuse "$(<"$errfile")"
+    fi
+    exec env -i "${clean[@]}" EGREGORE_MODELS_PATH="$models" "$python" "$@"
+    ;;
   *) refuse "unknown step $step" ;;
 esac
 STAGE
@@ -249,6 +273,28 @@ safe_env=(
 )
 if [[ -n "${TERM:-}" ]]; then safe_env+=(TERM="$TERM"); fi
 
+# The launcher's --basetemp precedes the caller's arguments and so outranks
+# addopts from any config, -o or PYTEST_ADDOPTS (all applied before the
+# command line); a short path also keeps tmp_path-based AF_UNIX socket paths
+# under 108 bytes. The guard plugin checks the effective value regardless.
+pytest_args=(-P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard --basetemp "$sandbox/p")
+
+if [[ "$network" == loopback ]]; then
+  # One chain: raise, verify, then the catalog check and pytest in that same
+  # verified namespace and identity. Its clean environment travels as a
+  # NUL-separated file in the private sandbox.
+  printf '%s\0' "${safe_env[@]}" LENS_PYTEST_NETWORK_MODE=loopback \
+    LENS_PYTEST_CALLER_UID="$caller_uid" LENS_PYTEST_CALLER_GID="$caller_gid" >"$sandbox/lib/clean-env"
+  set +e
+  "$unshare_bin" --user --net --map-root-user -- "$BASH" "$stage" raise \
+    "$caller_uid" "$caller_gid" "$outer_netns" "$ip_bin" "$unshare_bin" "$stage" -- \
+    "$BASH" "$stage" run "$sandbox/lib/clean-env" "$python" "$guard" "${LENS_TEST_MODELS_PATH:-}" \
+    "$sandbox/tmp/catalog-check.err" -- "${pytest_args[@]}" "$@"
+  status=$?
+  set -e
+  exit "$status"
+fi
+
 # --- the models catalog, checked inside the isolation -------------------------
 catalog_args=()
 if [[ -n "${LENS_TEST_MODELS_PATH:-}" ]]; then catalog_args=("$LENS_TEST_MODELS_PATH"); fi
@@ -258,20 +304,8 @@ if ! models=$("${ns[@]}" env -i "${safe_env[@]}" "$python" -I -S -B "$guard" --c
 fi
 
 # --- pytest -------------------------------------------------------------------
-# The launcher's --basetemp precedes the caller's arguments and so outranks
-# addopts from any config, -o or PYTEST_ADDOPTS (all applied before the
-# command line); a short path also keeps tmp_path-based AF_UNIX socket paths
-# under 108 bytes. The guard plugin checks the effective value regardless.
-run=("${ns[@]}")
-mode_env=()
-if [[ "$network" == loopback ]]; then
-  run=("$unshare_bin" --user --net --map-root-user -- "$BASH" "$stage" raise
-       "$caller_uid" "$caller_gid" "$outer_netns" "$ip_bin" "$unshare_bin" "$stage" --)
-  mode_env=(LENS_PYTEST_NETWORK_MODE=loopback LENS_PYTEST_CALLER_UID="$caller_uid" LENS_PYTEST_CALLER_GID="$caller_gid")
-fi
 set +e
-"${run[@]}" env -i "${safe_env[@]}" "${mode_env[@]}" EGREGORE_MODELS_PATH="$models" \
-  "$python" -P -B -m pytest -p no:cacheprovider -p lens_test_sandbox_guard --basetemp "$sandbox/p" "$@"
+"${ns[@]}" env -i "${safe_env[@]}" EGREGORE_MODELS_PATH="$models" "$python" "${pytest_args[@]}" "$@"
 status=$?
 set -e
 exit "$status"

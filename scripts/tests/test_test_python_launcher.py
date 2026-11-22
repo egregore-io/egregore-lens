@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -608,37 +609,67 @@ def test_guard_refuses_markers_without_real_isolation(tmp_path, caller):
     assert "HOME" in proc.stderr and "not under the sandbox" in proc.stderr
 
 
-# What a fresh namespace really lists: two kernel reject routes on lo.
-_FRESH_IPV6 = (
-    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
-    "00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
-) * 2
-_HOST_IPV6 = (
-    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 "
-    "fe800000000000000000000000000001 00000400 00000001 00000000 00450003   wlp1s0\n"
-)
+# Network state as the guard measures it over rtnetlink: every interface with
+# its flags and every route in every table. These shapes are what real
+# namespaces report (the real-namespace tests below run the same reader).
+_RTN_UNICAST, _RTN_LOCAL, _RTN_BROADCAST, _RTN_BLACKHOLE = 1, 2, 3, 6
+_LO_DOWN = [{"index": 1, "name": "lo", "up": False}]
+_LO_UP = [{"index": 1, "name": "lo", "up": True}]
 
 
-def test_guard_network_check_reads_the_namespace_not_a_marker():
+def _route(family, dst, dst_len, *, table=254, rtype=_RTN_UNICAST, oif=1):
+    return {"family": family, "dst": dst, "dst_len": dst_len, "table": table, "type": rtype, "oif": oif}
+
+
+_LOOPBACK_ROUTES = [  # a fresh namespace with lo up
+    _route("ipv4", "127.0.0.0", 8, table=255, rtype=_RTN_LOCAL),
+    _route("ipv4", "127.0.0.1", 32, table=255, rtype=_RTN_LOCAL),
+    _route("ipv4", "127.255.255.255", 32, table=255, rtype=_RTN_BROADCAST),
+    _route("ipv6", "::1", 128, table=255, rtype=_RTN_LOCAL),
+]
+
+
+def test_guard_network_check_judges_measured_state_not_a_marker():
     guard = _load_guard()
     host = guard.network_problems_from(
         netns_inode=10, outer_inode=10,
-        dev="Inter-|\n face |\n    lo: 0 0\n  eth0: 0 0\n",
-        route="Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0101A8C0\t0003\n",
-        ipv6_route=_FRESH_IPV6 + _HOST_IPV6,
+        links=_LO_UP + [{"index": 2, "name": "eth0", "up": True}],
+        routes=[_route("ipv4", "0.0.0.0", 0, oif=2), _route("ipv6", "fe80::", 64, oif=2)],
     )
     assert any("same network namespace" in p for p in host)
     assert any("eth0" in p for p in host)
     assert any("IPv4 route" in p for p in host)
-    assert any("1 usable IPv6 route" in p for p in host)
-    fresh = guard.network_problems_from(
-        netns_inode=11, outer_inode=10, dev="Inter-|\n face |\n    lo: 0 0\n", route="", ipv6_route=_FRESH_IPV6,
-    )
-    assert fresh == []
-    unparseable = guard.network_problems_from(
-        netns_inode=11, outer_inode=10, dev="Inter-|\n face |\n    lo: 0 0\n", route="", ipv6_route="garbage\n",
-    )
-    assert unparseable  # cannot tell, so it counts as a route
+    assert any("IPv6 route" in p for p in host)
+    assert any("lo is up" in p for p in host)
+    assert guard.network_problems_from(netns_inode=11, outer_inode=10, links=_LO_DOWN, routes=[]) == []
+
+
+def test_guard_default_mode_requires_lo_down_even_without_ipv6():
+    # lo up with IPv6 disabled leaves no ::1 route to give it away: the guard
+    # reads lo's flags instead of inferring them from routes.
+    guard = _load_guard()
+    ipv4_only = [route for route in _LOOPBACK_ROUTES if route["family"] == "ipv4"]
+    problems = guard.network_problems_from(netns_inode=11, outer_inode=10, links=_LO_UP, routes=ipv4_only)
+    assert any("lo is up" in p for p in problems)
+    assert any("IPv4 route" in p for p in problems)  # local-table routes count in the default mode
+    outside_main = [_route("ipv4", "10.0.0.0", 8, table=100, rtype=_RTN_BLACKHOLE, oif=None)]
+    assert any("IPv4 route" in p for p in guard.network_problems_from(netns_inode=11, outer_inode=10, links=_LO_DOWN, routes=outside_main))
+
+
+def test_guard_fails_closed_on_unreadable_network_state(monkeypatch):
+    guard = _load_guard()
+    for missing in ("links", "routes"):
+        args = dict(netns_inode=11, outer_inode=10, links=_LO_DOWN, routes=[])
+        args[missing] = None
+        assert any("unverifiable" in p for p in guard.network_problems_from(**args)), missing
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError(13, "netlink refused")
+
+    monkeypatch.setattr(guard, "_netlink_dump", unreadable)
+    for mode in ("none", "loopback"):
+        problems = guard.network_problems({"LENS_PYTEST_OUTER_NETNS": "1", "LENS_PYTEST_NETWORK_MODE": mode})
+        assert any("unverifiable" in p for p in problems), (mode, problems)
 
 
 def test_guard_catalog_validation_is_strict(tmp_path):
@@ -817,6 +848,30 @@ def _stub_path(tmp_path: Path, scripts: dict[str, str], *, links: tuple[str, ...
     return stub
 
 
+_SENTINEL_WRAPPER = r"""#!/bin/bash
+# Records every interpreter entry (namespace, ids, effective caps, argv), then runs the real one.
+{
+  printf 'netns=%s ' "$(/usr/bin/stat -L -c %i /proc/self/ns/net)"
+  while IFS= read -r line; do
+    case $line in Uid:* | Gid:* | CapEff:*) printf '%s ' "${line//$'\t'/ }" ;; esac
+  done </proc/self/status
+  printf 'args=%s\n' "$*"
+} >>__LOG__
+exec __PYTHON__ "$@"
+"""
+
+
+def _interpreter_sentinel(tmp_path: Path) -> tuple[str, Path]:
+    """A LENS_TEST_PYTHON that logs each time any Python interpreter is exec'd."""
+
+    log = tmp_path / "interpreter-entries"
+    wrapper = tmp_path / "pywrap" / "python"
+    wrapper.parent.mkdir()
+    wrapper.write_text(_SENTINEL_WRAPPER.replace("__LOG__", repr(str(log))).replace("__PYTHON__", repr(sys.executable)))
+    wrapper.chmod(0o755)
+    return str(wrapper), log
+
+
 # Each wraps the real unshare or ip and breaks exactly one setup or drop step.
 _REWRITE_MAPPING = """
 args=()
@@ -863,9 +918,11 @@ def test_launcher_refuses_any_other_network_mode(tmp_path, caller, value):
     home, tmp = caller
     ran = tmp_path / "probe-ran"
     probe = _write_probe(tmp_path / "probe", f"from pathlib import Path\n\ndef test_ran():\n    Path({str(ran)!r}).write_text('ran')\n")
-    proc = _launch([str(probe)], cwd=tmp_path, env=_caller_env(home, tmp, LENS_TEST_NETWORK=value))
+    python, entries = _interpreter_sentinel(tmp_path)
+    proc = _launch([str(probe)], cwd=tmp_path, env=_caller_env(home, tmp, LENS_TEST_NETWORK=value, LENS_TEST_PYTHON=python))
     assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
     assert "LENS_TEST_NETWORK" in proc.stderr
+    assert not entries.exists()  # no Python interpreter was exec'd at all
     assert not ran.exists()
     assert _sandboxes(tmp) == []
 
@@ -889,10 +946,18 @@ def test_loopback_only(tmp_path):
         external = "reachable"
     except OSError as err:
         external = errno.errorcode.get(err.errno, str(err.errno))
+    import fcntl, struct
+    try:  # SIOCSIFFLAGS: try to take lo down
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            fcntl.ioctl(sock.fileno(), 0x8914, struct.pack("16sh22x", b"lo", 0))
+        change = "changed"
+    except OSError as err:
+        change = errno.errorcode.get(err.errno, str(err.errno))
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
     Path({report!r}).write_text(json.dumps({{
         "local": local,
         "external": external,
+        "change": change,
         "uid": status["Uid"].split(),
         "gid": status["Gid"].split(),
         "caps": {{k: status[k].strip() for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")}},
@@ -908,14 +973,25 @@ def test_loopback_mode_has_only_loopback_and_the_callers_identity(tmp_path, call
     home, tmp = caller
     report = tmp_path / "report.json"
     probe = _write_probe(tmp_path / "probe", _LOOPBACK_PROBE.format(report=str(report)))
+    python, entries = _interpreter_sentinel(tmp_path)
     before = _state(home)
 
-    proc = _launch([str(probe), "-q", "-p", "no:warnings"], cwd=tmp_path, env=_loopback_env(home, tmp))
+    proc = _launch([str(probe), "-q", "-p", "no:warnings"], cwd=tmp_path, env=_loopback_env(home, tmp, LENS_TEST_PYTHON=python))
 
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
     seen = json.loads(report.read_text())
     assert seen["local"] == "ok"  # loopback works
-    assert seen["external"] in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")  # nothing else does
+    assert seen["external"] in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN")  # an outside IP does not
+    assert seen["change"] == "EPERM"  # and the tests cannot change the namespace's network
+    # Every interpreter (the -I -S -B catalog check, then pytest) started after
+    # the verified drop, in the same namespace, as the caller, with no caps.
+    lines = entries.read_text().splitlines()
+    assert len(lines) == 2, lines
+    assert "--check-catalog" in lines[0] and "-I -S -B" in lines[0] and "-m pytest" in lines[1], lines
+    for line in lines:
+        assert f"netns={seen['netns']} " in line, (line, seen["netns"])
+        assert f"Uid: {' '.join([str(os.getuid())] * 4)} " in line and f"Gid: {' '.join([str(os.getgid())] * 4)} " in line, line
+        assert "CapEff: 0000000000000000" in line, line
     assert seen["uid"] == [str(os.getuid())] * 4 and seen["gid"] == [str(os.getgid())] * 4
     assert set(seen["caps"].values()) == {"0000000000000000"}
     assert seen["netns"] != os.stat("/proc/self/ns/net").st_ino
@@ -935,7 +1011,8 @@ def test_every_loopback_setup_and_drop_step_refuses_on_failure(tmp_path, caller,
     home, tmp = caller
     ran = tmp_path / "probe-ran"
     probe = _write_probe(tmp_path / "probe", f"from pathlib import Path\n\ndef test_ran():\n    Path({str(ran)!r}).write_text('ran')\n")
-    env = _loopback_env(home, tmp)
+    python, entries = _interpreter_sentinel(tmp_path)
+    env = _loopback_env(home, tmp, LENS_TEST_PYTHON=python)
     if case == "missing-ip":
         tools = ("readlink", "uname", "mktemp", "rm", "env", "stat", "cat", "dirname", "id", "unshare")
         env["PATH"] = str(_stub_path(tmp_path, {}, links=tools))
@@ -950,7 +1027,8 @@ def test_every_loopback_setup_and_drop_step_refuses_on_failure(tmp_path, caller,
     assert proc.returncode == LAUNCHER_REFUSED, proc.stdout[-2000:] + proc.stderr[-3000:]
     assert "test-python: refusing" in proc.stderr and expect in proc.stderr, proc.stderr[-3000:]
     assert not any(line.startswith(_MEASURED) for line in proc.stderr.splitlines())
-    assert not ran.exists()  # Python never started
+    assert not entries.exists()  # no Python interpreter was exec'd at all, catalog check included
+    assert not ran.exists()
     assert _state(home) == before
     assert _sandboxes(tmp) == []
 
@@ -1003,31 +1081,26 @@ def test_plain(tmp_path):
     assert refused.returncode == LAUNCHER_REFUSED and _state(victim) == before
 
 
-_LOOPBACK_DEV = "Inter-|\n face |\n    lo: 0 0\n"
-_LOOPBACK_IPV6 = _FRESH_IPV6 + (
-    "00000000000000000000000000000001 80 00000000000000000000000000000000 00 "
-    "00000000000000000000000000000000 00000000 00000002 00000000 80200001       lo\n"
-)
-_ROUTE_HEADER = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
-
-
 def test_guard_loopback_check_accepts_only_loopback():
     guard = _load_guard()
 
     def check(**overrides):
-        args = dict(netns_inode=11, outer_inode=10, dev=_LOOPBACK_DEV, route=_ROUTE_HEADER,
-                    ipv6_route=_LOOPBACK_IPV6, mode="loopback", lo_up=True)
+        args = dict(netns_inode=11, outer_inode=10, links=_LO_UP, routes=_LOOPBACK_ROUTES, mode="loopback")
         args.update(overrides)
         return guard.network_problems_from(**args)
 
     assert check() == []
-    assert any("lo is down" in p for p in check(lo_up=False))
-    assert any("d0" in p for p in check(dev=_LOOPBACK_DEV + "    d0: 0 0\n"))
-    assert any("IPv4 route" in p for p in check(route=_ROUTE_HEADER + "lo\t00000000\t00000000\t0001\t0\t0\t0\t00000000\n"))
-    assert any("IPv6 route" in p for p in check(ipv6_route=_LOOPBACK_IPV6 + _HOST_IPV6))
+    assert any("lo is down" in p for p in check(links=_LO_DOWN))
+    assert any("d0" in p for p in check(links=_LO_UP + [{"index": 2, "name": "d0", "up": False}]))
+    assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "0.0.0.0", 0)]))
+    # A non-loopback route outside the main IPv4 table, and a 127/8 route that
+    # is not one of the kernel's local-table entries, both count.
+    assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "10.0.0.0", 8, table=100)]))
+    assert any("IPv4 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv4", "127.0.0.0", 8, table=100)]))
+    assert any("IPv6 route" in p for p in check(routes=_LOOPBACK_ROUTES + [_route("ipv6", "2001:db8::", 32)]))
     assert any("same network namespace" in p for p in check(netns_inode=10))
-    # The default mode is unchanged: with lo up its ::1 route counts as a route.
-    assert any("IPv6 route" in p for p in check(mode="none"))
+    # The same lo-up state is refused in the default mode.
+    assert any("lo is up" in p for p in check(mode="none"))
 
 
 def test_guard_identity_check_reads_proc_status():
@@ -1044,24 +1117,96 @@ def test_guard_identity_check_reads_proc_status():
     assert any("gid" in p for p in guard.identity_problems_from(status, uid=1000, gid=1001))
 
 
-@pytest.mark.parametrize("fault", ["default-route", "extra-interface"])
+_REAL_NAMESPACE_FAULTS = {
+    # fault: (setup as namespace root, guard mode, expected problem or None)
+    "fresh-default": ("", "none", None),
+    "fresh-loopback": (f"{_REAL_IP} link set lo up", "loopback", None),
+    "default-route": (f"{_REAL_IP} link set lo up && {_REAL_IP} route add default dev lo", "loopback", "IPv4 route"),
+    "extra-interface": (f"{_REAL_IP} link set lo up && {_REAL_IP} link add d0 type dummy", "loopback", "d0"),
+    "route-outside-main-table": (f"{_REAL_IP} link set lo up && {_REAL_IP} route add 10.0.0.0/8 dev lo table 100", "loopback", "IPv4 route"),
+    "default-mode-route-outside-main-table": (f"{_REAL_IP} route add blackhole 10.0.0.0/8 table 100", "none", "IPv4 route"),
+    "default-mode-lo-up-without-ipv6": (
+        "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 && echo 1 > /proc/sys/net/ipv6/conf/lo/disable_ipv6"
+        f" && {_REAL_IP} link set lo up", "none", "lo is up"),
+}
+
+
+@pytest.mark.parametrize("fault", list(_REAL_NAMESPACE_FAULTS))
 def test_guard_measures_a_real_namespace_not_a_marker(tmp_path, fault):
-    # A real user+net namespace with lo up plus one fault, and the launcher's
-    # loopback markers: the guard's own /proc and ioctl measurement refuses it.
-    add = "route add default dev lo" if fault == "default-route" else "link add d0 type dummy"
+    # A real user+net namespace set up by its root, judged by the guard's own
+    # rtnetlink reader in the given mode: markers alone never pass it.
+    setup, mode, expect = _REAL_NAMESPACE_FAULTS[fault]
     script = (
         "import importlib.util, json, sys;"
         f"spec = importlib.util.spec_from_file_location('g', {str(TREE / 'scripts' / 'pytest_sandbox_guard.py')!r});"
         "g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g);"
-        "print(json.dumps(g.network_problems({'LENS_PYTEST_NETWORK_MODE': 'loopback', 'LENS_PYTEST_OUTER_NETNS': sys.argv[1]})))"
+        "print(json.dumps(g.network_problems({'LENS_PYTEST_NETWORK_MODE': sys.argv[2], 'LENS_PYTEST_OUTER_NETNS': sys.argv[1]})))"
     )
     outer = str(os.stat("/proc/self/ns/net").st_ino)
     proc = subprocess.run(
         [_REAL_UNSHARE, "--user", "--net", "--map-root-user", "/bin/bash", "-c",
-         f'{_REAL_IP} link set lo up && {_REAL_IP} {add} && exec "$@"', "fault",
-         sys.executable, "-I", "-S", "-c", script, outer],
+         f'{setup or "true"} && exec "$@"', "fault",
+         sys.executable, "-I", "-S", "-c", script, outer, mode],
         capture_output=True, text=True, timeout=60, env=_minimal_env(),
     )
     assert proc.returncode == 0, proc.stderr
     problems = json.loads(proc.stdout)
-    assert problems and any(("IPv4 route" if fault == "default-route" else "d0") in p for p in problems), problems
+    if expect is None:
+        assert problems == [], problems
+    else:
+        assert any(expect in p for p in problems), problems
+
+
+@pytest.mark.parametrize("network", ["default", "loopback"])
+def test_unix_sockets_by_path_stay_reachable_and_abstract_ones_do_not(tmp_path, caller, network):
+    # What the sandbox does NOT cover, measured: it has no mount namespace, so
+    # a Unix socket bound to a filesystem path outside it is reachable by path;
+    # abstract Unix sockets belong to a network namespace and are not.
+    import threading
+    import uuid
+
+    home, tmp = caller
+    path = tmp_path / "s.sock"
+    abstract = "\0lens-test-" + uuid.uuid4().hex
+    servers = []
+    for address in (str(path), abstract):
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(address)
+        server.listen(1)
+        servers.append(server)
+        threading.Thread(target=lambda s=server: _accept_once(s), daemon=True).start()
+    report = tmp_path / "report.json"
+    probe = _write_probe(tmp_path / "probe", f"""
+import errno, json, socket
+from pathlib import Path
+
+def attempt(address):
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(5)
+    try:
+        sock.connect(address)
+        return "connected"
+    except OSError as err:
+        return errno.errorcode.get(err.errno, str(err.errno))
+    finally:
+        sock.close()
+
+def test_unix_sockets():
+    Path({str(report)!r}).write_text(json.dumps({{"path": attempt({str(path)!r}), "abstract": attempt({abstract!r})}}))
+""")
+    env = _loopback_env(home, tmp) if network == "loopback" else _caller_env(home, tmp)
+    try:
+        proc = _launch([str(probe), "-q"], cwd=tmp_path, env=env)
+    finally:
+        for server in servers:
+            server.close()
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
+    assert json.loads(report.read_text()) == {"path": "connected", "abstract": "ECONNREFUSED"}
+
+
+def _accept_once(server):
+    try:
+        conn, _ = server.accept()
+        conn.close()
+    except OSError:
+        pass

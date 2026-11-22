@@ -50,7 +50,7 @@ export function createFakeCommentsStore({
   /** While set, every comments command is refused with this reason. */
   const refusal = { reason: null as string | null };
   /** The local reply door (admission refuses while it is stopped). */
-  const door = { listening: true };
+  const door = { listening: true, reason: "" };
   type Capability = {
     requestId: string;
     entryId: string;
@@ -143,6 +143,9 @@ export function createFakeCommentsStore({
   }
 
   async function handle(command: string, args: Record<string, unknown>): Promise<unknown> {
+    if (command === "comments.reply_status") {
+      return { available: door.listening, reason: door.listening ? "" : door.reason };
+    }
     if (refusal.reason !== null && command.startsWith("comments.")) {
       fail(command, `comment store unavailable: ${refusal.reason}`);
     }
@@ -307,10 +310,7 @@ export function createFakeCommentsStore({
       }
       case "comments.entry_admit": {
         if (!door.listening) {
-          fail(
-            command,
-            "replies cannot be received right now: the Lens reply door is not running for this profile, so nothing was admitted or sent",
-          );
+          fail(command, `the Lens reply door is not running for this profile: ${door.reason}`);
         }
         const recipients = (Array.isArray(args.recipients) ? args.recipients : []) as Array<{
           thread_recipient_id: string;
@@ -628,8 +628,9 @@ export function createFakeCommentsStore({
     /** Every reply capability minted, by request id. */
     capabilities,
     /** Stop or start the local reply door (admission refuses while stopped). */
-    stopReplyDoor() {
+    stopReplyDoor(reason = "the reply listener has stopped") {
       door.listening = false;
+      door.reason = reason;
     },
     startReplyDoor() {
       door.listening = true;

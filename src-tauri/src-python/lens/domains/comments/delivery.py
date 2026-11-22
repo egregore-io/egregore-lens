@@ -40,10 +40,6 @@ if TYPE_CHECKING:
 _TITLE_MAX = 200
 _PROJECT_MAX = 120
 _HEREDOC = "LENS_REPLY"
-DOOR_NOT_RUNNING = (
-    "replies cannot be received right now: the Lens reply door is not running for this profile,"
-    " so nothing was admitted or sent"
-)
 
 
 def _one_line(text: Any, limit: int) -> str:
@@ -135,8 +131,9 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
     from lens.domains.comments import capabilities, reply_ingress
     from lens.domains.comments.threads import _RECEIPT_COLUMNS
 
-    if reply_ingress.listening_door() is None:
-        raise RuntimeError(DOOR_NOT_RUNNING)
+    status = reply_ingress.reply_status()
+    if not status.available:
+        raise RuntimeError(f"the Lens reply door is not running for this profile: {status.reason}")
     authority = host_admission_authority()
     admitted = await admit_comment_for_delivery(
         CommentAdmissionArgs(entry_id=body.entry_id, recipients=[r.model_dump() for r in body.recipients]),

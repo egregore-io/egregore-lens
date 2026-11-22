@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import fcntl
 import json
 import logging
 import os
@@ -45,6 +44,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from lens.domains.comments.authority import ProfileBindingUnavailable
+from lens.schemas.comments import CommentReplyStatus
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +90,10 @@ def _private(st: os.stat_result) -> bool:
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not stat.S_IMODE(st.st_mode) & 0o077
 
 
+class _UnsafeReplyDirectory(RuntimeError):
+    """A directory precondition with a diagnostic safe to return over IPC."""
+
+
 def _open_reply_dir() -> int:
     """The private ``comment-reply`` directory, created 0700 if missing.
 
@@ -96,10 +102,14 @@ def _open_reply_dir() -> int:
     """
     home = _data_home()
     try:
-        if not _private(os.lstat(home)):
-            raise RuntimeError("the data home must be a private directory owned by this user")
+        home_stat = os.lstat(home)
+        if not _private(home_stat):
+            raise _UnsafeReplyDirectory(
+                "the data home must be a private directory owned by this user "
+                f"(expected mode 0700, found {stat.S_IMODE(home_stat.st_mode):04o})"
+            )
     except FileNotFoundError as exc:
-        raise RuntimeError("the data home is missing") from exc
+        raise _UnsafeReplyDirectory("the data home is missing") from exc
     fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
@@ -107,13 +117,13 @@ def _open_reply_dir() -> int:
         except FileExistsError:
             pass
         if not _private(os.stat("comment-reply", dir_fd=fd, follow_symlinks=False)):
-            raise RuntimeError("the reply directory must be a private directory owned by this user")
+            raise _UnsafeReplyDirectory("the reply directory must be a private directory owned by this user")
         child = os.open("comment-reply", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
     finally:
         os.close(fd)
     if not _private(os.fstat(child)):
         os.close(child)
-        raise RuntimeError("the reply directory must be a private directory owned by this user")
+        raise _UnsafeReplyDirectory("the reply directory must be a private directory owned by this user")
     return child
 
 
@@ -163,6 +173,7 @@ class ReplyIngress:
 
     def __init__(self, app_handle: Any) -> None:
         self._app_handle = app_handle
+        self.home = _data_home()
         self._server: asyncio.base_events.Server | None = None
         self._lock_fd: int | None = None
         self._dir_fd: int | None = None
@@ -190,9 +201,15 @@ class ReplyIngress:
         try:
             self.status = await self._start()
         except Exception as exc:  # noqa: BLE001 - the door is optional; Lens keeps running
-            logger.warning("[comments] the reply door did not start (%s)", type(exc).__name__)
             self._release()
-            self.status = IngressStatus("unavailable", "the reply door could not start")
+            if isinstance(exc, (_UnsafeReplyDirectory, ProfileBindingUnavailable)):
+                reason = str(exc)
+            elif isinstance(exc, OSError) and exc.errno is not None:
+                reason = f"reply listener startup failed (errno {exc.errno}: {os.strerror(exc.errno)})"
+            else:
+                reason = f"reply listener startup failed ({type(exc).__name__})"
+            logger.warning("[comments] %s", reason)
+            self.status = IngressStatus("unavailable", reason)
         return self.status
 
     async def _start(self) -> IngressStatus:
@@ -200,6 +217,8 @@ class ReplyIngress:
 
         if not hasattr(socket, "SO_PEERCRED") or not sys.platform.startswith("linux"):
             return IngressStatus("unavailable", "the reply door needs Linux peer credentials")
+        import fcntl
+
         path = socket_path()
         if len(os.fsencode(path)) > SUN_PATH_MAX:
             return IngressStatus("unavailable", "the data home path is too long for a socket")
@@ -263,6 +282,8 @@ class ReplyIngress:
 
     def _release(self) -> None:
         if self._lock_fd is not None:
+            import fcntl
+
             try:
                 fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
             finally:
@@ -312,7 +333,6 @@ class ReplyIngress:
         from lens.domains.comments import capabilities
         from lens.domains.comments.authority import (
             _HOST,
-            ProfileBindingUnavailable,
             ReplyPeer,
             profile_binding,
             read_store_identity,
@@ -386,3 +406,14 @@ def listening_door() -> Path | None:
     if _DOOR is None or not _DOOR.listening():
         return None
     return socket_path()
+
+
+def reply_status() -> CommentReplyStatus:
+    """Read live readiness and the startup diagnostic, without starting a listener."""
+    if _DOOR is None or _DOOR.home != _data_home():
+        return CommentReplyStatus(available=False, reason="the reply listener has not started for this data home")
+    if listening_door() is not None:
+        return CommentReplyStatus(available=True, reason="")
+    return CommentReplyStatus(
+        available=False, reason=_DOOR.status.reason or "the reply listener is not serving its configured socket",
+    )

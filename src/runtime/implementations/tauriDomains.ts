@@ -1668,6 +1668,10 @@ export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<C
   return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
 }
 
+export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {
+  return invokeBackend("comments.reply_status", {});
+}
+
 /** Older comments of a thread: the newest `limit` numbered below `before`. */
 export async function listCommentEntries(
   thread_id: string,

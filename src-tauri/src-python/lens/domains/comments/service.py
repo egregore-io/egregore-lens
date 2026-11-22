@@ -17,6 +17,7 @@ from lens.schemas import (
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentReplyStatus,
     CommentTaskSummariesArgs,
     CommentTaskSummariesResult,
     CommentThread,
@@ -39,6 +40,12 @@ class CommentsService(CommandService):
     arrive only through the local reply door (``reply_ingress``)."""
 
     name = "comments"
+
+    @register_command
+    async def reply_status(self, app_handle: "AppHandle") -> CommentReplyStatus:
+        """wire: comments.reply_status"""
+        from lens.domains.comments.reply_ingress import reply_status
+        return reply_status()
 
     @register_command
     async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> CommentTaskSummariesResult:

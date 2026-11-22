@@ -386,8 +386,8 @@ acting on the OS user's explicit Send in this Lens. Reachability: the
 calls it, and only on the user's Send (C40). It:
 
 1. refuses before anything is read or minted when this profile's reply door
-   is not listening (`replies cannot be received right now: the Lens reply
-   door is not running for this profile, so nothing was admitted or sent`),
+   is not listening (`the Lens reply door is not running for this profile: <reason>`,
+   with the same diagnostic returned by `comments.reply_status`),
    so no message ever names a door that cannot answer;
 2. builds the `host_local_user` authority itself and calls
    `admit_comment_for_delivery` (all of the admission rules above: frozen
@@ -432,6 +432,13 @@ evidence with `record_comment_receipt` (rules above).
 after the command registry is built (`electron_bridge._start_comment_reply_door`;
 optional: when it cannot start, Lens keeps running and admission refuses as
 in step 1).
+
+`comments.reply_status {}` reads the listener for the configured data home.
+It checks current socket ownership and returns `{available, reason}` without
+starting the listener or reading the comment store. A listening endpoint
+returns an empty reason. A failed startup retains its diagnostic, including
+the expected and observed modes for a non-private data home (for example,
+`the data home must be a private directory owned by this user (expected mode 0700, found 0755)`).
 
 - Endpoint: `<data home>/comment-reply/reply.sock`, a filesystem Unix socket
   of mode 0600 in the private 0700 `comment-reply` directory (created if
@@ -488,6 +495,7 @@ bus); a second door kind or a non-Linux door; grant-based authority kinds
 | Wire | Arguments | Result |
 |---|---|---|
 | `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, latest}]}` for tasks with at least one thread |
+| `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
 | `comments.thread_open` | `{subject, title?, recipients?}` | `CommentThread` |
@@ -539,7 +547,7 @@ the core comments port is its listener ([C40](./comment-threads-ui.md)).
 ## Runtime contract
 
 `LensRuntimeContract.comments` (`LensCommentsRuntime`) binds the verbs as
-`listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
+`getReplyStatus()`, `listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
 threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
 `openThread(subject, {title?, recipients?})`, `append(thread_id, {kind, body,
 author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
@@ -556,7 +564,7 @@ including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
 (`local_user | relay | local_reply_door`), the reply fields
 (`reply_to_entry_id`, `reply_capability_id`), the snapshot's `origin`,
 `mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.
-Every comments call fails with a message starting `comment store unavailable`
+Calls that require the comment store fail with a message starting `comment store unavailable`
 while the store is unavailable; `isCommentStoreUnavailableError(error)`
 recognises it. `admit` is the only runtime method that issues capabilities
 (through the backend's own authority); no runtime method accepts replies.

@@ -16,6 +16,13 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class CommentReplyStatus(BaseModel):
+    """Whether this process can receive replies for the configured data home."""
+
+    available: bool
+    reason: str
+
+
 class CommentRecipientIdentity(BaseModel):
     """A project runtime-link identity ``(project_id, kind, source, target_id)``.
 

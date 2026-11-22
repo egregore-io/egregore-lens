@@ -4,7 +4,7 @@
 // whose cards read the real store (track cache, decoder and bridge real; the
 // fake backend behind lensElectron). A card expands its task IN PLACE: the
 // same detail panel the project tab mounts (details and comment threads,
-// over the same comments port), below the cards in a bounded panel. Its
+// over the same comments port), right under its own row or card. Its
 // open task is the panel's own in-memory state per project: never the
 // project tab's scope, never the global `selected` key. Its view (List or
 // Board) is the panel's own stored choice, apart from the tab's and the
@@ -128,7 +128,8 @@ function Tab() {
 
 const panel = () => within(screen.getByTestId("overview-panel"));
 const tab = () => within(screen.getByTestId("project-tab"));
-const panelDetail = () => panel().queryByRole("region", { name: "Task detail" });
+// The open task's region, named by its row (the task's title).
+const panelDetail = () => panel().queryByRole("region", { name: /^(Wire it|Ship it)$/ });
 const taskHeading = (root: ReturnType<typeof within>, title: string) => root.getByRole("heading", { name: title });
 
 async function flush() {

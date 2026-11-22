@@ -1071,7 +1071,77 @@ export function projectTabBoardScope(projectId: string): ActionBoardInstanceScop
   return scope;
 }
 
-/** Tests only: forget every project tab's in-memory board scope. */
+const projectPanelSelections = new Map<string, ActionBoardSelection>();
+
+/**
+ * The task open in the Overview's Action Board panel of `projectId` (one per
+ * project, in memory). Its own selection: never the project tab's scope nor
+ * the global `selected` key.
+ */
+export function projectPanelSelection(projectId: string): ActionBoardSelection {
+  let selection = projectPanelSelections.get(projectId);
+  if (!selection) {
+    selection = createMemoryBoardScope().selection;
+    projectPanelSelections.set(projectId, selection);
+  }
+  return selection;
+}
+
+// --- The Overview panel's view ----------------------------------------------
+//
+// The Overview's Action Board panel shows its tasks as List or Board. The
+// choice is the panel's own, kept in the Action Board's extension storage
+// (one value for every project's panel): never the surface's pane params nor
+// a project tab's scope. A stored value is read validated: only `list` or
+// `kanban`; anything else, or a storage that cannot be read, is Board. The
+// panel is its only writer, so its subscribers are notified in memory (no
+// window listener).
+
+const OVERVIEW_PANEL_VIEW_KEY = "overview-panel:view:v1";
+
+export type OverviewPanelView = "list" | "kanban";
+
+const overviewPanelViewListeners = new Set<() => void>();
+/** A choice the storage refused: kept for this session only. */
+let unsavedOverviewPanelView: OverviewPanelView | null = null;
+
+/** The panel's view for a stored or chosen value: `list`, else Board. */
+export function overviewPanelView(value: unknown): OverviewPanelView {
+  return value === "list" ? "list" : "kanban";
+}
+
+export function readOverviewPanelView(): OverviewPanelView {
+  if (unsavedOverviewPanelView !== null) return unsavedOverviewPanelView;
+  try {
+    return overviewPanelView(actionBoardStorage.readText(OVERVIEW_PANEL_VIEW_KEY));
+  } catch {
+    return "kanban";
+  }
+}
+
+/** Choose the panel's view. Never throws: a storage failure keeps it for this session and is logged. */
+export function writeOverviewPanelView(view: OverviewPanelView): void {
+  const next = overviewPanelView(view);
+  if (next === readOverviewPanelView()) return;
+  try {
+    actionBoardStorage.writeText(OVERVIEW_PANEL_VIEW_KEY, next);
+    unsavedOverviewPanelView = null;
+  } catch (error) {
+    unsavedOverviewPanelView = next;
+    console.warn("Action Board could not remember the Overview panel's view.", error);
+  }
+  notifyAll(overviewPanelViewListeners);
+}
+
+export function subscribeOverviewPanelView(listener: () => void): () => void {
+  const entry = () => listener();
+  overviewPanelViewListeners.add(entry);
+  return () => void overviewPanelViewListeners.delete(entry);
+}
+
+/** Tests only: forget every project tab's board scope, every Overview panel's open task and an unsaved panel view. */
 export function resetProjectTabBoardScopesForTest(): void {
   projectTabScopes.clear();
+  projectPanelSelections.clear();
+  unsavedOverviewPanelView = null;
 }

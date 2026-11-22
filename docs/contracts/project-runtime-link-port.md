@@ -750,6 +750,42 @@ through the port; Projects still imports no Action Board code.
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
   and navigates nowhere. Choosing the tab directly hands it nothing. Without
   a `ProjectView`, Go to opens the provider's surface as before.
+- **Cards expand in place.** In the Overview panel, in each of its forms,
+  a card's title is a real disclosure button ("Open <title>" / "Close
+  <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
+  the task INSIDE the panel: the same detail panel as the tab (details and
+  comment threads over the same comments port), below the cards, in one
+  bounded box (`lens-project-action-panel-open`: the cards and the detail
+  scroll inside it) that returns to its size on close. One task at a time;
+  a second click, the detail's Close or Escape closes it (an Escape a
+  control already consumed is left alone, by the panel and by the bento);
+  focus moves into the detail and back to the card. The card's status
+  select moves the task without opening it. The open task is the panel's
+  own in-memory state per project ([C37](./action-board-store.md) "Board
+  instances"); while open it is also the panel's selection, so Go to opens
+  the same task in the tab. Nothing here changes the tab or navigates;
+  this is provider content, so the port is unchanged.
+- **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
+  (`{projectId, mode}`) on the contribution is drawn by the bento in its
+  header between the expand control and Go to, inside a
+  `RegionErrorBoundary`. It is host-only like `ProjectView` (omitted from
+  the binding; the adapter builds contributions field by field; pinned).
+  The bundled Action Board supplies its view switch there: the board's own
+  `ActionBoardViewToggles`, compact (icon buttons "List view" / "Board
+  view", pressed state), shown while the panel is expanded. Board is the
+  columns; List is the same compact rows as the collapsed form, for every
+  task of the panel, scrolling inside it; the collapsed form is unchanged.
+  Cards and rows expand in place in every view. Calendar stays on the
+  Action Board tab (Go to Action Board): the board's calendar is a month
+  grid at least 928px wide with six rows of cells at least 128px high and
+  an Unscheduled column, and its items are not disclosure buttons, so at
+  panel size it would need new layout work. The view is the panel's own
+  stored choice, one for every project's panel ([C37](./action-board-store.md)
+  "Board instances": the Action Board's `overview-panel:view:v1` key, read
+  validated, Board on any other value or an unreadable storage, kept for
+  the session when a write is refused). The panel's expanded state stays
+  the host's view state (not stored). The view never changes the tab's or
+  the surface's view, nor they it.
 - **Provider** ([C37](./action-board-store.md) "Board instances"). The same
   board, controls and detail components as the surface, locked to the
   project, with a per-project in-memory scope; it never opens the detail
@@ -812,7 +848,16 @@ through the port; Projects still imports no Action Board code.
   `src/runtime/agui/actionBoardProjectTab.test.tsx`,
   `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectIntegrationBento.test.tsx`, `projectDashboardTabs.test.ts`, the
-  adapter pin).
+  adapter pin). Cards expanding in place: `ActionBoardProjectIntegration.tsx`
+  (`usePanelTask`), `ActionBoardDetailPanel` (`ActionBoardSurface.tsx`),
+  the bento's Escape (tests: `src/runtime/agui/actionBoardOverviewPanel.test.tsx`,
+  `ProjectIntegrationBento.test.tsx`, `ProjectsDashboardSurface.navigation.test.tsx`).
+  Panel views: port `ProjectIntegrationHeaderControlsProps`/`HeaderControls`;
+  `ActionBoardPanelHeaderControls` (`ActionBoardProjectIntegration.tsx`),
+  `readOverviewPanelView`/`writeOverviewPanelView` (`actionBoardStore.ts`),
+  `ActionBoardViewToggles` (`ActionBoardSurface.tsx`), the bento header (tests:
+  `ProjectIntegrationBento.test.tsx`, `actionBoardOverviewPanel.test.tsx`,
+  the adapter pin in `registerManifestPlugins.test.tsx`).
 - Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
   `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
   `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:

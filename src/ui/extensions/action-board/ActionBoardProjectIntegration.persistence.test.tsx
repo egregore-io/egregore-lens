@@ -30,6 +30,18 @@ vi.mock("./actionBoardStore", () => ({
     storeMocks.listeners.add(listener);
     return () => storeMocks.listeners.delete(listener);
   },
+  // The panel's own open task (nothing opens here).
+  projectPanelSelection: () => ({
+    read: () => null,
+    write: () => undefined,
+    clear: () => undefined,
+    subscribe: () => () => undefined,
+  }),
+  // The panel's own stored view (Board here; nothing switches).
+  overviewPanelView: (value: unknown) => (value === "list" ? "list" : "kanban"),
+  readOverviewPanelView: () => "kanban",
+  writeOverviewPanelView: () => undefined,
+  subscribeOverviewPanelView: () => () => undefined,
   // The contribution also carries the dashboard decisions source (C35).
   subscribeDashboardDecisions: vi.fn(() => () => undefined),
   readDashboardDecisions: vi.fn(() => null),

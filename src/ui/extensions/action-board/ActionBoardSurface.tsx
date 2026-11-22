@@ -531,16 +531,55 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
   );
 }
 
-const VIEW_TOGGLES: Array<{
+export type ActionBoardViewToggle = Readonly<{
   id: ActionView;
   Icon: typeof List;
   label: string;
-}> = [
+}>;
+
+export const VIEW_TOGGLES: readonly ActionBoardViewToggle[] = [
   { id: "list", Icon: List, label: "List" },
   { id: "kanban", Icon: Columns3, label: "Board" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
   { id: "projects", Icon: ListTree, label: "Projects" },
 ];
+
+/**
+ * The board's view switch (the pane header, the project tab's toolbar and,
+ * `compact`, the Overview panel's header: icons only, named "<label> view").
+ */
+export function ActionBoardViewToggles({
+  toggles,
+  view,
+  onChoose,
+  compact = false,
+  className,
+}: {
+  toggles: readonly ActionBoardViewToggle[];
+  view: ActionView;
+  onChoose(id: ActionView): void;
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={cn("lens-board-view-toggle-group u-row u-shrink-0", className)}>
+      {toggles.map(({ id, Icon, label }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={view === id}
+          {...(compact ? { "aria-label": `${label} view`, title: `${label} view` } : {})}
+          className="lens-board-view-btn"
+          data-active={view === id ? "true" : "false"}
+          onClick={() => onChoose(id)}
+        >
+          <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
+          {compact ? null : label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function ActionBoardHeaderControls({
   contract,
@@ -648,24 +687,14 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      <div className="lens-board-view-toggle-group u-row u-shrink-0">
-        {toggles.map(({ id, Icon, label }) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={view === id}
-            className="lens-board-view-btn"
-            data-active={view === id ? "true" : "false"}
-            onClick={() =>
-              // Projects spans every project, so choosing it leaves the project.
-              setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
-            }
-          >
-            <Icon className="lens-board-rail-heading-glyph" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <ActionBoardViewToggles
+        toggles={toggles}
+        view={view}
+        onChoose={(id) =>
+          // Projects spans every project, so choosing it leaves the project.
+          setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
+        }
+      />
     </SectionHeaderCount>
   );
 }
@@ -677,8 +706,12 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   return <ActionBoardDetailPanel selection={globalActionBoardSelection} onClose={close} />;
 }
 
-/** The task detail editor of one board instance, bound to that instance's selection. */
-function ActionBoardDetailPanel({
+/**
+ * The task detail editor of one board instance, bound to that instance's
+ * selection: the global companion, the project tab's inline detail and the
+ * Overview panel's expanded task.
+ */
+export function ActionBoardDetailPanel({
   selection,
   onClose,
 }: {

@@ -1,18 +1,29 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type React from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProjectIntegrationContribution,
   ProjectRuntimeLinkActions,
 } from "@/ports";
-import { createActionBoardProjectIntegration } from "../action-board/ActionBoardProjectIntegration";
+import {
+  ActionBoardProjectIntegrationView,
+  createActionBoardProjectIntegration,
+} from "../action-board/ActionBoardProjectIntegration";
+import { EMPTY_DRAFT, type ActionItem } from "../action-board/actionBoardModel";
+import { resetProjectTabBoardScopesForTest } from "../action-board/actionBoardStore";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+
+/** Where the Action Board keeps the Overview panel's view (its own extension storage). */
+const PANEL_VIEW_KEY = "lens:extension:action-board:overview-panel:view:v1";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 describe("ProjectIntegrationBento", () => {
@@ -435,6 +446,328 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     });
   });
 });
+
+describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
+  const items: ActionItem[] = [
+    task("a1", "Wire it", "todo", 3),
+    task("a2", "Ship it", "in_progress", 2),
+  ];
+
+  // The detail is the board's own; with no backend here it shows no task.
+  beforeEach(() => installLensRuntime(createTestRuntime()));
+  afterEach(() => resetProjectTabBoardScopesForTest());
+
+  // The real Action Board card view inside the real bento; only the items
+  // are given (no store read). The detail's own content is covered on the
+  // real store in src/runtime/agui/actionBoardOverviewPanel.test.tsx.
+  function renderCards(
+    mode: "summary" | "expanded",
+    props: Partial<React.ComponentProps<typeof ProjectIntegrationBento>> = {},
+  ) {
+    const open = vi.fn(createActionBoardProjectIntegration().open);
+    const contract: ProjectIntegrationContribution = {
+      ...createActionBoardProjectIntegration(),
+      open,
+      Render: (renderProps) => <ActionBoardProjectIntegrationView {...renderProps} items={items} />,
+    };
+    const onSelect = vi.fn();
+    const onNavigate = vi.fn();
+    const onGoTo = vi.fn();
+    const onToggle = vi.fn();
+    const view = render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+        expanded={mode === "expanded"}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={onSelect}
+        onToggle={onToggle}
+        onNavigate={onNavigate}
+        onGoTo={onGoTo}
+        {...props}
+      />,
+    );
+    return { ...view, open, onSelect, onNavigate, onGoTo, onToggle };
+  }
+
+  const detail = () => screen.queryByRole("region", { name: "Task detail" });
+  const panelRoot = () => screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-panel")!;
+
+  it.each([
+    ["Board", "expanded"],
+    ["List", "expanded"],
+    ["collapsed rows", "summary"],
+  ] as const)(
+    "expands the task of a card in place, without leaving the Overview (%s)",
+    (view, mode) => {
+      if (view === "List") window.localStorage.setItem(PANEL_VIEW_KEY, "list");
+      const { open, onSelect, onNavigate, onGoTo } = renderCards(mode);
+      if (mode === "expanded") {
+        expect(screen.getByRole("button", { name: `${view} view` }).getAttribute("aria-pressed")).toBe("true");
+      }
+      expect(detail()).toBeNull();
+      expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(false);
+      const title = screen.getByRole("button", { name: "Open Ship it" });
+      expect(title.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(title);
+
+      const region = detail()!;
+      expect(region).toBeTruthy();
+      expect(title.getAttribute("aria-expanded")).toBe("true");
+      expect(title.getAttribute("aria-controls")).toBe(region.id);
+      expect(screen.getByRole("button", { name: "Close Ship it" })).toBe(title);
+      // Focus moves into the detail; the open card is marked; the panel is a bounded box.
+      expect(region.contains(document.activeElement)).toBe(true);
+      expect(title.closest("[data-selected]")?.getAttribute("data-selected")).toBe("true");
+      expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(true);
+      // The panel reports its open task as its selection (Go to opens the same task).
+      expect(onSelect).toHaveBeenCalledWith("a2");
+      expect(onGoTo).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(onNavigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shows one task at a time and collapses on a second click, then on Escape, returning focus to the card", () => {
+    const { onToggle } = renderCards("expanded");
+    fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Ship it" }));
+    expect(screen.getAllByRole("region", { name: "Task detail" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Open Wire it" }).getAttribute("aria-expanded")).toBe("false");
+    const ship = screen.getByRole("button", { name: "Close Ship it" });
+    expect(detail()!.id).toBe(ship.getAttribute("aria-controls"));
+
+    fireEvent.click(ship);
+    expect(detail()).toBeNull();
+    expect(ship.getAttribute("aria-expanded")).toBe("false");
+    expect(ship.hasAttribute("aria-controls")).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open Ship it" }));
+    expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(false);
+
+    fireEvent.click(ship);
+    // Escape inside the detail closes the task, not the expanded panel.
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(detail()).toBeNull();
+    expect(onToggle).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open Ship it" }));
+    // With no task open, Escape collapses the panel as before.
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an Escape a control inside the detail already consumed", () => {
+    const { onToggle } = renderCards("expanded");
+    fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
+    const region = detail()!;
+    const consumed = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    consumed.preventDefault();
+    region.dispatchEvent(consumed);
+    expect(detail()).toBeTruthy();
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it("keeps the card's status select apart from the expand; the title comes first in tab order", () => {
+    const { onSelect } = renderCards("expanded");
+    const title = screen.getByRole("button", { name: "Open Wire it" }) as HTMLButtonElement;
+    const select = screen.getByRole("combobox", { name: "Move Wire it" }) as HTMLSelectElement;
+    // A real button (Enter and Space activate it natively), then the select.
+    expect(title.tagName).toBe("BUTTON");
+    expect(title.type).toBe("button");
+    expect(title.disabled).toBe(false);
+    expect(title.tabIndex).toBe(0);
+    const card = title.closest("article")!;
+    expect(Array.from(card.querySelectorAll("button, select, a[href], input, textarea, [tabindex]"))).toEqual([
+      title,
+      select,
+    ]);
+    title.focus();
+    expect(document.activeElement).toBe(title);
+
+    select.focus();
+    fireEvent.keyDown(select, { key: "Enter" });
+    fireEvent.keyDown(select, { key: " " });
+    fireEvent.change(select, { target: { value: "done" } });
+    fireEvent.click(select);
+    expect(detail()).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // The move re-files the card under its new stage; its title still opens it.
+    fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
+    expect(detail()).toBeTruthy();
+  });
+
+  it("keeps the open task in memory for its project and reports it again when the panel returns", () => {
+    const view = renderCards("expanded");
+    fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
+    view.unmount();
+    // The Overview comes back (from the Action Board tab, say) with no selection.
+    const again = renderCards("summary");
+    expect(screen.getByRole("button", { name: "Close Wire it" }).getAttribute("aria-expanded")).toBe("true");
+    expect(detail()).toBeTruthy();
+    expect(again.onSelect).toHaveBeenCalledWith("a1");
+    again.unmount();
+    // Another project's panel has its own (none).
+    renderCards("summary", { projectId: "project-8" });
+    expect(detail()).toBeNull();
+  });
+});
+
+describe("ProjectIntegrationBento: the Action Board panel's views", () => {
+  const items: ActionItem[] = [
+    task("a1", "Wire it", "todo", 3),
+    task("a2", "Ship it", "in_progress", 2),
+    task("a3", "Shipped", "done", 1),
+  ];
+
+  beforeEach(() => installLensRuntime(createTestRuntime()));
+  afterEach(() => resetProjectTabBoardScopesForTest());
+
+  function renderPanel(mode: "summary" | "expanded", projectId = "project-7") {
+    const contract: ProjectIntegrationContribution = {
+      ...createActionBoardProjectIntegration(),
+      Render: (renderProps) => <ActionBoardProjectIntegrationView {...renderProps} items={items} />,
+    };
+    return render(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+        expanded={mode === "expanded"}
+        projectId={projectId}
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={() => undefined}
+        onGoTo={() => undefined}
+      />,
+    );
+  }
+
+  const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
+  const pressed = (name: string) => header().getByRole("button", { name }).getAttribute("aria-pressed");
+  const columns = () => screen.queryAllByRole("heading", { level: 4 }).map((node) => node.textContent);
+
+  it("is supplied by the contribution as host-only header controls", () => {
+    expect(typeof createActionBoardProjectIntegration().HeaderControls).toBe("function");
+  });
+
+  it("offers List and Board in the expanded panel's header, Board first chosen, and switches the content", () => {
+    renderPanel("expanded");
+    // In the header between the expand control and Go to, in tab order.
+    expect(header().getAllByRole("button").map((node) => node.getAttribute("aria-label") ?? node.textContent)).toEqual([
+      "Collapse Action Board",
+      "List view",
+      "Board view",
+      "Go to Action Board",
+    ]);
+    expect(pressed("Board view")).toBe("true");
+    expect(pressed("List view")).toBe("false");
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(header().queryByRole("button", { name: "Calendar view" })).toBeNull();
+
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(pressed("List view")).toBe("true");
+    expect(pressed("Board view")).toBe("false");
+    expect(columns()).toEqual([]);
+    // Every task of the panel, done included, in the compact rows with their own scroller.
+    const list = screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-list")!;
+    expect(list).toBeTruthy();
+    expect(within(list as HTMLElement).getAllByRole("button").map((node) => node.getAttribute("aria-label"))).toEqual([
+      "Open Wire it",
+      "Open Ship it",
+      "Open Shipped",
+    ]);
+
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+  });
+
+  it("shows no view switch while the panel is collapsed", () => {
+    renderPanel("summary");
+    expect(header().queryByRole("button", { name: "List view" })).toBeNull();
+    expect(header().queryByRole("button", { name: "Board view" })).toBeNull();
+  });
+
+  it("keeps cards openable in both views, and the open task across a switch", () => {
+    renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Shipped" }));
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    const card = screen.getByRole("button", { name: "Close Shipped" });
+    expect(card.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(card);
+    expect(screen.queryByRole("region", { name: "Task detail" })).toBeNull();
+  });
+
+  it("stores the view as the panel's own, so it is back on the next visit, in every project's panel", () => {
+    const view = renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBe("list");
+    view.unmount();
+    // A later visit (or a restart): the in-memory panel state is gone, the stored view is read.
+    resetProjectTabBoardScopesForTest();
+    const again = renderPanel("expanded");
+    expect(pressed("List view")).toBe("true");
+    expect(columns()).toEqual([]);
+    again.unmount();
+    const other = renderPanel("expanded", "project-8");
+    expect(pressed("List view")).toBe("true");
+    fireEvent.click(header().getByRole("button", { name: "Board view" }));
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBe("kanban");
+    other.unmount();
+    // Only the view is stored: never the open task, nor the global `selected` key.
+    expect(Object.keys(window.localStorage)).toEqual([PANEL_VIEW_KEY]);
+  });
+
+  it("reads a stored value it does not know, or a storage it cannot read, as Board", () => {
+    for (const unknown of ["calendar", "projects", "kanban ", "", "LIST", '"list"', '{"view":"list"}']) {
+      window.localStorage.setItem(PANEL_VIEW_KEY, unknown);
+      const shown = renderPanel("expanded");
+      expect(pressed("Board view")).toBe("true");
+      expect(pressed("List view")).toBe("false");
+      expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+      shown.unmount();
+    }
+    window.localStorage.setItem(PANEL_VIEW_KEY, "list");
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+    renderPanel("expanded");
+    expect(pressed("Board view")).toBe("true");
+    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+  });
+
+  it("keeps a choice the storage refused for this session and logs it", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage full");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    renderPanel("expanded");
+    fireEvent.click(header().getByRole("button", { name: "List view" }));
+    expect(pressed("List view")).toBe("true");
+    expect(columns()).toEqual([]);
+    expect(warn).toHaveBeenCalledOnce();
+    vi.mocked(Storage.prototype.setItem).mockRestore();
+    expect(window.localStorage.getItem(PANEL_VIEW_KEY)).toBeNull();
+  });
+});
+
+
+function task(id: string, title: string, status: ActionItem["status"], updatedAt: number): ActionItem {
+  return {
+    ...EMPTY_DRAFT,
+    id,
+    title,
+    status,
+    egregoreProjectId: "project-7",
+    createdAt: 1,
+    updatedAt,
+    metadata: {},
+  };
+}
 
 const integration: ProjectIntegrationContribution = {
   id: "action-board",

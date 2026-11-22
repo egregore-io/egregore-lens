@@ -54,6 +54,9 @@ vi.mock("@/runtime", () => ({
     };
     return runtimeStub.current;
   },
+  // The Action Board card view's detail reads through its store, which takes
+  // the runtime when there is one.
+  useLensRuntimeOptional: () => null,
 }));
 
 vi.mock("@/ui/design/primitives", () => ({
@@ -98,6 +101,11 @@ vi.mock("@/ui/extensions/host", async () => {
       writeJson: (_key: string, value: unknown) => {
         storageState.set(_key, value);
       },
+      // The Action Board card view's detail reads its own keys.
+      readText: () => null,
+      writeText: () => undefined,
+      remove: () => undefined,
+      subscribe: () => () => undefined,
     }),
     ensureProjectConciergeSession: vi.fn(async () => null),
     enterProjectCodingMode: vi.fn(async () => null),
@@ -447,6 +455,83 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
     fireEvent.click(boardTab);
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
+  });
+
+  it("expands a card of the Overview's Action Board panel in place; Go to Action Board then opens that task in the tab", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    const { ActionBoardProjectIntegrationView } = await import("../action-board/ActionBoardProjectIntegration");
+    const { EMPTY_DRAFT } = await import("../action-board/actionBoardModel");
+    const { resetProjectTabBoardScopesForTest } = await import("../action-board/actionBoardStore");
+    resetProjectTabBoardScopesForTest();
+    const items = [
+      { ...EMPTY_DRAFT, id: "a1", title: "Wire it", egregoreProjectId: "project-1", createdAt: 1, updatedAt: 3, metadata: {} },
+      { ...EMPTY_DRAFT, id: "a2", title: "Ship it", egregoreProjectId: "project-1", createdAt: 1, updatedAt: 2, metadata: {} },
+    ];
+    const open = vi.fn(() => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        title: "Action Board",
+        contract: "lens.project-action-board",
+        version: 1,
+        goToLabel: "Go to Action Board",
+        // The real Action Board card view, given its items (no store read).
+        Render: (props: Record<string, unknown>) =>
+          React.createElement(ActionBoardProjectIntegrationView as React.ComponentType<any>, { ...props, items }),
+        open,
+        ProjectView: ({ projectId, projectName, openItemId }: { projectId: string; projectName: string; openItemId?: string | null }) =>
+          React.createElement("div", { "data-testid": "board-view" }, `board:${projectId}:${projectName}:${openItemId ?? ""}`),
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    const overviewTab = screen.getByRole("tab", { name: "Overview" });
+    fireEvent.click(await screen.findByRole("button", { name: "Open Ship it" }));
+    // In place: the Overview stays, the tab is not shown, nothing navigates.
+    expect(overviewTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByTestId("board-view")).toBeNull();
+    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close Ship it" }).getAttribute("aria-expanded")).toBe("true");
+    expect(open).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
+    // Go to Action Board opens the same task in the tab.
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a2");
+    expect(mockTo).not.toHaveBeenCalled();
+    // Back on the Overview the panel still shows its open task.
+    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(await screen.findByRole("button", { name: "Close Ship it" })).toBeTruthy();
   });
 
   it("shows an unknown count on the Decisions tab when decisions are unavailable", async () => {

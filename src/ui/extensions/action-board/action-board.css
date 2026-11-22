@@ -1930,4 +1930,62 @@
     height: 100%;
     overflow: hidden;
   }
+
+  /* ------------------------------------------------------------------ */
+  /* The Overview's Action Board panel (ActionBoardProjectIntegration)    */
+  /* ------------------------------------------------------------------ */
+
+  /* The open task's card: the board's own selected marks. */
+  .lens-project-action-column article[data-selected="true"] {
+    border-color: var(--lens-accent);
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-project-action-rows button[data-selected="true"] {
+    background: var(--lens-row-selected);
+  }
+
+  /* A task open in the panel: one bounded box; the cards and the detail
+     scroll inside it, never the page twice. */
+  .lens-project-action-panel-open {
+    display: grid;
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+    gap: var(--lens-space-3);
+    height: min(44rem, 80vh);
+  }
+
+  .lens-project-action-panel-open > .lens-project-action-cards {
+    min-height: 0;
+    max-height: 16rem;
+    overflow: auto;
+  }
+
+  .lens-project-action-detail {
+    min-height: 0;
+    overflow: hidden;
+    border-radius: var(--lens-radius-lg);
+  }
+
+  .lens-project-action-detail:focus-visible {
+    outline: 2px solid var(--lens-accent);
+    outline-offset: -2px;
+  }
+
+  /* The panel's view switch, in the bento header between expand and Go to:
+     kept beside Go to at the header's end. */
+  .lens-project-action-view-switch {
+    margin-inline: auto var(--lens-space-2);
+  }
+
+  /* List view: every task in the compact rows, scrolling inside the panel
+     (with a task open, the cards box already scrolls). */
+  .lens-project-action-list {
+    max-height: 22rem;
+    overflow: auto;
+  }
+
+  .lens-project-action-panel-open .lens-project-action-list {
+    max-height: none;
+    overflow: visible;
+  }
 }

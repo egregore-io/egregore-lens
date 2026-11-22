@@ -14,13 +14,29 @@ describe("Projects dashboard responsive contract", () => {
     // The path is copied, not printed: no rule styles a printed path any more.
     expect(rule(".lens-projects-nerve")).toContain("flex-wrap: wrap");
     expect(css).not.toContain(".lens-projects-nerve-path");
+    expect(rule(".lens-projects-nerve")).toContain("justify-content: flex-start");
+    expect(rule(".lens-projects-nerve > button")).not.toContain("margin-left: auto");
+  });
+
+  it("collapses header shortcuts by pane width and keeps the title and actions on one row", () => {
+    expect(css).toMatch(/container:\s*project-header\s*\/\s*inline-size/);
+    expect(rule(".lens-projects-hero-actions")).toContain("flex-wrap: nowrap");
+    expect(css).toMatch(/@container project-header\s*\(max-width:\s*[\d.]+rem\)\s*\{\s*\.lens-projects-hero-secondary\s*\{\s*display: none/);
+    expect(rule(".lens-projects-hero .lens-projects-title")).toContain("text-overflow: ellipsis");
+    expect(rule(".lens-projects-hero")).not.toContain("flex-direction: column");
+  });
+
+  it("gives the primary header action a theme-aware high-contrast fill", () => {
+    const primary = rule('.lens-projects-hero-actions [data-lens-variant="primary"]');
+    expect(primary).toContain("background: var(--lens-text-primary)");
+    expect(primary).toContain("color: var(--lens-bg-primary)");
   });
 
   it("drops the Overview's rail below the main area in a narrow pane, with no horizontal scroll", () => {
     expect(rule(".lens-projects-overview")).toContain("container-type: inline-size");
     const wide = rule(".lens-projects-overview-grid");
     expect(wide).toContain("grid-template-columns: minmax(0, 1fr) var(--lens-space-5) var(--overview-rail-width)");
-    expect(wide).toMatch(/"main handle rail"\s*"below handle rail"/);
+    expect(rule(".lens-projects-overview-column")).toContain("align-content: start");
     const narrow = css.match(/@container \(max-width: 56rem\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
     expect(narrow).toContain("flex-direction: column");
     expect(narrow).toContain("align-items: stretch");
@@ -30,11 +46,29 @@ describe("Projects dashboard responsive contract", () => {
     }
   });
 
-  it("keeps the stat strip one row of label-left, number-right cells, two by two only when very narrow", () => {
-    expect(rule(".lens-projects-stats")).toContain("grid-template-columns: repeat(4, minmax(0, 1fr))");
-    expect(rule(".lens-projects-stats > div")).toContain("justify-content: space-between");
-    const narrow = css.match(/@container \(max-width: 40rem\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
-    expect(narrow).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+  it("keeps the number and label together on a borderless strip with permanent edit space", () => {
+    expect(rule(".lens-projects-stats")).toContain("display: flex");
+    expect(rule(".lens-projects-stats")).toContain("flex-wrap: wrap");
+    expect(rule(".lens-projects-stats li")).toContain("align-items: baseline");
+    expect(rule(".lens-projects-stats li")).not.toMatch(/space-between|border:/);
+    expect(rule(".lens-projects-stats-widget")).toMatch(/grid-template-columns: minmax\(0, 1fr\) /);
+  });
+
+  it("reserves the page scrollbar and aligns first headers at either rail width", () => {
+    expect(rule(".lens-projects-dashboard")).toContain("scrollbar-gutter: stable");
+    expect(rule(".lens-projects-overview-grid")).toContain("align-items: start");
+    expect(rule(".lens-projects-widget-head")).toContain("flex-wrap: nowrap");
+    expect(rule(".lens-projects-widget-head")).toContain("min-height: 2rem");
+  });
+
+  it("uses the secondary text token for values, labels, widget counts and ages", () => {
+    for (const selector of [
+      ".lens-projects-widget-count", ".lens-projects-stats li > span",
+      '.lens-projects-stats li[data-zero="true"] strong', ".lens-projects-decision-age",
+      ".lens-projects-row-comments",
+    ]) {
+      expect(rule(selector)).toContain("color: var(--lens-text-secondary)");
+    }
   });
 
   it("lays decision cards on the Needs attention row grid and collapses them in a narrow panel", () => {
@@ -58,7 +92,8 @@ describe("Projects dashboard responsive contract", () => {
   });
 
   it("keeps the confirmed-zero line quiet and bounds an open detail body", () => {
-    expect(rule(".lens-projects-decisions-quiet")).toContain("min-height: 0");
+    expect(rule(".lens-projects-widget-collapsed")).toContain("align-self: start");
+    expect(rule(".lens-projects-widget-collapsed > .lens-projects-widget-head")).toContain("margin-bottom: 0");
     const body = rule(".lens-projects-decision-detail-body");
     expect(body).toContain("max-height: 20rem");
     expect(body).toContain("overflow: auto");

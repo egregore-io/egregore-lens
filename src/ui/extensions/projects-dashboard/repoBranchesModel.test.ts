@@ -1,6 +1,7 @@
 // Branch ownership of a linked repo (C44): detected agent working
 // directory, then a user assignment, then the worktree's name, then "last
 // commit by"; never guessed from a branch name or an author.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type {
   ProjectRepoBranchesResult,
@@ -14,6 +15,7 @@ import {
   refusalText,
   repoAgents,
   rowMatches,
+  splitBranchName,
   type RepoAgent,
 } from "./repoBranchesModel";
 
@@ -215,5 +217,26 @@ describe("repo branches helpers", () => {
     expect(refusalText(new Error("Error invoking remote method 'lens': RuntimeError: not a git repository: /w"))).toBe(
       "not a git repository: /w",
     );
+  });
+});
+
+describe("splitBranchName for middle ellipsis", () => {
+  it.each([
+    ["", "", ""], ["a", "a", ""], ["main", "ma", "in"],
+    ["a🚀b", "a🚀", "b"], ["topic/one", "topic", "/one"],
+    ["a👩‍💻b", "a👩‍💻", "b"], ["ae\u0301b", "ae\u0301", "b"],
+  ])("keeps the beginning and end of %s intact for opposite-edge clipping", (name, start, end) => {
+    expect(splitBranchName(name)).toEqual([start, end]);
+  });
+});
+
+describe("branch table layout", () => {
+  const branchStyles = readFileSync(new URL("./repo-branches.css", import.meta.url), "utf8");
+
+  it("uses fixed table columns and single-height rows without a nested scrollport", () => {
+    expect(branchStyles).toMatch(/\.lens-repo-branches-list\s*\{[^}]*table-layout:\s*fixed/);
+    expect(branchStyles).toMatch(/\.lens-repo-branch\s*\{[^}]*height:\s*[^;]+;/);
+    expect(branchStyles).not.toMatch(/(?:max-height|max-block-size):|overflow(?:-y)?:\s*(?:auto|scroll)/);
+    expect(branchStyles).not.toMatch(/grid-template-areas:/);
   });
 });

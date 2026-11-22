@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockGetProject,
+  mockListSessions,
   mockListProjects,
   mockOpenSurface,
   mockTo,
@@ -22,6 +23,7 @@ const {
   mockAddResource,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
+  mockListSessions: vi.fn(),
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
@@ -52,6 +54,7 @@ const {
 vi.mock("@/runtime", () => ({
   useLensRuntime: () => {
     runtimeStub.current ??= {
+      sessions: { list: mockListSessions },
       projects: {
         addResource: mockAddResource,
         removeResource: vi.fn(),
@@ -73,8 +76,6 @@ vi.mock("@/runtime", () => ({
 
 vi.mock("@/ui/design/primitives", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/ui/design/primitives")>(),
-  Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
-    React.createElement("button", props, children),
   Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
     React.createElement("textarea", props),
   Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>((props, ref) =>
@@ -199,6 +200,7 @@ describe("ProjectsDashboardSurface navigation", () => {
   beforeEach(() => {
     mockGetProject.mockReset();
     mockGetProject.mockResolvedValue(null);
+    mockListSessions.mockReset().mockRejectedValue(new Error("Session roster unavailable"));
     mockListProjects.mockReset();
     mockListProjects.mockResolvedValue({
       projects: [
@@ -300,6 +302,14 @@ describe("ProjectsDashboardSurface navigation", () => {
     const agents = screen.getByRole("region", { name: "Agents and channels" });
     expect(within(board).getByText("action-board:expanded")).toBeTruthy();
     expect(within(agents).getByText("nexus:summary")).toBeTruthy();
+    const open = within(agents).getByRole("button", { name: "Open Agents and channels" });
+    expect(open.title).toBe("Open Agents and channels");
+    expect(open.textContent).toBe("");
+    expect(open.querySelector("svg")).toBeTruthy();
+    for (const region of [board, agents, screen.getByRole("region", { name: "Needs you" })]) {
+      expect(region.querySelector("header")?.classList.contains("lens-projects-widget-head")).toBe(true);
+      expect(region.querySelector("h2")?.classList.contains("lens-projects-widget-title")).toBe(true);
+    }
     expect(board.closest("[data-slot]")?.getAttribute("data-slot")).toBe("main");
     expect(agents.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
     fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
@@ -692,7 +702,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
     const copy = await screen.findByRole("button", { name: "Copy nerve center path" });
-    const row = copy.closest(".lens-projects-nerve") as HTMLElement;
+    const row = screen.getByRole("group", { name: "Nerve center" });
+    expect(row.contains(copy)).toBe(true);
     expect(row.textContent).toContain("Nerve center");
     expect(row.textContent).not.toContain(root);
     expect(row.textContent).not.toContain("shared by the fleet");
@@ -767,6 +778,104 @@ describe("ProjectsDashboardSurface navigation", () => {
     }
 
     const renderProject = () => render(projectSurface());
+
+    it("uses the sidebar session roster for Metrics and Activity even when project detail omits sessions", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      mockListSessions.mockResolvedValue({ sessions: [
+        session("s1", { agent_name: "Paul", awaiting_assistant: true }),
+        session("archived", { archived_at: 123 }),
+        session("elsewhere", { project_id: "project-2" }),
+      ] });
+      renderProject();
+      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      expect(screen.getByText("24-hour token usage unavailable for 1 project session")).toBeTruthy();
+      mockListSessions.mockResolvedValue({ sessions: [] });
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
+      expect(await screen.findByText("24-hour token usage unavailable for 0 project sessions")).toBeTruthy();
+    });
+
+    it("omits the Metrics denominator when the session inventory is unavailable", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      const stats = screen.getByRole("region", { name: "Stats" });
+      expect(statPairs(stats)[0]).toEqual(["—", "Running sessions"]);
+      expect(within(screen.getByRole("region", { name: "Activity" })).getByRole("img", {
+        name: "Session activity unavailable",
+      }).textContent).toContain("—");
+      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      expect(screen.getByText("24-hour token usage unavailable")).toBeTruthy();
+    });
+
+    it("preserves in-flight observations for roster members from hosts with populated project detail", async () => {
+      mockGetProject.mockResolvedValue({
+        project, resources: [], runtime_links: [],
+        sessions: [session("s1", { agent_name: "Paul", is_running: true })],
+      });
+      mockListSessions.mockResolvedValue({ sessions: [session("s1", { is_running: false })] });
+      renderProject();
+      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      const stats = screen.getByRole("region", { name: "Stats" });
+      expect(statPairs(stats)[0]).toEqual(["1", "Running sessions"]);
+    });
+
+    it("uses the runtime digest for running sessions beyond its bounded list of named rows", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      mockListSessions.mockResolvedValue({ sessions: [
+        session("s1", { agent_name: "Paul" }), session("s2"),
+      ] });
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest({
+        running_sessions: 2, sessions: [{ id: "s1", status: "running" }],
+      }) as never);
+      renderProject();
+      expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
+      const stats = screen.getByRole("region", { name: "Stats" });
+      expect(statPairs(stats)[0]).toEqual(["2", "Running sessions"]);
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest() as never);
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
+      await waitFor(() => expect(statPairs(stats)[0]).toEqual(["0", "Running sessions"]));
+    });
+
+    it("keeps New session primary and puts project administration in one named menu", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      renderProject();
+      const hero = (await screen.findByRole("heading", { name: "Nexus" })).closest("section")!;
+      const actions = within(hero);
+      expect([...hero.querySelectorAll('[data-lens-variant="primary"]')]).toEqual([
+        actions.getByRole("button", { name: "New session" }),
+      ]);
+      expect(actions.getByRole("button", { name: "Project Wiki" })).toBeTruthy();
+      expect(actions.getByRole("button", { name: "Coding mode" })).toBeTruthy();
+      expect(actions.queryByRole("button", { name: "Edit" })).toBeNull();
+      const more = actions.getByRole("button", { name: "More project actions" });
+      expect(more.title).toBe("More project actions");
+      fireEvent.keyDown(more, { key: "Enter" });
+      const menu = within(await screen.findByRole("menu"));
+      expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+        "All projects", "Edit", "Concierge",
+      ]);
+      fireEvent.click(menu.getByRole("menuitem", { name: "Edit" }));
+      expect(await screen.findByRole("textbox", { name: "Purpose" })).toBeTruthy();
+    });
+
+    it("keeps the two hidden header shortcuts available in the narrow overflow menu", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      renderProject();
+      const hero = (await screen.findByRole("heading", { name: "Nexus" })).closest("section")!;
+      // jsdom does not evaluate container queries. Apply their display result.
+      const secondary = within(hero).getByRole("button", { name: "Project Wiki" })
+        .closest<HTMLElement>(".lens-projects-hero-secondary")!;
+      expect(secondary).toBeTruthy();
+      secondary.style.display = "none";
+      const more = within(hero).getByRole("button", { name: "More project actions" });
+      fireEvent.keyDown(more, { key: "Enter" });
+      const menu = within(await screen.findByRole("menu"));
+      expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
+      mockOpenSurface.mockClear();
+      fireEvent.click(menu.getByRole("menuitem", { name: "Project Wiki" }));
+      expect(mockOpenSurface).toHaveBeenCalledOnce();
+    });
 
     const railWidthKey = "overview:rail-width:v1";
     const findRailHandle = () => screen.findByRole("separator", { name: "Resize Overview rail" });
@@ -844,11 +953,10 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(storageState.get(railWidthKey)).toBe(560);
     });
 
-    const pairs = (region: HTMLElement) =>
-      Array.from(region.querySelectorAll("dl > div")).map((cell) => [
-        cell.querySelector("dt")?.textContent,
-        cell.querySelector("dd")?.textContent,
-      ]);
+    const statPairs = (region: HTMLElement) =>
+      Array.from(region.querySelectorAll("ul > li")).map((cell) =>
+        Array.from(cell.children, (element) => element.textContent),
+      );
 
     it("replaces the header sentence and the NOW section with one stat strip", async () => {
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest() as never);
@@ -877,19 +985,23 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       const stats = await screen.findByRole("region", { name: "Stats" });
-      await waitFor(() => expect(pairs(stats)[2]).toEqual(["Draft plans", "0"]));
-      expect(pairs(stats)).toEqual([
-        ["Running sessions", "0"],
-        ["Open actions", "3"],
-        ["Draft plans", "0"],
-        ["Actions total", "4"],
+      await waitFor(() => expect(statPairs(stats)[2]).toEqual(["0", "Draft plans"]));
+      expect(statPairs(stats)).toEqual([
+        ["0", "Running sessions"],
+        ["3", "Open actions"],
+        ["0", "Draft plans"],
+        ["4", "Actions total"],
       ]);
-      expect(Array.from(stats.querySelectorAll("dl > div")).map((cell) => cell.getAttribute("data-zero"))).toEqual([
+      expect(Array.from(stats.querySelectorAll("li")).map((cell) => cell.getAttribute("data-zero"))).toEqual([
         "true",
         null,
         "true",
         null,
       ]);
+      const beforeEdit = statPairs(stats);
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(statPairs(stats)).toEqual(beforeEdit);
+      expect(stats.querySelector("li > strong:first-child")?.textContent).toBe("0");
       expect(stats.closest("[data-slot]")?.getAttribute("data-slot")).toBe("top");
       // The sentence the header and the NOW section both printed is gone.
       expect(document.body.textContent).not.toContain("10 open actions");
@@ -904,13 +1016,24 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue(null);
       renderProject();
       const stats = await screen.findByRole("region", { name: "Stats" });
-      expect(pairs(stats)).toEqual([
-        ["Running sessions", "—"],
-        ["Open actions", "—"],
-        ["Draft plans", "—"],
-        ["Actions total", "—"],
+      expect(statPairs(stats)).toEqual([
+        ["—", "Running sessions"],
+        ["—", "Open actions"],
+        ["—", "Draft plans"],
+        ["—", "Actions total"],
       ]);
-      expect(stats.querySelector("dl > div")?.getAttribute("data-unknown")).toBe("true");
+      expect(stats.querySelector("li")?.getAttribute("data-unknown")).toBe("true");
+    });
+
+    it("keeps missing tracker and repo evidence distinct from a confirmed zero", async () => {
+      mockGetProject.mockResolvedValue(null);
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(null as never);
+      renderProject();
+      for (const title of ["Trackers", "Repos"]) {
+        const widget = await screen.findByRole("region", { name: title });
+        expect(within(widget).getByRole("img", { name: `${title} unavailable` }).textContent).toContain("—");
+      }
+      expect(screen.getByRole("button", { name: "Link repo" })).toBeTruthy();
     });
 
     it("lists the project's plans as its trackers and opens one in the Project Wiki", async () => {
@@ -946,10 +1069,13 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
 
     it("says a project without trackers has none, in one quiet line", async () => {
+      vi.mocked(projectStatusDigest).mockResolvedValueOnce(digest() as never);
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       const trackers = await screen.findByRole("region", { name: "Trackers" });
-      expect(within(trackers).getByText("No trackers")).toBeTruthy();
+      expect(trackers.classList.contains("lens-projects-widget-collapsed")).toBe(true);
+      await waitFor(() => expect(trackers.querySelector("header")?.title).toBe("No trackers"));
+      expect(trackers.querySelector(".lens-projects-widget-body")).toBeNull();
       expect(within(trackers).queryByRole("list")).toBeNull();
     });
 
@@ -981,7 +1107,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(list.querySelectorAll("svg.lens-projects-avatar")).toHaveLength(3);
       // Running sessions counts the running ones only.
       const stats = screen.getByRole("region", { name: "Stats" });
-      expect(pairs(stats)[0]).toEqual(["Running sessions", "2"]);
+      expect(statPairs(stats)[0]).toEqual(["2", "Running sessions"]);
       fireEvent.click(within(list).getAllByRole("button")[0]);
       expect(mockTo).toHaveBeenCalledWith({ kind: "session", sessionId: "s1" });
     });
@@ -990,7 +1116,9 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1")] });
       renderProject();
       const activity = await screen.findByRole("region", { name: "Activity" });
-      expect(within(activity).getByText("No agents working")).toBeTruthy();
+      expect(activity.classList.contains("lens-projects-widget-collapsed")).toBe(true);
+      expect(activity.querySelector("header")?.title).toBe("No agents working");
+      expect(activity.querySelector(".lens-projects-widget-body")).toBeNull();
       mockGetProject.mockResolvedValue({
         project,
         resources: [],
@@ -1007,26 +1135,24 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1", { total_tokens: 999 })] });
       renderProject();
       const metrics = await screen.findByRole("region", { name: "Metrics" });
-      expect(pairs(metrics)).toEqual([
-        ["Tokens (24h)", "—"],
-        ["Tool calls", "—"],
-        ["Context budget", "—"],
-      ]);
-      expect(metrics.querySelector("[role=meter], svg")).toBeNull();
+      expect(metrics.classList.contains("lens-projects-widget-collapsed")).toBe(true);
+      expect(metrics.querySelector("header")?.title).toMatch(/Tokens \(24h\).*Tool calls.*Context budget/i);
+      expect(metrics.querySelector(".lens-projects-widget-body")).toBeNull();
+      expect(metrics.textContent).toContain("—");
       expect(metrics.textContent).not.toContain("999");
       expect(metrics.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
     });
 
-    // Reading and focus order: top, main, rail, below.
+    // The rail follows the complete main column when the pane stacks.
     const WIDGET_TITLES = [
       "Stats",
       "Action Board",
+      "Trackers",
+      "Activity",
       "Needs you",
       "Agents and channels",
       "Repos",
       "Metrics",
-      "Trackers",
-      "Activity",
     ];
     const removeButtons = () =>
       screen.queryAllByRole("button", { name: /^Remove .* widget$/ }).map((button) => button.getAttribute("aria-label"));
@@ -1036,6 +1162,10 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      const column = document.querySelector(".lens-projects-overview-column");
+      expect(column?.querySelector("[data-slot=main]")).toBeTruthy();
+      expect(column?.querySelector("[data-slot=below]")).toBeTruthy();
+      expect(column?.parentElement?.lastElementChild?.getAttribute("data-slot")).toBe("rail");
       expect(removeButtons()).toEqual([]);
       expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
       expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
@@ -1853,7 +1983,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Agents and channels" }));
     expect(opens.nexus).toHaveBeenCalledWith({
       projectId: "project-1",
       selectedId: "link-1",
@@ -1877,7 +2007,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
-    const goTo = screen.getByRole("button", { name: "Open" }) as HTMLButtonElement;
+    const goTo = screen.getByRole("button", { name: "Open Agents and channels" }) as HTMLButtonElement;
     expect(goTo.disabled).toBe(true);
     fireEvent.click(goTo);
     expect(opens.nexus).not.toHaveBeenCalled();
@@ -1900,7 +2030,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     await waitFor(() => expect(latest("nexus")?.runtimeLinks).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "select nexus" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Agents and channels" }));
     expect(mockTo).toHaveBeenLastCalledWith({
       kind: "extension-surface",
       extensionId: "lens.nexus",

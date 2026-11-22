@@ -85,8 +85,9 @@ workspace link path for the product UI.
   link or a detach.
 - The widget's heading is "Repos" with the count beside it (named "N
   linked"); it lists the rows (a list named "Linked repos and folders"),
-  shows no trust sentence or trust button, and says "No repos or folders
-  linked." in one quiet line when there are none.
+  and keeps the empty state on the heading line. Zero and a Link repo icon
+  appear beside the heading, with "No repos or folders linked." on hover.
+  A missing project detail shows a dash until a count is available.
 - "Link repo" opens a form: a "Folder path" field (Enter links; Escape or
   Cancel closes and returns focus to Link repo), Link and Browse… (the
   native folder dialog, then the same link). The renderer checks only what
@@ -108,8 +109,8 @@ refused) in its status for about 1.5 s.
 
 - A workspace chip shows the directory name (the label, else the last path
   segment) and a copy of its path; the whole path is never printed.
-- The Nerve center row is one compact line: "Nerve center", a copy of its
-  path ("Copy nerve center path") and Open folder. Its sentence "Shared by
+- The Nerve center footer groups its label, "Copy nerve center path" and
+  Open folder together at the left content edge. Its sentence "Shared by
   the fleet and every session's .internal" is the label's hover and the
   copy button's description, not visible text.
 
@@ -198,14 +199,15 @@ worktree, the main checkout, or a linked clone), in this order:
    lexical normalisation of both paths; with nested directories the
    innermost wins; a symlinked spelling does not match). Reported through
    the Fleet source's optional `workdirs` ([C35](./project-runtime-link-port.md)
-   "Agent working directories"). Shown as the agent's identicon and name.
+   "Agent working directories"). The agent's identicon carries its name on
+   hover and for assistive technology. Wider rows also show the name inline.
 2. (a2) **Assigned agent**: the agent the user assigned to that directory,
-   while it is still linked to the project. Shown as the identicon and name
+   while it is still linked to the project. Shown as the same agent identity
    with an "assigned" mark (a user-check icon), distinct from a detected one.
 3. (b) **Worktree**: the directory's name with a folder icon ("Worktree",
    "Main checkout" or "Clone"; a folder-x icon when the directory is gone).
-4. (c) A branch checked out nowhere has no owner: a muted "last commit by
-   <author name>".
+4. (c) A branch checked out nowhere shows the commit author's initial. Its
+   accessible name and hover title read "Last commit by <author name>".
 
 An agent is never guessed from a branch name or a commit author. An
 assignment whose agent is no longer linked to the project is STALE: the row
@@ -264,24 +266,28 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
 - A linked repo that is a worktree of another linked repo shows, instead,
   a note "Worktree of <repo>, on <branch>; its branches are listed under
   <repo>".
-- Open: rows named by a list "Branches of <repo>": a kind icon (branch,
-  detached commit, clone), the name in monospace, truncated with the full
-  name as its title, a current-HEAD mark (a dot icon "Checked out here"),
-  ahead/behind as "↑2 ↓1" named "2 ahead, 1 behind <default>", the owner
-  (above), a link icon "Linked to the project" when the directory is a
-  linked resource, the Assign control, and the last-commit age hard right
-  (`5m`, `2h`, `3d`, then a date; the full time as its title). Rows: agent
-  owned first, then checked out in a worktree, then the rest, each by most
-  recent commit; then worktrees with a detached HEAD and linked clones in
-  the same groups.
+- The table "Branches of <repo>" has five aligned columns. Branch shows
+  the name in monospace with middle truncation, the full name on hover,
+  the branch/detached/clone mark and the current-HEAD mark. Ahead / behind
+  shows both available counts in separate numeric positions, with direction
+  arrows and the full comparison on hover. Checkout shows the directory name,
+  with all matching paths on hover and the linked-resource mark. Owner
+  shows the identity above and any assignment controls. Age shows the
+  relative last-commit time (`5m`, `2h`, `2d`, `3w`, `2mo`), with the absolute
+  timestamp on hover.
+- The first eight matching rows appear at a uniform height. “Show all N”
+  expands the remaining rows into the page and “Show fewer” restores the
+  preview. Agent-owned rows come first, then checked-out worktrees, then
+  the rest, each by most recent commit. Detached worktrees and linked clones
+  participate in the same groups.
 - Assign: on a row checked out in a directory with no detected agent, an
   icon button "Assign an agent to <dir>" ("Change the agent for <dir>" when
   assigned) opens a menu of the project's linked agents (identicon, name,
   the state word when not online; "No agents linked to this project" when
   none) and "Clear assignment" when assigned. A refusal shows in the row's
   alert in the host's words.
-- More than 15 rows: a "Filter branches of <repo>" box (branch, owner or
-  directory name); "No branch matches." when nothing does.
+- More than 15 rows enable "Filter branches of <repo>" across all branch,
+  owner and directory names. "No branch matches." appears for zero matches.
 - Loading is a spinner; a refusal is an alert with the host's text; a
   truncated list says "The 500 most recent branches".
 - Everything is a native button or the menu primitive (keyboard operable);
@@ -341,9 +347,11 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
 - `repoBranchesModel.test.ts`: the ownership order, innermost directory,
   never by name, current agent name, stale assignment, sorting, detached
   and clone rows, path normalisation, working-directory admission, agents
-  from Fleet link rows, the filter, refusal text.
-- `repoBranches.test.tsx`: collapsed count and one read, open (rows, HEAD,
-  owners, linked mark, ahead/behind, age, order), Assign on an unlinked
+  from Fleet link rows, the filter, refusal text, Unicode-safe middle
+  truncation and the table's page-scroll layout.
+- `repoBranches.test.tsx`: collapsed count and one read, open (five columns,
+  eight-row preview and expansion, HEAD, owners, linked mark, ahead/behind,
+  relative ages and absolute tooltips, order), Assign on an unlinked
   worktree (link first, then assigned mark), Clear (back to the worktree),
   a stale assignment, refusals, truncation and the filter, Refresh, a
   failing provider, `worktree_of`, re-read on a changed card, mounted only

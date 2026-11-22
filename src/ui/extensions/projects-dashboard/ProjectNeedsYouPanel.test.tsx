@@ -98,9 +98,14 @@ describe("ProjectNeedsYouPanel", () => {
 
   it("shows a confirmed zero as one quiet line with no badge", () => {
     panel(current([], 0));
-    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    const section = screen.getByRole("region", { name: "Needs you" });
+    expect(section.classList.contains("lens-projects-widget-collapsed")).toBe(true);
+    expect(section.querySelector("header")?.title).toMatch(/Nothing needs you/);
+    expect(section.getAttribute("aria-description")).toBe(section.querySelector("header")?.title);
+    expect(section.children).toHaveLength(1);
+    expect(within(section).getByText("Nothing needs you").className).toContain("visually-hidden");
     expect(screen.queryByRole("img", { name: /open decision/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Decisions can't arrive yet/ })).toBeTruthy();
+    expect(section.querySelector("header")?.title).toMatch(/Decisions can't arrive yet/);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

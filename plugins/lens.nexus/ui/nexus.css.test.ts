@@ -19,6 +19,15 @@ describe("nexus pane scroll contract", () => {
   });
 });
 
+describe("signal tile disclosure caret", () => {
+  it("is an atomic inline box so its collapsed rotation draws inside the toggle button", () => {
+    expect(cssRule(".nx-signal-caret")).toMatch(/display:\s*inline-block/);
+    expect(cssRule('.nx-signal-caret[data-open="false"]')).toMatch(
+      /transform:\s*rotate\(-90deg\)/,
+    );
+  });
+});
+
 describe("threads rail and header chrome styles", () => {
   it("renders context menus fixed so rail overflow cannot clip them", () => {
     const rule = cssRule(".nx-menu");

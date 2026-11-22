@@ -2398,6 +2398,9 @@
   );
 }
 .nx-signal-caret {
+  /* Atomic inline box inside the toggle button: transforms apply, and the
+     button's hover underline does not propagate into it. */
+  display: inline-block;
   flex: none;
   color: var(--lens-text-faint);
   font-size: var(--lens-text-tiny, 12px);

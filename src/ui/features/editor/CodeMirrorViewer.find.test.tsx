@@ -125,6 +125,73 @@ describe("CodeMirrorViewer Find and Replace", () => {
     expect(onChange).toHaveBeenLastCalledWith(original);
   });
 
+  for (const [how, fire] of [
+    ["pasted (an input event only)", (input: HTMLInputElement) => fireEvent.input(input)],
+    ["set with no event at all", () => {}],
+  ] as const) {
+    it(`a replacement ${how} is what Enter in Replace uses, with one Undo`, () => {
+      const onChange = vi.fn();
+      const { container } = render(
+        <CodeMirrorViewer contents={"cat"} editable onChange={onChange} path={PATH} />,
+      );
+      act(() => viewOf(container).dispatch({ selection: { anchor: 0, head: 3 } }));
+      openFind(container);
+      typeQuery(field(container, "search")!, "cat");
+      const replace = field(container, "replace")!;
+      act(() => {
+        replace.value = "dog";
+        fire(replace);
+      });
+      key(replace, { key: "Enter", code: "Enter", keyCode: 13 });
+      expect(viewOf(container).state.doc.toString()).toBe("dog");
+      expect(onChange).toHaveBeenLastCalledWith("dog");
+      key(editorContent(container), { key: "z", code: "KeyZ", ctrlKey: true });
+      expect(onChange).toHaveBeenLastCalledWith("cat");
+    });
+  }
+
+  it("when Edit turns off while Replace has focus, focus moves to the Find field, and Escape then closes Find", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const { container, rerender } = render(
+        <CodeMirrorViewer contents={"cat"} editable onChange={() => {}} path={PATH} />,
+      );
+      openFind(container);
+      act(() => field(container, "replace")!.focus());
+      rerender(<CodeMirrorViewer contents={"cat"} path={PATH} />);
+      const search = field(container, "search")!;
+      expect(document.activeElement).toBe(search);
+      key(search, { key: "Escape", code: "Escape" });
+      expect(panel(container)).toBeNull();
+    } finally {
+      hasFocus.mockRestore();
+    }
+  });
+
+  it("turning Edit off never takes focus from elsewhere, or while the window is inactive", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      const { container, rerender } = render(
+        <CodeMirrorViewer contents={"cat"} editable onChange={() => {}} path={PATH} />,
+      );
+      openFind(container);
+      act(() => outside.focus());
+      rerender(<CodeMirrorViewer contents={"cat"} path={PATH} />);
+      expect(document.activeElement).toBe(outside);
+
+      rerender(<CodeMirrorViewer contents={"cat"} editable onChange={() => {}} path={PATH} />);
+      act(() => field(container, "replace")!.focus());
+      hasFocus.mockReturnValue(false);
+      rerender(<CodeMirrorViewer contents={"cat"} path={PATH} />);
+      expect(document.activeElement).not.toBe(field(container, "search"));
+    } finally {
+      hasFocus.mockRestore();
+      outside.remove();
+    }
+  });
+
   it("Escape closes Find and is consumed; with Find closed, Escape is left to the host", () => {
     const { container } = render(
       <CodeMirrorViewer contents={"cat dog"} editable onChange={() => {}} path={PATH} />,

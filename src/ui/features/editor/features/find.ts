@@ -84,6 +84,12 @@ class FindPanel implements Panel {
   constructor(private readonly view: EditorView) {
     this.query = getSearchQuery(view.state);
     const commit = () => this.commit();
+    // Every command first reads the fields, so text that arrived without a
+    // key event (a paste, an input method) is what the command uses.
+    const command = (run: (view: EditorView) => boolean) => () => {
+      this.commit();
+      run(view);
+    };
     const phrase = (text: string) => view.state.phrase(text);
     this.searchField = textField("search", phrase("Find"), commit);
     this.searchField.setAttribute("main-field", "true");
@@ -95,8 +101,8 @@ class FindPanel implements Panel {
     this.replaceControls = [
       document.createElement("br"),
       this.replaceField,
-      button("replace", phrase("replace"), () => replaceNext(view)),
-      button("replaceAll", phrase("replace all"), () => replaceAll(view)),
+      button("replace", phrase("replace"), command(replaceNext)),
+      button("replaceAll", phrase("replace all"), command(replaceAll)),
     ];
     this.closeButton = button("close", "×", () => closeSearchPanel(view));
     this.closeButton.setAttribute("aria-label", phrase("close"));
@@ -105,8 +111,8 @@ class FindPanel implements Panel {
     this.dom.addEventListener("keydown", (event) => this.keydown(event));
     this.dom.append(
       this.searchField,
-      button("next", phrase("next"), () => findNext(view)),
-      button("prev", phrase("previous"), () => findPrevious(view)),
+      button("next", phrase("next"), command(findNext)),
+      button("prev", phrase("previous"), command(findPrevious)),
       labelled(this.caseField, phrase("match case")),
       labelled(this.reField, phrase("regexp")),
       labelled(this.wordField, phrase("by word")),
@@ -132,10 +138,17 @@ class FindPanel implements Panel {
     const show = !readOnly;
     if (show === this.replaceShown) return;
     this.replaceShown = show;
+    const doc = this.dom.ownerDocument;
+    const active = doc.activeElement;
+    const losingFocus =
+      !show && this.replaceControls.some((control) => control === active || control.contains(active));
     for (const control of this.replaceControls) {
       if (show) this.dom.insertBefore(control, this.closeButton);
       else control.remove();
     }
+    // Only the panel's own focus moves: from a removed control to the Find
+    // field, and only while the window is active. Focus elsewhere is left.
+    if (losingFocus && doc.hasFocus()) this.searchField.focus();
   }
 
   private commit() {
@@ -162,6 +175,7 @@ class FindPanel implements Panel {
   }
 
   private keydown(event: KeyboardEvent) {
+    this.commit();
     if (runScopeHandlers(this.view, event, "search-panel")) {
       event.preventDefault();
     } else if (event.key === "Enter" && event.target === this.searchField) {
@@ -181,6 +195,7 @@ function textField(name: string, placeholder: string, commit: () => void) {
   input.placeholder = placeholder;
   input.setAttribute("aria-label", placeholder);
   input.className = "cm-textfield";
+  input.addEventListener("input", commit);
   input.addEventListener("change", commit);
   input.addEventListener("keyup", commit);
   return input;

@@ -204,6 +204,7 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
+  const historyCompartment = useMemo(() => new Compartment(), []);
   const language = useMemo(() => languageForPath(path), [path]);
 
   useEffect(() => {
@@ -235,7 +236,7 @@ export default function CodeMirrorViewer({
       lineNumbers(),
       foldGutter(),
       drawSelection(),
-      history(),
+      historyCompartment.of(history()),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
       indentOnInput(),
@@ -281,7 +282,7 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, historyCompartment, language]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -317,17 +318,23 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
+    // An external refresh replaces the whole text, so it is not an undoable
+    // edit, and the undo history recorded against the old text no longer
+    // applies. Drop the history with the change, then start a fresh one, so
+    // Undo can never bring the old text back.
     applyingExternalContentRef.current = true;
     try {
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: nextContents },
+        effects: historyCompartment.reconfigure([]),
       });
+      view.dispatch({ effects: historyCompartment.reconfigure(history()) });
     } finally {
       applyingExternalContentRef.current = false;
     }
     docRef.current = nextContents;
     onCursorChangeRef.current?.(cursorPosition(view));
-  }, [contents]);
+  }, [contents, historyCompartment]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

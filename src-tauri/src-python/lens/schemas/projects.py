@@ -768,6 +768,134 @@ class LinkProjectFolderResult(BaseModel):
     detail: ProjectDetail
 
 
+# --- Repo branches and workspace owners (C44) ------------------------------
+
+
+class ProjectRepoBranchesArgs(BaseModel):
+    """Read a linked repo's local branches and worktrees (C44). Read-only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    resource_id: StrictStr
+
+
+class ProjectWorkspaceOwner(BaseModel):
+    """An agent the user assigned to a linked repo or folder (C44).
+
+    A user statement, not detection. ``link_kind``/``source``/``target_id``
+    are copied from the project's runtime link when it was assigned (the
+    stable identity); ``name`` is the display name then. ``link_id`` is the
+    project's CURRENT runtime link with that identity at read time, or
+    ``None`` when the agent is no longer linked to the project (stale).
+    """
+
+    link_kind: str
+    source: str
+    target_id: str
+    name: str
+    assigned_at: int
+    link_id: str | None = None
+
+
+class ProjectRepoBranch(BaseModel):
+    name: str
+    commit: str
+    #: Epoch milliseconds of the head commit's committer date.
+    committed_at: int
+    #: The head commit's author name (never the email).
+    author_name: str
+    #: Checked out in the linked directory itself.
+    is_head: bool = False
+    #: Relative to the default branch; ``None`` when not computed.
+    ahead: int | None = None
+    behind: int | None = None
+
+
+class ProjectRepoWorktree(BaseModel):
+    """One ``git worktree list --porcelain`` entry of the repo."""
+
+    path: str
+    name: str
+    branch: str | None = None
+    commit: str | None = None
+    detached: bool = False
+    bare: bool = False
+    locked: bool = False
+    prunable: bool = False
+    #: The directory no longer exists.
+    missing: bool = False
+    #: The repo's main worktree (the first entry).
+    is_main: bool = False
+    #: The linked directory this read was made for.
+    is_self: bool = False
+    #: The project's linked resource at this directory, if it is linked.
+    resource_id: str | None = None
+    assigned: ProjectWorkspaceOwner | None = None
+
+
+class ProjectRepoClone(BaseModel):
+    """Another linked directory of the project that is a separate clone of
+    this repo (its origin is this repo, this repo's origin is it, or both
+    have the same origin URL)."""
+
+    path: str
+    name: str
+    resource_id: str
+    branch: str | None = None
+    commit: str | None = None
+    detached: bool = False
+    assigned: ProjectWorkspaceOwner | None = None
+
+
+class ProjectRepoRef(BaseModel):
+    resource_id: str
+    label: str
+
+
+class ProjectRepoBranchesResult(BaseModel):
+    project_id: str
+    resource_id: str
+    path: str
+    default_branch: str | None = None
+    head_branch: str | None = None
+    head_commit: str | None = None
+    #: Most recent commit first; at most ``branch_limit`` rows.
+    branches: list[ProjectRepoBranch] = []
+    #: More local branches exist than ``branch_limit``.
+    truncated: bool = False
+    branch_limit: int
+    #: Some branches have no ahead/behind counts (bounded work).
+    ahead_behind_partial: bool = False
+    worktrees: list[ProjectRepoWorktree] = []
+    clones: list[ProjectRepoClone] = []
+    #: Set when this linked directory is a worktree of another linked repo
+    #: of the project; its branches are listed under that one.
+    worktree_of: ProjectRepoRef | None = None
+    #: The assignment on this linked resource itself.
+    assigned: ProjectWorkspaceOwner | None = None
+    read_at: int
+
+
+class ProjectWorkspaceOwnerSetArgs(BaseModel):
+    """Assign an agent (one of the project's runtime links) to a linked repo
+    or folder, or clear it with ``link_id: null`` (C44)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    resource_id: StrictStr
+    link_id: StrictStr | None
+    #: Display name to store with the assignment; defaults to the link's label.
+    name: StrictStr | None = None
+
+
+class ProjectWorkspaceOwnerResult(BaseModel):
+    status: Literal["assigned", "cleared", "unchanged"]
+    resource: ProjectResource
+    assigned: ProjectWorkspaceOwner | None = None
+
+
 class AddProjectRuntimeLinkArgs(BaseModel):
     """Add a runtime link through the trusted Projects path (no owner stamp).
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
+  ProjectAgentWorkdir,
   ProjectFleetLinkRow,
   ProjectIntegrationBinding,
   ProjectIntegrationOpenInput,
@@ -14,6 +15,7 @@ import {
   isLivePresence,
   visibleMembers,
   type NexusMember,
+  type NexusRuntime,
 } from "./model";
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
@@ -64,6 +66,8 @@ export type ProjectNexusUi = {
     mode: "thread",
     target: string,
   ): Promise<readonly ProjectThreadMessage[]>;
+  /** The plugin's backend door; working-directory reads use `agent_runtimes` (C35). */
+  ctx?: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
 };
 
 export type NexusLinkResolution =
@@ -245,6 +249,57 @@ export function projectNexusFleetRows(
     });
 }
 
+/** At most this many linked agents are read per working-directory request. */
+export const WORKDIR_LINK_LIMIT = 32;
+
+/**
+ * Working directories of the `nexus-agent` links the host passes (C35
+ * "Agent working directories"). Each link must resolve EXACTLY (same
+ * Gateway, one member with that agentId and a session); its runtime rows are
+ * read through the existing `agent_runtimes` command (Gateway runtime rows,
+ * `cwd`) and the member's current session row is used, else the Gateway's
+ * active row. Only an absolute `cwd` is reported. Rows read after the store
+ * moved to another Gateway are dropped. Nothing is cached or polled.
+ */
+export async function projectNexusAgentWorkdirs(
+  links: readonly ProjectIntegrationRuntimeLink[],
+  snapshot: () => NexusSnapshot,
+  readRuntimes: (agentId: string) => Promise<readonly NexusRuntime[]>,
+): Promise<ProjectAgentWorkdir[]> {
+  const start = snapshot();
+  const wanted = links
+    .filter((link) => link.kind === NEXUS_AGENT_LINK_KIND)
+    .slice(0, WORKDIR_LINK_LIMIT)
+    .flatMap((link) => {
+      const resolution = resolveNexusLink(link, start);
+      return resolution.state === "resolved" ? [{ link, resolution }] : [];
+    });
+  const read = await Promise.all(
+    wanted.map(async ({ link, resolution }) => {
+      const { member, gatewayUrl } = resolution;
+      let rows: readonly NexusRuntime[];
+      try {
+        rows = await readRuntimes(member.agentId!);
+      } catch {
+        return null;
+      }
+      const own = Array.isArray(rows) ? rows.filter((row) => row?.agentId === member.agentId) : [];
+      const runtime =
+        own.find((row) => row.runtimeId === member.sessionId) ??
+        own.find((row) => row.active === true) ??
+        null;
+      const path = runtime?.cwd;
+      if (typeof path !== "string" || !path.startsWith("/")) return null;
+      return { linkId: link.id, path, gatewayUrl };
+    }),
+  );
+  const current = snapshot().status;
+  const gateway = current?.connected ? current.gatewayUrl : null;
+  return read.flatMap((row) =>
+    row && row.gatewayUrl === gateway ? [{ linkId: row.linkId, path: row.path }] : [],
+  );
+}
+
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
@@ -260,6 +315,17 @@ export function createProjectNexusIntegrationBinding(
       refresh: async (links) => {
         await ui.store.refresh();
         return projectNexusFleetRows(links, ui.store.getSnapshot());
+      },
+      // On demand only (the project page's branch list): the existing
+      // per-agent runtime read, never a poller or a cache.
+      workdirs: async (links) => {
+        const backend = ui.ctx?.backend;
+        if (!backend) return null;
+        if (!ui.store.getSnapshot().status) await ui.store.refresh();
+        return projectNexusAgentWorkdirs(links, ui.store.getSnapshot, async (agentId) => {
+          const result = await backend.invoke<{ runtimes?: NexusRuntime[] }>("agent_runtimes", { agentId });
+          return result?.runtimes ?? [];
+        });
       },
     },
     sessionProvenance: (sessionIds) =>

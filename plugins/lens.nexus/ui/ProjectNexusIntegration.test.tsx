@@ -636,6 +636,67 @@ describe("Nexus project integration: fleet source", () => {
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
+
+  it("reports an exactly resolved agent's current-session working directory, on demand (C35)", async () => {
+    const invoke = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+      if (args?.agentId === "a_ada") {
+        return {
+          runtimes: [
+            { agentId: "a_ada", runtimeId: "s0", active: false, presence: "offline", harness: "codex", cwd: "/old" },
+            { agentId: "a_ada", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work/lens-ada" },
+            { agentId: "a_other", runtimeId: "s9", presence: "online", harness: "codex", cwd: "/elsewhere" },
+          ],
+        };
+      }
+      if (args?.agentId === "a_bo") {
+        return { runtimes: [{ agentId: "a_bo", runtimeId: "s2", presence: "online", harness: "codex", cwd: "relative/dir" }] };
+      }
+      throw new Error("not found");
+    });
+    const ui = fakeUi({
+      members: [
+        member({ name: "ada", agentId: "a_ada", sessionId: "s1" }),
+        member({ name: "bo", agentId: "a_bo", sessionId: "s2" }),
+        member({ name: "cy", agentId: "a_cy", sessionId: "s3" }),
+      ],
+    });
+    const binding = createProjectNexusIntegrationBinding({ ...ui, ctx: { backend: { invoke: invoke as unknown as Invoke } } });
+    await expect(
+      binding.fleet!.workdirs!([
+        agentLink("a_ada"),
+        agentLink("a_bo"),
+        agentLink("a_cy"),
+        agentLink("a_gone"),
+        agentLink("a_elsewhere", { source: OTHER_GATEWAY }),
+        runtimeLink("nexus-thread", "thread-one"),
+      ]),
+    ).resolves.toEqual([{ linkId: "link-a_ada", path: "/work/lens-ada" }]);
+    // Only exactly resolved agents are read, through the existing command.
+    expect(invoke.mock.calls).toEqual([
+      ["agent_runtimes", { agentId: "a_ada" }],
+      ["agent_runtimes", { agentId: "a_bo" }],
+      ["agent_runtimes", { agentId: "a_cy" }],
+    ]);
+  });
+
+  it("reads no working directories without the backend door, and drops rows read across a Gateway change", async () => {
+    const ada = member({ name: "ada", agentId: "a_ada", sessionId: "s1" });
+    await expect(
+      createProjectNexusIntegrationBinding(fakeUi({ members: [ada] })).fleet!.workdirs!([agentLink("a_ada")]),
+    ).resolves.toBeNull();
+
+    let snapshot = snapshotWith({ members: [ada] });
+    const invoke = vi.fn(async () => {
+      snapshot = { ...snapshot, status: { ...snapshot.status!, gatewayUrl: OTHER_GATEWAY } };
+      return { runtimes: [{ agentId: "a_ada", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work" }] };
+    });
+    const binding = createProjectNexusIntegrationBinding({
+      ...fakeUi(),
+      store: { getSnapshot: () => snapshot, subscribe: () => () => undefined, refresh: async () => undefined },
+      ctx: { backend: { invoke: invoke as unknown as Invoke } },
+    });
+    await expect(binding.fleet!.workdirs!([agentLink("a_ada")])).resolves.toEqual([]);
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {
@@ -655,6 +716,8 @@ describe("Nexus project integration: manifest entry", () => {
 });
 
 // --- fakes --------------------------------------------------------------------
+
+type Invoke = NonNullable<ProjectNexusUi["ctx"]>["backend"]["invoke"];
 
 function member(overrides: Partial<NexusMember> & { name: string; sessionId: string }): NexusMember {
   return {

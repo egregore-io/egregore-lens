@@ -63,11 +63,15 @@ from lens.schemas import (
     ProjectConciergeSessionArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
+    ProjectRepoBranchesArgs,
+    ProjectRepoBranchesResult,
     ProjectRuntimeLinkReceipt,
     ProjectStatusDigestArgs,
     ProjectStatusDigestResult,
     SessionMeta,
     ProjectWorkspaceArgs,
+    ProjectWorkspaceOwnerResult,
+    ProjectWorkspaceOwnerSetArgs,
     ProjectWorkspaceResult,
     RefLookupArgs,
     RefLookupResult,
@@ -221,6 +225,18 @@ class ProjectsService(CommandService):
         """wire: projects.link_project_folder"""
         from lens.domains.projects.folders import link_project_folder_impl
         return await link_project_folder_impl(body, app_handle)
+
+    @register_command
+    async def repo_branches(self, body: ProjectRepoBranchesArgs, app_handle: "AppHandle") -> ProjectRepoBranchesResult:
+        """wire: projects.repo_branches"""
+        from lens.domains.projects.repo_branches import repo_branches_impl
+        return await repo_branches_impl(body, app_handle)
+
+    @register_command
+    async def set_workspace_owner(self, body: ProjectWorkspaceOwnerSetArgs, app_handle: "AppHandle") -> ProjectWorkspaceOwnerResult:
+        """wire: projects.set_workspace_owner"""
+        from lens.domains.projects.workspace_owner import set_workspace_owner_impl
+        return await set_workspace_owner_impl(body, app_handle)
 
     @register_command
     async def update_project_resource(self, body: UpdateProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:

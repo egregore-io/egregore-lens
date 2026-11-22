@@ -147,6 +147,10 @@ export interface LensProjectsRuntime {
   addResource: typeof Domain.addProjectResource;
   /** Link a local directory (C44): host-validated, repo or folder decided by the host. */
   linkFolder: typeof Domain.linkProjectFolder;
+  /** A linked repo's branches and worktrees (C44): read-only git on the host. */
+  repoBranches: typeof Domain.projectRepoBranches;
+  /** Assign or clear a linked agent on a linked repo or folder (C44). */
+  setWorkspaceOwner: typeof Domain.setProjectWorkspaceOwner;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
   addRuntimeLink: typeof Domain.addProjectRuntimeLink;

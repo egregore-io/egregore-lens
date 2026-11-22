@@ -226,7 +226,27 @@ export type ProjectFleetSource = {
   refresh(
     links: readonly ProjectIntegrationRuntimeLink[],
   ): Promise<readonly ProjectFleetLinkRow[] | null>;
+  /**
+   * Optional (C35 "Agent working directories", C44 repo branches): the
+   * working directory the provider REPORTS for each linked target's current
+   * session, read once per call on demand (the project page's branch list
+   * when it is opened or refreshed). Same links as `refresh`; the host admits
+   * only rows whose `linkId` is one of them, with an absolute path. No
+   * poller and no cache. `null`: the provider cannot say now.
+   */
+  workdirs?(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectAgentWorkdir[] | null>;
 };
+
+/**
+ * A linked target's reported working directory. Evidence of where its
+ * current session was started, not proof that it is still working there.
+ */
+export type ProjectAgentWorkdir = Readonly<{
+  linkId: string;
+  path: string;
+}>;
 
 /**
  * Which runtime link kinds are Fleet members and how to label them, e.g.

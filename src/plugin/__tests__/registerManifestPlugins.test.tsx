@@ -3984,6 +3984,60 @@ describe("project integration fleet source", () => {
     provider.notify();
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it("reads no working directories from a binding without the method (C35)", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" }) },
+      ]),
+      entries: entriesWith(fleetPlugin(rows).plugin),
+    });
+    await expect(nexusContribution().fleet!.workdirs!([FLEET_LINK])).resolves.toBeNull();
+  });
+
+  it("forwards working-directory reads to the current activation only (C35, C44)", async () => {
+    const declared = manifestWithFleet({ kinds: ["nexus-agent"], label: "Nexus agent" });
+    const settle: Array<() => void> = [];
+    const workdirs = vi.fn(
+      (links: readonly ProjectIntegrationRuntimeLink[]) =>
+        new Promise<{ linkId: string; path: string }[]>((resolve) => {
+          settle.push(() => resolve(links.map((link) => ({ linkId: link.id, path: "/work/lens-ada" }))));
+        }),
+    );
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          fleet: {
+            getSnapshot: rows,
+            subscribe: () => () => undefined,
+            refresh: async (links) => rows(links),
+            workdirs,
+          },
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: declared }]),
+      entries: entriesWith(plugin),
+    });
+    const fleet = nexusContribution().fleet!;
+    const first = fleet.workdirs!([FLEET_LINK]);
+    await waitFor(() => expect(settle).toHaveLength(1));
+    settle[0]!();
+    await expect(first).resolves.toEqual([{ linkId: "link-1", path: "/work/lens-ada" }]);
+    expect(workdirs).toHaveBeenCalledWith([FLEET_LINK]);
+
+    // A read that outlives its activation returns nothing.
+    const stale = fleet.workdirs!([FLEET_LINK]);
+    await waitFor(() => expect(settle).toHaveLength(2));
+    nexusContribution().activation!.retry();
+    await waitFor(() => expect(fleet.getSnapshot([FLEET_LINK])).not.toBeNull());
+    settle[1]!();
+    await expect(stale).resolves.toBeNull();
+  });
 });
 
 describe("project integration action items read status", () => {

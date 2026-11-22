@@ -1,0 +1,245 @@
+@layer lens-features {
+  /* --- A linked repo's branches and who owns them (C44, repoBranches.tsx) --- */
+  /* Collapsed: one inline control beside the repo chip. Open: the row of the
+     REPOS list takes the full width and the list sits under the chip. */
+  .lens-projects-repo-list > li:has(> .lens-repo-branches[data-expanded]) {
+    flex-basis: 100%;
+  }
+
+  .lens-repo-branches {
+    display: inline-flex;
+    vertical-align: middle;
+    margin-inline-start: var(--lens-space-1);
+  }
+
+  .lens-repo-branches[data-expanded] {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: var(--lens-space-1) 0 0;
+  }
+
+  .lens-repo-branches-icon {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+  }
+
+  .lens-repo-branches-mono {
+    font-family: var(--lens-font-mono);
+  }
+
+  .lens-repo-branches-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    justify-self: start;
+    border: 1px solid transparent;
+    border-radius: var(--lens-radius-control);
+    background: none;
+    padding: 1px var(--lens-space-1);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-repo-branches-toggle:hover {
+    border-color: var(--lens-border-subtle);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-repo-branches-toggle:focus-visible {
+    outline: 1px solid var(--lens-accent);
+    outline-offset: 1px;
+  }
+
+  .lens-repo-branches-toggle[data-state="error"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-repo-branches-of {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-start: var(--lens-space-1);
+    vertical-align: middle;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-repo-branches-panel {
+    display: grid;
+    gap: var(--lens-space-1);
+    border-inline-start: 1px solid var(--lens-border-subtle);
+    padding-inline-start: var(--lens-space-2);
+  }
+
+  .lens-repo-branches-tools {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-repo-branches-filter {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .lens-repo-branches-error,
+  .lens-repo-branches-note,
+  .lens-repo-branch-notice {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-repo-branches-error,
+  .lens-repo-branch-notice {
+    color: var(--lens-danger);
+  }
+
+  .lens-repo-branches-list {
+    display: grid;
+    gap: 1px;
+    max-height: 22rem;
+    overflow: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-repo-branch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) 1.5rem 2.75rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    padding: 1px var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-repo-branch:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-repo-branch-name,
+  .lens-repo-branch-owner,
+  .lens-repo-branch-agent,
+  .lens-repo-branch-place,
+  .lens-repo-branch-stale {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-repo-branch-name > .lens-repo-branches-icon {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-repo-branch-label,
+  .lens-repo-branch-agent-name,
+  .lens-repo-branch-place > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-repo-branch-head {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 auto;
+    color: var(--lens-accent);
+  }
+
+  .lens-repo-branch-delta {
+    flex: 0 0 auto;
+    color: var(--lens-text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-repo-branch-avatar {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    border-radius: var(--lens-radius-xs);
+  }
+
+  .lens-repo-branch-agent {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-repo-branch-more {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-repo-branch-assigned {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 auto;
+    color: var(--lens-good);
+  }
+
+  .lens-repo-branch-place {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-repo-branch-place > .lens-repo-branches-icon {
+    color: var(--lens-warning);
+  }
+
+  .lens-repo-branch-last {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-faint);
+    font-style: italic;
+  }
+
+  .lens-repo-branch-stale {
+    color: var(--lens-text-faint);
+    opacity: var(--lens-mark-muted-opacity);
+  }
+
+  .lens-repo-branch-stale > span {
+    text-decoration: line-through;
+  }
+
+  .lens-repo-branch-clear {
+    display: inline-flex;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .lens-repo-branch-clear:hover {
+    color: var(--lens-danger);
+  }
+
+  .lens-repo-branch-linked {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 auto;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-repo-branch-age {
+    justify-self: end;
+    color: var(--lens-text-faint);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .lens-repo-branch-notice {
+    grid-column: 1 / -1;
+  }
+
+  .lens-repo-branch-menu-state {
+    margin-inline-start: auto;
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
+}

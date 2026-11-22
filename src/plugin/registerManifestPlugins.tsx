@@ -1867,6 +1867,18 @@ function makeLazyProjectFleet(
       if (isCurrentActivation(manifest.id, activation)) return rows;
       return safeSnapshot(usable(), links);
     },
+    // Optional read (C35 agent working directories): forwarded only to the
+    // CURRENT activation's source; a read that outlived it returns null, so
+    // a retired provider's paths never reach the host.
+    workdirs: async (links) => {
+      await ensureActivated(manifest, entries);
+      const activation = getActivation(manifest.id);
+      const source = usable();
+      const read = source?.workdirs;
+      if (typeof read !== "function") return null;
+      const rows = await read.call(source, links);
+      return isCurrentActivation(manifest.id, activation) ? rows : null;
+    },
     subscribe: (listener) => {
       let source: ProjectFleetSource | undefined;
       let unsubscribeSource: () => void = () => undefined;

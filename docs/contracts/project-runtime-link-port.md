@@ -620,6 +620,28 @@ links that providers declare as Fleet members (for example linked agents).
   unknown", tooltip "Online" | "Offline" | "Status unknown", muted unless
   online or busy); a row that does not resolve, or whose roster was not read
   from the link's source, has no mark.
+- **Agent working directories ([C44](./project-workspace-links.md)).** The
+  source may also supply `workdirs(links): Promise<{linkId, path}[] |
+  null>`, a binding field like the rest of `fleet` (a provider must be able
+  to supply it), read only by the host and only on demand: the project
+  page's branch list calls it when it opens and on Refresh, with the
+  project's links of the declared kinds; no poller, no cache, no event.
+  The adapter's lazy source forwards it to the CURRENT activation's source
+  after activating the plugin, returns `null` when the binding has no such
+  method, and returns `null` for a read that resolves after its activation
+  was replaced. The host admits only rows whose `linkId` is one of the
+  links it passed (the first per link), with an absolute path of at most
+  4096 units and no control characters; a provider that rejects or throws
+  is isolated. A path is evidence of where the target's current session was
+  started, not proof it still works there, and the host never matches by
+  name. **Nexus** implements it for exactly resolved `nexus-agent` links
+  (same Gateway, one member with that `agentId` and a session; at most 32
+  per call): it reads the agent's runtime rows through its existing
+  `agent_runtimes` command (Gateway `GET /api/v1/runtimes`, field `cwd`),
+  uses the member's current session row, else the Gateway's `active` row,
+  reports only an absolute `cwd`, and drops rows when the store moved to
+  another Gateway during the read. It returns `null` when it has no backend
+  door.
 
 ## Decisions source (Needs you)
 
@@ -874,6 +896,12 @@ through the port; Projects still imports no Action Board code.
   `ProjectsRailSections.tsx` (tests: `projectFleet.test.ts`,
   `useProjectLinkedFleet.test.tsx`, `ProjectDashboardWidgets.fleet.test.tsx`,
   `rail/projectFleetRail.test.tsx`, `registerManifestPlugins.test.tsx`).
+  Agent working directories: `workdirs` on the port and the adapter's lazy
+  source, host admission `admitWorkdirs` (`repoBranchesModel.ts`) and the
+  reader `readAgentWorkdirs` (`repoBranches.tsx`), Nexus
+  `projectNexusAgentWorkdirs` (tests: `registerManifestPlugins.test.tsx`
+  "working-directory reads", `ProjectNexusIntegration.test.tsx`,
+  `repoBranchesModel.test.ts`, `repoBranches.test.tsx`).
 - Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx` and
   `plugins/lens.nexus/ui/exactAgentSideChat.ts`
   (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the

@@ -44,7 +44,7 @@ export default function CodeMirrorViewer({
   const appearanceCompartment = useMemo(() => new Compartment(), []);
   // The file's own line break. The editor always holds canonical lines;
   // this separator is applied only when text leaves it (onChange, save).
-  const fileLineBreakRef = useRef(fileLineBreakFor(contents, "\n"));
+  const fileLineBreakRef = useRef("\n");
   const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
 
   useEffect(() => {
@@ -62,6 +62,8 @@ export default function CodeMirrorViewer({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    // A new file starts with its own separator; only same-file refreshes inherit it.
+    fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
     const extensions: Extension[] = [
       editableCompartment.of([
         EditorState.readOnly.of(!editable),
@@ -122,7 +124,7 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, language, path]);
 
   useEffect(() => {
     const syncAppearance = () => {

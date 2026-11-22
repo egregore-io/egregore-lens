@@ -96,6 +96,24 @@ describe("CodeMirrorViewer keeps a file's line endings", () => {
     expect(onChange).toHaveBeenLastCalledWith("a\r\nb");
   });
 
+  it("a different one-line file starts with LF even if its text equals the previous CRLF file's last draft", () => {
+    const onChange = vi.fn();
+    const onSave = vi.fn();
+    const editor = (path: string, contents: string) => (
+      <CodeMirrorViewer contents={contents} editable onChange={onChange} onSave={onSave} path={path} />
+    );
+    const { container, rerender } = render(editor(PATH, "a\r\nb"));
+    rerender(editor(PATH, "ab"));
+    rerender(editor("/w/other.md", "ab"));
+    expect(onChange).not.toHaveBeenCalled();
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    pressEnter(container);
+    expect(onChange).toHaveBeenLastCalledWith("a\nb");
+    pressSave(container);
+    expect(onSave).toHaveBeenLastCalledWith("a\nb");
+  });
+
   it("a same-path CRLF refresh shows exactly the new lines and sends nothing", () => {
     const onChange = vi.fn();
     const { container, rerender } = render(

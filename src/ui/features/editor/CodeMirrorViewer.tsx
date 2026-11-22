@@ -42,7 +42,9 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
-  const lineEndingCompartment = useMemo(() => new Compartment(), []);
+  // The file's own line break. The editor always holds canonical lines;
+  // this separator is applied only when text leaves it (onChange, save).
+  const fileLineBreakRef = useRef(fileLineBreakFor(contents, "\n"));
   const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
 
   useEffect(() => {
@@ -83,10 +85,9 @@ export default function CodeMirrorViewer({
       lensCodeTheme,
       EditorView.lineWrapping,
       language,
-      lineEndingCompartment.of(lineEndingExtension(contents)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          const next = serialize(update.state);
+          const next = serialize(update.state, fileLineBreakRef.current);
           docRef.current = next;
           if (!applyingExternalContentRef.current) {
             onChangeRef.current?.(next);
@@ -121,7 +122,7 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, lineEndingCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, language]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -152,7 +153,9 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
-    if (serialize(view.state) === nextContents) {
+    const nextLineBreak = fileLineBreakFor(nextContents, fileLineBreakRef.current);
+    fileLineBreakRef.current = nextLineBreak;
+    if (serialize(view.state, nextLineBreak) === nextContents) {
       docRef.current = nextContents;
       return;
     }
@@ -161,16 +164,11 @@ export default function CodeMirrorViewer({
     // the stack (mapped through the refresh), so Undo removes them and never
     // brings back text the refresh replaced.
     //
-    // Both sides are compared in document coordinates: lines joined with
-    // "\n", one position per line break, whatever the file's endings. The
-    // inserted part is passed as already-split lines, so no separator setting
-    // can turn it into extra or missing breaks. If the file's line-ending kind
-    // changed, the separator switches in the same transaction.
-    const nextLines = splitLines(nextContents);
-    const change = externalDifference(view.state.doc.toString(), nextLines.join("\n"));
-    const separatorChanged =
-      (view.state.facet(EditorState.lineSeparator) ?? null) !== lineSeparatorFor(nextContents);
-    if (change.from === change.to && change.insert === "" && !separatorChanged) {
+    // Both sides are compared in document coordinates (canonical lines joined
+    // with "\n", one position per line break, whatever the file's endings),
+    // and the inserted part is passed as already-split lines.
+    const change = externalDifference(view.state.doc.toString(), splitLines(nextContents).join("\n"));
+    if (change.from === change.to && change.insert === "") {
       docRef.current = nextContents;
       return;
     }
@@ -178,9 +176,6 @@ export default function CodeMirrorViewer({
     try {
       view.dispatch({
         changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
-        effects: separatorChanged
-          ? lineEndingCompartment.reconfigure(lineEndingExtension(nextContents))
-          : [],
         annotations: Transaction.addToHistory.of(false),
       });
     } finally {
@@ -188,7 +183,7 @@ export default function CodeMirrorViewer({
     }
     docRef.current = nextContents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
-  }, [contents, lineEndingCompartment]);
+  }, [contents]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -205,41 +200,40 @@ export default function CodeMirrorViewer({
   return <div className="code-editor-viewer" ref={hostRef} />;
 }
 
-// The text as the file holds it: lines joined with the document's own
-// separator (state.lineBreak), never doc.toString(), which always uses "\n".
-function serialize(state: EditorState): string {
-  return state.sliceDoc(0, state.doc.length);
+// The text as the file holds it: the editor's canonical lines joined with the
+// file's own line break. Every edit, command, paste and Undo works on
+// canonical lines, so no built-in command can leave a stray break inside a
+// line; the separator only matters on the way out.
+function serialize(state: EditorState, lineBreak: string): string {
+  return state.doc.sliceString(0, state.doc.length, lineBreak);
 }
 
 function splitLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/);
 }
 
-// A file that uses only CRLF, or only CR, keeps that separator: CodeMirror
-// then splits on it alone and joins with it, Enter inserts it, and pasted or
-// dropped text is converted to it. LF files, files with no line breaks and
-// files that mix kinds keep CodeMirror's default (split on any, join with LF).
-function lineSeparatorFor(text: string): "\r\n" | "\r" | null {
+// The line break to write back: the file's own when it uses one kind only
+// (CRLF, CR or LF). Text with no line break keeps the previous kind, so a file
+// that is briefly one line does not lose its endings. Text that mixes kinds is
+// written with LF, as before (preserving mixed endings is a separate change).
+function fileLineBreakFor(text: string, previous: string): string {
   const crlf = /\r\n/.test(text);
   const lf = /(^|[^\r])\n/.test(text);
   const cr = /\r(?!\n)/.test(text);
+  if (!crlf && !lf && !cr) return previous;
   if (crlf && !lf && !cr) return "\r\n";
   if (cr && !lf && !crlf) return "\r";
-  return null;
-}
-
-function lineEndingExtension(text: string): Extension {
-  const separator = lineSeparatorFor(text);
-  if (!separator) return [];
-  return [
-    EditorState.lineSeparator.of(separator),
-    EditorView.clipboardInputFilter.of((input) => input.replace(/\r\n|\r|\n/g, separator)),
-  ];
+  return "\n";
 }
 
 // The smallest single replacement that turns `current` into `next`: the
 // common prefix and suffix stay untouched. Bounds never split a UTF-16
 // surrogate pair.
+//
+// Limit: it is ONE span. When a refresh changes text on both sides of
+// unchanged text the user edited, that edit lies inside the replaced span, so
+// its undo history can be lost. Undo is not guaranteed across a refresh with
+// several separate changes.
 function externalDifference(current: string, next: string) {
   const limit = Math.min(current.length, next.length);
   let from = 0;

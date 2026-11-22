@@ -56,6 +56,46 @@ describe("CodeMirrorViewer keeps a file's line endings", () => {
     expect(onChange).toHaveBeenLastCalledWith("a\r\nb");
   });
 
+  for (const [kind, separator] of [["CRLF", "\r\n"], ["CR", "\r"]] as const) {
+    it(`Shift+Alt+Down (copy lines down) in a ${kind} file keeps every line separate, saves ${kind}, and undoes`, () => {
+      const original = ["a", "b", "c"].join(separator);
+      const onChange = vi.fn();
+      const onSave = vi.fn();
+      const { container } = render(
+        <CodeMirrorViewer contents={original} editable onChange={onChange} onSave={onSave} path={PATH} />,
+      );
+      const view = viewOf(container);
+      act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }));
+      act(() => {
+        fireEvent.keyDown(content(container), { key: "ArrowDown", code: "ArrowDown", shiftKey: true, altKey: true });
+      });
+      const copied = ["a", "b", "a", "b", "c"].join(separator);
+      expect(view.state.doc.lines).toBe(5);
+      expect(view.state.doc.toString()).toBe("a\nb\na\nb\nc");
+      expect(onChange).toHaveBeenLastCalledWith(copied);
+      pressSave(container);
+      expect(onSave).toHaveBeenLastCalledWith(copied);
+
+      act(() => {
+        fireEvent.keyDown(content(container), { key: "z", code: "KeyZ", ctrlKey: true });
+      });
+      expect(view.state.doc.lines).toBe(3);
+      expect(onChange).toHaveBeenLastCalledWith(original);
+    });
+  }
+
+  it("a CRLF file that a refresh briefly turns into one line keeps CRLF for the next break", () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents={"a\r\nb"} editable onChange={onChange} path={PATH} />,
+    );
+    rerender(<CodeMirrorViewer contents={"ab"} editable onChange={onChange} path={PATH} />);
+    const view = viewOf(container);
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    pressEnter(container);
+    expect(onChange).toHaveBeenLastCalledWith("a\r\nb");
+  });
+
   it("a same-path CRLF refresh shows exactly the new lines and sends nothing", () => {
     const onChange = vi.fn();
     const { container, rerender } = render(
@@ -147,9 +187,11 @@ describe("CodeMirrorViewer keeps a file's line endings", () => {
     rerender(<CodeMirrorViewer contents={"one\r\ntwo"} editable onChange={onChange} path={PATH} />);
     rerender(<CodeMirrorViewer contents={"one\r\ntwo "} editable onChange={onChange} path={PATH} />);
     rerender(<CodeMirrorViewer contents={"one\r\ntwo"} editable onChange={onChange} path={PATH} />);
-    expect(viewOf(container).state.sliceDoc()).toBe("one\r\ntwo");
+    expect(viewOf(container).state.doc.lines).toBe(2);
     expect(onChange).not.toHaveBeenCalled();
     expect(before.doc.lines).toBe(2);
+    typeAtEnd(container, "!");
+    expect(onChange).toHaveBeenLastCalledWith("one\r\ntwo!");
   });
 
   it("a CRLF refresh of another line keeps the user's edit undoable, in CRLF", () => {

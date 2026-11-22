@@ -85,12 +85,26 @@ check, only on an input-lane row whose WHOLE trimmed body parses
 completely with the plugin's harness grammar
 (`plugins/lens.nexus/ui/harnessNoticeParser.ts`): one
 `<task-notification>`, task notifications in one `<system-reminder>`,
-or one agent message (bounded lead-in line, one `<agent-message from=…>`,
-plain trailing prose), alone or in a system reminder whose close may
-repeat its opener's attributes exactly. Any leftover markup, an unclosed
-or second block, input over 262,144 characters, or more than 4,194,304
-parse steps keeps the ordinary row. Presentation only: the agent's
-`from` is reported text, never a verified sender.
+or one agent message in one of the two observed harness framings. The
+agent envelope `<agent-message …>` must carry exactly one non-blank
+`from` attribute (attributes are read at token boundaries, never by
+searching raw text). Standalone turn: the exact line "Another Claude
+session sent a message:", the envelope, then the harness paragraph.
+Mid-turn: inside `<system-reminder …>` (whose close may repeat its
+opener's attributes exactly), the exact line "Another Claude session sent
+a message while you were working:", the envelope, the paragraph, then the
+after-sentence. The paragraph starts with `That "other Claude session" is
+an agent working inside this same session` and runs to the first
+`that's permission laundering.` within 1,200 characters; the
+after-sentence starts with `After completing your current task, decide
+whether/how to respond` and ends at its line end within 400 characters;
+neither holds tag-like markup, parts are separated by whitespace only, and
+curly quotes read as straight. A bare envelope, other surrounding prose,
+an invented lead-in, extra text, any leftover markup, an unclosed or
+second block, input over 262,144 characters, or more than 4,194,304 parse
+steps keeps the ordinary row. No transport metadata distinguishes
+harness-injected input at the projection today. Presentation only: the
+agent's `from` is reported text, never a verified sender.
 
 The renderer (`plugins/lens.nexus/ui/harnessNotice.tsx`) draws each
 notice with the same `SignalTileShell` as bus tiles, collapsed by

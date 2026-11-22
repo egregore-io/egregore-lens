@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Transaction, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
@@ -204,7 +204,6 @@ export default function CodeMirrorViewer({
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
-  const historyCompartment = useMemo(() => new Compartment(), []);
   const language = useMemo(() => languageForPath(path), [path]);
 
   useEffect(() => {
@@ -236,7 +235,7 @@ export default function CodeMirrorViewer({
       lineNumbers(),
       foldGutter(),
       drawSelection(),
-      historyCompartment.of(history()),
+      history(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
       indentOnInput(),
@@ -282,7 +281,7 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, historyCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, language]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -318,23 +317,22 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
-    // An external refresh replaces the whole text, so it is not an undoable
-    // edit, and the undo history recorded against the old text no longer
-    // applies. Drop the history with the change, then start a fresh one, so
-    // Undo can never bring the old text back.
+    // An external refresh is not the user's edit: apply only the part that
+    // differs, outside the undo history. The user's own earlier edits stay on
+    // the stack (mapped through the refresh), so Undo removes them and never
+    // brings back text the refresh replaced.
     applyingExternalContentRef.current = true;
     try {
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: nextContents },
-        effects: historyCompartment.reconfigure([]),
+        changes: externalDifference(current, nextContents),
+        annotations: Transaction.addToHistory.of(false),
       });
-      view.dispatch({ effects: historyCompartment.reconfigure(history()) });
     } finally {
       applyingExternalContentRef.current = false;
     }
     docRef.current = nextContents;
     onCursorChangeRef.current?.(cursorPosition(view));
-  }, [contents, historyCompartment]);
+  }, [contents]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -349,6 +347,39 @@ export default function CodeMirrorViewer({
   }, [editable, editableCompartment, path]);
 
   return <div className="code-editor-viewer" ref={hostRef} />;
+}
+
+// The smallest single replacement that turns `current` into `next`: the
+// common prefix and suffix stay untouched. Bounds never split a UTF-16
+// surrogate pair.
+function externalDifference(current: string, next: string) {
+  const limit = Math.min(current.length, next.length);
+  let from = 0;
+  while (from < limit && current.charCodeAt(from) === next.charCodeAt(from)) from += 1;
+  if (from > 0 && isHighSurrogate(current.charCodeAt(from - 1))) from -= 1;
+  let currentEnd = current.length;
+  let nextEnd = next.length;
+  while (
+    currentEnd > from &&
+    nextEnd > from &&
+    current.charCodeAt(currentEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    currentEnd -= 1;
+    nextEnd -= 1;
+  }
+  if (currentEnd < current.length && isLowSurrogate(current.charCodeAt(currentEnd))) {
+    currentEnd += 1;
+    nextEnd += 1;
+  }
+  return { from, to: currentEnd, insert: next.slice(from, nextEnd) };
+}
+
+function isHighSurrogate(code: number) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number) {
+  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 function cursorPosition(view: EditorView) {

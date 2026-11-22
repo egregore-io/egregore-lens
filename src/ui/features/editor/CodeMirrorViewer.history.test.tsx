@@ -87,6 +87,35 @@ describe("CodeMirrorViewer: an external refresh of the same file is not an undoa
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("a refresh that changes only another line keeps the user's own edit undoable", () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents={"left\nright"} editable onChange={onChange} path={PATH} />,
+    );
+    const view = viewOf(container);
+    act(() => view.dispatch({ changes: { from: 4, insert: "!" }, userEvent: "input.type" }));
+    expect(onChange).toHaveBeenLastCalledWith("left!\nright");
+    onChange.mockClear();
+
+    rerender(<CodeMirrorViewer contents={"left!\nRIGHT"} editable onChange={onChange} path={PATH} />);
+    expect(textOf(container)).toBe("left!\nRIGHT");
+    expect(onChange).not.toHaveBeenCalled();
+
+    pressUndo(container);
+    expect(textOf(container)).toBe("left\nRIGHT");
+    expect(onChange).toHaveBeenLastCalledWith("left\nRIGHT");
+  });
+
+  it("a refresh that changes one emoji to another keeps the text exact", () => {
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents={"mood: \u{1F600} ok"} editable onChange={() => {}} path={PATH} />,
+    );
+    rerender(<CodeMirrorViewer contents={"mood: \u{1F601} ok"} editable onChange={() => {}} path={PATH} />);
+    expect(textOf(container)).toBe("mood: \u{1F601} ok");
+    rerender(<CodeMirrorViewer contents={"mood: \u{1F601}\u{1F602} ok"} editable onChange={() => {}} path={PATH} />);
+    expect(textOf(container)).toBe("mood: \u{1F601}\u{1F602} ok");
+  });
+
   it("keeps the same editor view across a refresh (no remount)", () => {
     const { container, rerender } = render(
       <CodeMirrorViewer contents="version A" editable onChange={() => {}} path={PATH} />,

@@ -1,4 +1,4 @@
-import { CharCategory, Compartment, EditorSelection, type EditorState, type Extension } from "@codemirror/state";
+import { CharCategory, Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, keymap, type Command } from "@codemirror/view";
 import { loadVimModule, type VimModule } from "../vim";
 
@@ -224,7 +224,15 @@ export class VimMode {
         if (generation !== this.generation || this.view !== view) return;
         defineWrite(module);
         saveFor.set(view, this.save);
-        view.dispatch({ effects: this.compartment.reconfigure([imeKeysStayWithTheIme, module.vim()]) });
+        view.dispatch({
+          effects: this.compartment.reconfigure([
+            imeKeysStayWithTheIme,
+            // Visual block (Ctrl-V) is one selection range per line; without
+            // this CodeMirror merges them into one. Only while vim is on.
+            EditorState.allowMultipleSelections.of(true),
+            module.vim(),
+          ]),
+        });
         this.setStatus({ kind: "on" });
       },
       (error: unknown) => {

@@ -92,6 +92,17 @@ describe("WorkspaceChip", () => {
     fireEvent.click(screen.getByRole("button", { name: "Detach lens from the project" }));
     expect(onDetach).toHaveBeenCalledWith("lens");
   });
+
+  it("shows the folder name, never the whole path, and copies the path", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const view = render(<WorkspaceChip workspace={lens} onDetach={() => undefined} />);
+    expect(view.container.textContent).not.toContain("/home/u/Projects/lens");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy lens path" }));
+    });
+    expect(writeText).toHaveBeenCalledWith("/home/u/Projects/lens");
+  });
 });
 
 describe("ProjectReposPanel", () => {

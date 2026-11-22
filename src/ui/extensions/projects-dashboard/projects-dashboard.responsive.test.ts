@@ -10,10 +10,10 @@ function rule(selector: string): string {
 }
 
 describe("Projects dashboard responsive contract", () => {
-  it("wraps long nerve-center paths without widening the workbench", () => {
+  it("keeps the nerve-center row one compact line that wraps instead of widening the workbench", () => {
+    // The path is copied, not printed: no rule styles a printed path any more.
     expect(rule(".lens-projects-nerve")).toContain("flex-wrap: wrap");
-    expect(rule(".lens-projects-nerve-path")).toContain("min-width: 0");
-    expect(rule(".lens-projects-nerve-path")).toContain("overflow-wrap: anywhere");
+    expect(css).not.toContain(".lens-projects-nerve-path");
   });
 
   it("lays decision cards on the Needs attention row grid and collapses them in a narrow panel", () => {

@@ -156,7 +156,7 @@ vi.mock("@/ui/extensions/host", async () => {
   };
 });
 
-import { pickFolderPath, projectGitChanges } from "@/ui/extensions/host";
+import { pickFolderPath, projectGitChanges, readProjectDashboardLayout } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 describe("ProjectsDashboardSurface navigation", () => {
@@ -482,6 +482,46 @@ describe("ProjectsDashboardSurface navigation", () => {
     // The host decides repo or folder: nothing here runs git or writes a resource directly.
     expect(projectGitChanges).not.toHaveBeenCalled();
     expect(mockAddResource).not.toHaveBeenCalled();
+  });
+
+  it("shows the nerve center as one compact row that copies its path instead of printing it", async () => {
+    const root = "/home/u/.local/state/lens-projects-dev/projects/58838ccc278b435c9cb1a7142f505dad";
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.mocked(readProjectDashboardLayout).mockResolvedValueOnce({ content: null, path: `${root}/ui/dashboard.json` } as never);
+    mockGetProject.mockResolvedValue(null);
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const copy = await screen.findByRole("button", { name: "Copy nerve center path" });
+    const row = copy.closest(".lens-projects-nerve") as HTMLElement;
+    expect(row.textContent).toContain("Nerve center");
+    expect(row.textContent).not.toContain(root);
+    expect(row.textContent).not.toContain("shared by the fleet");
+    expect(within(row).getByRole("button", { name: /Open folder/ })).toBeTruthy();
+    // The explanation is kept for hover and assistive technology.
+    expect(document.getElementById(copy.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Shared by the fleet and every session's .internal",
+    );
+    await act(async () => {
+      fireEvent.click(copy);
+    });
+    expect(writeText).toHaveBeenCalledWith(root);
   });
 
   it("renders the Concept B aggregate without the legacy widget host", async () => {

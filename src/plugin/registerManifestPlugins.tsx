@@ -21,6 +21,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type
 import {
   listRegisteredExtensions,
   registerBundledExtension,
+  registeredExtensionIsDisabled,
   setRegisteredExtensionDisabled,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
@@ -686,9 +687,20 @@ function buildCtx(
     },
     nav: {
       openSurface: (id, params, placement, paneContextBinding) => {
+        // C35 discussion tiles use the qualified surface address from door-symmetry I1.
+        const separator = id.indexOf(":");
+        const extensionId = separator < 0 ? manifest.id : id.slice(0, separator);
+        const surfaceId = separator < 0 ? id : id.slice(separator + 1);
+        if (separator >= 0) {
+          const capability = `plugin:${extensionId}:open` as const;
+          if (!manifest.capabilities.includes(capability)) throw new Error(`Missing capability ${capability}`);
+          if (!getExtensionSurface(extensionId, surfaceId) || registeredExtensionIsDisabled(extensionId)) {
+            throw new Error(`Surface unavailable: ${id}`);
+          }
+        }
         const handled = dispatchPluginNavOpenSurface({
-          extensionId: manifest.id,
-          surfaceId: id,
+          extensionId,
+          surfaceId,
           params: (params ?? {}) as Record<string, unknown>,
           placement,
           ...(paneContextBinding ? { paneContextBinding } : {}),

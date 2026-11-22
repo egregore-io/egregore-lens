@@ -4,6 +4,12 @@
 // only reads it and never imports a provider, plugin or host module.
 import type { CommentRecipientInput } from "./CommentsPort";
 
+/** Provider labels and older snapshots can repeat the raw link identity. */
+export function agentDisplayName(value: unknown, targetId?: string, kind?: string): string | null {
+  const name = typeof value === "string" ? value.trim() : "";
+  return name && name !== targetId && name !== kind ? name : null;
+}
+
 /** One linked agent a comment can be sent to: one project runtime link. */
 export type CommentDeliveryTarget = {
   /** The runtime link's id: the stable key of this target. */
@@ -30,6 +36,8 @@ export type CommentDelivery = {
   loading?: boolean;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
+  /** Saved display label of an exact project link, including while its provider is absent. */
+  storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
   /** The project's designated manager, while its exact runtime link is a current target. */
   projectManagerLinkId: string | null;
   /**

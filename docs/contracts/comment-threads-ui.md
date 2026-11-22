@@ -57,7 +57,8 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   - `local_reply_door` with its stored evidence (a `reply_capability_id` and
     a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
     label or id): a reply for that captured recipient (`reply_door`; the
-    label is the captured author label, else its id).
+    display name is the captured author label, or “Agent” when the label is
+    missing or repeats the agent ID). Relay authors follow the same name rule.
   - Anything else (an unknown or missing source, a relay without its ids or
     agent author, malformed or incomplete door evidence): `unrecognised`,
     never falling through to the user or to a verified agent. Its view
@@ -77,23 +78,21 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
   maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
   state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
-  (the frozen label, else the target id), targetId, state, detail,
+  (the original label used for replay), recipient (exact identity), targetId, state, detail,
   messageId}` (`messageId` is the latest receipt's bus message id, else
   `null`).
+  For a historical receipt whose label is missing or repeats a link kind
+  or target ID, the thread uses the linked agent's display name. When
+  that name is unavailable, it shows the stored link label or “Agent”.
 - The send side (both optional, so a read-only or legacy port can omit them
   and then offers no agent send; the runtime adapter is a
   `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
   thread recipients and their labels only and maps the result to
   `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
-  label, replyReady, replyProblem, deliveryState, message}]}`: `replyReady`
-  is the backend's `reply_ready` (missing or malformed is never ready),
-  `replyProblem` says why not in plain words (withdrawn, already replied,
-  not available in this profile, expired), and neither the request id, the
-  capability state nor any credential is in the view (the request id is in
-  the message, which is what is sent). `recordReceipt` sends only the
-  receipt's own fields: `{state: "accepted_by_bus", providerId, messageId}`
-  or `{state: "failed" | "unknown", detail}`. A refusal because the reply
-  door is not running is `failed` with the backend's words.
+  label, deliveryState, message}]}`. The host sends the admitted message
+  verbatim through the selected provider. `recordReceipt` carries the
+  provider's result, either `{state: "accepted_by_bus", providerId, messageId}`
+  or `{state: "failed" | "unknown", detail}`.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
   `store_unavailable | not_found | thread_closed | invalid | unavailable |
@@ -147,15 +146,17 @@ It must behave as follows; each line is tested.
 4. Append acknowledgement is not delivery. After a successful append the UI
    says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
    sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the
-   row shows the send). A user comment with no delivery record shows "Saved
-   here. Not sent to an agent yet." A recorded receipt shows its own state;
+   row shows the send). A user comment with no delivery record shows a muted
+   icon and "not sent", with "Saved here. Not sent to an agent yet." on hover.
+   A recorded receipt shows its own state;
    `unknown` (or any unrecognised state) is never presented as sent; only a
    recorded `accepted_by_bus` receipt is. These delivery states stay as
    visible words, never folded into an icon.
-5. Recipients are shown read-only, as the thread's selection ("Selected for
-   this thread"), and only when the thread has some. They are never shown as
-   proof of delivery. The only choice of recipient is the target picker of
-   "Sending to an agent" (below).
+5. Each selected recipient has a read-only chip with an Identicon seeded by
+   the target ID and the linked agent's Fleet name. An unavailable name falls
+   back to the exact project link's stored label, then “Agent”. The target ID
+   is available in the chip's hover title. Link kinds and raw agent IDs stay
+   out of visible labels. The target picker changes who receives a send.
 6. No pending send and no automatic replay: reopening a thread sends nothing
    and queues nothing; a send happens only on the person's Send (with a
    target shown) or on a comment's own send or Retry button. Nothing in the
@@ -345,9 +346,9 @@ It must behave as follows; each line is tested.
 ## Sending to an agent
 
 The person sends a saved comment to one of the subject's linked agents; the
-agent receives a plain message with the subject, the comment and the exact
-reply command (C39 `comments.entry_admit`), and its reply shows in the same
-thread as a door reply (rule 7). Core comments code never imports a
+agent receives the C39 message-thread envelope in an ordinary DM. A reply
+filed through C35 appears in that discussion with its relay provenance
+(rule 7). Core comments code never imports a
 provider: the host passes a `CommentDelivery`
 (`src/ports/comments/CommentDeliveryPort.ts`):
 
@@ -362,6 +363,8 @@ provider: the host passes a `CommentDelivery`
 - `projectManagerLinkId`: the C41 designation's row id when its project,
   kind, source and target id match a current delivery target, else `null`.
 - `unavailableReason`: why there is nothing to send to, else `null`.
+- `storedRecipientLabel(recipient)` (optional) reads the exact link's saved
+  label, including when its delivery provider is unavailable.
 - `send(target, {text, key})` → `{status: "accepted", providerId,
   messageId}` | `{status: "refused" | "unknown", reason}`.
 
@@ -369,7 +372,7 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
 
 1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
    and `recordReceipt`), and only on an open thread while comments are
-   writable.
+   writable. Sending is independent of the legacy reply listener and credentials.
 2. The target is explicit and visible before every send. The full panel
    places its "Send to" picker beside Send. The compact presentation names
    the target on Send and opens the same picker from Change recipient.
@@ -395,26 +398,29 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    answer as the receipt (`accepted` → `accepted_by_bus` with the provider
    id and message id; `refused` → `failed` with the reason; `unknown` or any
    unreadable answer → `unknown`). An admission replayed after acceptance is
-   not resent. No current target for the admitted identity (unlinked) or a
-   reply key that is not ready (`replyProblem`: withdrawn, already replied,
-   unavailable, expired) is recorded `failed` with that reason, and nothing
-   is sent.
-5. The row: "Sending to trisha…" (status) while out; then one line per
-   recipient, "trisha: Accepted by the bus · m_42" (the receipt), "trisha:
-   Not sent: failed · <reason>", "trisha: Delivery unknown · <reason>" or
-   "trisha: No receipt yet" (admitted, send interrupted). A failed, unknown or
-   receipt-less record offers Retry ("Send TH-1#2 to trisha again"): the same
-   admission replays (same snapshot, same message, same key, so the bus never
-   delivers it twice). A refused admission (the reply door not running,
-   frozen, the thread closed) shows "Not sent." with the backend's words
-   under the comment; nothing was sent. A receipt that cannot be recorded
-   after an accepted send says "The provider accepted it (<id>), but Lens
-   could not save the receipt, so it is not shown as sent."; the row stays
-   unsent.
+   not resent. When the admitted identity has been unlinked, the UI records
+   the failure and keeps the saved comment.
+5. The row shows “Sending to trisha…” during the send. An accepted receipt
+   shows “trisha: Accepted by the bus · m_42”. A refused admission or failed
+   send shows a warning icon, “Not sent” and Retry on the affected comment.
+   Unknown delivery keeps its own “Delivery unknown” state. The reason is
+   available in the hover title and expandable Details. Retry uses the same
+   saved comment and original recipient even if the picker has changed.
+   Once admitted, it reuses the frozen snapshot, message and idempotency key.
+   An interrupted send with no receipt offers Retry. A receipt-write failure
+   shows “Receipt unavailable” and preserves the provider outcome in Details.
 6. The store-unavailable latch holds: a latched owner sends nothing (checked
    in the hook), any refusal during a send latches it, and the send and
    retry buttons are hidden while read-only.
-7. Delivery records show on the user's comments only; a door reply has none.
+7. Delivery records appear on the user's outgoing comments. Incoming messages
+   filed by the integration show the stored agent identity and relay provenance.
+   Historical local reply-door rows keep their original provenance.
+
+In Nexus chat, the plugin opts into the message-thread envelope through its
+notice tile parser. A recognised Action Board message uses the existing
+signal tile shell. Its task and thread refs form a compact task-opening
+control followed by the text from the envelope. A malformed or unrelated
+message uses the ordinary text renderer.
 
 Host: the Action Board task detail passes `useProjectCommentDelivery({
 projectId: the stored task's project, assigneeId: the stored assignee id})`,
@@ -500,11 +506,10 @@ this window.", "No agent is linked to this project yet."
   presence words, no picker and the quiet reason without targets; sending
   then the receipt, with the exact wire calls, message and key; a refusal
   with its reason and Retry replaying the same admission, message and key;
-  an unconfirmed or malformed answer recorded `unknown`; the reply door not
-  running (nothing sent, comment saved); a withdrawn reply key never sent;
-  an accepted send whose receipt cannot be saved, never shown as sent; the
-  latch (nothing sent, actions hidden); the agent's door reply in the same
-  thread with its provenance; no send or retry on a closed thread.
+  an unconfirmed or malformed answer recorded `unknown`; sending with the
+  reply listener absent and without credentials; an accepted send whose
+  receipt cannot be saved; the read-only latch; relay and historical door
+  provenance; no send or retry on a closed thread.
 - `src/stores/extensions/commentDelivery.test.tsx`: the host composition
   (targets by Fleet kind, owner stamp and source; Fleet names, stored-label
   fallback; exact-id assignee only; the three reasons and no runtime; the
@@ -546,8 +551,8 @@ this window.", "No agent is linked to this project yet."
   over a real `NexusUi` with only its backend invoke faked: an unassigned
   task sent to its PM, the assignee's agent preselected by exact id,
   the `nexus.dm_agent` arguments (agent id,
-  name, the link's Gateway, the key, the message's first line, comment and
-  reply command), the receipt, then the agent's door reply in the thread; an
+  name, the link's Gateway, the key and the complete message envelope), the
+  receipt, then the agent's reply in the thread; an
   assignee that only names the agent not preselected, and a Nexus refusal
   shown with its words.
 
@@ -615,8 +620,8 @@ this window.", "No agent is linked to this project yet."
 
 - Verified by TypeScript tests through a fake Electron backend in jsdom;
   not in the running app or over Tauri. Sending is not verified against a
-  running Lens, Gateway or agent: the message an agent receives, the reply
-  command run by a real agent, and Nexus's handling of an offline agent's DM
+  running Lens, Gateway or agent: the message an agent receives, the enveloped
+  reply sent by a real agent, and Nexus's handling of an offline agent's DM
   are covered by tests of each side only (C39 Python, C35 provider and
   plugin backend). Visual review (the rows at 117,
   216 and 314 px panels, the rings on the info button and the heading),

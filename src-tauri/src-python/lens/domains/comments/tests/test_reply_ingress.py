@@ -73,9 +73,13 @@ async def _raw(payload: bytes, *, path: Path | None = None) -> Any:
 
 
 async def _admitted(s: dict[str, Any]) -> Any:
-    from lens.domains.comments.delivery import comment_entry_admit_impl
+    """Exercise credentials previously issued through the legacy admission path."""
+    from lens.domains.comments.delivery import host_admission_authority
+    from lens.domains.comments.threads import admit_comment_for_delivery
+    from lens.schemas import CommentAdmissionArgs
 
-    return (await comment_entry_admit_impl(_admit_args(s), _FakeHandle())).recipients[0]
+    args = CommentAdmissionArgs.model_validate(_admit_args(s).model_dump())
+    return (await admit_comment_for_delivery(args, host_admission_authority(), _FakeHandle())).recipients[0]
 
 
 def _door(scenario):
@@ -91,6 +95,49 @@ def _door(scenario):
             await reply_ingress.stop_reply_ingress()
 
     return asyncio.run(body())
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o775])
+def test_reply_status_reports_the_startup_refusal_before_any_send(store, mode):
+    from lens.domains.comments import CommentsService, reply_ingress
+
+    s = _setup()
+    store["home"].chmod(mode)
+    reason = (
+        "the data home must be a private directory owned by this user "
+        f"(expected mode 0700, found {mode:04o})"
+    )
+
+    async def scenario():
+        startup = await reply_ingress.start_reply_ingress(_FakeHandle())
+        try:
+            assert startup.reason == reason
+            status = await CommentsService().reply_status(_FakeHandle())
+            assert status.model_dump() == {"available": False, "reason": reason}
+            assert not reply_ingress.socket_path().exists()
+            assert stat.S_IMODE(store["home"].stat().st_mode) == mode
+            from lens.domains.comments.delivery import comment_entry_admit_impl
+
+            result = await comment_entry_admit_impl(_admit_args(s), _FakeHandle())
+            assert result.recipients[0].recipient.target_id == "a_trisha"
+            assert db_rows(store["db"], "comment_reply_capabilities") == []
+        finally:
+            await reply_ingress.stop_reply_ingress()
+
+    asyncio.run(scenario())
+
+
+def test_reply_status_is_available_only_while_serving_this_endpoint(store):
+    from lens.domains.comments import CommentsService, reply_ingress
+
+    async def scenario():
+        service = CommentsService()
+        assert (await service.reply_status(_FakeHandle())).model_dump() == {"available": True, "reason": ""}
+        reply_ingress.socket_path().unlink()
+        after = await service.reply_status(_FakeHandle())
+        assert not after.available and after.reason
+
+    _door(scenario)
 
 
 def test_the_helper_records_one_reply_with_door_provenance(store):

@@ -706,13 +706,13 @@ links that providers declare as Fleet members (for example linked agents).
   another Gateway during the read. It returns `null` when it has no backend
   door.
 
-## Comment delivery (operator send to a linked agent)
+## Comment delivery and inbound thread replies
 
-The send half of comment threads ([C39](./comment-threads.md),
-[C40](./comment-threads-ui.md)): a provider that links agents also delivers
-a Lens comment to one of them, as the operator, and answers with a receipt.
-It is a provider port on the existing project integration seam; nothing new
-is declared in the manifest.
+Action Board sends a comment to a linked agent through the existing project
+integration. The provider receives the complete C39 envelope as the body of
+an ordinary operator message and returns the bus receipt. The provider
+transports the body verbatim. The C39 encoder owns its contents.
+[C39](./comment-threads.md) · [C40](./comment-threads-ui.md)
 
 - **Binding.** `ProjectIntegrationBinding.commentDelivery?: {send(input)}`
   with `input = {link, message, idempotencyKey}` (frozen plain data) and a
@@ -753,6 +753,16 @@ is declared in the manifest.
   5xx or an acknowledgement without a message id is `unknown`. No Nexus
   daemon or Gateway change: the route, `agentId` addressing and idempotency
   keys are the Gateway's documented REST write path.
+
+On receipt of a Gateway message, the Lens Nexus plugin uses the backend
+project-integration seam to offer the body, provider message ID, sender's
+Gateway agent ID and the Gateway on which the message arrived. C39 checks
+that the discussion exists and that its delivery evidence and a current
+runtime link match that agent and Gateway. The unique message ID protects
+against duplicate appends on reconnect. An unrelated chat, a mismatched
+sender or Gateway, or an invalid discussion leaves the thread untouched.
+The renderer's selection, display names and the envelope never establish
+sender identity.
 
 ## Decisions source (Needs you)
 

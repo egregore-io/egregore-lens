@@ -68,7 +68,7 @@ function link(fields: Partial<ProjectIntegrationRuntimeLink> = {}): ProjectInteg
   } as ProjectIntegrationRuntimeLink;
 }
 
-const MESSAGE = "[lens] Comment on T-1 · Fix it\nTH-1#1 from User:\nCheck the redirect";
+const MESSAGE = '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Check the redirect"}}';
 
 async function deliver(responses: Record<string, unknown>, target = link()) {
   const { ctx, invoke } = fakeCtx(responses);

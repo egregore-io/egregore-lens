@@ -55,9 +55,11 @@ export type CommentDeliveryView = {
   snapshotId: string;
   /** The thread recipient it was admitted for, or `null` (a mention, or legacy). */
   threadRecipientId: string | null;
-  /** The frozen label, else the target id. */
+  /** The original admission label for replay. Older records can carry a raw id. */
   recipientLabel: string;
   targetId: string;
+  /** Exact identity for resolving a display name on historical unlabelled receipts. */
+  recipient?: CommentRecipientInput;
   /** The latest recorded receipt, or `null` when none was recorded. Never "delivered". */
   state: CommentReceiptStateView | null;
   detail: string;
@@ -70,13 +72,9 @@ export type CommentAdmittedRecipientView = {
   snapshotId: string;
   recipient: CommentRecipientInput;
   label: string;
-  /** True only while the reply key can answer. Send `message` only then. */
-  replyReady: boolean;
-  /** Why the reply key cannot answer, in plain words; `null` when ready. */
-  replyProblem: string | null;
   /** The latest receipt state, so an accepted message is never sent again. */
   deliveryState: CommentReceiptStateView | null;
-  /** Plain text: the subject, the comment and the exact reply command. */
+  /** The complete, serialized discussion message. */
   message: string;
 };
 
@@ -116,9 +114,8 @@ export type CommentEntryView = {
   number: number;
   threadId: string;
   /**
-   * `label` is the stored author label (for `reply_door`, the captured
-   * recipient's label, or its id). For `unrecognised` it is empty: no stored
-   * label is exposed.
+   * Recognised agent authors use the stored name when available and "Agent"
+   * otherwise. Unrecognised authors have an empty label.
    *
    * `id` is the stored author id, present only on recognised agent rows
    * (`agent`, `reply_door`) that have one. It is display seed material for an

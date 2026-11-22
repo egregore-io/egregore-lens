@@ -164,6 +164,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "kernel:chat-plane",
     "kernel:terminal",
     "network:localhost",
+    "plugin:lens.action-board:open",
     "sidecar",
     "storage",
   ]);
@@ -4724,6 +4725,37 @@ describe("dev proof seam (window.__lensPluginProof)", () => {
 });
 
 describe("plugin ctx.nav", () => {
+  it.each([true, false])("opens another registered surface only with its declared capability (granted=%s)", async (granted) => {
+    let context: PluginContext;
+    const raw = { ...NEXUS_LIKE, capabilities: [...NEXUS_LIKE.capabilities, ...(granted ? ["plugin:lens.target:open"] : [])] };
+    const target = { ...NEXUS_LIKE, id: "lens.target" };
+    const caller: LensPlugin = {
+      activate(ctx) { context = ctx; return GOOD_PLUGIN.activate(ctx); },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: raw.id, raw }, { folder: target.id, raw: target }]),
+      entries: { ...entriesWith(caller), [target.id]: async () => ({ default: GOOD_PLUGIN }) },
+    });
+    const Home = listRegisteredExtensions().find((entry) => entry.id === raw.id)!.surfaces[0]!.Render;
+    render(<Home {...paneProps()} />);
+    await screen.findByText("home-surface-content");
+    const open = vi.fn((event: Event) => { (event as CustomEvent).detail.handled = true; });
+    window.addEventListener("lens:plugin-nav-open-surface", open);
+    try {
+      const visit = () => context.nav.openSurface("lens.target:home", { taskRef: "T-63" });
+      if (granted) {
+        visit();
+        expect((open.mock.calls[0]![0] as CustomEvent).detail).toMatchObject({
+          extensionId: "lens.target", surfaceId: "home", params: { taskRef: "T-63" },
+        });
+      } else {
+        expect(visit).toThrow(/plugin:lens.target:open/);
+        expect(open).not.toHaveBeenCalled();
+      }
+    } finally {
+      window.removeEventListener("lens:plugin-nav-open-surface", open);
+    }
+  });
   it("records same-surface param navigation so Back restores the previous lane", async () => {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     const contributes = raw.contributes as {

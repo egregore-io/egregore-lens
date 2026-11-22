@@ -5,8 +5,7 @@ provider's returned evidence. Nothing here sends anything.
 """
 from __future__ import annotations
 
-import asyncio
-import base64
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from typing import Any
 import pytest
 
 from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
+    GATEWAY,
     _FakeHandle,
     append,
     db_rows,
@@ -21,7 +21,6 @@ from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 -
     link,
     open_thread,
     project,
-    read_token,
     run,
     store,
     task,
@@ -56,62 +55,32 @@ def _admit_args(s: dict[str, Any], label: str = "trisha") -> Any:
     )
 
 
-async def _with_door(store: dict[str, Any], body: Any) -> Any:
-    from lens.domains.comments import reply_ingress
+def _admit(body):
     from lens.domains.comments.delivery import comment_entry_admit_impl
 
-    await reply_ingress.start_reply_ingress(_FakeHandle())
-    try:
-        return await comment_entry_admit_impl(body, _FakeHandle())
-    finally:
-        await reply_ingress.stop_reply_ingress()
+    return run(comment_entry_admit_impl(body, _FakeHandle()))
 
 
-def test_admit_refuses_before_minting_when_the_reply_door_is_not_running(store):
-    from lens.domains.comments.delivery import comment_entry_admit_impl
-
+def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(store):
     s = _setup()
-    with pytest.raises(RuntimeError, match="reply door is not running"):
-        run(comment_entry_admit_impl(_admit_args(s), _FakeHandle()))
-    assert db_rows(store["db"], "comment_entry_admissions") == []
-    assert db_rows(store["db"], "comment_reply_capabilities") == []
-    assert not (store["home"] / "comment-reply" / "credentials").exists() or not any(
-        (store["home"] / "comment-reply" / "credentials").iterdir()
-    )
-
-
-def test_admit_uses_the_host_authority_and_returns_the_exact_message(store):
-    s = _setup()
-    result = asyncio.run(_with_door(store, _admit_args(s)))
-
-    assert result.entry_id == s["entry"].id
-    assert result.entry_ref == "TH-1#1"
-    assert result.replayed is False
+    result = _admit(_admit_args(s))
+    assert (result.entry_id, result.entry_ref, result.replayed) == (s["entry"].id, "TH-1#1", False)
     (recipient,) = result.recipients
-    assert recipient.label == "trisha"
-    assert recipient.recipient.target_id == "a_trisha"
-    assert recipient.capability_state == "issued"
-    assert recipient.credential == "present"
+    assert recipient.label == "trisha" and recipient.recipient.target_id == "a_trisha"
     assert recipient.delivery_state is None
+    assert recipient.message == (
+        '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1",'
+        '"type":"task","seq":0,"content":"Can you check the query string?"}}'
+    )
+    assert "host_local_user" in db_rows(store["db"], "comment_entry_admissions")[0]
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
+    assert not (store["home"] / "comment-reply" / "credentials").exists()
 
-    (admission,) = db_rows(store["db"], "comment_entry_admissions")
-    assert "host_local_user" in admission
-
-    message = recipient.message
-    lines = message.splitlines()
-    assert lines[0] == "[lens] Comment on T-1 · Fix the login redirect · project Nexus"
-    assert lines[1] == "TH-1#1 from User:"
-    assert lines[2] == "Can you check the query string?"
-    assert "Reply in this thread (one reply, within 24 hours, while Lens is open):" in lines
-    command = next(line for line in lines if "lens_reply.py" in line)
-    assert command.endswith(f"{recipient.request_id} <<'LENS_REPLY'")
-    assert " -I " in command and "--home" in command and str(store["home"]) in command
-    assert lines[-2:] == ["<your reply>", "LENS_REPLY"]
-    # The message carries the public request id only, never the secret.
-    secret = read_token(_credential(recipient.request_id))
-    encoded = base64.urlsafe_b64encode(secret).decode().rstrip("=")
-    assert encoded not in message and secret.hex() not in message
-    assert "credentials" not in message
+    s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
+    assert _admit(_admit_args(s)).recipients[0].message == (
+        '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1",'
+        '"type":"task","seq":1,"content":"line 1\\n\\"line 2\\" \\\\ ✓"}}'
+    )
 
 
 def test_an_identical_admit_replays_with_the_latest_receipt_and_never_remints(store):
@@ -119,19 +88,39 @@ def test_an_identical_admit_replays_with_the_latest_receipt_and_never_remints(st
     from lens.schemas import CommentReceiptArgs
 
     s = _setup()
-    first = asyncio.run(_with_door(store, _admit_args(s)))
+    first = _admit(_admit_args(s))
     snapshot = first.recipients[0].snapshot_id
     run(comment_receipt_record_impl(CommentReceiptArgs(
         entry_recipient_id=snapshot, state="accepted_by_bus", provider_id="nexus", message_id="m_1",
     ), _FakeHandle()))
-    again = asyncio.run(_with_door(store, _admit_args(s)))
+    again = _admit(_admit_args(s))
 
     assert again.replayed is True
-    assert again.recipients[0].request_id == first.recipients[0].request_id
+    assert again.recipients[0].message == first.recipients[0].message
     assert again.recipients[0].delivery_state == "accepted_by_bus"
-    assert len(db_rows(store["db"], "comment_reply_capabilities")) == 1
+    assert db_rows(store["db"], "comment_reply_capabilities") == []
     with pytest.raises(Exception, match="frozen"):
-        asyncio.run(_with_door(store, _admit_args(s, label="someone else")))
+        _admit(_admit_args(s, label="someone else"))
+
+
+def test_retry_of_a_legacy_admission_reuses_the_snapshot_and_preserves_its_credential(store):
+    from lens.domains.comments.delivery import host_admission_authority
+    from lens.domains.comments.threads import admit_comment_for_delivery
+    from lens.schemas import CommentAdmissionArgs
+
+    s = _setup()
+    args = _admit_args(s)
+    legacy = run(admit_comment_for_delivery(
+        CommentAdmissionArgs.model_validate(args.model_dump()), host_admission_authority(), _FakeHandle(),
+    )).recipients[0]
+    credential = Path(_credential(legacy.request_id))
+    before = credential.read_bytes()
+    result = _admit(args)
+    assert result.replayed is True
+    assert result.recipients[0].snapshot_id == legacy.snapshot_id
+    assert json.loads(result.recipients[0].message)["payload"]["content"] == s["entry"].body
+    assert credential.read_bytes() == before
+    assert len(db_rows(store["db"], "comment_reply_capabilities")) == 1
 
 
 def test_admit_refuses_a_recipient_that_is_not_a_runtime_link_and_mints_nothing(store):
@@ -146,7 +135,7 @@ def test_admit_refuses_a_recipient_that_is_not_a_runtime_link_and_mints_nothing(
         entry_id=entry.id, recipients=[{"thread_recipient_id": recipient.id, "label": "ghost"}]
     )
     with pytest.raises(RuntimeError, match="does not match a runtime link"):
-        asyncio.run(_with_door(store, body))
+        _admit(body)
     assert db_rows(store["db"], "comment_reply_capabilities") == []
 
 
@@ -166,59 +155,12 @@ def test_admit_takes_one_to_thirty_two_recipients_and_no_caller_authority(store)
         )
 
 
-def test_reply_ready_is_true_only_while_the_reply_key_can_be_used(store, monkeypatch):
-    """The renderer sends only a ready message: an issued, unexpired
-    capability whose private credential file is present. A replay after the
-    link was removed (revoked) or after expiry reports it not ready, so the
-    same frozen message is never sent with a key that cannot answer."""
-    from lens.domains.comments import capabilities
-    from lens.domains.projects.crud import remove_project_runtime_link_impl
-    from lens.schemas import RemoveProjectRuntimeLinkArgs
-
-    s = _setup()
-    first = asyncio.run(_with_door(store, _admit_args(s))).recipients[0]
-    assert first.reply_ready is True
-
-    real_now = capabilities._now_ms
-    monkeypatch.setattr(capabilities, "_now_ms", lambda: first.expires_at_ms)
-    expired = asyncio.run(_with_door(store, _admit_args(s)))
-    assert expired.replayed is True
-    (expired,) = expired.recipients
-    assert expired.reply_ready is False and expired.capability_state == "issued"
-    monkeypatch.setattr(capabilities, "_now_ms", real_now)
-
-    import sqlite3
-
-    conn = sqlite3.connect(store["db"])
-    try:
-        (link_id,) = conn.execute("SELECT id FROM project_runtime_links").fetchone()
-    finally:
-        conn.close()
-    run(remove_project_runtime_link_impl(
-        RemoveProjectRuntimeLinkArgs(project_id=s["project"].id, link_id=link_id), _FakeHandle()
-    ))
-    revoked = asyncio.run(_with_door(store, _admit_args(s))).recipients[0]
-    assert revoked.capability_state == "revoked"
-    assert revoked.reply_ready is False
-    assert revoked.request_id == first.request_id
-
-
-def test_a_comment_on_a_non_task_subject_names_its_thread(store):
-    from lens.domains.comments.delivery import compose_message
-
-    message = compose_message(
-        task_ref="TH-4", task_title="", project_name="", entry_ref="TH-4#1",
-        author="User", body="Look here", request_id="0" * 32,
-    )
-    assert message.splitlines()[0] == "[lens] Comment on TH-4"
-
-
 def test_receipt_record_appends_evidence_once_per_distinct_state(store):
     from lens.domains.comments.delivery import comment_receipt_record_impl
     from lens.schemas import CommentReceiptArgs
 
     s = _setup()
-    admitted = asyncio.run(_with_door(store, _admit_args(s)))
+    admitted = _admit(_admit_args(s))
     snapshot = admitted.recipients[0].snapshot_id
     accepted = CommentReceiptArgs(
         entry_recipient_id=snapshot, state="accepted_by_bus", provider_id="nexus", message_id="m_9",
@@ -246,3 +188,122 @@ def test_the_door_command_is_runnable_and_names_this_profile(store):
     source = reply_ingress.HELPER_PATH.read_text()
     assert "import lens" not in source and "from lens" not in source, "the helper is stdlib only"
     assert reply_ingress.socket_path() == Path(os.path.abspath(store["home"])) / "comment-reply" / "reply.sock"
+
+
+def _accepted(s):
+    from lens.domains.comments.delivery import comment_receipt_record_impl
+    from lens.schemas import CommentReceiptArgs
+
+    (recipient,) = _admit(_admit_args(s)).recipients
+    return run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=recipient.snapshot_id, state="accepted_by_bus",
+        provider_id="lens.nexus", message_id="sent-" + s["entry"].id,
+    ), _FakeHandle()))
+
+
+def _receive(message_id, body, **overrides):
+    from lens.domains.comments.delivery import file_thread_reply
+
+    fields = dict(provider_id="lens.nexus", integration_id="agents", kind="nexus-agent", source=GATEWAY,
+                  sender_id="a_trisha", message_id=message_id, body=body)
+    return run(file_thread_reply(**{**fields, **overrides}, app_handle=_FakeHandle()))
+
+
+def _message(discussion="T-1/TH-1", **payload):
+    return json.dumps({"type": "message-thread", "source": "action-board",
+                       "payload": {"id": discussion, "type": "task", **payload}})
+
+
+def _entries(thread):
+    from lens.domains.comments.threads import comment_entries_list_impl
+    from lens.schemas import CommentEntriesListArgs
+
+    return run(comment_entries_list_impl(CommentEntriesListArgs(thread_id=thread.id), _FakeHandle())).entries
+
+
+@pytest.mark.parametrize("header_only", [False, True], ids=["complete-json", "first-line-header"])
+def test_replay_after_the_first_receipt_files_a_previously_unmatched_message_once(store, header_only):
+    s = _setup()
+    _admit(_admit_args(s))
+    message_id = "m_replay-17"
+    content = '  first line\n\t"second line"  \n'
+    body = _message() + "\n" + content if header_only else _message(content=content)
+
+    assert not _receive(message_id, body)
+    assert [entry.id for entry in _entries(s["thread"])] == [s["entry"].id]
+    _accepted(s)
+    assert _receive(message_id, body)
+    assert not _receive(message_id, body)
+
+    _, reply = _entries(s["thread"])
+    assert (reply.number, reply.body) == (2, content)
+    assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", message_id)
+    assert reply.created_at > 0
+    assert len([p for _, p in store["events"] if p.get("change") == "reply"]) == 1
+
+
+def test_reversed_replies_file_once_by_thread_with_local_sequence_and_gateway_evidence(store):
+    first = _setup()
+    other_thread = open_thread(first["task"].id, [identity(first["project"].id, "a_trisha")])
+    second = {**first, "thread": other_thread, "entry": append(other_thread.id),
+              "recipient": thread_recipients(other_thread.id)[0]}
+    for s in (first, second):
+        receipt = _accepted(s)
+        assert receipt.recorded_at > 0 and receipt.message_id == "sent-" + s["entry"].id
+
+    bodies = [
+        ("second", _message("T-1/TH-2", seq=90, content='Second\n"answer"')),
+        ("ordinary", "Just saying hello"),
+        ("first", _message() + "\nFirst\nanswer"),
+    ]
+    assert [_receive(key, body) for key, body in bodies] == [True, False, True]
+    assert not any(_receive(key, body) for key, body in bodies)
+    for s, key, expected in [(first, "first", "First\nanswer"), (second, "second", 'Second\n"answer"')]:
+        original, reply = _entries(s["thread"])
+        assert (original.number, reply.number, reply.body) == (1, 2, expected)
+        assert (reply.source, reply.kind, reply.author.id, reply.author.label) == (
+            "relay", "reply", "a_trisha", "trisha")
+        assert reply.created_at > 0
+        assert (reply.relay.provider_id, reply.relay.message_id) == ("lens.nexus", key)
+    assert len([p for _, p in store["events"] if p.get("change") == "reply"]) == 2
+
+
+def test_only_an_accepted_send_to_a_current_link_admits_its_enveloped_reply(store):
+    from lens.domains.projects.crud import remove_project_runtime_link_impl
+    from lens.schemas import RemoveProjectRuntimeLinkArgs
+
+    s = _setup()
+    body = _message(content="Hello")
+    _admit(_admit_args(s))
+    assert not _receive("not-sent", body)
+    _accepted(s)
+    link(s["project"].id, "a_other")
+    for overrides in [dict(sender_id="a_other"), dict(sender_id="trisha"), dict(source="elsewhere"),
+                      dict(provider_id="wrong"), dict(kind="wrong")]:
+        assert not _receive("wrong", body, **overrides)
+    for invalid in ["plain", "{bad", "prefix " + body, body + "\ntrailing text",
+                    _message("T-9/TH-1", content="Unknown task"), _message("T-1/TH-9", content="Unknown thread"),
+                    _message(content=["not a string"]), _message(type="other", content="Wrong subject")]:
+        assert not _receive("invalid", invalid)
+    link_id = next(row[0] for row in db_rows(store["db"], "project_runtime_links") if "a_trisha" in row)
+    run(remove_project_runtime_link_impl(
+        RemoveProjectRuntimeLinkArgs(project_id=s["project"].id, link_id=link_id), _FakeHandle()))
+    assert not _receive("unlinked", body)
+    assert len(_entries(s["thread"])) == 1
+    link(s["project"].id, "a_trisha")
+    assert _receive("relinked", body)
+
+
+def test_owner_stamped_link_accepts_only_its_integration(store):
+    from lens.domains.projects.crud import add_scoped_project_runtime_link_impl
+    from lens.schemas import AddScopedProjectRuntimeLinkArgs
+
+    proj = project("Nexus")
+    agent = identity(proj.id, "a_trisha")
+    run(add_scoped_project_runtime_link_impl(AddScopedProjectRuntimeLinkArgs(
+        **agent, owner={"provider_id": "lens.nexus", "integration_id": "agents"},
+    ), _FakeHandle()))
+    thread = open_thread(task(proj.id).id, [agent])
+    _accepted({"entry": append(thread.id), "recipient": thread_recipients(thread.id)[0]})
+    assert not _receive("same-message", _message(content="answer"), integration_id="another")
+    assert _receive("same-message", _message(content="answer"))

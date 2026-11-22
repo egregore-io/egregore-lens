@@ -597,8 +597,11 @@
     align-self: flex-start;
   }
 
-  .lens-comments-recipients-label {
-    color: var(--lens-text-secondary);
+  .lens-comments-recipients {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1);
   }
 
   /* Sending to an agent (C40): the target beside Send, and each comment's
@@ -628,6 +631,25 @@
 
   .lens-comments-delivery-action {
     gap: var(--lens-space-1);
+  }
+
+  .lens-comments-delivery-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-delivery-mark[data-tone="warning"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-comments-delivery-detail {
+    flex-basis: 100%;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
   }
 
   .lens-comments[data-presentation="discussion"] {

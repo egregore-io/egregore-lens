@@ -12,6 +12,7 @@ import {
 import {
   CircleHelp,
   CircleSlash,
+  FileClock,
   Info,
   Lock,
   RadioTower,
@@ -37,17 +38,20 @@ import {
   TooltipTrigger,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { Chip } from "@/ui/design/patterns";
 import type {
-  CommentDeliveryView,
   CommentEntryView,
+  CommentRecipientInput,
   CommentRecipientView,
   CommentSubjectInput,
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
 import {
   KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
+  NOT_SENT_TOOLTIP,
   RELAY_PROVENANCE_LABEL,
   REPLY_DOOR_PROVENANCE_NOTE,
   REPLY_DOOR_TOOLTIP,
@@ -67,7 +71,7 @@ import {
   sendingWords,
   targetStateWord,
 } from "./commentFormat";
-import type { CommentNotice } from "./useCommentThreads";
+import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 
 /** Informational only: it never reads, opens or fetches what it names. */
 export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }) {
@@ -492,21 +496,50 @@ export function CommentKeptDraft({ text }: { text: string }) {
 
 /** What a host that can send offers on one of the user's comments. */
 export type CommentDeliveryControls = {
+  nameForRecipient: (recipient: CommentRecipientInput) => string;
   /** The target's label while a send is out, else `null`. */
   sendingTo: string | null;
   /** A send's outcome that is not a receipt. */
-  notice: CommentNotice | null;
+  notice: CommentDeliveryIssue | null;
   /** The linked PM and the composer's chosen target, once each. */
   sendTargets: readonly CommentDeliveryTarget[];
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
-  onSend: (target: CommentDeliveryTarget) => void;
-  onRetry: (record: CommentDeliveryView) => void;
+  onDeliver: (request: CommentDeliveryRequest) => void;
 };
 
-/** A record that may be sent again: not accepted, and admitted for a thread recipient. */
-function retryable(record: CommentDeliveryView): boolean {
-  return record.state !== "accepted_by_bus" && record.state !== "not_sent" && record.threadRecipientId !== null;
+function DeliveryIssue({
+  summary,
+  detail,
+  retry,
+}: {
+  summary: string;
+  detail: string;
+  retry: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  return (
+    <div className="lens-comments-delivery-row">
+      <span className="lens-comments-delivery-mark" data-tone="warning" title={detail || undefined}>
+        <TriangleAlert aria-hidden="true" className="lens-comments-mark-icon" />
+        {summary}
+      </span>
+      {retry}
+      {detail && (
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded((previous) => !previous)}
+        >
+          Details
+        </Button>
+      )}
+      {expanded && <span id={detailsId} className="lens-comments-delivery-detail">{detail}</span>}
+    </div>
+  );
 }
 
 /**
@@ -530,52 +563,77 @@ export function CommentDeliveryNote({
       </p>
     );
   }
-  const notice = controls?.notice ? <CommentNoticeLine notice={controls.notice} /> : null;
+  const retryButton = (request: CommentDeliveryRequest) => controls?.canAct && (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="lens-comments-delivery-action"
+      aria-label={`Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`}
+      onClick={() => controls.onDeliver(request)}
+    >
+      <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
+      Retry
+    </Button>
+  );
+  const issue = controls?.notice;
+  const retryId = issue?.request.kind === "retry" ? issue.request.threadRecipientId : undefined;
+  // Another view may have recovered the missing receipt since this send failed.
+  const accepted = entry.delivery.some((row) => row.threadRecipientId === retryId && row.state === "accepted_by_bus");
+  const notice = issue && !accepted && (
+    <DeliveryIssue summary={issue.summary} detail={issue.detail} retry={retryButton(issue.request)} />
+  );
   const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
   if (!listed) {
+    if (notice) return notice;
     return (
-      <>
-        <div className="lens-comments-delivery-row">
-          <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>
-          {controls?.canAct && controls.sendTargets.map((target) => (
-            <Button
-              key={target.linkId}
-              variant="ghost"
-              size="xs"
-              className="lens-comments-delivery-action"
-              aria-label={`Send ${entry.alias} to ${target.label}`}
-              onClick={() => controls.onSend(target)}
-            >
-              <Send aria-hidden="true" className="lens-comments-mark-icon" />
-              Send to {target.label}
-            </Button>
-          ))}
-        </div>
-        {notice}
-      </>
+      <div className="lens-comments-delivery-row">
+        <span className="lens-comments-delivery-mark" title={NOT_SENT_TOOLTIP}>
+          <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
+          {NOT_SENT_MARKER}
+        </span>
+        {controls?.canAct && controls.sendTargets.map((target) => (
+          <Button
+            key={target.linkId}
+            variant="ghost"
+            size="xs"
+            className="lens-comments-delivery-action"
+            aria-label={`Send ${entry.alias} to ${target.label}`}
+            onClick={() => controls.onDeliver({ kind: "target", target })}
+          >
+            <Send aria-hidden="true" className="lens-comments-mark-icon" />
+            Send to {target.label}
+          </Button>
+        ))}
+      </div>
     );
   }
+  const records = notice ? entry.delivery.filter((record) => record.threadRecipientId !== retryId) : entry.delivery;
   return (
     <>
-      <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
-        {entry.delivery.map((recipient, index) => (
-          <li key={`${recipient.snapshotId}-${index}`} className="lens-comments-delivery-record">
-            <span>{deliveryLine(recipient)}</span>
-            {controls?.canAct && retryable(recipient) ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="lens-comments-delivery-action"
-                aria-label={`Send ${entry.alias} to ${recipient.recipientLabel} again`}
-                onClick={() => controls.onRetry(recipient)}
-              >
-                <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
-                Retry
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+      {records.length > 0 && (
+        <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+          {records.map((record) => {
+            const displayLabel = agentDisplayName(record.recipientLabel, record.targetId, record.recipient?.kind)
+              ?? (record.recipient && controls?.nameForRecipient(record.recipient)) ?? "Agent";
+            const retry = record.threadRecipientId !== null && record.state !== "accepted_by_bus" && record.state !== "not_sent"
+              ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId, label: record.recipientLabel, displayLabel })
+              : null;
+            return (
+              <li key={record.snapshotId} className="lens-comments-delivery-record">
+                {record.state === "failed" || record.state === "unknown" ? (
+                  <DeliveryIssue
+                    summary={record.state === "failed" ? "Not sent" : deliveryLine(record, displayLabel)}
+                    detail={record.detail}
+                    retry={retry}
+                  />
+                ) : (
+                  <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {notice}
     </>
   );
@@ -633,16 +691,14 @@ export function CommentRecipientSelection({
   }
   if (!recipients.length) return null;
   return (
-    <p className="lens-comments-recipients">
-      <span className="lens-comments-recipients-label">Selected for this thread:</span>{" "}
-      {recipients.map((recipient, index) => (
-        <span key={recipient.id} className="lens-comments-recipient">
-          {index ? ", " : ""}
+    <div className="lens-comments-recipients" role="group" aria-label="Selected recipients">
+      {recipients.map((recipient) => (
+        <Chip key={recipient.id} title={recipient.targetId}>
+          <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
           {recipient.label}
-          {recipient.kind ? ` (${recipient.kind})` : ""}
-        </span>
+        </Chip>
       ))}
-    </p>
+    </div>
   );
 }
 

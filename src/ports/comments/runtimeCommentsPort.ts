@@ -2,6 +2,7 @@
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
 import { useMemo } from "react";
+import { agentDisplayName } from "./CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
@@ -239,7 +240,7 @@ const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
 const FALLBACK_LABEL: Record<CommentProvenance, string> = {
   local: "User",
   relay: "Agent",
-  reply_door: "",
+  reply_door: "Agent",
   unrecognised: "",
 };
 
@@ -272,9 +273,11 @@ type AuthorEvidence = Pick<CommentEntryPreview,
 function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
   const kind = AUTHOR_KIND[provenance];
   if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
-  const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
   const storedId = entry.author?.id;
   const agentRow = provenance === "relay" || provenance === "reply_door";
+  const label = agentRow
+    ? agentDisplayName(entry.author?.label, storedId) ?? FALLBACK_LABEL[provenance]
+    : entry.author?.label || storedId || FALLBACK_LABEL[provenance];
   return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
 }
 
@@ -328,6 +331,7 @@ function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
     threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
     recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
     targetId: recipient.recipient?.target_id ?? "",
+    recipient: recipientIdentity(recipient.recipient),
     state: receiptState(recipient.delivery?.state),
     detail: recipient.delivery?.detail ?? "",
     messageId: present(messageId) ? messageId : null,
@@ -342,35 +346,14 @@ function receiptState(recorded: unknown): CommentReceiptStateView | null {
     : "unknown";
 }
 
-/**
- * One admitted recipient. Readiness is the backend's (`reply_ready`); a
- * missing or malformed value is never ready. The request id is not copied:
- * it is inside the message, which is what is sent.
- */
 function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
-  const ready = recipient.reply_ready === true && typeof recipient.message === "string";
   return {
     snapshotId: recipient.snapshot_id,
     recipient: recipientIdentity(recipient.recipient),
     label: recipient.label,
-    replyReady: ready,
-    replyProblem: ready ? null : replyProblem(recipient),
     deliveryState: receiptState(recipient.delivery_state),
-    message: typeof recipient.message === "string" ? recipient.message : "",
+    message: recipient.message,
   };
-}
-
-function replyProblem(recipient: CommentDeliveryRecipient): string {
-  switch (recipient.capability_state) {
-    case "revoked":
-      return "Its reply key was withdrawn (the thread was closed or the agent was unlinked).";
-    case "consumed":
-      return "The agent already replied with its reply key.";
-    default:
-      break;
-  }
-  if (recipient.credential !== "present") return "Its reply key is not available in this Lens profile.";
-  return "Its reply key has expired.";
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
@@ -461,8 +444,6 @@ function classify(message: string): CommentsPortErrorCode {
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
-  // The reply door is a send-side precondition, not a malformed request.
-  if (/reply door is not running/i.test(message)) return "failed";
   if (
     /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
   ) {

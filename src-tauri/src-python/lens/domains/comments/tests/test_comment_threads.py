@@ -296,6 +296,7 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     assert names == {
         "comments.threads_list",
         "comments.task_summaries",
+        "comments.reply_status",
         "comments.entries_list",
         "comments.thread_open",
         "comments.entry_append",

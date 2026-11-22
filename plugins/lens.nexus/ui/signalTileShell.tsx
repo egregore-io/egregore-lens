@@ -1,11 +1,11 @@
 // The D5 signal tile shell, shared by every tile in an agent session lane
-// (bus messages and harness notices): glyph box, summary, right-aligned
-// tag, and the caret disclosure button. Collapsed by default; the body is
-// rendered only while open, so its content costs nothing collapsed.
+// and ordinary discussion messages. Disclosure tiles defer rendering their
+// bodies until expanded. A linked discussion shows its text immediately.
 import { useId, useState, type ReactNode } from "react";
 
 export function SignalTileShell({
   body,
+  onOpen,
   glyph,
   summary,
   tag,
@@ -13,7 +13,8 @@ export function SignalTileShell({
   tone,
 }: {
   body: () => ReactNode;
-  glyph: string;
+  onOpen?: () => void;
+  glyph: ReactNode;
   summary: ReactNode;
   tag: string;
   toggleLabel: string;
@@ -21,6 +22,21 @@ export function SignalTileShell({
 }) {
   const [collapsed, setCollapsed] = useState(true);
   const bodyId = useId();
+  const heading = (
+    <>
+      <span className="nx-signal-glyph" aria-hidden="true">{glyph}</span>
+      <span className="nx-signal-sum">{summary}</span>
+      <span className="nx-signal-tag">{tag}</span>
+    </>
+  );
+  if (onOpen) return (
+    <div className="nx-signal-tile" data-tone={tone}>
+      <button type="button" className="nx-signal-head" data-clickable="true" aria-label={toggleLabel} onClick={onOpen}>
+        {heading}
+      </button>
+      <div className="nx-signal-body">{body()}</div>
+    </div>
+  );
   return (
     <div className="nx-signal-tile" data-tone={tone}>
       <div
@@ -28,11 +44,7 @@ export function SignalTileShell({
         data-clickable="true"
         onClick={() => setCollapsed((previous) => !previous)}
       >
-        <span className="nx-signal-glyph" aria-hidden="true">
-          {glyph}
-        </span>
-        <span className="nx-signal-sum">{summary}</span>
-        <span className="nx-signal-tag">{tag}</span>
+        {heading}
         <button
           type="button"
           className="nx-signal-lane-link"

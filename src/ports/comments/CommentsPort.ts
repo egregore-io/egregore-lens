@@ -5,8 +5,10 @@
 // it, so a change to the `comments` runtime namespace's shape is a fix in the
 // one adapter file (runtimeCommentsPort.ts), never in a component.
 //
-// Nothing here sends anything anywhere. Appending stores a comment; delivery
-// is a separate, evidence-backed record (receipts) that this build only reads.
+// Nothing here sends anything anywhere. Appending stores a comment. Delivery
+// is separate and evidence-backed: the user's Send admits a saved comment
+// (which returns the exact message to send), a provider outside this port
+// sends it (CommentDeliveryPort.ts), and its answer is recorded as a receipt.
 
 /** CodeMirror convention: 1-based lines, 0-based UTF-16 columns, end exclusive. */
 export type CommentRange = {
@@ -44,13 +46,53 @@ export type CommentSubjectInput =
       language?: string;
     };
 
+/** A recorded receipt state. There is deliberately no "delivered". */
+export type CommentReceiptStateView = "not_sent" | "accepted_by_bus" | "failed" | "unknown";
+
 /** One recipient of one comment's frozen delivery snapshot, with its receipt. */
 export type CommentDeliveryView = {
+  /** The snapshot row: one recipient of one comment. */
+  snapshotId: string;
+  /** The thread recipient it was admitted for, or `null` (a mention, or legacy). */
+  threadRecipientId: string | null;
+  /** The frozen label, else the target id. */
   recipientLabel: string;
-  /** The recorded receipt, or `null` when none was recorded. Never "delivered". */
-  state: "not_sent" | "accepted_by_bus" | "failed" | "unknown" | null;
+  targetId: string;
+  /** The latest recorded receipt, or `null` when none was recorded. Never "delivered". */
+  state: CommentReceiptStateView | null;
   detail: string;
+  /** The bus's message id on that receipt (the receipt itself), else `null`. */
+  messageId: string | null;
 };
+
+/** One recipient a comment was admitted for, and the exact message to send it. */
+export type CommentAdmittedRecipientView = {
+  snapshotId: string;
+  recipient: CommentRecipientInput;
+  label: string;
+  /** True only while the reply key can answer. Send `message` only then. */
+  replyReady: boolean;
+  /** Why the reply key cannot answer, in plain words; `null` when ready. */
+  replyProblem: string | null;
+  /** The latest receipt state, so an accepted message is never sent again. */
+  deliveryState: CommentReceiptStateView | null;
+  /** Plain text: the subject, the comment and the exact reply command. */
+  message: string;
+};
+
+export type CommentAdmissionView = {
+  entryId: string;
+  /** `TH-<n>#<m>`. */
+  entryAlias: string;
+  /** An identical earlier admission, returned unchanged (nothing reminted). */
+  replayed: boolean;
+  recipients: CommentAdmittedRecipientView[];
+};
+
+/** A provider's answer, recorded as evidence. Never "sent" without a message id. */
+export type CommentReceiptInputView =
+  | { state: "accepted_by_bus"; providerId: string; messageId: string }
+  | { state: "failed" | "unknown"; detail: string };
 
 /**
  * Who a comment is from, as its stored provenance shows (C40 mapping rule):
@@ -87,7 +129,7 @@ export type CommentEntryView = {
   provenance: CommentProvenance;
   body: string;
   createdAt: number;
-  /** Empty until the comment is admitted for delivery (never, in this build). */
+  /** Empty until the comment is admitted for delivery. */
   delivery: CommentDeliveryView[];
 };
 
@@ -201,6 +243,22 @@ export interface CommentsPort {
     recipient: CommentRecipientInput,
   ): Promise<CommentRecipientView>;
   removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
+  /**
+   * The user's Send of a saved comment: freeze its recipients and get the
+   * exact message for each. Sends nothing. An identical repeat replays.
+   * Optional with `recordReceipt`: a port without both cannot deliver (a
+   * read-only or legacy adapter), and the panel then offers no agent send.
+   */
+  admitForDelivery?(
+    entryId: string,
+    recipients: readonly { threadRecipientId: string; label: string }[],
+  ): Promise<CommentAdmissionView>;
+  /** Record the provider's answer for one admitted recipient. */
+  recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }
+
+/** A port that can deliver: the runtime adapter is one. */
+export type DeliveringCommentsPort = CommentsPort &
+  Required<Pick<CommentsPort, "admitForDelivery" | "recordReceipt">>;

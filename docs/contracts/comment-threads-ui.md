@@ -26,6 +26,8 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
+| `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
+| `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
 | `subjectKey(subject)` | the backend's key: task id, or `"<projectId or empty>:<path>"` |
 | `subscribe(listener)` | the change event below; idempotent unsubscribe |
 
@@ -68,7 +70,24 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   reads it only to recognise the row and never copies it into the view. A
   receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
   maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
-  state.
+  state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
+  (the frozen label, else the target id), targetId, state, detail,
+  messageId}` (`messageId` is the latest receipt's bus message id, else
+  `null`).
+- The send side (both optional, so a read-only or legacy port can omit them
+  and then offers no agent send; the runtime adapter is a
+  `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
+  thread recipients and their labels only and maps the result to
+  `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
+  label, replyReady, replyProblem, deliveryState, message}]}`: `replyReady`
+  is the backend's `reply_ready` (missing or malformed is never ready),
+  `replyProblem` says why not in plain words (withdrawn, already replied,
+  not available in this profile, expired), and neither the request id, the
+  capability state nor any credential is in the view (the request id is in
+  the message, which is what is sent). `recordReceipt` sends only the
+  receipt's own fields: `{state: "accepted_by_bus", providerId, messageId}`
+  or `{state: "failed" | "unknown", detail}`. A refusal because the reply
+  door is not running is `failed` with the backend's words.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
   `store_unavailable | not_found | thread_closed | invalid | unavailable |
@@ -78,8 +97,9 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   "cannot", "not found" or "is closed" included). `unavailable` is a missing
   or failing bridge and `not_found` a missing subject or thread; the three
   never share a code.
-- The port has no send, admit, relay or receipt verb. Appending stores a
-  comment; it never sends one.
+- The port has no send or relay verb. Appending stores a comment; it never
+  sends one. Admission and receipts are records: the sending itself is a
+  provider's, outside this port.
 
 ## Change event
 

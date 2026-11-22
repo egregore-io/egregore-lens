@@ -1749,6 +1749,81 @@ export async function removeCommentRecipient(
   });
 }
 
+/** One active thread recipient to admit a comment for, with its frozen label. */
+export interface CommentAdmitRecipient {
+  thread_recipient_id: string;
+  label: string;
+}
+
+/**
+ * One admitted recipient (`comments.entry_admit`): its reply capability state
+ * and the exact plain message to send it. Never the secret, its digest or its
+ * credential path. Send `message` only while `reply_ready`.
+ */
+export interface CommentDeliveryRecipient {
+  snapshot_id: string;
+  recipient: CommentRecipientIdentity;
+  label: string;
+  request_id: string;
+  capability_state: string;
+  expires_at_ms: number;
+  credential: "present" | "unavailable" | string;
+  /** Issued, not expired and its credential present. */
+  reply_ready: boolean;
+  /** The recipient's latest receipt state, or `null` when none was recorded. */
+  delivery_state: CommentReceiptState | string | null;
+  message: string;
+}
+
+export interface CommentEntryAdmitResult {
+  entry_id: string;
+  /** `TH-<n>#<m>`. */
+  entry_ref: string;
+  /** True when an identical earlier admission was returned unchanged. */
+  replayed: boolean;
+  recipients: CommentDeliveryRecipient[];
+}
+
+/** The provider's returned evidence for one snapshot recipient. */
+export type CommentReceiptInput =
+  | { state: "accepted_by_bus"; provider_id: string; message_id: string; detail?: string }
+  | { state: "not_sent" | "failed" | "unknown"; detail?: string; provider_id?: string };
+
+/**
+ * Admit a saved local comment for delivery to explicit thread recipients
+ * (`comments.entry_admit`, the user's Send). The backend builds the authority
+ * itself and sends nothing; it refuses while the reply door is not listening.
+ */
+export async function admitComment(
+  entry_id: string,
+  recipients: CommentAdmitRecipient[],
+): Promise<CommentEntryAdmitResult> {
+  const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
+    entry_id,
+    recipients: recipients.map((recipient) => ({
+      thread_recipient_id: recipient.thread_recipient_id,
+      label: recipient.label,
+    })),
+  })) as Partial<CommentEntryAdmitResult> | null;
+  return {
+    entry_id: result?.entry_id ?? entry_id,
+    entry_ref: typeof result?.entry_ref === "string" ? result.entry_ref : "",
+    replayed: result?.replayed === true,
+    recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+  };
+}
+
+/** Record one provider answer for one snapshot recipient (`comments.receipt_record`). */
+export async function recordCommentReceipt(
+  entry_recipient_id: string,
+  receipt: CommentReceiptInput,
+): Promise<CommentReceipt> {
+  return invokeBackend<CommentReceipt>("comments.receipt_record", {
+    entry_recipient_id,
+    ...definedArgs(receipt as Record<string, unknown>),
+  });
+}
+
 export async function updateProject(
   project_id: string,
   patch: Partial<

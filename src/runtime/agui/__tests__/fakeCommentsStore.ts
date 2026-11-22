@@ -7,7 +7,11 @@
 // `comment_threads_changed` through the shared `emitFrame`. Failures carry the
 // bridge's "<command>: <message>" prefix, as over Electron. A refused store
 // (`refuse`) fails every comments command with "comment store unavailable:
-// <reason>", as lens/domains/comments/availability.py does.
+// <reason>", as lens/domains/comments/availability.py does. The send side
+// mirrors lens/domains/comments/delivery.py: `comments.entry_admit` (refused
+// while the reply door is stopped, frozen replay, one capability per
+// recipient, the plain message) and `comments.receipt_record` (latest-receipt
+// idempotency); `doorReply` stands in for the Lens reply command.
 import type {
   CommentEntry,
   CommentReceipt,
@@ -36,12 +40,27 @@ export function createFakeCommentsStore({
   now: () => number;
 }) {
   const threads = new Map<string, StoredThread>();
-  const counters = { thread: 0, recipient: 0, entry: 0 };
+  const counters = { thread: 0, recipient: 0, entry: 0, snapshot: 0, receipt: 0 };
+  /** Every receipt recorded, in order (the backend keeps them all). */
+  const receipts: CommentReceipt[] = [];
   /** Optional per-command hold: resolves when released (to stage late pages). */
   const holds = new Map<string, Array<() => void>>();
   const holding = new Set<string>();
   /** While set, every comments command is refused with this reason. */
   const refusal = { reason: null as string | null };
+  /** The local reply door (admission refuses while it is stopped). */
+  const door = { listening: true };
+  type Capability = {
+    requestId: string;
+    entryId: string;
+    snapshotId: string;
+    threadId: string;
+    state: "issued" | "consumed" | "revoked";
+    target: CommentThreadRecipient["recipient"];
+    label: string;
+  };
+  const admissions = new Map<string, { digest: string; snapshots: string[] }>();
+  const capabilities = new Map<string, Capability>();
 
   function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -261,9 +280,164 @@ export function createFakeCommentsStore({
         }
         return clone(recipient);
       }
+      case "comments.entry_admit": {
+        if (!door.listening) {
+          fail(
+            command,
+            "replies cannot be received right now: the Lens reply door is not running for this profile, so nothing was admitted or sent",
+          );
+        }
+        const recipients = (Array.isArray(args.recipients) ? args.recipients : []) as Array<{
+          thread_recipient_id: string;
+          label: string;
+        }>;
+        if (recipients.length < 1 || recipients.length > 32) fail(command, "admission takes 1 to 32 recipients");
+        const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
+        if (entry.source !== "local_user" || (entry.kind !== "note" && entry.kind !== "ask")) {
+          fail(command, "only local note and ask comments are delivered");
+        }
+        const digest = JSON.stringify(recipients);
+        const existing = admissions.get(entry.id);
+        let replayed = false;
+        if (existing) {
+          if (existing.digest !== digest) fail(command, "comment already admitted; its recipient snapshot is frozen");
+          replayed = true;
+        } else {
+          if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
+          const rows = recipients.map((item) => {
+            const active = thread.recipients.find(
+              (candidate) => candidate.id === item.thread_recipient_id && candidate.removed_at === null,
+            );
+            if (!active) fail(command, `recipient ${item.thread_recipient_id} is not an active recipient of this thread`);
+            return { item, active };
+          });
+          const snapshots: string[] = [];
+          for (const { item, active } of rows) {
+            counters.snapshot += 1;
+            const snapshotId = `snap-${counters.snapshot}`;
+            const requestId = counters.snapshot.toString(16).padStart(32, "0");
+            entry.recipients.push({
+              id: snapshotId,
+              origin: "thread",
+              thread_recipient_id: active.id,
+              mention_ordinal: null,
+              link_id: `link-${active.recipient.target_id}`,
+              label: item.label,
+              recipient: clone(active.recipient),
+              agent_id: null,
+              session_id: null,
+              admitted_at: now(),
+              delivery: null,
+            });
+            capabilities.set(requestId, {
+              requestId,
+              entryId: entry.id,
+              snapshotId,
+              threadId: thread.id,
+              state: "issued",
+              target: clone(active.recipient),
+              label: item.label,
+            });
+            snapshots.push(snapshotId);
+          }
+          admissions.set(entry.id, { digest, snapshots });
+          changed(thread, "admitted", { entryId: entry.id });
+        }
+        return {
+          entry_id: entry.id,
+          entry_ref: entry.ref,
+          replayed,
+          recipients: [...capabilities.values()]
+            .filter((capability) => capability.entryId === entry.id)
+            .map((capability) => {
+              const snapshot = entry.recipients.find((row) => row.id === capability.snapshotId)!;
+              return {
+                snapshot_id: capability.snapshotId,
+                recipient: clone(capability.target),
+                label: capability.label,
+                request_id: capability.requestId,
+                capability_state: capability.state,
+                expires_at_ms: now() + 86_400_000,
+                credential: "present",
+                reply_ready: capability.state === "issued",
+                delivery_state: snapshot.delivery?.state ?? null,
+                message: fakeMessage(thread, entry, capability.requestId),
+              };
+            }),
+        };
+      }
+      case "comments.receipt_record": {
+        const snapshotId = String(args.entry_recipient_id ?? "");
+        const state = String(args.state ?? "");
+        if (!["not_sent", "accepted_by_bus", "failed", "unknown"].includes(state)) {
+          fail(command, "invalid receipt state: must be not_sent, accepted_by_bus, failed or unknown");
+        }
+        const providerId = typeof args.provider_id === "string" ? args.provider_id : null;
+        const messageId = typeof args.message_id === "string" ? args.message_id : null;
+        if (state === "accepted_by_bus" && (providerId === null || messageId === null)) {
+          fail(command, "accepted_by_bus needs provider_id and message_id");
+        }
+        const detail = typeof args.detail === "string" ? args.detail : "";
+        for (const thread of threads.values()) {
+          for (const entry of thread.entries) {
+            const snapshot = entry.recipients.find((row) => row.id === snapshotId);
+            if (!snapshot) continue;
+            const latest = snapshot.delivery;
+            if (
+              latest &&
+              latest.state === state &&
+              latest.provider_id === providerId &&
+              latest.message_id === messageId &&
+              latest.detail === detail
+            ) {
+              return clone(latest);
+            }
+            counters.receipt += 1;
+            snapshot.delivery = {
+              id: `receipt-${counters.receipt}`,
+              entry_recipient_id: snapshotId,
+              state: state as CommentReceipt["state"],
+              provider_id: providerId,
+              message_id: messageId,
+              detail,
+              recorded_at: now(),
+            };
+            receipts.push({ ...snapshot.delivery });
+            changed(thread, "receipt", { entryId: entry.id, recipientId: snapshotId });
+            return clone(snapshot.delivery);
+          }
+        }
+        return fail(command, `comment recipient not found: ${snapshotId}`);
+      }
       default:
         return undefined;
     }
+  }
+
+  function findEntry(command: string, entryId: string): { thread: StoredThread; entry: CommentEntry } {
+    for (const thread of threads.values()) {
+      const entry = thread.entries.find((candidate) => candidate.id === entryId);
+      if (entry) return { thread, entry };
+    }
+    return fail(command, `comment not found: ${entryId}`);
+  }
+
+  /** The backend's message shape (delivery.compose_message), with a fake command. */
+  function fakeMessage(thread: StoredThread, entry: CommentEntry, requestId: string): string {
+    const task = thread.subject_kind === "task" ? tasks.get(thread.subject_key) : undefined;
+    const head = task
+      ? `[lens] Comment on ${task.ref ?? thread.ref} · ${task.title ?? ""}`
+      : `[lens] Comment on ${thread.ref}`;
+    return [
+      head,
+      `${entry.ref} from ${entry.author.label}:`,
+      entry.body,
+      "",
+      "Reply in this thread (one reply, within 24 hours, while Lens is open):",
+      `python3 -I /lens/domains/comments/lens_reply.py --home /data ${requestId} <<'LENS_REPLY'`,
+      "<your reply>",
+      "LENS_REPLY",
+    ].join("\n");
   }
 
   function refNumber(thread: StoredThread): number {
@@ -424,6 +598,45 @@ export function createFakeCommentsStore({
         changed(thread, "admitted", { entryId });
       }
     },
+    /** Every receipt recorded, in order. */
+    receipts,
+    /** Every reply capability minted, by request id. */
+    capabilities,
+    /** Stop or start the local reply door (admission refuses while stopped). */
+    stopReplyDoor() {
+      door.listening = false;
+    },
+    startReplyDoor() {
+      door.listening = true;
+    },
+    /** Withdraw a comment's issued capabilities (as unlinking the agent does). */
+    revokeCapabilities(entryId: string) {
+      for (const capability of capabilities.values()) {
+        if (capability.entryId === entryId && capability.state === "issued") capability.state = "revoked";
+      }
+    },
+    /**
+     * The Lens reply command: a reply with a valid capability is recorded as a
+     * `local_reply_door` reply by the captured recipient; anything else throws.
+     */
+    doorReply(requestId: string, body: string): CommentEntry {
+      const capability = capabilities.get(requestId);
+      if (!capability || capability.state !== "issued") throw new Error("invalid_capability");
+      const thread = requireThread("test.door", capability.threadId);
+      if (thread.state !== "open") throw new Error("thread_closed");
+      const entry = appendEntry(thread, {
+        kind: "reply",
+        author: { type: "agent", id: capability.target.target_id, label: capability.label },
+        source: "local_reply_door",
+        relay: null,
+        body,
+        reply_to_entry_id: capability.entryId,
+        reply_capability_id: `capability-${requestId}`,
+      });
+      capability.state = "consumed";
+      changed(thread, "reply", { entryId: entry.id });
+      return clone(entry);
+    },
     /** Refuse every comments command, as a comment store refused at open. */
     refuse(reason: string) {
       refusal.reason = reason;
@@ -459,6 +672,12 @@ export function createFakeCommentsStore({
       counters.thread = 0;
       counters.recipient = 0;
       counters.entry = 0;
+      counters.snapshot = 0;
+      counters.receipt = 0;
+      admissions.clear();
+      capabilities.clear();
+      receipts.length = 0;
+      door.listening = true;
       for (const queue of holds.values()) for (const resolve of queue) resolve();
       holds.clear();
       holding.clear();

@@ -159,8 +159,21 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C39/C40 runtime and port send side (Action Board threads
+  relay, slice 2). `LensCommentsRuntime` gains `admit(entry_id,
+  [{thread_recipient_id, label}])` and `recordReceipt(entry_recipient_id,
+  receipt)`, each sending only its own fields. `CommentsPort` gains the
+  optional `admitForDelivery` and `recordReceipt` (a port without them cannot
+  deliver; the runtime adapter is a `DeliveringCommentsPort`): the admission
+  view carries the message, the backend's `replyReady`, a plain
+  `replyProblem` and the latest receipt state, never the request id,
+  capability state or a credential. Delivery views add the snapshot and
+  thread-recipient ids, the frozen label and the receipt's bus message id.
+  The shared fake backend mirrors `entry_admit` (refused while the door is
+  stopped, frozen replay) and `receipt_record`, plus a door reply. Nothing in
+  the UI calls them yet. TS binding and port tests.
 - 2026-11-22 — C39 send side and the local reply door (Action Board
-  threads relay, slice 1 of 3). Two wire verbs: `comments.entry_admit`
+  threads relay, slice 1). Two wire verbs: `comments.entry_admit`
   admits a saved local comment for its explicit thread recipients under the
   `host_local_user` authority the backend builds itself (the `comments`
   namespace is unreachable from plugin frontends, C34), refuses before

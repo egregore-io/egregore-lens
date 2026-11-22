@@ -373,11 +373,135 @@ describe("comments port: mapping stored rows", () => {
       { target: "ann", state: null },
     ]);
     const [page] = (await port.listThreads(taskSubject)).threads;
-    expect(page.entries[0].delivery).toEqual([
+    expect(page.entries[0].delivery.map(({ recipientLabel, state, detail }) => ({ recipientLabel, state, detail }))).toEqual([
       { recipientLabel: "paul", state: "accepted_by_bus", detail: "" },
       { recipientLabel: "bob", state: "unknown", detail: "" },
       { recipientLabel: "ann", state: null, detail: "" },
     ]);
+  });
+
+  it("maps a delivery's frozen label, its snapshot, thread recipient and receipt message id", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, trisha);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+    const admitted = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "trisha" },
+    ]);
+    await port.recordReceipt(admitted.recipients[0].snapshotId, {
+      state: "accepted_by_bus",
+      providerId: "lens.nexus",
+      messageId: "m_42",
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    expect(page.entries[0].delivery).toEqual([
+      {
+        snapshotId: admitted.recipients[0].snapshotId,
+        threadRecipientId: added.id,
+        recipientLabel: "trisha",
+        targetId: "a_trisha",
+        state: "accepted_by_bus",
+        detail: "",
+        messageId: "m_42",
+      },
+    ]);
+  });
+});
+
+const trisha = {
+  projectId: "p1",
+  kind: "nexus-agent",
+  source: "http://127.0.0.1:4100",
+  targetId: "a_trisha",
+};
+
+describe("comments port: the send side", () => {
+  it("admits a comment for explicit recipients and maps the message, readiness and receipt state", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, trisha);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+
+    const admitted = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "trisha" },
+    ]);
+
+    expect(wire("comments.entry_admit")).toEqual([
+      { entry_id: entry.id, recipients: [{ thread_recipient_id: added.id, label: "trisha" }] },
+    ]);
+    expect(admitted.entryId).toBe(entry.id);
+    expect(admitted.entryAlias).toBe("TH-1#1");
+    expect(admitted.replayed).toBe(false);
+    const [recipient] = admitted.recipients;
+    expect(recipient).toMatchObject({
+      label: "trisha",
+      recipient: trisha,
+      replyReady: true,
+      replyProblem: null,
+      deliveryState: null,
+    });
+    expect(recipient.message).toContain("Check the redirect");
+    expect(recipient.message).toContain("lens_reply.py");
+    // No wire field and no capability id or secret crosses the port.
+    expect(Object.keys(recipient).sort()).toEqual(
+      ["deliveryState", "label", "message", "recipient", "replyProblem", "replyReady", "snapshotId"].sort(),
+    );
+  });
+
+  it("says why a frozen admission cannot be answered, and never calls it ready", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, trisha);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+    const first = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "trisha" }]);
+    backend.comments.revokeCapabilities(entry.id);
+
+    const again = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "trisha" }]);
+
+    expect(again.replayed).toBe(true);
+    expect(again.recipients[0].snapshotId).toBe(first.recipients[0].snapshotId);
+    expect(again.recipients[0].replyReady).toBe(false);
+    expect(again.recipients[0].replyProblem).toMatch(/withdrawn/);
+  });
+
+  it("records receipts with only the fields of their state", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, trisha);
+    const entry = await port.appendComment(thread.id, "Ping");
+    const { recipients } = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "trisha" },
+    ]);
+    const snapshotId = recipients[0].snapshotId;
+
+    await port.recordReceipt(snapshotId, { state: "failed", detail: "Nexus is not connected" });
+    await port.recordReceipt(snapshotId, { state: "unknown", detail: "No answer" });
+    await port.recordReceipt(snapshotId, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+
+    expect(wire("comments.receipt_record")).toEqual([
+      { entry_recipient_id: snapshotId, state: "failed", detail: "Nexus is not connected" },
+      { entry_recipient_id: snapshotId, state: "unknown", detail: "No answer" },
+      { entry_recipient_id: snapshotId, state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_1" },
+    ]);
+  });
+
+  it("keeps the backend's words when admission is refused", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, trisha);
+    const entry = await port.appendComment(thread.id, "Ping");
+    backend.comments.stopReplyDoor();
+
+    const refused = await port
+      .admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "trisha" }])
+      .catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(CommentsPortError);
+    expect((refused as CommentsPortError).message).toMatch(/reply door is not running/);
+    expect((refused as CommentsPortError).code).toBe("failed");
+  });
+});
+
+describe("comments port: mapping stored rows (continued)", () => {
+  it("keeps the user's comment unsent until a receipt exists", async () => {
+    const thread = await port.openThread(taskSubject);
+    const entry = await port.appendComment(thread.id, "Ping");
+    expect(entry.delivery).toEqual([]);
   });
 
   it("rejects with a typed error carrying the backend's words", async () => {

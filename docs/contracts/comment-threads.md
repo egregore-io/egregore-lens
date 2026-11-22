@@ -538,8 +538,11 @@ threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
 author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
 `CommentMetadata` v1, sent only when given), `closeThread`,
 `reopenThread`, `listRecipients(thread_id, {include_removed?})`,
-`addRecipient(thread_id, recipient)` and `removeRecipient(thread_id,
-recipient_id)`. Omitted options are not sent; list results always carry
+`addRecipient(thread_id, recipient)`, `removeRecipient(thread_id,
+recipient_id)`, `admit(entry_id, [{thread_recipient_id, label}])`
+(`comments.entry_admit`, only those two fields per recipient) and
+`recordReceipt(entry_recipient_id, receipt)` (`comments.receipt_record`, only
+the receipt's own given fields; `CommentReceiptInput`). Omitted options are not sent; list results always carry
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
 snapshot and receipt types are exported from `src/runtime/types/comments.ts`,
 including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
@@ -548,7 +551,8 @@ including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
 `mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.
 Every comments call fails with a message starting `comment store unavailable`
 while the store is unavailable; `isCommentStoreUnavailableError(error)`
-recognises it. No runtime method issues capabilities, admits comments or
-accepts replies.
+recognises it. `admit` is the only runtime method that issues capabilities
+(through the backend's own authority); no runtime method accepts replies.
+`CommentEntryAdmitResult`/`CommentDeliveryRecipient` type its result.
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.

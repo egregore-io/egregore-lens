@@ -4363,6 +4363,37 @@ describe("project integration decisions source is host-only", () => {
     expect(smuggled.subscribe).not.toHaveBeenCalled();
     expect(smuggled.getSnapshot).not.toHaveBeenCalled();
   });
+
+  it("never carries a manifest binding's ProjectView (the project tab's full view) onto the contribution", async () => {
+    const ProjectView = vi.fn(() => <div>smuggled board</div>);
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      { id: "nexus", contract: "lens.project-nexus", version: 1, title: "Project threads", goToLabel: "Go to thread" },
+    ];
+    const extra: Record<string, unknown> = { ProjectView };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          ...extra,
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = () =>
+      listRegisteredExtensions()
+        .find((extension) => extension.id === "lens.testnexus")!
+        .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    await contribution().actionItems!.refresh();
+    expect(contribution().activation!.getSnapshot()).toEqual({ status: "ready" });
+    expect("ProjectView" in contribution()).toBe(false);
+    expect(ProjectView).not.toHaveBeenCalled();
+  });
 });
 
 describe("dev proof seam (window.__lensPluginProof)", () => {

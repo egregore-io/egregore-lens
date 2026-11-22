@@ -346,6 +346,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "overview",
       "metrics",
       "decisions",
+      "action-board",
     ]);
     // The count is read while the tab is not selected, through the same owner.
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
@@ -363,11 +364,77 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("article", { name: "D-3 Ship the rail fix?" })).toBeTruthy();
     expect(screen.queryByText("NOW")).toBeNull();
     expect(owners).toHaveLength(1);
-    fireEvent.keyDown(decisionsTab, { key: "ArrowRight" });
+    fireEvent.keyDown(decisionsTab, { key: "Home" });
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "End" });
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Action Board" }), { key: "ArrowLeft" });
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the Action Board's own project view in the Action Board tab, and Go to Action Board selects that tab", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    const open = vi.fn(() => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }));
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        title: "Action Board",
+        contract: "lens.project-action-board",
+        version: 1,
+        goToLabel: "Go to Action Board",
+        Render: ({ onSelect }: { onSelect: (id: string) => void }) =>
+          React.createElement("button", { type: "button", onClick: () => onSelect("a1") }, "select a1"),
+        open,
+        ProjectView: ({ projectId, projectName, openItemId }: { projectId: string; projectName: string; openItemId?: string | null }) =>
+          React.createElement("div", { "data-testid": "board-view" }, `board:${projectId}:${projectName}:${openItemId ?? ""}`),
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const boardTab = await screen.findByRole("tab", { name: "Action Board" });
+    expect(screen.queryByTestId("board-view")).toBeNull();
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    fireEvent.click(screen.getByRole("button", { name: "select a1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(boardTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a1");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe("project-dashboard-tab-action-board");
+    expect(open).not.toHaveBeenCalled();
+    expect(mockTo).not.toHaveBeenCalled();
+    // Opening the tab directly shows the project's board with nothing preselected.
+    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    fireEvent.click(boardTab);
+    expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
   });
 
   it("shows an unknown count on the Decisions tab when decisions are unavailable", async () => {

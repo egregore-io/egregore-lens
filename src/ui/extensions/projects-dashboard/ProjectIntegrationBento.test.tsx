@@ -83,6 +83,34 @@ describe("ProjectIntegrationBento", () => {
     });
   });
 
+  it("selects the project page's own tab instead of opening when the host hands it a go-to", () => {
+    const onGoTo = vi.fn();
+    const onNavigate = vi.fn();
+    const open = vi.fn();
+    render(
+      <ProjectIntegrationBento
+        state={{
+          status: "ready",
+          pluginId: "lens.action-board",
+          version: "1",
+          contract: { ...integration, open },
+        }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId="a1"
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={onNavigate}
+        onGoTo={onGoTo}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    expect(onGoTo).toHaveBeenCalledWith("a1");
+    expect(open).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it("collapses on Escape and renders reduced states without dead actions", () => {
     const onToggle = vi.fn();
     const { rerender } = render(

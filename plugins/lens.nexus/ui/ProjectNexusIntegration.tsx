@@ -285,7 +285,9 @@ export async function projectNexusAgentWorkdirs(
     .slice(0, WORKDIR_LINK_LIMIT)
     .flatMap((link) => {
       const resolution = resolveNexusLink(link, start);
-      return resolution.state === "resolved" ? [{ link, resolution }] : [];
+      return resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
+        ? [{ link, resolution }]
+        : [];
     });
   const read = await Promise.all(
     wanted.map(async ({ link, resolution }) => {

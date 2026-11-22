@@ -78,6 +78,9 @@ describe("harness notice renderer registration", () => {
 
 const envelope = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task","seq":0,"content":"Can you check?"}}';
 const header = '{"type":"message-thread","source":"action-board","payload":{"id":"T-63/TH-1","type":"task"}}';
+const instructed = JSON.parse(envelope);
+instructed.payload.reply = 'python3 -I /opt/lens_thread.py --home /data/lens reply T-63/TH-1 "<your reply>"';
+instructed.payload.history = 'python3 -I /opt/lens_thread.py --home /data/lens history T-63/TH-1';
 
 function transcriptRow(mode: ConversationMode, body: string, mine: boolean) {
   const chat = buildNexusChatContract({
@@ -93,6 +96,7 @@ function transcriptRow(mode: ConversationMode, body: string, mine: boolean) {
 describe("Action Board discussion messages", () => {
   it.each([
     ["dm", envelope, true], ["dm", "\u00a0" + envelope + "\u00a0", true], ["thread", envelope, false], ["session", envelope, false],
+    ["dm", JSON.stringify(instructed), true],
     ["dm", header + "\nCan you check?", false],
     ["session", '<nexus from="pat" kind="dm">' + envelope + '</nexus>', true],
   ] as const)("projects a task tile and its text in %s", async (mode, body, mine) => {
@@ -105,7 +109,7 @@ describe("Action Board discussion messages", () => {
     expect(container.querySelector(".nx-signal-tile")).toBeTruthy();
     expect(container.textContent).toContain("TH-1");
     expect(await screen.findByText("Can you check?")).toBeTruthy();
-    expect(container.textContent).not.toMatch(/message-thread|payload/);
+    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<your reply>/);
     fireEvent.click(screen.getByRole("button", { name: /open task T-63/i }));
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("lens.action-board:action-board", { taskRef: "T-63" });
   });

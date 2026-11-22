@@ -31,7 +31,9 @@ export function parseTaskDiscussion(body: string): TaskDiscussionMessage | null 
       envelope.type !== "message-thread" || envelope.source !== "action-board") return null;
   const payload = envelope.payload;
   if (!isRecord(payload) || payload.type !== "task" || typeof payload.id !== "string" ||
-      Object.keys(payload).some((key) => !["type", "id", "seq", "content"].includes(key))) return null;
+      Object.keys(payload).some((key) => !["type", "id", "seq", "content", "reply", "history"].includes(key)) ||
+      ("reply" in payload && typeof payload.reply !== "string") ||
+      ("history" in payload && typeof payload.history !== "string")) return null;
   const match = /^(T-[1-9]\d*)\/(TH-[1-9]\d*)$/.exec(payload.id);
   if (!match || (followingText !== undefined && "content" in payload)) return null;
   const content = followingText ?? payload.content;

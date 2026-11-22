@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
@@ -20,6 +20,14 @@ import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
+import { VimMode, lensExternalChange } from "./features/vimMode";
+import { effectiveVim } from "./vimSettings";
+import {
+  readExperimentalSettings,
+  subscribeExperimentalSettings,
+} from "@/stores/workbench/appChrome/experimentalSettings";
+
+const readVimWanted = () => effectiveVim(readExperimentalSettings());
 
 export default function CodeMirrorViewer({
   contents,
@@ -49,6 +57,10 @@ export default function CodeMirrorViewer({
   // this separator is applied only when text leaves it (onChange, save).
   const fileLineBreakRef = useRef("\n");
   const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
+  // Vim: preview builds only, opt-in, loaded lazily; :w uses this editor's save.
+  const vimMode = useMemo(() => new VimMode(() => onSaveRef.current?.(docRef.current)), []);
+  const vimWanted = useSyncExternalStore(subscribeExperimentalSettings, readVimWanted, readVimWanted);
+  const vimStatus = useSyncExternalStore(vimMode.subscribe, vimMode.getStatus, vimMode.getStatus);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -82,6 +94,9 @@ export default function CodeMirrorViewer({
       foldGutter(),
       drawSelection(),
       history(),
+      // Vim first, so it can take keys (Ctrl-F page-forward in Normal mode)
+      // before Find and the default keymap.
+      vimMode.extension(),
       ...editorFeatures(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
@@ -105,6 +120,7 @@ export default function CodeMirrorViewer({
       }),
     ];
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       const save = onSaveRef.current;
       if (!save || event.key.toLowerCase() !== "s") return;
       if (!event.metaKey && !event.ctrlKey) return;
@@ -122,13 +138,21 @@ export default function CodeMirrorViewer({
     });
     viewRef.current = view;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
+    vimMode.attach(view);
 
     return () => {
       host.removeEventListener("keydown", handleKeyDown);
+      vimMode.detach(view);
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language, path]);
+  }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
+
+  useEffect(() => {
+    vimMode.setEnabled(vimWanted);
+  }, [vimMode, vimWanted]);
+
+  useEffect(() => () => vimMode.destroy(), [vimMode]);
 
   useEffect(() => {
     const syncAppearance = () => {
@@ -182,7 +206,7 @@ export default function CodeMirrorViewer({
     try {
       view.dispatch({
         changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
-        annotations: Transaction.addToHistory.of(false),
+        annotations: [Transaction.addToHistory.of(false), lensExternalChange.of(true)],
       });
     } finally {
       applyingExternalContentRef.current = false;
@@ -204,15 +228,26 @@ export default function CodeMirrorViewer({
   }, [editable, editableCompartment, path]);
 
   return (
-    <EditorContextMenu
-      editable={editable}
-      enabled={editorMenuEnabled}
-      findEnabled={editorFindEnabled}
-      getLineBreak={() => fileLineBreakRef.current}
-      getView={() => viewRef.current}
-    >
-      <div className="code-editor-viewer" ref={hostRef} />
-    </EditorContextMenu>
+    <>
+      <EditorContextMenu
+        editable={editable}
+        enabled={editorMenuEnabled}
+        findEnabled={editorFindEnabled}
+        getLineBreak={() => fileLineBreakRef.current}
+        getView={() => viewRef.current}
+      >
+        <div className="code-editor-viewer" ref={hostRef} />
+      </EditorContextMenu>
+      {vimStatus.kind === "failed" ? (
+        // Local to this editor: ordinary editing keeps working.
+        <div className="code-editor-vim-status" role="alert">
+          Vim keys couldn&apos;t load: {vimStatus.reason}{" "}
+          <button type="button" className="lens-button" onClick={() => vimMode.retry()}>
+            Retry
+          </button>
+        </div>
+      ) : null}
+    </>
   );
 }
 

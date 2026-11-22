@@ -31,6 +31,16 @@ export function readExperimentalSettings(): ExperimentalSettings {
   }
 }
 
+// Readers outside the settings provider (the editor) subscribe here; every
+// write notifies them, and they re-read.
+const listeners = new Set<() => void>();
+export function subscribeExperimentalSettings(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function writeExperimentalSettings(settings: ExperimentalSettings): void {
   if (typeof window === "undefined") return;
   try {
@@ -38,6 +48,7 @@ export function writeExperimentalSettings(settings: ExperimentalSettings): void 
   } catch {
     // Keep the in-memory setting alive if storage is unavailable.
   }
+  for (const listener of listeners) listener();
 }
 
 export function normalizeExperimentalSettings(

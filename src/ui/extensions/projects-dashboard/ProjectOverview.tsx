@@ -1,7 +1,33 @@
-import { useId, useMemo, type MutableRefObject, type ReactNode } from "react";
-import { Clock, FileText, GitBranch, MessageSquare } from "lucide-react";
-import { Identicon, TooltipProvider } from "@/ui/design/primitives";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
+import {
+  Activity,
+  BarChart3,
+  CircleHelp,
+  Clock,
+  Columns3,
+  FileText,
+  FolderGit2,
+  Gauge,
+  GitBranch,
+  ListChecks,
+  MessageSquare,
+  Plus,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { createExtensionStorage } from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
   PersistedActionItem,
@@ -14,7 +40,10 @@ import { NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
 import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
+  isProjectOverviewWidgetId,
+  PROJECT_OVERVIEW_WIDGETS,
   projectOverviewSlotWidgets,
+  projectOverviewWidget,
   type ProjectOverviewSlot,
   type ProjectOverviewWidgetId,
 } from "./projectOverviewWidgets";
@@ -55,7 +84,34 @@ export type ProjectOverviewProps = {
   onBrowseFolder(): Promise<FolderLinkOutcome | null>;
   onDetachFolder(resourceId: string): void;
   onLinkFolder(path: string): Promise<FolderLinkOutcome>;
+  /** Edit mode (the page's "Edit widgets"): each widget shows Remove, and the Add widget tray lists the removed ones. */
+  editing: boolean;
 };
+
+/** A widget's glyph in the Add widget tray. */
+const WIDGET_GLYPHS: Record<ProjectOverviewWidgetId, LucideIcon> = {
+  stats: Gauge,
+  "action-board": Columns3,
+  trackers: ListChecks,
+  activity: Activity,
+  "needs-you": CircleHelp,
+  agents: Users,
+  repos: FolderGit2,
+  metrics: BarChart3,
+};
+
+type PendingFocus = Readonly<{ control: "add" | "remove"; id: ProjectOverviewWidgetId }>;
+
+const overviewStorage = createExtensionStorage("projects-dashboard");
+
+function readHiddenWidgets(key: string): ProjectOverviewWidgetId[] {
+  try {
+    const saved = overviewStorage.readJson<unknown>(key, []);
+    return Array.isArray(saved) ? [...new Set(saved.filter(isProjectOverviewWidgetId))] : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * The project page's Overview: a widget dashboard (prototype C, "focus +
@@ -79,49 +135,145 @@ export function ProjectOverview(props: ProjectOverviewProps) {
       }),
     [detail, projectId, session],
   );
-  const widgets: Record<ProjectOverviewWidgetId, () => ReactNode> = {
-    stats: () => <StatsWidget {...props} running={detail ? fleet.runningCount : null} />,
-    "action-board": () => <ActionBoardWidget {...props} />,
-    trackers: () => <TrackersWidget statusDigest={props.statusDigest} onOpenPlan={props.onOpenPlan} />,
-    activity: () => <ActivityWidget members={fleet.members} onOpenSession={props.onOpenSession} />,
-    "needs-you": () => <NeedsYouWidget decisions={props.decisions} />,
-    agents: () => <AgentsWidget {...props} />,
-    repos: () => (
+  const layoutKey = `overview:hidden:v1:${projectId}`;
+  const [hidden, setHidden] = useState(() => readHiddenWidgets(layoutKey));
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocus = useRef<PendingFocus | null>(null);
+  const isShown = (id: ProjectOverviewWidgetId) => !hidden.includes(id);
+  const saveHidden = (next: ProjectOverviewWidgetId[]) => {
+    setHidden(next);
+    try {
+      overviewStorage.writeJson(layoutKey, next);
+    } catch {
+      // The current layout remains editable when browser storage is unavailable.
+    }
+  };
+  const remove = (id: ProjectOverviewWidgetId) => {
+    pendingFocus.current = { control: "add", id };
+    saveHidden([...hidden, id]);
+  };
+  const add = (id: ProjectOverviewWidgetId) => {
+    pendingFocus.current = { control: "remove", id };
+    saveHidden(hidden.filter((entry) => entry !== id));
+  };
+  // Focus follows the widget: to its Add button when it leaves, to its
+  // Remove button when it comes back.
+  useEffect(() => {
+    const focus = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!focus) return;
+    rootRef.current
+      ?.querySelector<HTMLElement>(`[data-widget-control="${focus.control}:${focus.id}"]`)
+      ?.focus();
+  }, [hidden]);
+  const removeControl = (id: ProjectOverviewWidgetId) =>
+    props.editing ? <WidgetRemoveButton id={id} onRemove={() => remove(id)} /> : null;
+  const widgets: Record<ProjectOverviewWidgetId, (control: ReactNode) => ReactNode> = {
+    stats: (control) => <StatsWidget {...props} running={detail ? fleet.runningCount : null} control={control} />,
+    "action-board": (control) => <ActionBoardWidget {...props} control={control} />,
+    trackers: (control) => (
+      <TrackersWidget statusDigest={props.statusDigest} onOpenPlan={props.onOpenPlan} control={control} />
+    ),
+    activity: (control) => (
+      <ActivityWidget members={fleet.members} onOpenSession={props.onOpenSession} control={control} />
+    ),
+    "needs-you": (control) => <NeedsYouWidget decisions={props.decisions} control={control} />,
+    agents: (control) => <AgentsWidget {...props} control={control} />,
+    repos: (control) => (
       <ReposWidget
         workspaces={detail?.resources.filter(isWorkspaceResource) ?? []}
         onBrowse={props.onBrowseFolder}
         onDetach={props.onDetachFolder}
         onLinkPath={props.onLinkFolder}
+        control={control}
       />
     ),
-    metrics: () => <MetricsWidget />,
+    metrics: (control) => <MetricsWidget control={control} />,
   };
   const slot = (name: ProjectOverviewSlot) => {
-    const shown = projectOverviewSlotWidgets(name);
+    const shown = projectOverviewSlotWidgets(name).filter((widget) => isShown(widget.id));
     if (shown.length === 0) return null;
     return (
       <div className={`lens-projects-overview-${name}`} data-slot={name}>
         {shown.map((widget) => (
-          <WidgetSeat key={widget.id} render={widgets[widget.id]} />
+          <Fragment key={widget.id}>{widgets[widget.id](removeControl(widget.id))}</Fragment>
         ))}
       </div>
     );
   };
+  const railShown = projectOverviewSlotWidgets("rail").some((widget) => isShown(widget.id));
   return (
-    <div className="lens-projects-overview">
+    <div ref={rootRef} className="lens-projects-overview" data-editing={props.editing || undefined}>
       {slot("top")}
-      <div className="lens-projects-overview-grid">
+      <div className="lens-projects-overview-grid" data-rail={railShown ? undefined : "none"}>
         {slot("main")}
         {slot("rail")}
         {slot("below")}
       </div>
+      {props.editing ? <AddWidgetTray hidden={hidden} onAdd={add} /> : null}
     </div>
   );
 }
 
-/** One keyed seat per widget, so each widget keeps its own hooks and state. */
-function WidgetSeat({ render }: { render: () => ReactNode }) {
-  return <>{render()}</>;
+/** Edit mode's remove control, at the end of the widget's header. */
+function WidgetRemoveButton({ id, onRemove }: { id: ProjectOverviewWidgetId; onRemove(): void }) {
+  const name = `Remove ${projectOverviewWidget(id).title} widget`;
+  return (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      className="lens-projects-widget-remove"
+      aria-label={name}
+      title={name}
+      data-widget-control={`remove:${id}`}
+      onClick={onRemove}
+    >
+      <X aria-hidden="true" className="lens-projects-button-icon" />
+    </Button>
+  );
+}
+
+/** Edit mode's tray: every removed widget, in page order, each added back with one press. */
+function AddWidgetTray({
+  hidden,
+  onAdd,
+}: {
+  hidden: readonly ProjectOverviewWidgetId[];
+  onAdd(id: ProjectOverviewWidgetId): void;
+}) {
+  const headingId = useId();
+  const removed = PROJECT_OVERVIEW_WIDGETS.filter((widget) => hidden.includes(widget.id));
+  return (
+    <section className="lens-projects-widget-tray" aria-labelledby={headingId}>
+      <h2 id={headingId} className="lens-projects-widget-title">
+        Add widget
+      </h2>
+      {removed.length === 0 ? (
+        <p className="lens-projects-widget-empty">All shown</p>
+      ) : (
+        <div className="lens-projects-widget-tray-items">
+          {removed.map((widget) => {
+            const Glyph = WIDGET_GLYPHS[widget.id];
+            return (
+              <Button
+                key={widget.id}
+                variant="ghost"
+                size="sm"
+                className="lens-projects-widget-add"
+                aria-label={`Add ${widget.title} widget`}
+                data-widget-control={`add:${widget.id}`}
+                onClick={() => onAdd(widget.id)}
+              >
+                <Glyph aria-hidden="true" className="lens-projects-button-icon" />
+                {widget.title}
+                <Plus aria-hidden="true" className="lens-projects-button-icon" />
+              </Button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** Count beside a widget's heading: a short visible text and its accessible name. */
@@ -180,7 +332,8 @@ function StatsWidget({
   actionsUnavailable,
   statusDigest,
   running,
-}: ProjectOverviewProps & { running: number | null }) {
+  control,
+}: ProjectOverviewProps & { running: number | null; control: ReactNode }) {
   const live = actions.filter((item) => item.status !== "cancelled");
   const cells: StatCell[] = [
     { label: "Running sessions", value: running ?? statusDigest?.running_sessions ?? null },
@@ -201,11 +354,12 @@ function StatsWidget({
           </div>
         ))}
       </dl>
+      {control ? <div className="lens-projects-widget-controls">{control}</div> : null}
     </section>
   );
 }
 
-function ActionBoardWidget(props: ProjectOverviewProps) {
+function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode }) {
   const { integrations, projectId, visit, currentVisit, refreshProjectDetail } = props;
   const state = useProjectDependency(integrations, "action-board");
   // With the provider's own project view, "Go to Action Board" selects the
@@ -229,12 +383,13 @@ function ActionBoardWidget(props: ProjectOverviewProps) {
       runtimeLinkActions={writer}
       onSelect={props.onSelectAction}
       onNavigate={props.onNavigate}
+      headerEnd={props.control}
       {...(hasTab ? { onGoTo: props.onOpenActionBoardTab } : {})}
     />
   );
 }
 
-function AgentsWidget(props: ProjectOverviewProps) {
+function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
   const { integrations, projectId, visit, currentVisit, refreshProjectDetail } = props;
   const state = useProjectDependency(integrations, "nexus");
   const writer = useProjectRuntimeLinkActions({
@@ -255,11 +410,12 @@ function AgentsWidget(props: ProjectOverviewProps) {
       runtimeLinkActions={writer}
       onSelect={props.onSelectThread}
       onNavigate={props.onNavigate}
+      headerEnd={props.control}
     />
   );
 }
 
-function NeedsYouWidget({ decisions }: { decisions: ProjectOpenDecisions }) {
+function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecisions; control: ReactNode }) {
   const baseId = useId();
   return (
     <TooltipProvider>
@@ -267,6 +423,7 @@ function NeedsYouWidget({ decisions }: { decisions: ProjectOpenDecisions }) {
         widgetId="needs-you"
         title="Needs you"
         adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
+        controls={control}
       >
         <NeedsYouBody decisions={decisions} baseId={baseId} />
       </OverviewWidgetFrame>
@@ -279,17 +436,20 @@ function ReposWidget({
   onBrowse,
   onDetach,
   onLinkPath,
+  control,
 }: {
   workspaces: readonly WorkspaceResource[];
   onBrowse(): Promise<FolderLinkOutcome | null>;
   onDetach(resourceId: string): void;
   onLinkPath(path: string): Promise<FolderLinkOutcome>;
+  control: ReactNode;
 }) {
   return (
     <OverviewWidgetFrame
       widgetId="repos"
       title="Repos"
       count={{ text: String(workspaces.length), name: `${workspaces.length} linked` }}
+      controls={control}
     >
       <ProjectReposPanel workspaces={workspaces} onBrowse={onBrowse} onDetach={onDetach} onLinkPath={onLinkPath} />
     </OverviewWidgetFrame>
@@ -297,10 +457,10 @@ function ReposWidget({
 }
 
 /** Metrics the runtime reports for the project; none of them is reported yet, so each is a muted dash. */
-function MetricsWidget() {
+function MetricsWidget({ control }: { control: ReactNode }) {
   const rows = ["Tokens (24h)", "Tool calls", "Context budget"];
   return (
-    <OverviewWidgetFrame widgetId="metrics" title="Metrics">
+    <OverviewWidgetFrame widgetId="metrics" title="Metrics" controls={control}>
       <dl className="lens-projects-metric-rows">
         {rows.map((label) => (
           <div key={label} data-unknown="true">
@@ -345,13 +505,15 @@ export function projectTrackers(digest: ProjectStatusDigestResult | null): Proje
 function TrackersWidget({
   statusDigest,
   onOpenPlan,
+  control,
 }: {
   statusDigest: ProjectStatusDigestResult | null;
   onOpenPlan(slug: string): void;
+  control: ReactNode;
 }) {
   const trackers = projectTrackers(statusDigest);
   return (
-    <OverviewWidgetFrame widgetId="trackers" title="Trackers">
+    <OverviewWidgetFrame widgetId="trackers" title="Trackers" controls={control}>
       {trackers.length === 0 ? (
         <p className="lens-projects-widget-empty">No trackers</p>
       ) : (
@@ -404,13 +566,15 @@ function isSubagent(member: ProjectFleetSessionMember): boolean {
 function ActivityWidget({
   members,
   onOpenSession,
+  control,
 }: {
   members: readonly { kind: string }[];
   onOpenSession(sessionId: string): void;
+  control: ReactNode;
 }) {
   const working = workingMembers(members);
   return (
-    <OverviewWidgetFrame widgetId="activity" title="Activity">
+    <OverviewWidgetFrame widgetId="activity" title="Activity" controls={control}>
       {working.length === 0 ? (
         <p className="lens-projects-widget-empty">No agents working</p>
       ) : (

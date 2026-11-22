@@ -11,8 +11,10 @@ import {
 } from "react";
 import {
   BookOpen,
+  Check,
   Code2,
   FolderOpen,
+  LayoutGrid,
   MessageSquarePlus,
   Pencil,
 } from "lucide-react";
@@ -129,9 +131,11 @@ export function ProjectsDashboardSurface({
   // hero straight into its purpose/instructions editor.
   const editRequested = surfaceParams.edit === "1";
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
-  const [statusDigest, setStatusDigest] =
+  const [loadedDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
+  const [loadedDigest, setStatusDigest] =
     useState<ProjectStatusDigestResult | null>(null);
+  const projectDetail = loadedDetail?.project.id === projectId ? loadedDetail : null;
+  const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
   const [actions, setActions] = useState<PersistedActionItem[]>([]);
   const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
@@ -160,13 +164,18 @@ export function ProjectsDashboardSurface({
   // The task the Overview's Action Board panel hands to the Action Board tab
   // ("Go to Action Board" with a selection); none when the tab is chosen.
   const [boardOpenItemId, setBoardOpenItemId] = useState<string | null>(null);
+  // The Overview's edit mode ("Edit widgets"): view state, never stored;
+  // leaving the Overview or the project ends it.
+  const [overviewEditing, setOverviewEditing] = useState(false);
   const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
     setBoardOpenItemId(null);
     setDashboardTab(tab);
+    if (tab !== "overview") setOverviewEditing(false);
   }, []);
   const openActionBoardTab = useCallback((selectedId: string | null) => {
     setBoardOpenItemId(selectedId);
     setDashboardTab("action-board");
+    setOverviewEditing(false);
   }, []);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
@@ -192,6 +201,7 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     setDashboardTab(projectDashboardTabForScopeChange());
+    setOverviewEditing(false);
     setSelectedActionId(null);
     setSelectedThreadId(null);
     setBoardOpenItemId(null);
@@ -561,11 +571,28 @@ export function ProjectsDashboardSurface({
         ) : null}
 
         {scope.kind === "project" ? (
-          <ProjectDashboardTabs
-            active={dashboardTab}
-            decisions={openDecisions}
-            onChange={chooseDashboardTab}
-          />
+          <div className="lens-projects-tab-row">
+            <ProjectDashboardTabs
+              active={dashboardTab}
+              decisions={openDecisions}
+              onChange={chooseDashboardTab}
+            />
+            {dashboardTab === "overview" ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="lens-projects-edit-widgets"
+                onClick={() => setOverviewEditing((current) => !current)}
+              >
+                {overviewEditing ? (
+                  <Check aria-hidden="true" className="lens-projects-button-icon" />
+                ) : (
+                  <LayoutGrid aria-hidden="true" className="lens-projects-button-icon" />
+                )}
+                {overviewEditing ? "Done editing" : "Edit widgets"}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
 
         {scope.kind === "project" ? (
@@ -577,6 +604,7 @@ export function ProjectsDashboardSurface({
           >
             {dashboardTab === "overview" ? (
               <ProjectOverview
+                key={scope.projectId}
                 projectId={scope.projectId}
                 detail={projectDetail}
                 statusDigest={statusDigest}
@@ -599,6 +627,7 @@ export function ProjectsDashboardSurface({
                 onBrowseFolder={browseFolder}
                 onDetachFolder={(resourceId) => void detachFolder(resourceId)}
                 onLinkFolder={linkFolder}
+                editing={overviewEditing}
               />
             ) : dashboardTab === "action-board" ? (
               <ProjectActionBoardTab

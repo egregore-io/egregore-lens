@@ -22,8 +22,8 @@ describe("Projects dashboard responsive contract", () => {
     expect(wide).toContain("grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem)");
     expect(wide).toMatch(/"main rail"\s*"below rail"/);
     const narrow = css.match(/@container \(max-width: 56rem\)\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
-    expect(narrow).toContain("grid-template-columns: minmax(0, 1fr)");
-    expect(narrow).toMatch(/"main"\s*"rail"\s*"below"/);
+    expect(narrow).toContain("flex-direction: column");
+    expect(narrow).toContain("align-items: stretch");
     for (const slot of [".lens-projects-overview-main", ".lens-projects-overview-below", ".lens-projects-overview-rail"]) {
       expect(css).toMatch(new RegExp(`\\${slot}[^{]*\\{[^}]*min-width: 0`));
     }

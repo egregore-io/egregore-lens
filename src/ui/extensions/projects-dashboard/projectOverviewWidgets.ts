@@ -7,17 +7,18 @@
  *
  * Slots: `top` spans the page; `main` is the large left column; `below`
  * sits under it; `rail` is the slim right column, which drops below the main
- * area at narrow widths.
+ * area at narrow widths. The order here is the page's reading and focus
+ * order (top, main, rail, below), as the narrow layout shows it.
  */
 export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "stats", title: "Stats", slot: "top" },
   { id: "action-board", title: "Action Board", slot: "main" },
-  { id: "trackers", title: "Trackers", slot: "below" },
-  { id: "activity", title: "Activity", slot: "below" },
   { id: "needs-you", title: "Needs you", slot: "rail" },
   { id: "agents", title: "Agents and threads", slot: "rail" },
   { id: "repos", title: "Repos", slot: "rail" },
   { id: "metrics", title: "Metrics", slot: "rail" },
+  { id: "trackers", title: "Trackers", slot: "below" },
+  { id: "activity", title: "Activity", slot: "below" },
 ] as const);
 
 export type ProjectOverviewWidget = (typeof PROJECT_OVERVIEW_WIDGETS)[number];

@@ -815,10 +815,28 @@ The Overview is a widget dashboard (the owner's chosen prototype C, "focus
 their order; a contributed widget draws only its inside through this port,
 and Projects still imports no Action Board or Nexus code.
 
-- **Widgets** (`projectOverviewWidgets.ts`, all shown by default), by slot:
-  `top` the stat strip; `main` the Action Board; `below` Trackers and
-  Activity; `rail` Needs you, Agents and threads, Repos and Metrics. The
-  header, the tab strip and the Nerve center footer are not widgets.
+- **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
+  reading and focus order by slot: `top` the stat strip; `main` the Action
+  Board; `rail` Needs you, Agents and threads, Repos and Metrics; `below`
+  Trackers and Activity. The header, the tab strip and the Nerve center
+  footer are not widgets.
+- **Edit mode.** An "Edit widgets" button at the end of the tab row (the
+  Overview tab only) toggles it ("Done editing" while on); it is view state,
+  and choosing another tab or project ends it. In edit mode every widget
+  shows a Remove control at the end of its header ("Remove <title>
+  widget"; for a contributed widget the bento's `headerEnd`), and an "Add
+  widget" tray below the widgets lists the removed ones in page order
+  ("Add <title> widget", its glyph and a plus), or "All shown". Removing
+  moves focus to the widget's Add button; adding it back moves focus to its
+  Remove button. Leaving edit mode hides the controls and keeps the layout.
+  Removing a widget unmounts its contents. When only one column remains,
+  it takes the available width.
+- **Saved layout.** Projects stores the hidden widget IDs under
+  `overview:hidden:v1:<projectId>` in its `projects-dashboard` local storage
+  namespace. A new project starts with all eight widgets. Missing or
+  unreadable preferences restore the defaults. Unknown and duplicate IDs
+  are ignored. An unsuccessful write leaves the current Overview editable.
+  Adding a widget restores its original position.
 - **Layout** (`ProjectOverview.tsx`, `projects-dashboard.css`). A container
   query on the Overview: the main column and a slim rail (16 to 21rem)
   separated by a rule, Trackers and Activity under the main column; below
@@ -848,7 +866,9 @@ and Projects still imports no Action Board or Nexus code.
   one row each (document glyph, title, a comment glyph and count only when
   above zero, the status as a chip); a row opens the Project Wiki at that
   plan (`{projectId, kind: "plans", slug}`). None: one quiet line "No
-  trackers". No new read.
+  trackers". On a project switch, the Overview shows plans only when the
+  digest belongs to that project. The same project-ID check applies to
+  detail data, including Activity sessions and links passed to providers.
 - **Activity.** Who is working now: the project's sessions that are
   running or waiting on their model (never idle ones), as the Fleet
   projects them (`buildProjectFleetSummary`), each an avatar (the kernel

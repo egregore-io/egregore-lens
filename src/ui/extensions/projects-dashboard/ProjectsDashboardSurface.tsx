@@ -7,7 +7,6 @@ import {
   useState,
   useSyncExternalStore,
   type MutableRefObject,
-  type ReactNode,
 } from "react";
 import {
   BookOpen,
@@ -19,6 +18,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives";
+import { StatusBadge } from "@/ui/design/patterns";
 import {
   createExtensionStorage,
   ensureProjectConciergeSession,
@@ -78,9 +78,18 @@ import {
   type ExpandedProjectBento,
 } from "./projectBentoState";
 import {
+  PROJECT_DASHBOARD_TABS,
   projectDashboardTabForScopeChange,
+  projectDashboardTabLabel,
   type ProjectDashboardTab,
 } from "./projectDashboardTabs";
+import { HomeConsolePanel } from "./projectsConsolePanel";
+import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
+import { decisionsTabCount } from "./projectDecisions";
+import {
+  useProjectOpenDecisions,
+  type ProjectOpenDecisions,
+} from "./useProjectOpenDecisions";
 import type { DashboardWidgetId } from "./dashboardLayout";
 import "./projects-dashboard.css";
 
@@ -179,6 +188,13 @@ export function ProjectsDashboardSurface({
     currentProjectGeneration,
     setProjectDetail,
   );
+  // One owner per project visit serves both the Decisions tab's count chip
+  // (read while the tab is not selected) and its panel: no second read path.
+  const decisionsScope = useMemo(
+    () => (projectId ? { kind: "project" as const, projectId } : null),
+    [projectId],
+  );
+  const openDecisions = useProjectOpenDecisions(decisionsScope);
 
   useEffect(() => {
     setDashboardTab(projectDashboardTabForScopeChange());
@@ -539,7 +555,11 @@ export function ProjectsDashboardSurface({
         ) : null}
 
         {scope.kind === "project" ? (
-          <ProjectDashboardTabs active={dashboardTab} onChange={setDashboardTab} />
+          <ProjectDashboardTabs
+            active={dashboardTab}
+            decisions={openDecisions}
+            onChange={setDashboardTab}
+          />
         ) : null}
 
         {scope.kind === "project" ? (
@@ -604,6 +624,10 @@ export function ProjectsDashboardSurface({
                   session={contract.capabilities.session}
                 />
               </>
+            ) : dashboardTab === "decisions" ? (
+              <div className="lens-projects-project-decisions">
+                <ProjectNeedsYouPanel decisions={openDecisions} />
+              </div>
             ) : (
               <ProjectMetrics detail={projectDetail} />
             )}
@@ -741,28 +765,6 @@ function HomeMetricPanel({ title, note }: { title: string; note: string }) {
   );
 }
 
-function HomeConsolePanel({
-  children,
-  title,
-  meta,
-  tone = "default",
-}: {
-  children: ReactNode;
-  title: string;
-  meta: string;
-  tone?: "default" | "warning";
-}) {
-  return (
-    <section className="lens-projects-home-panel" data-tone={tone}>
-      <header>
-        <h2>{title}</h2>
-        <span>{meta}</span>
-      </header>
-      {children}
-    </section>
-  );
-}
-
 function HomeWidgetProjection({
   entry,
   actions,
@@ -835,12 +837,15 @@ function ProjectActivity({
 
 function ProjectDashboardTabs({
   active,
+  decisions,
   onChange,
 }: {
   active: ProjectDashboardTab;
+  decisions: ProjectOpenDecisions;
   onChange(tab: ProjectDashboardTab): void;
 }) {
-  const tabs = ["overview", "metrics"] as const;
+  const tabs = PROJECT_DASHBOARD_TABS;
+  const decisionsCount = decisionsTabCount(decisions.view);
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
       {tabs.map((tab, index) => (
@@ -868,8 +873,14 @@ function ProjectDashboardTabs({
           role="tab"
           tabIndex={active === tab ? 0 : -1}
           type="button"
+          {...(tab === "decisions" ? { "aria-label": decisionsCount.name } : {})}
         >
-          {tab === "overview" ? "Overview" : "Metrics"}
+          {projectDashboardTabLabel(tab)}
+          {tab === "decisions" && decisionsCount.text !== null ? (
+            <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
+              {decisionsCount.text}
+            </StatusBadge>
+          ) : null}
         </button>
       ))}
     </div>

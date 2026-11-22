@@ -101,7 +101,7 @@ describe("admitProjectDecisionsSnapshot", () => {
   });
 
   it.each([
-    ["another owner's snapshot", (target: ProjectDecisionsOwner) => current(owner())],
+    ["another owner's snapshot", () => current(owner())],
     ["an unknown state", (target: ProjectDecisionsOwner) => ({ owner: target, state: "fresh" })],
     ["more rows than the page", (target: ProjectDecisionsOwner) =>
       current(target, Array.from({ length: 6 }, (_, index) => decision({ id: `d${index}`, ref: `D-${index + 1}` })), 6)],

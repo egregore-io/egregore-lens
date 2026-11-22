@@ -669,6 +669,62 @@ listens to the change event itself.
   the store's one change listener; a released owner's late answer is
   dropped; a failed re-read keeps the last rows, total and read time as
   `stale`.
+- **Host: the Decisions tab.** A project page's tab strip is `Overview |
+  Metrics | Decisions` (`projectDashboardTabs.ts`; same roles, roving
+  tabindex, arrow, Home and End keys; selection is view state, not
+  persisted or restored, so a project switch or remount starts at
+  Overview). The all-projects view has no tab strip and shows no
+  decisions in this slice. `useProjectOpenDecisions` runs once per project
+  visit at the surface, so the tab's count chip is read while the tab is
+  not selected through the SAME owner the panel uses (no second read
+  path): a number only for a confirmed count above zero, nothing for a
+  confirmed zero, `?` when unknown or not current, and the tab is named
+  "Decisions, 3 open", "Decisions, none open", "Decisions, open count
+  unknown" or "Decisions, open count not current".
+- **Host hook** (`useProjectOpenDecisions.ts`). It captures the official
+  Action Board contribution (`officialProjectIntegration`, owner id
+  `lens.action-board`; no other contribution's `decisions` is read) per
+  registry revision, reading `decisions` and `activation` once each; it
+  gets the reader from the host door and builds the frozen owner (page
+  size `NEEDS_YOU_PAGE_SIZE`, 5). No source, no reader, no scope or an
+  activation that is present but not `ready` is `unavailable` without a
+  subscription. Currency (the registry still holds the captured
+  contribution and it is ready, host state only) is checked before
+  `subscribe`, on every notification and before Retry; notifications after
+  cleanup are ignored.
+- **Admission** (`projectDecisions.ts`). The host reads each snapshot field
+  once into plain frozen values and refuses: another owner's snapshot, an
+  unknown state, more rows than the page, a row that is not `open`, of
+  another project or with no project in project scope, an empty id, an
+  alias that is not `D-<n>`, more than eight options, a total that is not
+  an integer at least the row count, a non-finite read time, a failure or
+  stale snapshot without words, and any throwing getter.
+- **Faults.** A throw from `subscribe`, `getSnapshot` or `refresh`, or a
+  refused snapshot, makes the panel `unavailable` and is reported ONCE per
+  owner: `surfaceUserActionError(new Error("[projects] Action Board
+  decisions source <fixed reason>."), {area: "projects.decisions", action:
+  "lens.action-board:decisions.read", message: "Could not show decisions",
+  details: {reason}, toast: false})`, no provider value. A backend refusal
+  is a `failed` or `stale` snapshot, shown and never reported.
+- **Panel** (`ProjectNeedsYouPanel.tsx`, in the dashboard's console-panel
+  family `projectsConsolePanel.tsx`). Header "Needs you", meta "decisions ·
+  oldest first", a count chip (`StatusBadge`, named "7 open decisions",
+  "7 open decisions, not current" or "Open decisions unknown"; hidden for a
+  confirmed zero) and, when stale, a history-icon button ("Not current,
+  last read 14:02. Retry", described by the backend's words). Cards on the
+  Needs attention row grid: the `D-<n>` alias, the title (`h3`, one line,
+  ellipsis), the age (`time`), the options as chips named "(a) Ship now,
+  recommended" (star icon and colour, never colour alone) and a closed
+  `Disclosure` "Details · N options" holding the asker, the full time, the
+  plain-text context, every option with its description and the
+  recommendation (scrollable above 20rem). The card's `actions` grid area
+  is empty: no write affordance of any kind. States: loading (status),
+  confirmed zero (one quiet line "Nothing needs you" and an info button
+  saying decisions cannot arrive yet), failed (alert "Couldn't read
+  decisions." with Retry), stale (rows and the last total kept, dimmed),
+  unavailable (alert "Decisions are not available in this window.").
+  "+N more" is `openTotal` minus the rows of the same snapshot, plain text
+  with its explanation (the full Decisions list is not built).
 
 ## Not covered
 
@@ -720,6 +776,14 @@ listens to the change event itself.
   `src/runtime/agui/dashboardDecisionsSource.test.ts`,
   `src/stores/extensions/openDecisionsReader.test.tsx`, the adapter pin in
   `registerManifestPlugins.test.tsx`.
+- Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
+  `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
+  `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:
+  `useProjectOpenDecisions.test.tsx`, `projectDecisions.test.ts`,
+  `ProjectNeedsYouPanel.test.tsx`, `projectDashboardTabs.test.ts`,
+  `ProjectsDashboardSurface.navigation.test.tsx`,
+  `projects-dashboard.responsive.test.ts` and the real path
+  `src/runtime/agui/dashboardNeedsYou.test.tsx`).
 - Fleet: manifest `fleet` (schema `projectIntegrationFleet`, both generated
   gates, fixtures `*project-integration-fleet*`), adapter
   `makeLazyProjectFleet`, host `projectFleet.ts`

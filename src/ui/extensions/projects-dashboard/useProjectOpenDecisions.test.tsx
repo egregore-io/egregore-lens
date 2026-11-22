@@ -145,7 +145,7 @@ describe("useProjectOpenDecisions", () => {
     expect(source.unsubscribed).toEqual(source.owners.slice(0, 2));
   });
 
-  it("contains a throwing subscribe as unavailable with exactly one fixed report", () => {
+  it("contains a throwing subscribe as unavailable with exactly one host-worded report", () => {
     const source = scriptedSource();
     source.subscribe = vi.fn(() => {
       throw new Error("provider secret");

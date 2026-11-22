@@ -285,7 +285,8 @@
     font-size: var(--lens-text-sm);
   }
 
-  .lens-projects-home-rows > div {
+  .lens-projects-home-rows > div,
+  .lens-projects-decision {
     display: grid;
     grid-template-columns: 6.5rem minmax(0, 1fr) minmax(7rem, auto);
     align-items: center;
@@ -312,6 +313,181 @@
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* --- Decisions tab: "Needs you" cards on the Needs attention row grid --- */
+  .lens-projects-project-decisions {
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-projects-decisions {
+    container-type: inline-size;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-projects-decisions[data-stale="true"] {
+    opacity: 0.6;
+  }
+
+  .lens-projects-decisions > li {
+    min-width: 0;
+  }
+
+  .lens-projects-decision {
+    grid-template-areas:
+      "ref title meta"
+      ". options actions"
+      ". details details";
+    row-gap: var(--lens-space-1);
+    padding-block: var(--lens-space-2);
+  }
+
+  .lens-projects-decision-ref {
+    grid-area: ref;
+    font-family: var(--lens-font-mono);
+  }
+
+  .lens-projects-decision-title {
+    grid-area: title;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-decision-age {
+    grid-area: meta;
+    justify-self: end;
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-decision-options {
+    display: flex;
+    grid-area: options;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-projects-decision-options > li {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    gap: var(--lens-space-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-decision-key {
+    color: var(--lens-text-faint);
+    font-family: var(--lens-font-mono);
+  }
+
+  .lens-projects-decision-star {
+    width: 10px;
+    height: 10px;
+    flex: 0 0 auto;
+  }
+
+  .lens-projects-decision-details {
+    grid-area: details;
+    min-width: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-decision-details > summary {
+    padding: var(--lens-space-1) 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-projects-decision-detail-body {
+    display: grid;
+    max-height: 20rem;
+    gap: var(--lens-space-2);
+    overflow: auto;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-projects-decision-detail-body p {
+    margin: 0;
+  }
+
+  .lens-projects-decision-context {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .lens-projects-decision-option-details {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-projects-decision-option-details strong {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font-weight: 500;
+  }
+
+  .lens-projects-decisions-note,
+  .lens-projects-decisions-quiet {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-projects-decisions-quiet {
+    min-height: 0;
+    margin: 0;
+    padding-block: var(--lens-space-2);
+  }
+
+  .lens-projects-decisions-more {
+    margin: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) 2px 0;
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-projects-tab-count {
+    margin-left: var(--lens-space-1);
+  }
+
+  @container (max-width: 520px) {
+    .lens-projects-decision {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "ref meta"
+        "title title"
+        "options actions"
+        "details details";
+    }
   }
 
   .lens-projects-home-metric-grid {

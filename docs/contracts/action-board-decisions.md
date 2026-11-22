@@ -1,8 +1,9 @@
 # Action Board decisions
 
 Status: In build. Slice S1: backend storage, verbs and refusals, runtime
-bindings and types, and the shared test fake. No UI, no import, no agent
-door, no comments, nothing sent.
+bindings and types, and the shared test fake. Slice S7a: the project
+page's read-only Decisions tab (open decisions only). No write UI, no
+import, no agent door, no comments, nothing sent.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows
 and [C37](./action-board-store.md) the tracks a decision may name.
 Registry: [00-index.md](./00-index.md) (row C43)
@@ -253,6 +254,21 @@ short only when fewer decisions are open). With no `project_id` the scope
 is every decision, those without a project included. No write verb, events
 list or `ref_lookup` is called.
 
+The consumer is the project page's Decisions tab (C35 "Host: the
+Decisions tab"): the open decisions of that project, oldest first, with the
+true total on the tab and the panel; decided and withdrawn decisions,
+paging, search and the all-projects view are not shown in this slice (a
+"Decided" list would need a newest-first order the list verb does not
+offer: it pages by `D-<n>` ascending only). Nothing in the product creates
+a decision yet, so a real profile shows "Nothing needs you". To see the tab
+working, seed a disposable data home with
+`scripts/dev/seed-isolated-decisions.mjs --data-home <mktemp -d dir>` (dev
+only: it refuses any directory that is not an empty or tool-marked
+directory inside the system temp dir, builds the bridge environment from
+scratch inside it, and calls only `projects.list_projects`,
+`projects.create_project` and `projects.action_decision_create` over the
+Electron stdio bridge), then start Lens with `LENS_DATA_HOME` set to it.
+
 ## Runtime contract
 
 `LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
@@ -328,4 +344,7 @@ the backend's validation errors.
   with the backend (create, bounds, membership, approve and change rules,
   transitions and conflicts, pages, history, the track-delete refusal).
 - `src/runtime/agui/dashboardDecisionsSource.test.ts`: the dashboard's open
-  first page with the true total through the real binding and the fake.
+  first page with the true total through the real binding and the fake;
+  `src/runtime/agui/dashboardNeedsYou.test.tsx`: the Decisions tab's panel
+  through the real path; `scripts/dev/seed-isolated-decisions.test.mjs`: the
+  dev seeding refusals and its seeds against the fake.

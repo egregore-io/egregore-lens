@@ -292,16 +292,28 @@ def _netlink_dump(message_type: int, payload: bytes, expect_type: int) -> list[b
 
 
 def _netlink_attributes(body: bytes, start: int) -> dict[int, bytes]:
+    """The attributes of one message body, or NetlinkDumpError.
+
+    Attributes start at the 4-byte-aligned ``start`` and each begins on a
+    4-byte boundary. Alignment padding is positional: the 0-3 bytes after an
+    attribute's declared end, up to the next 4-byte boundary, whether or not
+    the body includes them. Anything else refuses: a declared length below the
+    4-byte attribute header or reaching past the body, or 1-3 bytes left at a
+    4-byte boundary, which are a short header, not padding.
+    """
+
     import struct
 
     attributes: dict[int, bytes] = {}
     offset = start
-    while offset + 4 <= len(body):
+    while offset < len(body):
+        if len(body) - offset < 4:
+            raise NetlinkDumpError(f"an rtnetlink attribute header is short ({len(body) - offset} bytes)")
         length, kind = struct.unpack_from("=HH", body, offset)
-        if length < 4:
-            raise OSError("malformed rtnetlink attribute")
+        if length < 4 or offset + length > len(body):
+            raise NetlinkDumpError(f"an rtnetlink attribute length is malformed ({length})")
         attributes[kind & 0x3FFF] = body[offset + 4: offset + length]
-        offset += (length + 3) & ~3
+        offset += (length + 3) & ~3  # past this attribute's padding, which may lie beyond the body
     return attributes
 
 

@@ -801,6 +801,59 @@ def test_netlink_refused_dump_makes_the_namespace_unverifiable(monkeypatch):
     assert any("unverifiable" in p for p in problems), problems
 
 
+# Attribute lists inside one message body. Alignment padding is positional:
+# after an attribute's declared end, up to the next 4-byte boundary (0-3
+# bytes), whether or not the body includes it.
+_ATTR_HEADER = 16  # attributes start after the 16-byte ifinfomsg
+
+
+def _attribute(kind, payload):
+    return struct.pack("=HH", 4 + len(payload), kind) + payload
+
+
+def test_netlink_attributes_decode_a_list_and_alignment_padding():
+    guard = _load_guard()
+    head = b"\0" * _ATTR_HEADER
+    name = _attribute(3, b"lo\0")                   # declared 7: 1 byte of padding
+    mtu = _attribute(4, struct.pack("=I", 65536))    # declared 8: no padding
+    expected = {3: b"lo\0", 4: struct.pack("=I", 65536)}
+    assert guard._netlink_attributes(head + name + b"\0" + mtu, _ATTR_HEADER) == expected   # normal list
+    assert guard._netlink_attributes(head + mtu + name + b"\0", _ATTR_HEADER) == expected   # last padding included
+    assert guard._netlink_attributes(head + mtu + name, _ATTR_HEADER) == expected           # last padding omitted
+    for payload in (b"a", b"ab", b"abc"):  # 3, 2 and 1 bytes of padding, included or not
+        attribute = _attribute(9, payload)
+        padding = b"\0" * (-len(attribute) % 4)
+        for body in (head + mtu + attribute, head + mtu + attribute + padding):
+            assert guard._netlink_attributes(body, _ATTR_HEADER) == {4: struct.pack("=I", 65536), 9: payload}
+    assert guard._netlink_attributes(head, _ATTR_HEADER) == {}
+
+
+_MALFORMED_ATTRIBUTES = {
+    "longer-than-body": struct.pack("=HH", 40, 3) + b"lo\0\0",  # declares 40 bytes, 8 present
+    "short-header-1-byte": _attribute(4, struct.pack("=I", 1500)) + b"\x05",
+    "short-header-2-bytes": _attribute(4, struct.pack("=I", 1500)) + b"\x05\x00",
+    "short-header-3-bytes": _attribute(4, struct.pack("=I", 1500)) + b"\x05\x00\x03",
+    "length-below-header": struct.pack("=HH", 2, 3) + b"\0\0\0\0",
+}
+
+
+@pytest.mark.parametrize("case", list(_MALFORMED_ATTRIBUTES))
+def test_netlink_attributes_refuse_malformed_lists(case):
+    guard = _load_guard()
+    with pytest.raises(guard.NetlinkDumpError):
+        guard._netlink_attributes(b"\0" * _ATTR_HEADER + _MALFORMED_ATTRIBUTES[case], _ATTR_HEADER)
+
+
+def test_malformed_attribute_in_a_complete_dump_makes_the_decision_unverifiable(monkeypatch):
+    # The dump frames correctly, but lo's own attribute list runs past its body.
+    guard = _load_guard()
+    lo = _nlmsg(16, struct.pack("=BxHiII", 0, 772, 1, 0, 0) + _MALFORMED_ATTRIBUTES["longer-than-body"])
+    monkeypatch.setattr(guard, "read_routes", lambda: [])
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: _FakeNetlinkSocket([lo + _done()]))
+    problems = guard.network_problems({"LENS_PYTEST_OUTER_NETNS": "1"})
+    assert any("unverifiable" in p for p in problems), problems
+
+
 @pytest.mark.parametrize("mode", ["none", "loopback"])
 def test_guard_treats_an_inventory_without_lo_as_unreadable(mode):
     guard = _load_guard()

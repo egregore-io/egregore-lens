@@ -169,10 +169,12 @@ describe("Action Board task detail: comment threads", () => {
     await act(async () => {
       await domain.appendComment(thread.id, { kind: "note", body: "From another window" });
     });
-    await preview("From another window");
+    expect(screen.queryByRole("region", { name: "Task comments" })).toBeNull();
     expect(title().value).toBe("Plan the release well");
     expect(screen.getByText("Unsaved")).toBeTruthy();
     expect(backend.table.get("a1")?.title).toBe("Plan release");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await preview("From another window");
   });
 
   it("saves a comment here without sending it anywhere", async () => {

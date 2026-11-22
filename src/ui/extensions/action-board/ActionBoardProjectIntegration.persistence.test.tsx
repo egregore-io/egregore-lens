@@ -121,7 +121,7 @@ describe("Action Board project integration persistence", () => {
     );
 
     const select = await screen.findByRole("combobox", { name: "Move Move me" });
-    fireEvent.change(select, { target: { value: "doing" } });
+    fireEvent.change(select, { target: { value: "in_review" } });
 
     await waitFor(() =>
       expect(
@@ -133,7 +133,7 @@ describe("Action Board project integration persistence", () => {
       ).toBe("blocked"),
     );
     expect(storeMocks.update).toHaveBeenCalledWith("a1", {
-      status: "in_progress",
+      status: "in_review",
     });
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(storeMocks.refresh).toHaveBeenCalledTimes(2);
@@ -170,7 +170,7 @@ describe("Action Board project integration persistence", () => {
     );
     expect(
       (screen.getByRole("combobox", { name: "Move Move me" }) as HTMLSelectElement).value,
-    ).toBe("staged");
+    ).toBe("todo");
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
   });
 });

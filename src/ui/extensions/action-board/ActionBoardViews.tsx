@@ -1,28 +1,24 @@
-import { useMemo, useState } from "react";
+import { BoardColumnsViewport } from "./BoardColumnsViewport";
+import { Fragment, useMemo, type ReactNode } from "react";
 import {
   CalendarDays,
   Circle,
   ClipboardList,
   Link2,
-  PanelRightOpen,
   Plus,
 } from "lucide-react";
 import {
   Button,
-  IconButton,
 } from "@/ui/design/primitives";
-import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ClickableRow, SectionHeaderCount } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
-  PRIORITY_LABEL,
   SOURCE_LABEL,
-  STATUS_LABEL,
+  statusLabel,
   KANBAN_STATUSES,
   STATUS_GROUP_ORDER,
   actionDisplayTitle,
   addDays,
-  assigneeLabel,
   byTriageOrder,
   toDateKey,
   waitingOnLabel,
@@ -31,13 +27,13 @@ import {
 } from "./actionBoardModel";
 import { TaskDiscussionMark, type ProjectMeta } from "@/ui/extensions/host";
 import {
-  AssigneeAvatar,
   CopyAlias,
-  Pill,
-  PriorityGlyph,
   StatusRing,
   statusDotClass,
 } from "./ActionBoardShared";
+
+import { useActionCardDrag } from "./useActionCardDrag";
+import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
 
 export function EmptyActionBoard({
   onCreate,
@@ -72,16 +68,38 @@ export function EmptyActionBoard({
   );
 }
 
+/** Only project-tab projections have an inline task disclosure. */
+export type InlineTask = {
+  regionId: string;
+  openId: string | null;
+  content: ReactNode;
+};
+
+function disclosure(item: ActionItem, inline?: InlineTask) {
+  if (!inline) return undefined;
+  const open = inline.openId === item.id;
+  return {
+    id: `${inline.regionId}-row-${item.id}`,
+    "aria-label": `${open ? "Close" : "Open"} ${actionDisplayTitle(item)}`,
+    "aria-expanded": open,
+    "aria-controls": open ? inline.regionId : undefined,
+  };
+}
+
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
 export function TickTickActionList({
+  inline,
+  compact = false,
   items,
   projects = [],
   selectedId,
   onMove,
   onSelect,
 }: {
+  inline?: InlineTask;
+  compact?: boolean;
   items: ActionItem[];
   projects?: ProjectMeta[];
   selectedId: string | null;
@@ -109,22 +127,26 @@ export function TickTickActionList({
             as="header"
             className="lens-board-triage-head"
             leading={<StatusRing status={group.status} />}
-            title={STATUS_LABEL[group.status]}
+            title={statusLabel(group.status)}
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
           />
           {group.items.map((item) => (
-            <TriageRow
-              key={item.id}
-              item={item}
-              projectColor={
-                item.project ? (projectColors.get(item.project) ?? null) : null
-              }
-              selected={selectedId === item.id}
-              onMove={onMove}
-              onSelect={onSelect}
-            />
+            <Fragment key={item.id}>
+              <TriageRow
+                disclosureProps={disclosure(item, inline)}
+                item={item}
+                compact={compact}
+                projectColor={
+                  item.project ? (projectColors.get(item.project) ?? null) : null
+                }
+                selected={selectedId === item.id}
+                onMove={onMove}
+                onSelect={onSelect}
+              />
+              {inline?.openId === item.id && inline.content}
+            </Fragment>
           ))}
         </section>
       ))}
@@ -134,12 +156,16 @@ export function TickTickActionList({
 
 /** One list row; the Projects view renders the same row. */
 export function TriageRow({
+  disclosureProps,
+  compact = false,
   item,
   onMove,
   onSelect,
   projectColor,
   selected,
 }: {
+  disclosureProps?: ReturnType<typeof disclosure>;
+  compact?: boolean;
   item: ActionItem;
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
@@ -153,16 +179,17 @@ export function TriageRow({
   const title = actionDisplayTitle(item);
   return (
     <ClickableRow
+      {...disclosureProps}
       className="lens-board-triage-row"
       data-selected={selected ? "true" : "false"}
       data-done={done ? "true" : "false"}
       onPress={() => onSelect(item.id)}
     >
-      <PriorityGlyph priority={done ? "none" : item.priority} />
       <button
         type="button"
         className="lens-board-triage-status"
-        title={done ? "Reopen (move to Todo)" : "Mark done"}
+        onKeyDown={(event) => event.stopPropagation()}
+        title={done ? `Reopen (move to ${statusLabel("todo")})` : "Mark done"}
         aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
@@ -171,37 +198,38 @@ export function TriageRow({
       >
         <StatusRing status={item.status} />
       </button>
-      {item.ref ? <CopyAlias alias={item.ref} what="task" className="lens-board-triage-ref" /> : null}
-      <span className="lens-board-triage-title">{title}</span>
-      <TaskDiscussionMark taskId={item.id} />
-      {item.linearKey ? (
-        <span className="lens-board-triage-key">{item.linearKey}</span>
-      ) : null}
-      <span className="lens-board-triage-spacer" />
-      {waitingOn ? (
-        <span className="lens-board-triage-waiting">waiting on {waitingOn}</span>
-      ) : null}
-      {item.source !== "lens" ? (
-        <span className="lens-board-triage-source">{SOURCE_LABEL[item.source]}</span>
-      ) : null}
-      <span className="lens-board-triage-project" title={item.project || "Inbox"}>
-        <span
-          className="lens-board-project-dot"
-          style={{
-            background: item.project
-              ? (projectColor ?? "var(--lens-accent)")
-              : "var(--lens-text-faint)",
-          }}
-        />
-        {item.project || "Inbox"}
+      <span className="lens-board-ref-column">
+        {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </span>
-      <span className="lens-board-triage-due" data-overdue={overdue ? "true" : "false"}>
-        {dueLabel(item.dueDate)}
-      </span>
-      <AssigneeAvatar id={item.assignee.id} type={item.assignee.type} />
-      <span className="lens-board-triage-updated">
-        {formatRelativeTime(item.updatedAt)}
-      </span>
+      <span className="lens-board-triage-title" title={title}>{title}</span>
+      {!compact && (
+        <>
+          {item.linearKey ? (
+            <span className="lens-board-triage-key">{item.linearKey}</span>
+          ) : null}
+          {waitingOn ? (
+            <span className="lens-board-triage-waiting">waiting on {waitingOn}</span>
+          ) : null}
+          {item.source !== "lens" ? (
+            <span className="lens-board-triage-source">{SOURCE_LABEL[item.source]}</span>
+          ) : null}
+          <span className="lens-board-triage-project" title={item.project || "Inbox"}>
+            <span
+              className="lens-board-project-dot"
+              style={{
+                background: item.project
+                  ? (projectColor ?? "var(--lens-accent)")
+                  : "var(--lens-text-faint)",
+              }}
+            />
+            {item.project || "Inbox"}
+          </span>
+          {item.dueDate && <span className="lens-board-triage-due" data-overdue={overdue ? "true" : "false"}>
+            {dueLabel(item.dueDate)}
+          </span>}
+        </>
+      )}
+      <ActionItemMeta item={item} />
     </ClickableRow>
   );
 }
@@ -217,26 +245,28 @@ function dueLabel(dueDate: string): string {
 }
 
 export function KanbanBoard({
+  inline,
   items,
   onOpenDetail,
   selectedId,
   onMove,
   onSelect,
 }: {
+  inline?: InlineTask;
   items: ActionItem[];
   onOpenDetail: (id: string) => void;
   selectedId: string | null;
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
 }) {
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [dragOverStatus, setDragOverStatus] = useState<ActionStatus | null>(
-    null,
-  );
+  const drag = useActionCardDrag(items, (item, status) => {
+    onMove(item.id, status);
+    onSelect(item.id);
+  });
   const statuses = KANBAN_STATUSES;
 
   return (
-    <div className="lens-board-kanban-scroll">
+    <BoardColumnsViewport className="lens-board-kanban-scroll">
       <div className="lens-board-kanban-grid">
         {statuses.map((status) => {
           const columnItems = items.filter((item) => item.status === status);
@@ -244,38 +274,11 @@ export function KanbanBoard({
             <section
               key={status}
               className="lens-board-kanban-col"
-              data-drag-over={dragOverStatus === status ? "true" : "false"}
-              onDragOver={(event) => {
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-                setDragOverStatus(status);
-              }}
-              onDragLeave={(event) => {
-                if (
-                  event.currentTarget.contains(
-                    event.relatedTarget as Node | null,
-                  )
-                )
-                  return;
-                setDragOverStatus((current) =>
-                  current === status ? null : current,
-                );
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                const droppedId =
-                  draggedId || event.dataTransfer.getData("text/plain");
-                if (droppedId) {
-                  onMove(droppedId, status);
-                  onSelect(droppedId);
-                }
-                setDraggedId(null);
-                setDragOverStatus(null);
-              }}
+              {...drag.columnProps(status)}
             >
               <SectionHeaderCount
                 className="lens-board-kanban-col-header"
-                title={STATUS_LABEL[status]}
+                title={statusLabel(status)}
                 titleAs="h2"
                 titleClassName="lens-board-kanban-col-title"
                 count={columnItems.length}
@@ -288,105 +291,23 @@ export function KanbanBoard({
                   </div>
                 ) : (
                   columnItems.map((item) => (
-                    <ClickableRow
+                    <article
                       key={item.id}
-                      draggable
                       className="lens-board-kanban-card"
                       data-selected={selectedId === item.id ? "true" : "false"}
-                      data-dragging={draggedId === item.id ? "true" : "false"}
-                      onPress={() => onOpenDetail(item.id)}
-                      onDragStart={(event) => {
-                        setDraggedId(item.id);
-                        event.dataTransfer.effectAllowed = "move";
-                        event.dataTransfer.setData("text/plain", item.id);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedId(null);
-                        setDragOverStatus(null);
-                      }}
                     >
-                      <div className="lens-board-kanban-card-top">
-                        <span
-                          className={cn(
-                            "lens-board-status-dot u-shrink-0",
-                            statusDotClass(item.status),
-                          )}
-                          style={{ width: 8, height: 8, marginTop: 6 }}
-                        />
-                        <div className="u-min-w-0 u-flex-1">
-                          <div className="lens-board-kanban-card-title">
-                            {item.ref ? (
-                              <CopyAlias alias={item.ref} what="task" className="lens-board-kanban-card-ref" />
-                            ) : null}
-                            {actionDisplayTitle(item)}
-                          </div>
-                          <div className="lens-board-kanban-card-desc">
-                            {item.description ||
-                              item.project ||
-                              "No description"}
-                          </div>
-                        </div>
-                        <IconButton
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          className="lens-board-kanban-card-open-btn"
-                          title="Open action detail"
-                          aria-label="Open action detail"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpenDetail(item.id);
-                          }}
-                        >
-                          <PanelRightOpen className="lens-board-rail-heading-glyph" />
-                        </IconButton>
-                      </div>
-                      <div className="lens-board-kanban-card-pills">
-                        <TaskDiscussionMark taskId={item.id} />
-                        {waitingOnLabel(item) ? (
-                          <Pill tone="amber">waiting on {waitingOnLabel(item)}</Pill>
-                        ) : null}
-                        {item.priority !== "none" && item.priority !== "medium" ? (
-                          <Pill
-                            tone={
-                              item.priority === "urgent"
-                                ? "red"
-                                : item.priority === "high"
-                                  ? "amber"
-                                  : "default"
-                            }
-                          >
-                            {PRIORITY_LABEL[item.priority]}
-                          </Pill>
-                        ) : null}
-                        {assigneeLabel(item.assignee) ? (
-                          <Pill>{assigneeLabel(item.assignee)}</Pill>
-                        ) : null}
-                        {item.source !== "lens" ? (
-                          <Pill>{SOURCE_LABEL[item.source]}</Pill>
-                        ) : null}
-                        {item.linearKey ? (
-                          <Pill tone="blue">{item.linearKey}</Pill>
-                        ) : null}
-                      </div>
-                      <div className="lens-board-kanban-card-status-track">
-                        {statuses.map((nextStatus) => (
-                          <Button
-                            key={nextStatus}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="lens-board-kanban-card-status-pip"
-                            data-active={nextStatus === item.status ? "true" : "false"}
-                            title={`Move to ${STATUS_LABEL[nextStatus]}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onMove(item.id, nextStatus);
-                            }}
-                          />
-                        ))}
-                      </div>
-                    </ClickableRow>
+                      <ActionCardFace
+                        dragProps={drag.cardProps(item.id)}
+                        item={item}
+                        onMove={(next) => onMove(item.id, next)}
+                        toggleProps={{
+                          "aria-label": `Open ${actionDisplayTitle(item)}`,
+                          ...disclosure(item, inline),
+                          onClick: () => onOpenDetail(item.id),
+                        }}
+                      />
+                      {inline?.openId === item.id && inline.content}
+                    </article>
                   ))
                 )}
               </div>
@@ -394,7 +315,7 @@ export function KanbanBoard({
           );
         })}
       </div>
-    </div>
+    </BoardColumnsViewport>
   );
 }
 

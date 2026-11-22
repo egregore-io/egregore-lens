@@ -205,6 +205,11 @@
     border-inline-start: 1px solid var(--lens-border-default);
   }
 
+  .lens-board-detail-companion,
+  .lens-board-detail-companion > .u-stack {
+    height: 100%;
+  }
+
   .lens-board-detail-header {
     border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     padding: var(--lens-space-2) var(--lens-space-3);
@@ -249,6 +254,23 @@
   .lens-board-detail-body {
     padding: var(--lens-space-4);
     overflow-y: auto;
+  }
+
+  .lens-board-detail-tabs {
+    flex-wrap: wrap;
+  }
+
+  .lens-board-detail-field-pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  }
+
+  .lens-board-detail-inline .lens-input {
+    width: 100%;
+  }
+
+  .lens-board-detail-field-pair > * {
+    min-width: 0;
   }
 
   .lens-board-detail-section {
@@ -499,10 +521,6 @@
     padding-block: var(--lens-space-2) var(--lens-space-8);
   }
 
-  .lens-board-triage-group[data-status="done"] .lens-board-triage-row {
-    opacity: 0.55;
-  }
-
   .lens-board-triage-head {
     position: sticky;
     top: 0;
@@ -569,6 +587,7 @@
   }
 
   .lens-board-triage-title {
+    flex: 1 1 auto;
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -581,10 +600,6 @@
     font-family: var(--lens-font-code, monospace);
     font-size: var(--lens-text-micro);
     color: var(--lens-accent-hover);
-  }
-
-  .lens-board-triage-spacer {
-    flex: 1 1 auto;
   }
 
   .lens-board-triage-waiting {
@@ -623,39 +638,6 @@
 
   .lens-board-triage-due[data-overdue="true"] {
     color: var(--lens-danger);
-  }
-
-  .lens-board-triage-updated {
-    flex: 0 0 auto;
-    min-inline-size: 2.25rem;
-    text-align: end;
-    font-size: var(--lens-text-xs);
-    color: var(--lens-text-faint);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .lens-board-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    inline-size: 18px;
-    block-size: 18px;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-full);
-    background: var(--lens-surface-raised);
-    font-size: var(--lens-text-micro);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--lens-text-secondary);
-  }
-
-  /* Agent profiles get a squared avatar so humans and agents read apart. */
-  .lens-board-avatar[data-kind="profile"],
-  .lens-board-avatar[data-kind="squad"] {
-    border-radius: var(--lens-radius-xs);
-    border-color: color-mix(in srgb, var(--lens-accent) 45%, transparent);
-    color: var(--lens-accent-hover);
   }
 
   .lens-board-priority {
@@ -888,23 +870,15 @@
   /* ------------------------------------------------------------------ */
 
   .lens-board-kanban-scroll {
-    height: 100%;
-    overflow: auto;
+    overflow-x: auto;
     padding: var(--lens-space-5);
   }
 
   .lens-board-kanban-grid {
     display: grid;
-    /* lens-style-allow: min-w-[44rem] = 704px, grid-cols responsive committed kanban layout */
-    min-width: 704px;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(15rem, 1fr);
     gap: var(--lens-space-3);
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  @media (min-width: 1536px) {
-    .lens-board-kanban-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
   }
 
   .lens-board-kanban-col {
@@ -917,12 +891,17 @@
       border-color var(--lens-duration-fast) var(--lens-easing-standard);
   }
 
-  .lens-board-kanban-col[data-drag-over="true"] {
+  .lens-board-kanban-col[data-drag-over="true"],
+  .lens-project-action-column[data-drag-over="true"] {
     border-color: color-mix(in srgb, var(--lens-accent) 60%, transparent);
     background: color-mix(in srgb, var(--lens-accent) 5%, transparent);
   }
 
   .lens-board-kanban-col-header {
+    position: sticky;
+    top: var(--board-visible-top, 0px);
+    z-index: 2;
+    background: var(--lens-bg-primary);
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
@@ -968,7 +947,6 @@
   }
 
   .lens-board-kanban-card {
-    cursor: grab;
     border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
     background: var(--lens-surface-control);
@@ -981,7 +959,11 @@
     box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   }
 
-  .lens-board-kanban-card:active {
+  .lens-project-action-card-head[draggable="true"] {
+    cursor: grab;
+  }
+
+  .lens-project-action-card-head[draggable="true"]:active {
     cursor: grabbing;
   }
 
@@ -991,91 +973,87 @@
   }
 
   .lens-board-kanban-card[data-selected="true"] {
-    border-color: var(--lens-accent);
     background: var(--lens-bg-hover);
   }
 
-  .lens-board-kanban-card[data-dragging="true"] {
+  .lens-project-action-card-head[data-dragging="true"] {
     opacity: 0.5;
   }
 
-  .lens-board-kanban-card-top {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--lens-space-2);
-  }
-
-  .lens-board-kanban-card-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    font-weight: 500;
-  }
-
-  .lens-board-kanban-card-desc {
-    margin-top: var(--lens-space-1);
-    /* line-clamp-2 via CSS */
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    font-size: var(--lens-text-xs);
-    line-height: 1.25rem;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-board-kanban-card-open-btn {
-    display: flex;
-    /* size-7 = 28px */
-    width: 28px;
-    height: 28px;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    color: var(--lens-text-muted);
-    opacity: 0;
-    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-board-kanban-card-open-btn:hover {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-board-kanban-card-open-btn:focus-visible {
-    opacity: 1;
-  }
-
-  .lens-board-kanban-card:hover .lens-board-kanban-card-open-btn,
-  .lens-board-kanban-card:focus .lens-board-kanban-card-open-btn {
-    opacity: 1;
-  }
-
-  .lens-board-kanban-card-pills {
-    margin-top: var(--lens-space-3);
-    display: flex;
-    flex-wrap: wrap;
-    gap: calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-board-kanban-card-status-track {
-    margin-top: var(--lens-space-3);
-    display: flex;
+  .lens-project-action-card-head {
+    position: relative;
+    display: grid;
+    min-width: 0;
     gap: var(--lens-space-1);
   }
 
-  .lens-board-kanban-card-status-pip {
-    height: 6px;
-    flex: 1 1 0%;
-    border-radius: var(--lens-radius-full);
-    background: var(--lens-border-subtle);
+  /* The title is the first keyboard target; identity sits above it visually. */
+  .lens-board-kanban-card-top {
+    grid-row: 1;
   }
 
-  .lens-board-kanban-card-status-pip[data-active="true"] {
-    background: var(--lens-row-selected);
+  .lens-board-kanban-card-top,
+  .lens-project-action-card-meta {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-board-card-status {
+    min-width: 0;
+    margin-inline-start: auto;
+    background: var(--lens-surface-control);
+    cursor: pointer;
+  }
+
+  .lens-board-kanban-card-disclosure {
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  /* Extend the title's click target through the face; the copy and move
+     controls and metadata tooltips remain independently reachable. */
+  .lens-board-kanban-card-disclosure::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+
+  .lens-board-kanban-card-top :is(button, select),
+  .lens-project-action-card-meta > span {
+    position: relative;
+    z-index: 1;
+  }
+
+  .lens-board-kanban-card-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-tight);
+    font-weight: 600;
+  }
+
+  .lens-board-kanban-card-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-action-card-meta .lens-project-action-age {
+    margin-inline-start: auto;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1551,8 +1529,14 @@
   }
 
   .lens-board-track-tabs {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
     gap: var(--lens-space-1);
+  }
+
+  .lens-board-track-tabs > * {
+    flex-shrink: 0;
   }
 
   .lens-board-track-form {
@@ -1692,6 +1676,24 @@
     cursor: pointer;
   }
 
+  .lens-board-ref-column {
+    flex: 0 0 7ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-board-ref-column .lens-board-alias {
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+  }
+
   .lens-board-alias:hover,
   .lens-board-alias:focus-visible {
     background: var(--lens-bg-hover);
@@ -1700,10 +1702,6 @@
 
   .lens-board-alias[data-copied="copied"] {
     color: var(--lens-accent);
-  }
-
-  .lens-board-kanban-card-ref {
-    margin-inline-end: var(--lens-space-1);
   }
 
   .lens-board-detail-error {
@@ -1869,10 +1867,8 @@
 
   /* --- The board in a project page's tab: toolbar, board, inline detail --- */
   .lens-board-project-view {
-    height: 100%;
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-lg);
-    overflow: hidden;
     background: var(--lens-bg-primary);
   }
 
@@ -1882,19 +1878,14 @@
     padding: 0 var(--lens-space-3);
   }
 
-  .lens-board-project-view-body {
-    align-items: stretch;
+  .lens-board-project-view .lens-board-cal-scroll {
+    height: auto;
+    overflow-x: auto;
   }
 
-  .lens-board-project-view-board {
-    height: 100%;
-  }
-
-  .lens-board-project-view-detail {
-    width: min(26rem, 45%);
-    flex: 0 0 auto;
-    height: 100%;
-    overflow: hidden;
+  .lens-board-project-view .lens-board-cal-sidebar-scroll {
+    max-height: none;
+    overflow: visible;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1910,7 +1901,7 @@
     white-space: nowrap;
   }
 
-  /* The assignee: their identicon, or a neutral person glyph. */
+  /* Assignee identicon shared by task rows and cards. */
   .lens-project-action-avatar {
     position: relative;
     display: inline-grid;
@@ -1925,17 +1916,6 @@
     height: 100%;
   }
 
-  .lens-project-action-avatar[data-empty="true"] {
-    border-radius: var(--lens-radius-full);
-    background: var(--lens-surface-muted);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-project-action-avatar-glyph {
-    width: 0.875rem;
-    height: 0.875rem;
-  }
-
   .lens-project-action-glyph {
     width: 0.75rem;
     height: 0.75rem;
@@ -1947,7 +1927,7 @@
     flex: 0 0 auto;
     align-items: center;
     gap: var(--lens-space-1);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1997,8 +1977,7 @@
     font-size: var(--lens-text-xs);
   }
 
-  /* Rows (List view, the collapsed summary): the caret, avatar, title,
-     tracker, and the age hard right; a thin rule between rows. */
+  /* List and summary rows share ref, title and right-aligned task metadata. */
   .lens-project-action-rows {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -2011,11 +1990,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Open, the row and its task are one block: the detail's quiet panel
-     behind both and an accent rule down the left edge; no gap, no card. */
+  /* The row and its open task share one background. */
   .lens-project-action-item[data-open="true"] {
     background: var(--lens-panel-quiet);
-    box-shadow: inset 2px 0 0 var(--lens-accent);
   }
 
   .lens-project-action-row {
@@ -2074,27 +2051,19 @@
     text-transform: uppercase;
   }
 
-  /* Board: Staged, Doing, Blocked, Done with counts, kept apart by column
-     rules; a bounded box where each column scrolls on its own. */
   .lens-project-action-board {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
-    row-gap: var(--lens-space-3);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(13rem, 1fr);
+    overflow-x: auto;
   }
 
   .lens-project-action-column {
     display: flex;
     min-width: 0;
-    max-height: 30rem;
     flex-direction: column;
     border-left: 1px solid var(--lens-border-default);
     padding-inline: var(--lens-space-2);
-    transition: max-height var(--lens-duration-standard) var(--lens-easing-standard);
-  }
-
-  /* A column with a card open grows with it, as the card expands. */
-  .lens-project-action-column[data-open="true"] {
-    max-height: min(48rem, 85vh);
   }
 
   .lens-project-action-column:first-child {
@@ -2103,6 +2072,10 @@
   }
 
   .lens-project-action-column-head {
+    position: sticky;
+    top: var(--board-visible-top, 0px);
+    z-index: 2;
+    background: var(--lens-bg-primary);
     display: flex;
     min-height: 2rem;
     flex: 0 0 auto;
@@ -2127,7 +2100,6 @@
     min-height: 0;
     align-content: start;
     gap: var(--lens-space-2);
-    overflow: auto;
     padding-block: var(--lens-space-1);
   }
 
@@ -2137,67 +2109,9 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-project-action-card-head {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    gap: var(--lens-space-2);
-  }
-
-  .lens-project-action-card-main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    min-width: 0;
-    gap: var(--lens-space-1);
-  }
-
-  .lens-project-action-card-main > button {
-    border: 0;
-    background: transparent;
-    padding: 0;
-    color: var(--lens-text-primary);
-    font: inherit;
-    font-size: var(--lens-text-sm);
-    font-weight: 600;
-    line-height: var(--lens-line-tight);
-    text-align: left;
-    overflow-wrap: anywhere;
-  }
-
-  .lens-project-action-card-main > button .lens-project-action-dot {
-    margin-inline-end: var(--lens-space-2);
-    vertical-align: 0.1em;
-  }
-
-  .lens-project-action-card-main > button .lens-project-action-caret {
-    margin-inline-end: var(--lens-space-1);
-    vertical-align: -0.15em;
-  }
-
-  .lens-project-action-card-meta {
-    display: flex;
-    min-width: 0;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--lens-space-2);
-  }
-
-  /* The status select stays (it moves the task) but quiet, hard right. */
-  .lens-project-action-card-meta select {
-    min-width: 0;
-    max-width: min(6.5rem, 100%);
-    margin-inline-start: auto;
-    border: 0;
-    background: transparent;
-    color: var(--lens-text-faint);
-    font: inherit;
-    font-size: var(--lens-text-micro);
-  }
-
   /* The open task's card: the board's own selected marks; its task expands
      inside it, under its head. */
   .lens-project-action-column-cards > article[data-selected="true"] {
-    border-color: var(--lens-accent);
     background: var(--lens-bg-hover);
   }
 
@@ -2224,28 +2138,28 @@
 
   .lens-project-action-expand-inner {
     min-height: 0;
-    overflow: hidden;
+    overflow: clip;
   }
 
   .lens-project-action-detail:focus-visible {
-    outline: 2px solid var(--lens-accent);
-    outline-offset: -2px;
+    outline: none;
   }
 
-  /* The board's detail, at its content's height (not the companion's full
-     height) up to a bound, its body scrolling inside; the block's own
-     panel and rule replace the companion's edge. */
-  .lens-project-action-detail .lens-board-detail-aside {
-    display: flex;
-    height: auto !important;
-    max-height: min(28rem, 60vh);
-    flex-direction: column;
+  .lens-board-detail-inline {
     border-inline-start: 0;
     background: transparent;
   }
 
-  .lens-project-action-detail .lens-board-detail-aside > .u-stack {
-    height: auto !important;
+  .lens-board-detail-inline .lens-board-detail-body {
+    flex: none;
+    overflow: visible;
+  }
+
+  .lens-board-detail-inline .lens-board-detail-footer {
+    position: sticky;
+    bottom: var(--board-visible-bottom, 0px);
+    background: var(--lens-panel-quiet);
+    z-index: 1;
   }
 
   /* In a card, a rule between its head and its task. */
@@ -2255,9 +2169,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .lens-project-action-expand-animated,
-    .lens-project-action-column,
-    .lens-project-action-list {
+    .lens-project-action-expand-animated {
       transition: none;
     }
   }
@@ -2273,15 +2185,4 @@
     color: var(--lens-text-muted);
   }
 
-  /* List view: every task in the rows, scrolling inside the panel. With a
-     task open the box grows with it as it expands, keeping its scroll. */
-  .lens-project-action-list {
-    max-height: 22rem;
-    overflow: auto;
-    transition: max-height var(--lens-duration-standard) var(--lens-easing-standard);
-  }
-
-  .lens-project-action-panel-open .lens-project-action-list {
-    max-height: min(40rem, 75vh);
-  }
 }

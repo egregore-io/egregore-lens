@@ -713,6 +713,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
 
   const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
   const pressed = (name: string) => header().getByRole("button", { name }).getAttribute("aria-pressed");
+  const workflowLabels = ["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Done"];
   const columns = () => screen.queryAllByRole("heading", { level: 4 }).map((node) => node.textContent);
 
   it("is supplied by the contribution as host-only header controls", () => {
@@ -731,14 +732,14 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     ]);
     expect(pressed("Board view")).toBe("true");
     expect(pressed("List view")).toBe("false");
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
     expect(header().queryByRole("button", { name: "Calendar view" })).toBeNull();
 
     fireEvent.click(header().getByRole("button", { name: "List view" }));
     expect(pressed("List view")).toBe("true");
     expect(pressed("Board view")).toBe("false");
     expect(columns()).toEqual([]);
-    // Every task of the panel, done included, in the compact rows with their own scroller.
+    // Every task of the panel, done included, appears in the compact list.
     const list = screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-list")!;
     expect(list).toBeTruthy();
     expect(within(list as HTMLElement).getAllByRole("button").map((node) => node.getAttribute("aria-label"))).toEqual([
@@ -748,7 +749,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     ]);
 
     fireEvent.click(header().getByRole("button", { name: "Board view" }));
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
   });
 
   it("offers Calendar as a link to the Action Board tab: it opens the tab in its Calendar view, never the panel's", () => {
@@ -845,7 +846,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
       const shown = renderPanel("expanded");
       expect(pressed("Board view")).toBe("true");
       expect(pressed("List view")).toBe("false");
-      expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+      expect(columns()).toEqual(workflowLabels);
       shown.unmount();
     }
     window.localStorage.setItem(PANEL_VIEW_KEY, "list");
@@ -854,7 +855,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     });
     renderPanel("expanded");
     expect(pressed("Board view")).toBe("true");
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
   });
 
   it("keeps a choice the storage refused for this session and logs it", () => {

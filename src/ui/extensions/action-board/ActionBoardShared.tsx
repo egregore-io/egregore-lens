@@ -239,29 +239,3 @@ export function PriorityGlyph({ priority }: { priority: ActionPriority }) {
     </span>
   );
 }
-
-export function AssigneeAvatar({
-  id,
-  type,
-}: {
-  id: string;
-  type: "user" | "profile" | "squad";
-}) {
-  if (!id) return null;
-  const initials = id
-    .split(/[\s_-]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
-  return (
-    <span
-      className="lens-board-avatar"
-      data-kind={type}
-      title={id}
-      aria-label={`Assigned to ${id}`}
-    >
-      {initials || "?"}
-    </span>
-  );
-}

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
+  TaskDiscussionMark,
+  TaskDiscussionSummaries,
   useNavigation,
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
@@ -75,50 +77,35 @@ function ActionsWidget({
   if (!open.length) {
     return <div className="lens-projects-empty">No open actions in this scope.</div>;
   }
-  if (scope.kind === "project") {
-    return (
+  const actionRow = (item: PersistedActionItem) => (
+    <ActionRow
+      key={item.id}
+      completed={completedIds.has(item.id)}
+      item={item}
+      onComplete={completeAction}
+      onOpen={openDetail}
+    />
+  );
+  return (
+    <TaskDiscussionSummaries tasks={open}>
       <div className="lens-projects-list">
-        {open.map((item) => (
-          <ActionRow
-            key={item.id}
-            completed={completedIds.has(item.id)}
-            item={item}
-            onComplete={completeAction}
-            onOpen={openDetail}
-          />
+        {scope.kind === "project" ? open.map(actionRow) : groupActionsByProject(open, projects).map((group) => (
+          <div key={group.id} className="lens-projects-action-group">
+            <button
+              type="button"
+              className="lens-projects-action-group-head"
+              disabled={!group.projectId}
+              onClick={() => group.projectId && onOpenProject(group.projectId)}
+            >
+              <span className="lens-projects-group-dot" style={{ background: group.color }} />
+              <span>{group.label}</span>
+              <span className="lens-projects-muted">{group.items.length}</span>
+            </button>
+            {group.items.map(actionRow)}
+          </div>
         ))}
       </div>
-    );
-  }
-  return (
-    <div className="lens-projects-list">
-      {groupActionsByProject(open, projects).map((group) => (
-        <div key={group.id} className="lens-projects-action-group">
-          <button
-            type="button"
-            className="lens-projects-action-group-head"
-            disabled={!group.projectId}
-            onClick={() => group.projectId && onOpenProject(group.projectId)}
-          >
-            <span
-              className="lens-projects-group-dot"
-              style={{ background: group.color }}
-            />
-            <span>{group.label}</span>
-            <span className="lens-projects-muted">{group.items.length}</span>
-          </button>
-          {group.items.map((item) => (
-            <ActionRow
-              key={item.id}
-              completed={completedIds.has(item.id)}
-              item={item}
-              onComplete={completeAction}
-              onOpen={openDetail}
-            />
-          ))}
-        </div>
-      ))}
-    </div>
+    </TaskDiscussionSummaries>
   );
 }
 
@@ -154,6 +141,7 @@ function ActionRow({
       >
         <span className="lens-projects-row-title">{title}</span>
       </button>
+      <TaskDiscussionMark taskId={item.id} />
       <span className="lens-projects-stage-chip" data-stage={completed ? "plain" : stage.tone}>
         {completed ? "done" : stage.label}
       </span>

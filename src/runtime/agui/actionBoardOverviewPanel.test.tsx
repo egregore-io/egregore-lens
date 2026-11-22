@@ -14,7 +14,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
-import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
+import { EMPTY_DRAFT, toDateKey } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
 import {
@@ -129,7 +129,7 @@ function Tab() {
 const panel = () => within(screen.getByTestId("overview-panel"));
 const tab = () => within(screen.getByTestId("project-tab"));
 const panelDetail = () => panel().queryByRole("region", { name: "Task detail" });
-const titleValue = (root: ReturnType<typeof within>) => (root.getByLabelText("Title") as HTMLInputElement).value;
+const taskHeading = (root: ReturnType<typeof within>, title: string) => root.getByRole("heading", { name: title });
 
 async function flush() {
   await act(async () => {
@@ -189,9 +189,10 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       const region = panelDetail()!;
       expect(region).toBeTruthy();
       const detail = within(region);
-      expect(detail.getByRole("heading", { name: "Action Detail" })).toBeTruthy();
-      await waitFor(() => expect(titleValue(detail)).toBe("Ship it"));
-      expect(await detail.findByText("About shipping")).toBeTruthy();
+      expect(detail.queryByRole("textbox", { name: "Title" })).toBeNull();
+      await waitFor(() => expect(taskHeading(detail, "Ship it")).toBeTruthy());
+      const discussion = await detail.findByRole("article", { name: "Thread TH-1" });
+      expect(discussion.querySelector("summary")?.textContent).toContain("About shipping");
       expect(await detail.findByRole("textbox", { name: "Comment on TH-1" })).toBeTruthy();
       expect(onGoTo).not.toHaveBeenCalled();
       expect(navigateTo).not.toHaveBeenCalled();
@@ -212,7 +213,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       </Bridge>,
     );
     fireEvent.click(await panel().findByRole("button", { name: "Open Wire it" }));
-    await waitFor(() => expect(titleValue(within(panelDetail()!))).toBe("Wire it"));
+    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy());
     await waitFor(() =>
       expect(backend.state.calls.find((call) => call.command === "comments.threads_list")?.args).toMatchObject({
         subject: { kind: "task", taskId: "a1" },
@@ -254,30 +255,30 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       </Bridge>,
     );
     fireEvent.click(await panel().findByRole("button", { name: "Open Wire it" }));
-    await waitFor(() => expect(titleValue(within(panelDetail()!))).toBe("Wire it"));
+    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy());
     // The global key, the global detail and the tab are untouched.
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
     const globalDetail = within(screen.getByTestId("global-detail"));
-    await waitFor(() => expect(titleValue(globalDetail)).toBe("Ship it"));
-    expect(tab().queryByRole("heading", { name: "Action Detail" })).toBeNull();
+    await waitFor(() => expect(taskHeading(globalDetail, "Ship it")).toBeTruthy());
+    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
 
     // The tab's selection moves only the tab.
     await waitFor(() => expect(tab().getByText("Ship it")).toBeTruthy());
     fireEvent.click(tab().getByText("Ship it"));
-    await waitFor(() => expect(titleValue(tab())).toBe("Ship it"));
-    expect(titleValue(within(panelDetail()!))).toBe("Wire it");
+    await waitFor(() => expect(taskHeading(tab(), "Ship it")).toBeTruthy());
+    expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy();
 
     // The global board's selection moves only the global detail.
     fireEvent.click(within(screen.getByTestId("global-board")).getByText("Other project"));
-    await waitFor(() => expect(titleValue(globalDetail)).toBe("Other project"));
-    expect(titleValue(within(panelDetail()!))).toBe("Wire it");
-    expect(titleValue(tab())).toBe("Ship it");
+    await waitFor(() => expect(taskHeading(globalDetail, "Other project")).toBeTruthy());
+    expect(taskHeading(within(panelDetail()!), "Wire it")).toBeTruthy();
+    expect(taskHeading(tab(), "Ship it")).toBeTruthy();
 
     // Closing the panel's task clears neither.
     fireEvent.click(panel().getByRole("button", { name: "Close Wire it" }));
     expect(panelDetail()).toBeNull();
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("x1");
-    expect(titleValue(tab())).toBe("Ship it");
+    expect(taskHeading(tab(), "Ship it")).toBeTruthy();
     // Nothing is stored for the panel.
     expect(Object.keys(window.localStorage).filter((key) => /panel|:p1/.test(key))).toEqual([]);
   });
@@ -327,7 +328,7 @@ describe("Overview Action Board panel: its own view", () => {
     fireEvent.click(panelHeader().getByRole("button", { name: "List view" }));
     // Opening a task works in the panel's List view.
     fireEvent.click(panel().getByRole("button", { name: "Open Ship it" }));
-    await waitFor(() => expect(titleValue(within(panelDetail()!))).toBe("Ship it"));
+    await waitFor(() => expect(taskHeading(within(panelDetail()!), "Ship it")).toBeTruthy());
   });
 
   it("adds no window listener: the store's one items listener is shared, and the view notifies in memory", async () => {
@@ -359,4 +360,28 @@ describe("Overview Action Board panel: its own view", () => {
     view.unmount();
     expect(active()).toBe(0);
   });
+});
+
+it("shows discussion across every board view and the Overview, and clears new across both on open", async () => {
+  const preview = "Please verify the recording buffer";
+  const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+  await domain.appendComment(thread.id, { kind: "note", body: preview });
+  const scheduledPreview = "Discuss the tests";
+  backend.table.set("a2", item("a2", { title: "Ship it", dueDate: toDateKey(new Date()) }));
+  const scheduled = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a2" });
+  await domain.appendComment(scheduled.id, { kind: "note", body: scheduledPreview });
+  render(<Bridge><GlobalBoard /><Panel initiallyExpanded /></Bridge>);
+  const board = within(screen.getByTestId("global-board"));
+  expect((await board.findByTitle(preview)).dataset.unread).toBe("true");
+  expect((await panel().findByTitle(preview)).dataset.unread).toBe("true");
+  for (const name of ["Board", "Calendar", "Projects", "List"]) {
+    fireEvent.click(board.getByRole("button", { name }));
+    expect((await board.findByTitle(preview)).textContent).toBe("1");
+    expect((await board.findByTitle(scheduledPreview)).textContent).toBe("1");
+  }
+  fireEvent.click(panel().getByRole("button", { name: "List view" }));
+  expect(panel().getByTitle(preview).textContent).toBe("1");
+  expect(backend.state.calls.filter((call) => call.command === "comments.threads_list")).toHaveLength(0);
+  fireEvent.click(panel().getByRole("button", { name: "Open Wire it" }));
+  await waitFor(() => expect(board.getByTitle(preview).dataset.unread).toBe("false"));
 });

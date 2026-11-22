@@ -125,7 +125,7 @@ missing field).
 ## Shared UI behaviour
 
 `CommentThreads` (`src/ui/features/comments`) takes `{subject, port?,
-readOnly?, unavailableReason?, label?, delivery?}`; `port` defaults to the
+readOnly?, unavailableReason?, label?, delivery?, presentation?}`; `port` defaults to the
 runtime port (`useRuntimeCommentsPort`), and `null` means none is available.
 `delivery` (a `CommentDelivery`, below) is where comments can be sent;
 absent or `null`, the panel only saves, exactly as before. Its state
@@ -370,10 +370,11 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
 1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
    and `recordReceipt`), and only on an open thread while comments are
    writable.
-2. The target is explicit and visible before every send: each composer (a
-   thread's and the new-thread one) shows a "Send to" picker beside Send,
-   first option "Save only", then the targets ("bob (offline)" when not
-   online). Its default, shown in the picker: the thread's one current
+2. The target is explicit and visible before every send. The full panel
+   places its "Send to" picker beside Send. The compact presentation names
+   the target on Send and opens the same picker from Change recipient.
+   The first option is "Save only", followed by the targets ("bob (offline)"
+   when not online). The default is the thread's one current
    recipient that is a target, else the linked project manager, else the
    exact assignee, else "Save only". The thread recipient is matched by
    project, kind, source and target id. The user can choose another target
@@ -567,6 +568,23 @@ this window.", "No agent is linked to this project yet."
 
 ## Hosts
 
+- The shared panel's `discussion` presentation uses the host's task heading
+  and description. Each thread initially shows a “Discuss · N” disclosure,
+  last speaker and a single-line preview. Expanding it shows the thread's
+  entries, provenance, receipts, paging and lifecycle controls in place.
+  One composer is available even while history is folded. It replies to the
+  selected open thread, initially the newest open thread, or starts a thread
+  when all are closed. Reply and New thread select a different composer,
+  each with its own draft. The send button names the recipient or says
+  “Save comment”. Change recipient opens the existing picker. Both presentations
+  use the same target resolution, delivery, refusal and receipt handling.
+- Task cards use the batched summaries above. The mark shows the count,
+  last speaker's avatar and a plain-text preview on hover. An incoming
+  reply has the waiting-on-you accent. Reply-door authors retain their muted
+  avatar and provenance label. The reader's local profile remembers
+  entry IDs shown in a focused, visible detail. A later entry gets the new
+  accent until seen. If storage is unavailable, the current window keeps
+  read state in memory.
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
   `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
   (not the unsaved draft), panel label "Task comments". Selecting another
@@ -575,7 +593,7 @@ this window.", "No agent is linked to this project yet."
   comments port leaves the editor working.
 - The door: bundled extensions reach the panel only through the extension
   host boundary module `src/ui/extensions/host.ts`, which re-exports by name
-  `CommentThreads` and its public types `CommentThreadsProps`,
+  `CommentThreads`, `TaskDiscussionSummaries`, `TaskDiscussionMark` and the public types `CommentThreadsProps`,
   `CommentSubjectInput` and `CommentRange` from the core comments public entry
   `@/ui/features/comments` (no `export *`). The Action Board imports only that
   door; `check:ui-architecture` still refuses `@/ui/features` imports from

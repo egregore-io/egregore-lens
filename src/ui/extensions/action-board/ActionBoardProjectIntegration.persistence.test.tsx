@@ -48,7 +48,8 @@ vi.mock("./actionBoardStore", () => ({
   refreshDashboardDecisions: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   surfaceUserActionError: hostMocks.surfaceUserActionError,
   updateActionItem: hostMocks.updateActionItem,
   // The contribution also carries the full board (ProjectView), whose

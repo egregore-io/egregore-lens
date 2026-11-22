@@ -211,18 +211,25 @@ explicit and never inferred from equal values.
   A superseded refusal therefore never takes back typing made after a newer
   save, never changes a base a newer accepted save set, and never clears
   "Unsaved".
-- Every async answer is fenced by the visit (one stay on one selected task)
-  that sent it: a save's or delete's answer after the selection moved
-  settles nothing and shows no error on the task now shown. A save's refusal
-  is shown only while it is the newest save request.
+- A save settles only the originating task's draft and revision. Only the
+  originating visit (one stay on one selected task) can show its error or
+  close its editor. A delete response is also fenced by its originating
+  visit. Only the newest save request in a visit may show its refusal.
 - When another writer changes a field the user owns, the user's text stays,
   the base takes the other value, and the editor shows "Changed elsewhere"
   with that value and a "Use other version" button. Save writes the user's
   text over it; "Use other version" takes the other value; typing the same
   value as the other writer clears it.
 - "Unsaved" means a field the user owns differs from its base.
-- A selection change starts from the store. An item deleted elsewhere empties
-  the editor (unchanged).
+- Opening a task starts in read-only mode. Edit exposes the per-field draft.
+  A successful Save returns to read-only mode if the user has made no further
+  edit. Cancel discards the local edits and returns to read-only mode.
+  Changing status from the read-only chip writes only the status patch.
+- Leaving a task or unmounting its detail retains unsaved edits and in-flight
+  saves in memory for that board instance and task. Reopening the task shows
+  the stored title and description. The Unsaved indicator identifies a draft
+  that Edit resumes. A retained draft reconciles with the latest stored values
+  using the same per-field rules. An item deleted elsewhere empties the panel.
 
 ## Integration source and remaining direct callers
 

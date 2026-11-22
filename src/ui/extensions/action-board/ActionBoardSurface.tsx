@@ -10,6 +10,7 @@ import type {
   ProjectIntegrationProjectViewProps,
 } from "@/ports";
 import {
+  TaskDiscussionSummaries,
   getMessages,
   listProjects,
   useLayoutMax,
@@ -43,6 +44,7 @@ import {
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
   saveActionBoardItem,
+  updateActionBoardItem,
   usePersistentActionItems,
   useActionBoardTracks,
   useRevealActionBoardDetail,
@@ -60,7 +62,7 @@ import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
 import {
   draftConflicts,
-  draftEditorFor,
+  markDraftSaved,
   editDraft,
   beginDraftSave,
   isDraftDirty,
@@ -68,6 +70,7 @@ import {
   settleDraftSave,
   takeOtherDraftValue,
 } from "./actionBoardDraft";
+import { useActionBoardDraft } from "./useActionBoardDraft";
 import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
 import {
   CalendarProjection,
@@ -412,6 +415,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
     [setItems],
   );
 
+  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : projectsView ? items : filteredItems;
+
   return (
     <div
       className={cn(
@@ -465,51 +470,53 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
                   }}
                 />
               ) : null}
-              {routeProjectId && trackTab === "overview" ? null : projectsView ? (
-                <ActionBoardProjectsView
-                  items={items}
-                  tracks={tracksApi.tracks}
-                  tracksStatus={tracksApi.status}
-                  filter={filter}
-                  search={search}
-                  selectedId={selectedId}
-                  onMove={moveAction}
-                  onSelect={openActionDetail}
-                />
-              ) : filteredItems.length === 0 &&
-                routeProjectId &&
-                trackTab !== "all" ? (
-                <p className="lens-board-track-note lens-board-track-empty">
-                  {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
-                </p>
-              ) : filteredItems.length === 0 ? (
-                <EmptyActionBoard
-                  onCreate={() => createAction()}
-                  onCreateLinear={() => createAction("linear")}
-                />
-              ) : view === "list" ? (
-                <TickTickActionList
-                  items={filteredItems}
-                  projects={projects}
-                  selectedId={selectedId}
-                  onSelect={openActionDetail}
-                  onMove={moveAction}
-                />
-              ) : view === "kanban" ? (
-                <KanbanBoard
-                  items={filteredItems}
-                  selectedId={selectedId}
-                  onOpenDetail={openActionDetail}
-                  onSelect={selectAction}
-                  onMove={moveAction}
-                />
-              ) : (
-                <CalendarProjection
-                  items={filteredItems}
-                  selectedId={selectedId}
-                  onSelect={openActionDetail}
-                />
-              )}
+              <TaskDiscussionSummaries tasks={summaryTasks}>
+                {routeProjectId && trackTab === "overview" ? null : projectsView ? (
+                  <ActionBoardProjectsView
+                    items={items}
+                    tracks={tracksApi.tracks}
+                    tracksStatus={tracksApi.status}
+                    filter={filter}
+                    search={search}
+                    selectedId={selectedId}
+                    onMove={moveAction}
+                    onSelect={openActionDetail}
+                  />
+                ) : filteredItems.length === 0 &&
+                  routeProjectId &&
+                  trackTab !== "all" ? (
+                  <p className="lens-board-track-note lens-board-track-empty">
+                    {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
+                  </p>
+                ) : filteredItems.length === 0 ? (
+                  <EmptyActionBoard
+                    onCreate={() => createAction()}
+                    onCreateLinear={() => createAction("linear")}
+                  />
+                ) : view === "list" ? (
+                  <TickTickActionList
+                    items={filteredItems}
+                    projects={projects}
+                    selectedId={selectedId}
+                    onSelect={openActionDetail}
+                    onMove={moveAction}
+                  />
+                ) : view === "kanban" ? (
+                  <KanbanBoard
+                    items={filteredItems}
+                    selectedId={selectedId}
+                    onOpenDetail={openActionDetail}
+                    onSelect={selectAction}
+                    onMove={moveAction}
+                  />
+                ) : (
+                  <CalendarProjection
+                    items={filteredItems}
+                    selectedId={selectedId}
+                    onSelect={openActionDetail}
+                  />
+                )}
+              </TaskDiscussionSummaries>
             </div>
             <ActionBoardAssistantBar
               assistantMessages={assistantMessages}
@@ -720,15 +727,12 @@ export function ActionBoardDetailPanel({
 }) {
   const [items] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
-  // The draft is owned per field by the user's edits (see actionBoardDraft):
-  // store refreshes, including the echo of this editor's own save, only
-  // update fields the user has not changed since the value last sent or seen.
-  const [editor, setEditor] = useState(() => draftEditorFor(null));
-  const draft = editor.draft;
-  const dirty = isDraftDirty(editor);
-  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [changingStatus, setChangingStatus] = useState(false);
+  const editRevision = useRef(0);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const { tracks, status: tracksStatus } = useActionBoardTracks();
+  const editing = editingId !== null && editingId === selectedId;
+  const { tracks, status: tracksStatus } = useActionBoardTracks(editing);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
@@ -736,6 +740,10 @@ export function ActionBoardDetailPanel({
     () => items.find((item) => item.id === selectedId) ?? null,
     [items, selectedId],
   );
+  const { editor, session } = useActionBoardDraft(selection, selected);
+  const draft = editor.draft;
+  const dirty = isDraftDirty(editor);
+  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const projectNameById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects],
@@ -753,23 +761,20 @@ export function ActionBoardDetailPanel({
     if (selectedId === null) closeDetail();
   }, [closeDetail, selectedId]);
 
-  useEffect(() => {
-    setEditor((current) => reconcileDraftEditor(current, selected));
-  }, [selected]);
-
-  // A visit is one stay on one selected task. Every async answer below is
-  // applied only within the visit, and a save's only while it is the newest
-  // save request, so nothing settles an editor or shows an error for a task
-  // or a draft the user has moved on from.
+  // A save can settle its own retained draft after navigation. Only the
+  // originating visit may display its error or close the visible editor.
   const visitRef = useRef(0);
   const saveRequestRef = useRef(0);
   useEffect(() => {
-    visitRef.current += 1;
+    setEditingId(null);
+    setChangingStatus(false);
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
+    return () => { visitRef.current += 1; };
   }, [selectedId]);
 
   useEffect(() => {
+    if (!editing) return;
     let cancelled = false;
     listProjects()
       .then((result) => {
@@ -781,7 +786,7 @@ export function ActionBoardDetailPanel({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [editing]);
 
   // Save goes through the store writer: it resolves with the backend's item
   // (which replaces the row in the one cache) or rejects with the backend's
@@ -794,31 +799,46 @@ export function ActionBoardDetailPanel({
       title: draft.title.trim() || "Untitled action",
     };
     const visit = visitRef.current;
-    saveRequestRef.current += 1;
-    const request = saveRequestRef.current;
+    const submittedEdit = editRevision.current;
+    const request = session.nextRevision();
+    saveRequestRef.current = request;
     const itemId = selected.id;
-    setEditor((current) => beginDraftSave(current, saved, request));
+    session.update((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
     const inVisit = () => visitRef.current === visit && selection.read() === itemId;
     // Settle exactly this request's revision. An accepted save settles from
     // its own result: the item cache may be stale (a cache write can fail
     // after the backend accepted), so it is never read here; later cache
     // changes reach the editor through the store as usual.
-    const settle = (outcome: "accepted" | "refused", accepted: ActionItem | null) =>
-      setEditor((current) =>
-        current.itemId === itemId ? settleDraftSave(current, request, outcome, accepted) : current,
-      );
     saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
       (result) => {
-        if (inVisit()) settle("accepted", normalizeActionItem(result));
+        session.update((current) => settleDraftSave(current, request, "accepted", normalizeActionItem(result)));
+        if (inVisit() && saveRequestRef.current === request && submittedEdit === editRevision.current) {
+          setEditingId(null);
+        }
       },
       (error: unknown) => {
-        if (!inVisit()) return;
-        settle("refused", null);
-        if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
+        session.update((current) => settleDraftSave(current, request, "refused"));
+        if (inVisit() && saveRequestRef.current === request) setSaveError("Not saved: " + backendText(error));
       },
     );
-  }, [draft, selected, selection]);
+  }, [draft, selected, selection, session]);
+
+  const changeStatus = async (status: ActionStatus) => {
+    if (!selected || changingStatus || status === editor.base.status) return;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && selection.read() === selected.id;
+    setSaveError(null);
+    setChangingStatus(true);
+    try {
+      const saved = normalizeActionItem(await updateActionBoardItem(selected.id, { status }));
+      if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+    } catch (error) {
+      if (inVisit()) setSaveError("Not saved: " + backendText(error));
+    } finally {
+      if (inVisit()) setChangingStatus(false);
+    }
+  };
 
   const finishDelete = useCallback(() => {
     selection.clear();
@@ -877,6 +897,21 @@ export function ActionBoardDetailPanel({
 
   return (
     <ActionDetail
+      editing={editing}
+      pendingSave={editor.saves.length > 0}
+      changingStatus={changingStatus}
+      stored={editor.saves.length && selected ? selected : editor.base}
+      onEdit={() => {
+        editRevision.current += 1;
+        setEditingId(selectedId);
+      }}
+      onCancel={() => {
+        editRevision.current += 1;
+        session.update((current) => markDraftSaved(current, current.base));
+        setSaveError(null);
+        setEditingId(null);
+      }}
+      onStatusChange={changeStatus}
       conflicts={conflicts}
       deleteState={deleteState}
       dirty={dirty}
@@ -887,10 +922,14 @@ export function ActionBoardDetailPanel({
       selected={selected}
       tracks={tracks}
       tracksUnavailable={tracksStatus.state === "unavailable"}
-      onChange={(patch) => setEditor((current) => editDraft(current, patch))}
-      onUseOtherVersion={(field) =>
-        setEditor((current) => takeOtherDraftValue(current, field))
-      }
+      onChange={(patch) => {
+        editRevision.current += 1;
+        session.update((current) => editDraft(current, patch));
+      }}
+      onUseOtherVersion={(field) => {
+        editRevision.current += 1;
+        session.update((current) => takeOtherDraftValue(current, field));
+      }}
       onDelete={deleteSelected}
       onCancelDelete={() => setDeleteState({ phase: "idle", error: null })}
       onConfirmDeleteThreads={deleteSelectedWithThreads}

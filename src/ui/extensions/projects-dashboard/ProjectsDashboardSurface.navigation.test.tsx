@@ -88,8 +88,9 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
     React.createElement("svg", { className, "aria-hidden": "true" }),
 }));
 
-vi.mock("@/ui/extensions/host", async () => {
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
+  const { TaskDiscussionMark, TaskDiscussionSummaries } = await importOriginal<typeof import("@/ui/extensions/host")>();
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -109,6 +110,8 @@ vi.mock("@/ui/extensions/host", async () => {
     dispose: async () => {},
   };
   return {
+    TaskDiscussionMark,
+    TaskDiscussionSummaries,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
       readJson: (_key: string, fallback: unknown) =>

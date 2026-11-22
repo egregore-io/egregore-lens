@@ -926,9 +926,10 @@ through the port; Projects still imports no Action Board code.
   grouped by stage in the board's order (a group label with its dot and
   count, no stage word per row), the age hard right, for every task of the
   panel, scrolling inside it; the collapsed form keeps a stage word per
-  row. A card's or row's description is its stage, assignee and age. No
-  comment count is shown: neither the items nor the comments port carry
-  one without a new read. Cards and rows expand in place in every view. The view is the panel's own
+  row. A card's or row's description is its stage, assignee and age. Tasks
+  with threads show the shared discussion mark from the batched comments
+  summary (C40), with count, last speaker and unread state. Cards and rows
+  expand in place to the same read-only task detail in every view. The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read
   validated, Board on any other value or an unreadable storage, kept for

@@ -8,7 +8,8 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Button } from "@/ui/design/primitives";
+import { ChevronDown, MessageSquarePlus } from "lucide-react";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
   CommentSubjectInput,
@@ -42,6 +43,7 @@ import {
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
+import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
 import {
   sameRecipient,
   useCommentThreads,
@@ -65,6 +67,8 @@ export type CommentThreadsProps = {
    * Absent or `null`: comments are saved here only, as before.
    */
   delivery?: CommentDelivery | null;
+  /** Fold existing conversations into one-line previews with a single composer. */
+  presentation?: "full" | "discussion";
 };
 
 // undefined while initial reads are pending, null for Save only.
@@ -89,6 +93,7 @@ function CommentThreadsPanel({
   unavailableReason = null,
   label = "Comments",
   delivery = null,
+  presentation = "full",
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -97,6 +102,12 @@ function CommentThreadsPanel({
   const [drafts, setDrafts] = useState<CommentDrafts>(NO_DRAFTS);
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   const [composingNew, setComposingNew] = useState<string | null>(null);
+  const compact = presentation === "discussion";
+  const [replyThreads, setReplyThreads] = useState<Readonly<Record<string, string>>>({});
+  const selectReply = (id: string) => {
+    setReplyThreads((previous) => ({ ...previous, [identity]: id }));
+    setComposingNew((previous) => previous === identity ? null : previous);
+  };
   // The person's explicit target per draft key: a link id, or "" to save only.
   const [choices, setChoices] = useState<Readonly<Record<string, string>>>({});
 
@@ -117,9 +128,38 @@ function CommentThreadsPanel({
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
+  const openThreads = state.threads.filter((entry) => entry.thread.state === "open");
+  const replyThread = openThreads.find((entry) => entry.thread.id === replyThreads[identity]) ?? openThreads[0];
   const showNewComposer =
     canWrite &&
-    (composingNew === identity || (state.phase === "ready" && !state.loadError && state.threads.length === 0));
+    (composingNew === identity || (state.phase === "ready" && !state.loadError &&
+      (compact ? !replyThread : state.threads.length === 0)));
+
+  const taskId = compact && subject.kind === "task" ? subject.taskId : null;
+  useEffect(() => {
+    if (!taskId || state.phase !== "ready" || unavailable) return;
+    const visibleIds = state.threads.flatMap(({ entries }) => entries.at(-1)?.id ?? []);
+    if (!visibleIds.length) return;
+    let inView = typeof IntersectionObserver === "undefined";
+    const seen = () => {
+      if (inView && document.visibilityState === "visible" && document.hasFocus()) {
+        markTaskDiscussionSeen(taskId, visibleIds);
+      }
+    };
+    const observer = inView ? null : new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      seen();
+    });
+    if (panelRef.current) observer?.observe(panelRef.current);
+    seen();
+    window.addEventListener("focus", seen);
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("focus", seen);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [taskId, state.phase, state.threads, unavailable]);
 
   // Sending to an agent needs the host's delivery and a port that admits.
   const deliveryOn =
@@ -146,14 +186,35 @@ function CommentThreadsPanel({
     }
     return projectManager ?? assignee ?? null;
   };
-  const picker = (key: string, target: ComposerTarget) =>
-    deliveryOn && (targets.length > 0 || delivery.loading) ? (
+  const picker = (key: string, target: ComposerTarget) => {
+    if (!deliveryOn || (!targets.length && !delivery.loading)) return null;
+    const select = (
       <CommentTargetPicker
         targets={targets}
         value={target === undefined ? undefined : target?.linkId ?? ""}
         onChange={(linkId) => setChoices((current) => ({ ...current, [key]: linkId }))}
       />
-    ) : null;
+    );
+    if (!compact) return select;
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label="Change recipient" title="Change recipient">
+            <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" aria-label="Change recipient">{select}</PopoverContent>
+      </Popover>
+    );
+  };
+  const composerLabels = (base: string, target: ComposerTarget) => {
+    if (!compact) return { sendLabel: sendLabelFor(base, target) };
+    const sendText = target ? `Send to ${target.label}` : target === null ? "Save comment" : "Send";
+    return {
+      sendText, sendLabel: sendText,
+      placeholder: target ? `Comment or ask ${target.label} about this` : "Write a comment",
+    };
+  };
   const deliveryNote = deliveryOn && !delivery.loading && !targets.length ? delivery.unavailableReason : null;
   const newTarget = targetFor(newKey, null);
 
@@ -193,6 +254,10 @@ function CommentThreadsPanel({
     const intent = sendIntent.capture();
     const result = await threads.startThread(body, newTarget && delivery ? { target: newTarget, delivery } : undefined);
     sendIntent.settle(intent, result);
+    if (compact && result.threadId) {
+      const id = result.threadId;
+      setReplyThreads((previous) => ({ ...previous, [identity]: id }));
+    }
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
@@ -218,7 +283,8 @@ function CommentThreadsPanel({
     const sendTargets = projectManager && projectManager !== target ? [projectManager] : [];
     if (target) sendTargets.push(target);
     const open = thread.state === "open";
-    const actions = canWrite ? (
+    const active = replyThread?.thread.id === thread.id && !showNewComposer;
+    const threadAction = canWrite ? (
       open ? (
         <Button
           variant="ghost"
@@ -237,7 +303,10 @@ function CommentThreadsPanel({
           aria-label={`Reopen thread ${thread.alias}`}
           onClick={() => {
             void threads.reopenThread(thread.id).then((ok) => {
-              if (ok) focus.request(key);
+              if (ok) {
+                if (compact) selectReply(thread.id);
+                focus.request(key);
+              }
             });
           }}
         >
@@ -258,15 +327,18 @@ function CommentThreadsPanel({
         </Button>
       ) : null;
     const composer =
-      canWrite && open ? (
+      canWrite && open && (!compact || active) ? (
         <CommentComposer
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
-          sendLabel={sendLabelFor(`Send comment on ${thread.alias}`, target)}
+          {...composerLabels(`Send comment on ${thread.alias}`, target)}
           value={readCommentDraft(drafts, key)}
           busy={entry.busy !== null || target === undefined}
           acknowledgement={acks[key] ?? null}
-          onChange={(text) => edit(key, text)}
+          onChange={(text) => {
+            if (compact && replyThreads[identity] !== thread.id) selectReply(thread.id);
+            edit(key, text);
+          }}
           onSend={() => void sendTo(thread, target)}
           target={picker(key, target)}
           note={deliveryNote}
@@ -303,12 +375,21 @@ function CommentThreadsPanel({
     return (
       <li key={thread.id} className="lens-comments-thread-item">
         <CommentThreadCard
+          preview={compact}
           thread={thread}
           entries={entry.entries}
           recipients={entry.recipients}
           recipientsError={entry.recipientsError}
           error={entry.error}
-          actions={actions}
+          actions={<>
+            {compact && canWrite && open && !active && (
+              <Button variant="ghost" size="xs" aria-label={`Reply to ${thread.alias}`} onClick={() => {
+                selectReply(thread.id);
+                focus.request(key);
+              }}>Reply</Button>
+            )}
+            {threadAction}
+          </>}
           composer={composer}
           earlier={earlier}
           entryDelivery={entryDelivery}
@@ -318,13 +399,13 @@ function CommentThreadsPanel({
   };
 
   return (
-    <section ref={panelRef} className="lens-comments" aria-label={label}>
+    <section ref={panelRef} className="lens-comments" aria-label={label} data-presentation={presentation}>
       <header className="lens-comments-head">
         {/* Focusable by script only: where focus goes when recovery removes the info button. */}
-        <h3 ref={titleRef} className="lens-comments-title" tabIndex={-1}>
-          Comments
+        <h3 ref={titleRef} className={compact && state.threads.length ? "lens-comments-sr-only" : "lens-comments-title"} tabIndex={-1}>
+          {compact ? "Discuss" : "Comments"}
         </h3>
-        {state.threads.length ? (
+        {!compact && state.threads.length ? (
           <span className="lens-comments-count">
             {state.threads.length === 1 ? "1 thread" : `${state.threads.length} threads`}
           </span>
@@ -334,16 +415,18 @@ function CommentThreadsPanel({
             variant="ghost"
             size="xs"
             className="lens-comments-new"
+            aria-label="New thread"
+            title="New thread"
             onClick={() => {
               setComposingNew(identity);
               focus.request(newKey);
             }}
           >
-            New thread
+            {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New thread"}
           </Button>
         ) : null}
       </header>
-      <CommentSubjectChip subject={subject} />
+      {!compact && <CommentSubjectChip subject={subject} />}
       <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
       {storeRefused ? <CommentStoreReadOnly ref={infoRef} reason={storeRefused.reason} /> : null}
       {unavailable ? (
@@ -353,21 +436,27 @@ function CommentThreadsPanel({
         />
       ) : null}
       {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
+      {compact && state.threads.length > 0 && (
+        <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
+      )}
       {showNewComposer ? (
         <div className="lens-comments-new-thread">
           <CommentComposer
             ref={focus.register(newKey)}
             label={state.threads.length ? "First comment of a new thread" : "Start a thread"}
-            sendLabel={sendLabelFor("Send first comment of a new thread", newTarget)}
+            {...composerLabels("Send first comment of a new thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
             busy={state.openingThread || newTarget === undefined}
             acknowledgement={null}
-            onChange={(text) => edit(newKey, text)}
+            onChange={(text) => {
+              if (compact) setComposingNew(identity);
+              edit(newKey, text);
+            }}
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
             note={deliveryNote}
             onCancel={
-              state.threads.length
+              (compact ? replyThread : state.threads.length)
                 ? () => setComposingNew((current) => (current === identity ? null : current))
                 : undefined
             }
@@ -385,7 +474,7 @@ function CommentThreadsPanel({
       {state.phase === "ready" && !state.threads.length && !state.loadError && !canWrite && !storeRefused ? (
         <p className="lens-comments-empty">No comments.</p>
       ) : null}
-      {state.threads.length ? (
+      {!compact && state.threads.length ? (
         <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
       ) : null}
       {canPage && state.olderThreads !== null ? (

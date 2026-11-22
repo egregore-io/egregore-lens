@@ -1,13 +1,17 @@
+import { useState } from "react";
 import {
   ArrowLeft,
   CalendarDays,
-  ChevronDown,
-  GitBranch,
+  Pencil,
   Link2,
   Trash2,
 } from "lucide-react";
 import {
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   IconButton,
   Input,
   Select,
@@ -19,7 +23,7 @@ import {
   type CommentSubjectInput,
   type ProjectMeta,
 } from "@/ui/extensions/host";
-import { ConfirmDialog } from "@/ui/design/patterns";
+import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
   EXECUTION_LABEL,
@@ -32,6 +36,7 @@ import {
   normalizeStringArray,
   projectTracks,
   waitingOnLabel,
+  type ActionStatus,
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
@@ -103,7 +108,16 @@ function threadCountText(count: number | null): string {
   return count === 1 ? "1 comment thread" : `${count} comment threads`;
 }
 
+const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: label, label }));
+
 export function ActionDetail({
+  editing,
+  pendingSave,
+  changingStatus,
+  stored,
+  onEdit,
+  onCancel,
+  onStatusChange,
   conflicts = [],
   deleteState = { phase: "idle", error: null },
   dirty,
@@ -122,6 +136,13 @@ export function ActionDetail({
   tracks = [],
   tracksUnavailable = false,
 }: {
+  editing: boolean;
+  pendingSave: boolean;
+  changingStatus: boolean;
+  stored: DraftAction;
+  onEdit: () => void;
+  onCancel: () => void;
+  onStatusChange: (status: ActionStatus) => void;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -144,6 +165,7 @@ export function ActionDetail({
   /** No runtime: tracks cannot be read or set here. */
   tracksUnavailable?: boolean;
 }) {
+  const [tab, setTab] = useState("Details");
   // Where this task's comments can be sent: its STORED project's linked
   // agents; the stored assignee preselects one only by its exact agent id.
   const commentDelivery = useProjectCommentDelivery({
@@ -166,7 +188,7 @@ export function ActionDetail({
     kind: "task",
     taskId: selected.id,
     alias: selected.ref ?? null,
-    title: actionDisplayTitle(selected),
+    title: actionDisplayTitle(stored),
   };
 
   return (
@@ -185,17 +207,50 @@ export function ActionDetail({
             >
               <ArrowLeft className="lens-board-rail-heading-glyph" />
             </IconButton>
-            <h2 className="lens-board-detail-title u-min-w-0 u-flex-1 u-truncate">
-              Action Detail
-            </h2>
             {alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
-            <Pill tone={statusTone(draft.status)}>
-              {STATUS_LABEL[draft.status]}
-            </Pill>
+            <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
+              {actionDisplayTitle(stored)}
+            </h2>
+            {editing ? (
+              <Pill tone={statusTone(draft.status)}>{STATUS_LABEL[draft.status]}</Pill>
+            ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="lens-board-pill"
+                    data-tone={statusTone(stored.status)}
+                    aria-label={"Change status: " + STATUS_LABEL[stored.status]}
+                    disabled={changingStatus || pendingSave}
+                  >
+                    {STATUS_LABEL[stored.status]}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((status) => (
+                    <DropdownMenuItem key={status} onSelect={() => onStatusChange(status)}>
+                      {STATUS_LABEL[status]}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
-            <Button size="sm" disabled={!dirty} onClick={onSave}>
-              Save
-            </Button>
+            {!editing && (
+              <IconButton
+                title="Edit"
+                aria-label="Edit"
+                size="icon-xs"
+                variant="ghost"
+                disabled={changingStatus}
+                onClick={() => {
+                  setTab("Details");
+                  onEdit();
+                }}
+              >
+                <Pencil className="lens-board-rail-heading-glyph" />
+              </IconButton>
+            )}
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
@@ -204,7 +259,7 @@ export function ActionDetail({
               {saveError}
             </p>
           ) : null}
-          {conflicts.length ? (
+          {editing && conflicts.length ? (
             <section
               className="lens-board-detail-section u-stack u-gap-2"
               role="status"
@@ -234,376 +289,385 @@ export function ActionDetail({
               })}
             </section>
           ) : null}
-          <section className="lens-board-detail-section">
-            <Field label="Title">
-              <Input
-                placeholder="New action"
-                value={draft.title}
-                onChange={(event) => onChange({ title: event.target.value })}
-              />
-            </Field>
-            <Field label="Description">
-              <Textarea
-                className="lens-board-textarea"
-                placeholder="Add detailed description..."
-                value={draft.description}
-                onChange={(event) =>
-                  onChange({ description: event.target.value })
-                }
-              />
-            </Field>
-          </section>
-
-          <section className="lens-board-detail-section">
-            <SelectField
-              label="Status"
-              value={draft.status}
-              onChange={(status) => onChange({ status })}
-              options={STATUS_LABEL}
-            />
-            <SelectField
-              label="Priority"
-              value={draft.priority}
-              onChange={(priority) => onChange({ priority })}
-              options={PRIORITY_LABEL}
-            />
-            <Field label="Egregore project">
-              <Select
-                className="lens-board-control"
-                value={draft.egregoreProjectId}
-                onChange={(event) => {
-                  const egregoreProjectId = event.target.value;
-                  onChange({
-                    egregoreProjectId,
-                    project: egregoreProjectId
-                      ? (projectNameById.get(egregoreProjectId) ??
-                        draft.project)
-                      : draft.project,
-                    // A track belongs to one project: moving the task clears
-                    // it, as the backend does.
-                    trackId:
-                      egregoreProjectId === draft.egregoreProjectId
-                        ? (draft.trackId ?? null)
-                        : null,
-                  });
-                }}
-              >
-                <option value="">No linked Egregore project</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Track">
-              <Select
-                className="lens-board-control"
-                value={draft.trackId ?? ""}
-                disabled={!draft.egregoreProjectId}
-                onChange={(event) => onChange({ trackId: event.target.value || null })}
-              >
-                {draft.egregoreProjectId ? (
-                  <>
-                    <option value="">No track</option>
-                    {trackOptions.map((track) => (
-                      <option key={track.id} value={track.id}>
-                        {track.state === "archived" ? `${track.name} (archived)` : track.name}
-                      </option>
-                    ))}
-                    {trackKnown ? null : (
-                      <option value={draft.trackId ?? ""}>Unknown track</option>
-                    )}
-                  </>
-                ) : (
-                  <option value="">No track (pick a project first)</option>
-                )}
-              </Select>
-              {tracksUnavailable ? (
-                <span className="lens-board-detail-error">Tracks are not available in this window.</span>
-              ) : null}
-            </Field>
-            <Field label="Assignee">
-              <Input
-                placeholder="Unassigned"
-                value={assigneeLabel(draft.assignee)}
-                onChange={(event) =>
-                  onChange({ assignee: { type: "user", id: event.target.value } })
-                }
-              />
-            </Field>
-            <Field label="Waiting on">
-              <Input
-                placeholder="Live session id or profile id"
-                value={waitingOn}
-                onChange={(event) =>
-                  onChange({
-                    metadata: {
-                      ...draft.metadata,
-                      waiting_on: event.target.value,
-                    },
-                  })
-                }
-              />
-            </Field>
-            <Field label="Acceptance criteria">
-              <Textarea
-                className="lens-board-textarea"
-                placeholder="What must be true for this ticket to be done..."
-                value={draft.acceptance_criteria}
-                onChange={(event) =>
-                  onChange({ acceptance_criteria: event.target.value })
-                }
-              />
-            </Field>
-            <Field label="Due date">
-              <div className="lens-board-detail-date-wrap">
-                <CalendarDays className="lens-board-detail-date-icon" />
-                <Input
-                  className="lens-board-detail-input-pl8"
-                  type="date"
-                  value={draft.dueDate}
-                  onChange={(event) =>
-                    onChange({ dueDate: event.target.value })
-                  }
-                />
-              </div>
-            </Field>
-          </section>
-
-          <section className="lens-board-detail-section">
-            <div className="lens-board-detail-context-header">
-              <GitBranch className="lens-board-detail-context-glyph" />
-              <h3 className="lens-board-detail-subcard-title" style={{ margin: 0 }}>Work context</h3>
-            </div>
-            <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-              <Field label="Repo">
-                <Input
-                  placeholder="Repository"
-                  value={draft.repo}
-                  onChange={(event) => onChange({ repo: event.target.value })}
-                />
-              </Field>
-              <Field label="Branch">
-                <Input
-                  placeholder="Branch"
-                  value={draft.branch}
-                  onChange={(event) => onChange({ branch: event.target.value })}
-                />
-              </Field>
-            </div>
-          </section>
-
-          <details className="lens-board-detail-details-disclosure">
-            <summary className="lens-board-detail-details-summary">
-              View more details
-              <ChevronDown className="lens-board-detail-details-caret" />
-            </summary>
-            <div className="lens-board-detail-details-body u-stack u-gap-3">
-              <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-                <SelectField
-                  label="Owner"
-                  value={draft.owner}
-                  onChange={(owner) => onChange({ owner })}
-                  options={OWNER_LABEL}
-                />
-                <SelectField
-                  label="Execution"
-                  value={draft.executionMode}
-                  onChange={(executionMode) => onChange({ executionMode })}
-                  options={EXECUTION_LABEL}
-                />
-              </div>
-              <SelectField
-                label="Source"
-                value={draft.source}
-                onChange={(source) => onChange({ source })}
-                options={SOURCE_LABEL}
-              />
-              <Field label="Project tag">
-                <Input
-                  value={draft.project}
-                  onChange={(event) =>
-                    onChange({ project: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="Labels">
-                <Input
-                  placeholder="agent, review, release"
-                  value={draft.labels.join(", ")}
-                  onChange={(event) =>
-                    onChange({
-                      labels: normalizeStringArray(event.target.value),
-                    })
-                  }
-                />
-              </Field>
-              {draft.source === "linear" ? (
-                <div className="lens-board-detail-subcard">
-                  <div className="lens-board-detail-subcard-header">
-                    <Link2 className="lens-board-detail-context-glyph" />
-                    Linear link
+          {editing ? (
+            <>
+              <TabStrip ariaLabel="Edit task" activeId={tab} items={editTabs} onSelect={setTab} />
+              <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
+                {tab === "Details" && (
+                  <div className="u-stack u-gap-3">
+                    <Field label="Title">
+                      <Input
+                        placeholder="New action"
+                        value={draft.title}
+                        onChange={(event) => onChange({ title: event.target.value })}
+                      />
+                    </Field>
+                    <Field label="Description">
+                      <Textarea
+                        className="lens-board-textarea"
+                        placeholder="Add detailed description..."
+                        value={draft.description}
+                        onChange={(event) =>
+                          onChange({ description: event.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Acceptance criteria">
+                      <Textarea
+                        className="lens-board-textarea"
+                        placeholder="What must be true for this ticket to be done..."
+                        value={draft.acceptance_criteria}
+                        onChange={(event) =>
+                          onChange({ acceptance_criteria: event.target.value })
+                        }
+                      />
+                    </Field>
                   </div>
-                  <Field label="Linear key">
-                    <Input
-                      placeholder="ENG-123"
-                      value={draft.linearKey}
-                      onChange={(event) =>
-                        onChange({ linearKey: event.target.value })
-                      }
+                )}
+                {tab === "Planning" && (
+                  <div className="u-stack u-gap-3">
+                    <SelectField
+                      label="Status"
+                      value={draft.status}
+                      onChange={(status) => onChange({ status })}
+                      options={STATUS_LABEL}
                     />
-                  </Field>
-                  <Field label="Linear URL">
-                    <Input
-                      placeholder="https://linear.app/..."
-                      value={draft.linearUrl}
-                      onChange={(event) =>
-                        onChange({ linearUrl: event.target.value })
-                      }
+                    <SelectField
+                      label="Priority"
+                      value={draft.priority}
+                      onChange={(priority) => onChange({ priority })}
+                      options={PRIORITY_LABEL}
                     />
-                  </Field>
-                </div>
-              ) : null}
-              <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-                <Field label="Scheduled start">
-                  <Input
-                    type="datetime-local"
-                    value={draft.scheduledStart}
-                    onChange={(event) =>
-                      onChange({ scheduledStart: event.target.value })
-                    }
-                  />
-                </Field>
-                <Field label="Scheduled end">
-                  <Input
-                    type="datetime-local"
-                    value={draft.scheduledEnd}
-                    onChange={(event) =>
-                      onChange({ scheduledEnd: event.target.value })
-                    }
-                  />
-                </Field>
-              </div>
-              <Field label="Estimate minutes">
-                <Input
-                  inputMode="numeric"
-                  value={draft.estimateMinutes ?? ""}
-                  onChange={(event) =>
-                    onChange({
-                      estimateMinutes: event.target.value
-                        ? Number(event.target.value)
-                        : null,
-                    })
-                  }
-                />
-              </Field>
-              <Field label="Repo URL">
-                <Input
-                  value={draft.repoUrl}
-                  onChange={(event) =>
-                    onChange({ repoUrl: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="Linked file">
-                <Input
-                  value={draft.linkedFile}
-                  onChange={(event) =>
-                    onChange({ linkedFile: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="Linked sessions">
-                <Input
-                  placeholder="session-id, another-session-id"
-                  value={draft.linkedSessionIds.join(", ")}
-                  onChange={(event) =>
-                    onChange({
-                      linkedSessionIds: normalizeStringArray(
-                        event.target.value,
-                      ),
-                    })
-                  }
-                />
-              </Field>
-              <Field label="Pull request URL">
-                <Input
-                  value={draft.linkedPullRequest}
-                  onChange={(event) =>
-                    onChange({ linkedPullRequest: event.target.value })
-                  }
-                />
-              </Field>
-              <Field label="Issue URL">
-                <Input
-                  value={draft.linkedIssue}
-                  onChange={(event) =>
-                    onChange({ linkedIssue: event.target.value })
-                  }
-                />
-              </Field>
-              <div className="lens-board-detail-subcard">
-                <div className="lens-board-detail-subcard-title">Background run</div>
-                <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-                  <Field label="Run id">
-                    <Input
-                      value={draft.runId}
-                      onChange={(event) =>
-                        onChange({ runId: event.target.value })
-                      }
+                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                      <SelectField
+                        label="Owner"
+                        value={draft.owner}
+                        onChange={(owner) => onChange({ owner })}
+                        options={OWNER_LABEL}
+                      />
+                      <SelectField
+                        label="Execution"
+                        value={draft.executionMode}
+                        onChange={(executionMode) => onChange({ executionMode })}
+                        options={EXECUTION_LABEL}
+                      />
+                    </div>
+                    <Field label="Egregore project">
+                      <Select
+                        className="lens-board-control"
+                        value={draft.egregoreProjectId}
+                        onChange={(event) => {
+                          const egregoreProjectId = event.target.value;
+                          onChange({
+                            egregoreProjectId,
+                            project: egregoreProjectId
+                              ? (projectNameById.get(egregoreProjectId) ??
+                                draft.project)
+                              : draft.project,
+                            // A track belongs to one project: moving the task clears
+                            // it, as the backend does.
+                            trackId:
+                              egregoreProjectId === draft.egregoreProjectId
+                                ? (draft.trackId ?? null)
+                                : null,
+                          });
+                        }}
+                      >
+                        <option value="">No linked Egregore project</option>
+                        {projects.map((project) => (
+                          <option key={project.id} value={project.id}>
+                            {project.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Track">
+                      <Select
+                        className="lens-board-control"
+                        value={draft.trackId ?? ""}
+                        disabled={!draft.egregoreProjectId}
+                        onChange={(event) => onChange({ trackId: event.target.value || null })}
+                      >
+                        {draft.egregoreProjectId ? (
+                          <>
+                            <option value="">No track</option>
+                            {trackOptions.map((track) => (
+                              <option key={track.id} value={track.id}>
+                                {track.state === "archived" ? `${track.name} (archived)` : track.name}
+                              </option>
+                            ))}
+                            {trackKnown ? null : (
+                              <option value={draft.trackId ?? ""}>Unknown track</option>
+                            )}
+                          </>
+                        ) : (
+                          <option value="">No track (pick a project first)</option>
+                        )}
+                      </Select>
+                      {tracksUnavailable ? (
+                        <span className="lens-board-detail-error">Tracks are not available in this window.</span>
+                      ) : null}
+                    </Field>
+                    <Field label="Assignee">
+                      <Input
+                        placeholder="Unassigned"
+                        value={assigneeLabel(draft.assignee)}
+                        onChange={(event) =>
+                          onChange({ assignee: { type: "user", id: event.target.value } })
+                        }
+                      />
+                    </Field>
+                    <Field label="Waiting on">
+                      <Input
+                        placeholder="Live session id or profile id"
+                        value={waitingOn}
+                        onChange={(event) =>
+                          onChange({
+                            metadata: {
+                              ...draft.metadata,
+                              waiting_on: event.target.value,
+                            },
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label="Due date">
+                      <div className="lens-board-detail-date-wrap">
+                        <CalendarDays className="lens-board-detail-date-icon" />
+                        <Input
+                          className="lens-board-detail-input-pl8"
+                          type="date"
+                          value={draft.dueDate}
+                          onChange={(event) =>
+                            onChange({ dueDate: event.target.value })
+                          }
+                        />
+                      </div>
+                    </Field>
+                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                      <Field label="Scheduled start">
+                        <Input
+                          type="datetime-local"
+                          value={draft.scheduledStart}
+                          onChange={(event) =>
+                            onChange({ scheduledStart: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Scheduled end">
+                        <Input
+                          type="datetime-local"
+                          value={draft.scheduledEnd}
+                          onChange={(event) =>
+                            onChange({ scheduledEnd: event.target.value })
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Estimate minutes">
+                      <Input
+                        inputMode="numeric"
+                        value={draft.estimateMinutes ?? ""}
+                        onChange={(event) =>
+                          onChange({
+                            estimateMinutes: event.target.value
+                              ? Number(event.target.value)
+                              : null,
+                          })
+                        }
+                      />
+                    </Field>
+                    <SelectField
+                      label="Source"
+                      value={draft.source}
+                      onChange={(source) => onChange({ source })}
+                      options={SOURCE_LABEL}
                     />
-                  </Field>
-                  <Field label="Session id">
-                    <Input
-                      value={draft.sessionId}
-                      onChange={(event) =>
-                        onChange({ sessionId: event.target.value })
-                      }
-                    />
-                  </Field>
-                </div>
-                <Field label="Last agent status">
-                  <Input
-                    value={draft.lastAgentStatus}
-                    onChange={(event) =>
-                      onChange({ lastAgentStatus: event.target.value })
-                    }
-                  />
-                </Field>
-                <Field label="Last agent error">
-                  <Input
-                    value={draft.lastAgentError}
-                    onChange={(event) =>
-                      onChange({ lastAgentError: event.target.value })
-                    }
-                  />
-                </Field>
-              </div>
-            </div>
-          </details>
-
-          <section className="lens-board-detail-section lens-board-detail-comments">
-            <CommentThreads label="Task comments" subject={commentSubject} delivery={commentDelivery} />
-          </section>
-        </div>
-        <div className="lens-board-detail-footer">
-          <Button
-            style={{ marginRight: "auto" }}
-            variant="ghost"
-            size="sm"
-            disabled={deleteState.phase !== "idle"}
-            onClick={onDelete}
-          >
-            <Trash2 className="lens-board-rail-heading-glyph" />
-            Delete
-          </Button>
-          {deleteState.phase === "idle" && deleteState.error ? (
-            <p className="lens-board-detail-error" role="alert">
-              {deleteState.error}
-            </p>
+                    <Field label="Project tag">
+                      <Input
+                        value={draft.project}
+                        onChange={(event) =>
+                          onChange({ project: event.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Labels">
+                      <Input
+                        placeholder="agent, review, release"
+                        value={draft.labels.join(", ")}
+                        onChange={(event) =>
+                          onChange({
+                            labels: normalizeStringArray(event.target.value),
+                          })
+                        }
+                      />
+                    </Field>
+                  </div>
+                )}
+                {tab === "Links" && (
+                  <div className="u-stack u-gap-3">
+                    <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                      <Field label="Repo">
+                        <Input
+                          placeholder="Repository"
+                          value={draft.repo}
+                          onChange={(event) => onChange({ repo: event.target.value })}
+                        />
+                      </Field>
+                      <Field label="Branch">
+                        <Input
+                          placeholder="Branch"
+                          value={draft.branch}
+                          onChange={(event) => onChange({ branch: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Repo URL">
+                      <Input
+                        value={draft.repoUrl}
+                        onChange={(event) =>
+                          onChange({ repoUrl: event.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Linked file">
+                      <Input
+                        value={draft.linkedFile}
+                        onChange={(event) =>
+                          onChange({ linkedFile: event.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Linked sessions">
+                      <Input
+                        placeholder="session-id, another-session-id"
+                        value={draft.linkedSessionIds.join(", ")}
+                        onChange={(event) =>
+                          onChange({
+                            linkedSessionIds: normalizeStringArray(
+                              event.target.value,
+                            ),
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label="Pull request URL">
+                      <Input
+                        value={draft.linkedPullRequest}
+                        onChange={(event) =>
+                          onChange({ linkedPullRequest: event.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="Issue URL">
+                      <Input
+                        value={draft.linkedIssue}
+                        onChange={(event) =>
+                          onChange({ linkedIssue: event.target.value })
+                        }
+                      />
+                    </Field>
+                    {draft.source === "linear" ? (
+                      <div className="lens-board-detail-subcard">
+                        <div className="lens-board-detail-subcard-header">
+                          <Link2 className="lens-board-detail-context-glyph" />
+                          Linear link
+                        </div>
+                        <Field label="Linear key">
+                          <Input
+                            placeholder="ENG-123"
+                            value={draft.linearKey}
+                            onChange={(event) =>
+                              onChange({ linearKey: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Linear URL">
+                          <Input
+                            placeholder="https://linear.app/..."
+                            value={draft.linearUrl}
+                            onChange={(event) =>
+                              onChange({ linearUrl: event.target.value })
+                            }
+                          />
+                        </Field>
+                      </div>
+                    ) : null}
+                    <div className="lens-board-detail-subcard">
+                      <div className="lens-board-detail-subcard-title">Background run</div>
+                      <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
+                        <Field label="Run id">
+                          <Input
+                            value={draft.runId}
+                            onChange={(event) =>
+                              onChange({ runId: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Session id">
+                          <Input
+                            value={draft.sessionId}
+                            onChange={(event) =>
+                              onChange({ sessionId: event.target.value })
+                            }
+                          />
+                        </Field>
+                      </div>
+                      <Field label="Last agent status">
+                        <Input
+                          value={draft.lastAgentStatus}
+                          onChange={(event) =>
+                            onChange({ lastAgentStatus: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Last agent error">
+                        <Input
+                          value={draft.lastAgentError}
+                          onChange={(event) =>
+                            onChange({ lastAgentError: event.target.value })
+                          }
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                )}
+                {tab === "More" && (
+                  <div className="u-stack u-gap-3">
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={deleteState.phase !== "idle" || pendingSave}
+                      onClick={onDelete}
+                    >
+                      <Trash2 className="lens-board-rail-heading-glyph" />
+                      Delete
+                    </Button>
+                    {deleteState.phase === "idle" && deleteState.error ? (
+                      <p className="lens-board-detail-error" role="alert">
+                        {deleteState.error}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+            </>
+          ) : stored.description ? (
+            <p className="lens-board-detail-description">{stored.description}</p>
           ) : null}
+          <CommentThreads
+            presentation="discussion"
+            label="Task comments"
+            subject={commentSubject}
+            delivery={commentDelivery}
+          />
         </div>
+        {editing && (
+          <div className="lens-board-detail-footer">
+            <Button size="sm" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
+            <Button size="sm" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+          </div>
+        )}
         <ConfirmDialog
           open={deleteState.phase === "confirm-threads"}
           title="Delete this task and its comment threads?"

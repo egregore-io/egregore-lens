@@ -12,6 +12,8 @@ import {
 import { ArrowUpRight, CalendarDays, Clock, UserRound } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import {
+  TaskDiscussionMark,
+  TaskDiscussionSummaries,
   surfaceUserActionError,
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
@@ -215,6 +217,7 @@ export function ActionBoardProjectIntegrationView({
       <button key={row.id} {...cardToggle(row)} aria-describedby={describedBy(row, stageId)}>
         <AssigneeMark row={row} labelId={ownerId(row)} />
         <span className="lens-project-action-title" title={actionDisplayTitle(row)}>{actionDisplayTitle(row)}</span>
+        <TaskDiscussionMark taskId={row.id} />
         <ActionTracker row={row} />
         <ActionAge row={row} id={ageId(row)} />
         {grouped ? null : (
@@ -226,11 +229,11 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
+  const visibleRows = mode === "summary" ? rows.filter((row) => row.stage !== "done").slice(0, 5) : rows;
   let cards;
   if (rows.length === 0) {
     cards = <div className="lens-project-integration-empty">No actions in this project.</div>;
   } else if (mode === "summary") {
-    const open = rows.filter((row) => row.stage !== "done");
     cards = (
       <div className="lens-project-action-summary">
         <div className="lens-project-action-counts">
@@ -241,7 +244,7 @@ export function ActionBoardProjectIntegrationView({
           ))}
         </div>
         <div className="lens-project-action-rows">
-          {open.slice(0, 5).map((row) => listRow(row, false))}
+          {visibleRows.map((row) => listRow(row, false))}
         </div>
       </div>
     );
@@ -293,6 +296,7 @@ export function ActionBoardProjectIntegrationView({
                       </button>
                       <div className="lens-project-action-card-meta">
                         <ActionAge row={row} id={ageId(row)} />
+                        <TaskDiscussionMark taskId={row.id} />
                         <ActionTracker row={row} />
                         <select
                           aria-label={`Move ${actionDisplayTitle(row)}`}
@@ -332,7 +336,9 @@ export function ActionBoardProjectIntegrationView({
         task.close();
       }}
     >
-      <div className="lens-project-action-cards">{cards}</div>
+      <TaskDiscussionSummaries tasks={visibleRows}>
+        <div className="lens-project-action-cards">{cards}</div>
+      </TaskDiscussionSummaries>
       {task.openId !== null ? (
         <section
           ref={task.detailRef}

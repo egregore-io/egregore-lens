@@ -379,9 +379,7 @@ describe("Action Board Projects view: outline", () => {
     await waitFor(() => expect(rowTitles(region("Project One"))).toContain("Wire it"));
     fireEvent.click(within(region("TR-2 Build")).getByText("Wire it"));
     expect(openSurface).toHaveBeenCalledWith("lens.action-board", "action-board-detail");
-    await waitFor(() =>
-      expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Wire it"),
-    );
+    expect(await screen.findByRole("heading", { name: "Wire it" })).toBeTruthy();
 
     fireEvent.click(within(region("TR-2 Build")).getByRole("button", { name: "Mark Wire it done" }));
     await waitFor(() =>

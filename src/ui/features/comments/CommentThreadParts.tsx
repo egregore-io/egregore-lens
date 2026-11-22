@@ -319,7 +319,7 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
  * muted, so a captured recipient's mark never reads as verified authorship.
  * The user gets a neutral user glyph; an unrecognised row a placeholder.
  */
-function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
+export function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
   if (author.kind === "agent" || author.kind === "reply_door") {
     return (
       <span
@@ -649,6 +649,9 @@ export function CommentRecipientSelection({
 export type CommentComposerProps = {
   label: string;
   sendLabel: string;
+  /** Compact presentation names the recipient on the action itself. */
+  sendText?: string;
+  placeholder?: string;
   value: string;
   busy: boolean;
   acknowledgement: string | null;
@@ -663,7 +666,7 @@ export type CommentComposerProps = {
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
+    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
     const canSend = Boolean(value.trim()) && !busy;
@@ -678,23 +681,24 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
           ref={ref}
           className="lens-comments-input"
           aria-label={label}
-          placeholder="Write a comment"
+          placeholder={placeholder ?? "Write a comment"}
           rows={3}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={onKeyDown}
         />
         <div className="lens-comments-composer-row">
-          <span className="lens-comments-hint">Ctrl+Enter</span>
+          {!sendText && <span className="lens-comments-hint">Ctrl+Enter</span>}
           {onCancel ? (
             <Button variant="ghost" size="xs" onClick={onCancel}>
               Cancel
             </Button>
           ) : null}
-          {target}
-          <Button size="xs" disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
-            Send
+          {!sendText && target}
+          <Button size="xs" variant={sendText ? "primary" : "default"} disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
+            {sendText ?? "Send"}
           </Button>
+          {sendText && target}
         </div>
         {note ? <p className="lens-comments-hint">{note}</p> : null}
         <p className="lens-comments-ack" role="status" aria-live="polite">
@@ -741,6 +745,7 @@ export function CommentThreadCard({
   composer,
   earlier,
   entryDelivery,
+  preview = false,
 }: {
   thread: CommentThreadView;
   entries: readonly CommentEntryView[];
@@ -752,6 +757,7 @@ export function CommentThreadCard({
   earlier?: ReactNode;
   /** The host's delivery line for each of the user's comments. */
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
+  preview?: boolean;
 }) {
   const head = (
     <div className="lens-comments-thread-head">
@@ -769,10 +775,35 @@ export function CommentThreadCard({
       <CommentRecipientSelection recipients={recipients} error={recipientsError} />
       {earlier}
       <CommentEntryList entries={entries} entryDelivery={entryDelivery} />
-      {error ? <CommentNoticeLine notice={error} /> : null}
-      {composer}
     </>
   );
+  const feedback = error ? <CommentNoticeLine notice={error} /> : null;
+  if (preview) {
+    const latest = entries.at(-1);
+    return (
+      <article className="lens-comments-discussion-thread" aria-label={`Thread ${thread.alias}`}>
+        <Disclosure
+          className="lens-comments-fold lens-comments-preview"
+          defaultOpen={false}
+          label={<>
+            <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
+            {latest && <>
+              <span className="lens-comments-preview-author"
+                title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
+                {latest.author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : latest.author.label}
+              </span>
+              <span className="lens-comments-preview-text">{latest.body}</span>
+            </>}
+          </>}
+        >
+          {head}
+          {body}
+        </Disclosure>
+        {feedback}
+        {composer}
+      </article>
+    );
+  }
   if (thread.state === "closed") {
     return (
       <article className="lens-comments-thread" data-state="closed" aria-label={`Thread ${thread.alias}`}>
@@ -784,6 +815,8 @@ export function CommentThreadCard({
         >
           {head}
           {body}
+          {feedback}
+          {composer}
         </Disclosure>
       </article>
     );
@@ -792,6 +825,8 @@ export function CommentThreadCard({
     <article className="lens-comments-thread" data-state="open" aria-label={`Thread ${thread.alias}`}>
       {head}
       {body}
+      {feedback}
+      {composer}
     </article>
   );
 }

@@ -76,6 +76,8 @@ export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // component and its public prop/subject types only. Not a plugin grant.
 export {
   CommentThreads,
+  TaskDiscussionMark,
+  TaskDiscussionSummaries,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,

@@ -18,6 +18,7 @@ import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/Comment
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
+import { hasSeenTaskEntry } from "./taskDiscussionSeen";
 import { identiconMark } from "@/ui/design/primitives";
 import {
   KEPT_DRAFT_LABEL,
@@ -172,6 +173,62 @@ describe("CommentThreads: subject and threads", () => {
     await flush();
     expect(writeText).toHaveBeenCalledWith("TH-1");
     expect(screen.getByText("Copied")).toBeTruthy();
+  });
+});
+
+describe("Compact discussion", () => {
+  it("marks a task seen only when its discussion comes into view in the focused window", async () => {
+    const thread = await openThreadWith("a1", ["Offscreen reply"]);
+    const { entries } = await domain.listCommentEntries(thread.id);
+    let setVisible: (visible: boolean) => void = () => {};
+    class Observer {
+      constructor(report: (entries: { isIntersecting: boolean }[]) => void) {
+        setVisible = (visible) => report([{ isIntersecting: visible }]);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", Observer);
+    try {
+      render(<CommentThreads subject={subjectA} presentation="discussion" />);
+      await screen.findByText("Offscreen reply", { selector: "summary span" });
+      expect(hasSeenTaskEntry("a1", entries[0].id)).toBe(false);
+      setVisible(true);
+      expect(hasSeenTaskEntry("a1", entries[0].id)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("folds history into a preview and keeps one live composer across threads", async () => {
+    await openThreadWith("a1", ["Earlier", "Latest in the first thread"]);
+    await openThreadWith("a1", ["Another topic"]);
+    render(<CommentThreads subject={subjectA} presentation="discussion" />);
+    const preview = await screen.findByText("Latest in the first thread", { selector: "summary span" });
+    const fold = preview.closest("details")!;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector("summary")?.textContent).toContain("Discuss · 2");
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
+    fireEvent.click(fold.querySelector("summary")!);
+    expect(fold.open).toBe(true);
+    expect(within(fold).getByText("Earlier")).toBeTruthy();
+    fireEvent.click(within(fold).getByRole("button", { name: "Reply to TH-1" }));
+    const box = screen.getByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(box, { target: { value: "On the first topic" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(within(fold).getByRole("listitem", { name: "Comment TH-1#3" })).toBeTruthy());
+  });
+
+  it("opens a fresh composer when all threads are closed", async () => {
+    const thread = await openThreadWith("a1", ["Resolved"]);
+    await domain.closeCommentThread(thread.id);
+    render(<CommentThreads subject={subjectA} presentation="discussion" />);
+    const box = await screen.findByPlaceholderText("Write a comment");
+    fireEvent.change(box, { target: { value: "Next topic" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await screen.findByRole("textbox", { name: "Comment on TH-2" });
+    expect((await domain.listCommentThreads({ subject: { kind: "task", taskId: "a1" } })).threads).toHaveLength(2);
   });
 });
 

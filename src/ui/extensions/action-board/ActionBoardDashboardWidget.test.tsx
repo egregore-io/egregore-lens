@@ -24,7 +24,8 @@ vi.mock("./actionBoardStore", () => ({
   writeSelectedActionId: storeMocks.writeSelectedActionId,
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   updateActionItem: hostMocks.updateActionItem,
   useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
   useOpenExtensionSurface: () => vi.fn(),

@@ -205,7 +205,14 @@ edit came after it, else the summary keeps the user's text over the saved
 value. An earlier visit's or an older submit's answer, accepted or refused,
 neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks, except in the Projects view (below).
 
-Task detail: a Track field offers only the tracks of the draft's project
+Task detail opens in reading mode on the global board, project tab and
+Overview panel. It shows the copyable task ref, title, editable status chip,
+plain-text description and [discussion](./comment-threads-ui.md). Commenting
+and changing status are independent of Edit. Edit opens Details, Planning,
+Links and More tabs. Save applies field changes, Cancel discards them, and
+More contains Delete with its existing thread confirmation.
+
+In Planning, a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is
 disabled with no project; choosing another project clears the track, as the
 backend does; a refused save shows the backend's message. The `T-<n>` alias

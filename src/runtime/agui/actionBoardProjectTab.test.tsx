@@ -182,20 +182,21 @@ describe("Action Board in a project tab", () => {
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     fireEvent.click(tab().getByText("Wire it"));
-    const detail = await waitFor(() => tab().getByRole("heading", { name: "Action Detail" }));
+    const detail = await tab().findByRole("heading", { name: "Wire it" });
     expect(detail).toBeTruthy();
-    expect((tab().getByLabelText("Title") as HTMLInputElement).value).toBe("Wire it");
+    expect(tab().queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(openSurface).not.toHaveBeenCalled();
     expect(navigateTo).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBeNull();
 
     // Saving goes through the same store writer.
+    fireEvent.click(tab().getByRole("button", { name: "Edit" }));
     fireEvent.change(tab().getByLabelText("Title"), { target: { value: "Wire it well" } });
     fireEvent.click(tab().getByRole("button", { name: "Save" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { title: "Wire it well" } }));
 
     fireEvent.click(tab().getByRole("button", { name: "Close action detail" }));
-    expect(tab().queryByRole("heading", { name: "Action Detail" })).toBeNull();
+    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
   });
 
   it("never shares selection with the global board or its detail, either way", async () => {
@@ -209,18 +210,18 @@ describe("Action Board in a project tab", () => {
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     // The tab does not adopt the global selection.
-    expect(tab().queryByRole("heading", { name: "Action Detail" })).toBeNull();
+    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
     fireEvent.click(tab().getByText("Wire it"));
-    await waitFor(() => expect((tab().getByLabelText("Title") as HTMLInputElement).value).toBe("Wire it"));
+    await waitFor(() => expect(tab().getByRole("heading", { name: "Wire it" })).toBeTruthy());
     // The global key and the global detail still hold the global selection.
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
     const globalDetail = within(screen.getByTestId("global-detail"));
-    expect((globalDetail.getByLabelText("Title") as HTMLInputElement).value).toBe("Ship it");
+    expect(globalDetail.getByRole("heading", { name: "Ship it" })).toBeTruthy();
     // Selecting on the global board moves only the global detail.
     const globalBoard = within(screen.getByTestId("global-board"));
     fireEvent.click(globalBoard.getByText("Other project"));
-    await waitFor(() => expect((globalDetail.getByLabelText("Title") as HTMLInputElement).value).toBe("Other project"));
-    expect((tab().getByLabelText("Title") as HTMLInputElement).value).toBe("Wire it");
+    await waitFor(() => expect(globalDetail.getByRole("heading", { name: "Other project" })).toBeTruthy());
+    expect(tab().getByRole("heading", { name: "Wire it" })).toBeTruthy();
     // Nothing new is stored for the tab: the global state stays byte-compatible.
     expect(Object.keys(window.localStorage).filter((key) => /project-tab|:p1/.test(key))).toEqual([]);
   });
@@ -241,7 +242,7 @@ describe("Action Board in a project tab", () => {
     );
     await waitFor(() => expect(tab().getByText("Other project")).toBeTruthy());
     expect(tab().getByRole("button", { name: "List" }).getAttribute("aria-pressed")).toBe("true");
-    expect(tab().queryByRole("heading", { name: "Action Detail" })).toBeNull();
+    expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
     view.unmount();
     render(
       <Bridge>
@@ -257,7 +258,7 @@ describe("Action Board in a project tab", () => {
         <Tab openItemId="a2" />
       </Bridge>,
     );
-    await waitFor(() => expect((tab().getByLabelText("Title") as HTMLInputElement).value).toBe("Ship it"));
+    await waitFor(() => expect(tab().getByRole("heading", { name: "Ship it" })).toBeTruthy());
   });
 
   it("creates a new task in the locked project", async () => {

@@ -29,7 +29,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import type { ProjectMeta } from "@/ui/extensions/host";
+import { TaskDiscussionMark, type ProjectMeta } from "@/ui/extensions/host";
 import {
   AssigneeAvatar,
   CopyAlias,
@@ -173,6 +173,7 @@ export function TriageRow({
       </button>
       {item.ref ? <CopyAlias alias={item.ref} what="task" className="lens-board-triage-ref" /> : null}
       <span className="lens-board-triage-title">{title}</span>
+      <TaskDiscussionMark taskId={item.id} />
       {item.linearKey ? (
         <span className="lens-board-triage-key">{item.linearKey}</span>
       ) : null}
@@ -341,6 +342,7 @@ export function KanbanBoard({
                         </IconButton>
                       </div>
                       <div className="lens-board-kanban-card-pills">
+                        <TaskDiscussionMark taskId={item.id} />
                         {waitingOnLabel(item) ? (
                           <Pill tone="amber">waiting on {waitingOnLabel(item)}</Pill>
                         ) : null}
@@ -527,6 +529,7 @@ export function CalendarProjection({
                     onClick={() => onSelect(item.id)}
                   >
                     <Circle className="lens-board-cal-unscheduled-icon" />
+                    <TaskDiscussionMark taskId={item.id} />
                     <span className="u-min-w-0 u-flex-1 u-truncate">
                       {actionDisplayTitle(item)}
                     </span>
@@ -581,6 +584,7 @@ function CalendarItem({
       <span className="u-min-w-0 u-flex-1 u-truncate">
         {actionDisplayTitle(item)}
       </span>
+      <TaskDiscussionMark taskId={item.id} />
       {item.scheduledStart ? (
         <span className="lens-board-cal-item-time">
           {timeLabel(item.scheduledStart)}

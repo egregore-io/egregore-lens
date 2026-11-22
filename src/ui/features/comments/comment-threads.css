@@ -413,6 +413,35 @@
     }
   }
 
+  .lens-comments-discussion-mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding-inline: var(--lens-space-1);
+    border: 1px solid transparent;
+    border-radius: var(--lens-radius-full);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-comments-discussion-mark > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-comments-discussion-mark[data-turn="you"] {
+    color: var(--lens-accent);
+  }
+
+  .lens-comments-discussion-mark[data-unread="true"] {
+    border-color: currentColor;
+    background: var(--lens-surface-inset);
+    font-weight: 650;
+  }
+
   /* The author's avatar: decorative beside the name. */
   .lens-comments-avatar {
     flex: none;
@@ -599,5 +628,69 @@
 
   .lens-comments-delivery-action {
     gap: var(--lens-space-1);
+  }
+
+  .lens-comments[data-presentation="discussion"] {
+    position: relative;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments[data-presentation="discussion"] .lens-comments-new {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    z-index: 1;
+  }
+
+  .lens-comments[data-presentation="discussion"] .lens-comments-head:has(.lens-comments-sr-only) {
+    margin-block-end: calc(-1 * var(--lens-space-2));
+  }
+
+  .lens-comments-discussion-thread {
+    display: grid;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-preview > summary {
+    min-height: var(--lens-space-6);
+    padding: 0;
+    padding-inline-end: var(--lens-space-8);
+  }
+
+  .lens-comments-preview .lens-disclosure-label {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-preview .lens-comments-state {
+    flex: none;
+  }
+
+  .lens-comments-preview-author,
+  .lens-comments-preview-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-comments-preview-author {
+    max-width: 32%;
+    font-weight: 600;
+  }
+
+  .lens-comments[data-presentation="discussion"] .lens-comments-composer-row {
+    justify-content: flex-start;
+  }
+
+  .lens-comments-head h3.lens-comments-sr-only:focus {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    clip-path: none;
   }
 }

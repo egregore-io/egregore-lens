@@ -211,8 +211,7 @@
   }
 
   .lens-board-detail-header-row {
-    /* min-h-9: 36px */
-    height: 36px;
+    min-height: 36px;
     gap: var(--lens-space-2);
   }
 
@@ -234,9 +233,17 @@
   }
 
   .lens-board-detail-title {
+    overflow-wrap: anywhere;
     font-size: var(--lens-text-sm);
     line-height: 1.45;
     font-weight: 600;
+  }
+
+  .lens-board-detail-description {
+    margin: 0;
+    color: var(--lens-text-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .lens-board-detail-body {
@@ -248,41 +255,6 @@
     border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: var(--lens-surface-panel-alt);
-    padding: var(--lens-space-4);
-  }
-
-  .lens-board-detail-details-disclosure {
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    background: var(--lens-surface-panel-alt);
-  }
-
-  .lens-board-detail-details-summary {
-    display: flex;
-    cursor: pointer;
-    list-style: none;
-    align-items: center;
-    gap: var(--lens-space-2);
-    padding: var(--lens-space-3) var(--lens-space-4);
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    font-weight: 500;
-  }
-
-  .lens-board-detail-details-caret {
-    margin-left: auto;
-    width: var(--lens-space-4);
-    height: var(--lens-space-4);
-    color: var(--lens-text-muted);
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-board-detail-details-disclosure[open] .lens-board-detail-details-caret {
-    transform: rotate(180deg);
-  }
-
-  .lens-board-detail-details-body {
-    border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     padding: var(--lens-space-4);
   }
 
@@ -329,13 +301,6 @@
     font-weight: 500;
   }
 
-  .lens-board-detail-context-header {
-    margin-bottom: var(--lens-space-3);
-    display: flex;
-    align-items: center;
-    gap: var(--lens-space-2);
-  }
-
   .lens-board-detail-context-glyph {
     width: var(--lens-space-4);
     height: var(--lens-space-4);
@@ -344,10 +309,10 @@
 
   .lens-board-detail-footer {
     display: flex;
-    align-items: center;
+    justify-content: flex-end;
     gap: var(--lens-space-2);
-    border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    padding: var(--lens-space-3);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
   }
 
   /* ------------------------------------------------------------------ */

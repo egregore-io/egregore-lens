@@ -57,6 +57,11 @@ function renderDetail({ bridge = true }: { bridge?: boolean } = {}) {
   return render(bridge ? <Bridge>{detail}</Bridge> : detail);
 }
 
+async function editTab(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("tab", { name }));
+}
+
 const trackSelect = () => screen.getByRole("combobox", { name: "Track" }) as HTMLSelectElement;
 const projectSelect = () => screen.getByRole("combobox", { name: "Egregore project" }) as HTMLSelectElement;
 const optionLabels = (select: HTMLSelectElement) => Array.from(select.options).map((option) => option.text);
@@ -112,9 +117,63 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe("Action Board task detail", () => {
+  it("opens read-only with a live comment box, and changes status from the chip", async () => {
+    backend.table.set("a1", action("a1", { description: "First line\nSecond line" }));
+    renderDetail();
+    expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
+    expect(screen.getByText("First line Second line")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    const comments = await screen.findByRole("region", { name: "Task comments" });
+    const composer = await within(comments).findByRole("textbox");
+    fireEvent.change(composer, { target: { value: "A read-only view can take a comment" } });
+    expect((composer as HTMLTextAreaElement).value).toBe("A read-only view can take a comment");
+    const status = screen.getByRole("button", { name: /^Change status/ });
+    fireEvent.keyDown(status, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
+    await waitFor(() => expect(backend.state.updateCalls.at(-1)).toEqual({ id: "a1", patch: { status: "done" } }));
+    expect(screen.queryByRole("tablist")).toBeNull();
+  });
+
+  it("groups fields into tabs, saves explicitly and cancels the next edit", async () => {
+    renderDetail();
+    await editTab("Details");
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Details", "Planning", "Links", "More"]);
+    const title = screen.getByRole("textbox", { name: "Title" });
+    fireEvent.change(title, { target: { value: "Edited plan" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Links" }));
+    expect(screen.getByRole("textbox", { name: "Branch" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    await save();
+    expect(await screen.findByRole("heading", { name: "Edited plan" })).toBeTruthy();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    await editTab("Details");
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Discard me" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("tablist")).toBeNull();
+    await editTab("Details");
+    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Edited plan");
+  });
+
+  it("retains an unsaved edit when the panel unmounts and opens again", async () => {
+    const panel = renderDetail();
+    await editTab("Details");
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Unfinished title" } });
+    panel.unmount();
+    renderDetail();
+    expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    await editTab("Details");
+    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Unfinished title");
+  });
+});
+
 describe("Action Board detail: track", () => {
   it("offers only the task's project tracks, and saves a change and a clearing", async () => {
     renderDetail();
+    await editTab("Planning");
     await waitFor(() => expect(trackSelect().value).toBe(design.id));
     expect(optionLabels(trackSelect())).toEqual(["No track", "Design", "Build"]);
 
@@ -123,6 +182,7 @@ describe("Action Board detail: track", () => {
     await waitFor(() => expect(backend.table.get("a1")?.trackId).toBe(build.id));
     expect(backend.state.updateCalls.at(-1)?.patch.trackId).toBe(build.id);
 
+    await editTab("Planning");
     fireEvent.change(trackSelect(), { target: { value: "" } });
     await save();
     await waitFor(() => expect(backend.table.get("a1")?.trackId).toBeNull());
@@ -130,6 +190,7 @@ describe("Action Board detail: track", () => {
 
   it("clears the track when the task moves to another project", async () => {
     renderDetail();
+    await editTab("Planning");
     await waitFor(() => expect(trackSelect().value).toBe(design.id));
     await waitFor(() => expect(optionLabels(projectSelect())).toContain("Project Two"));
     fireEvent.change(projectSelect(), { target: { value: "p2" } });
@@ -144,6 +205,7 @@ describe("Action Board detail: track", () => {
 
   it("shows the backend's refusal and keeps the user's choice unsaved", async () => {
     renderDetail({ bridge: false });
+    await editTab("Planning");
     await waitFor(() => expect(trackSelect().value).toBe(design.id));
     fireEvent.change(trackSelect(), { target: { value: build.id } });
     // Another window deletes the chosen track; no change event reaches us.
@@ -161,6 +223,7 @@ describe("Action Board detail: track", () => {
   it("disables the track field for a task with no project", async () => {
     backend.table.set("a1", action("a1", { egregoreProjectId: "", project: "", trackId: null }));
     renderDetail();
+    await editTab("Planning");
     await waitFor(() => expect(trackSelect().disabled).toBe(true));
     expect(optionLabels(trackSelect())).toEqual(["No track (pick a project first)"]);
   });
@@ -178,6 +241,7 @@ describe("Action Board detail: alias and delete", () => {
 
   it("deletes a task with no comment threads at once", async () => {
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(backend.table.has("a1")).toBe(false));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -189,6 +253,7 @@ describe("Action Board detail: alias and delete", () => {
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
@@ -207,6 +272,7 @@ describe("Action Board detail: alias and delete", () => {
   it("keeps the task and its threads when the confirmation is cancelled", async () => {
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
     expect(dialog.textContent).toContain("T-4 has 1 comment thread.");
@@ -234,6 +300,7 @@ describe("Action Board detail: cache-write failures are not backend failures", (
 
   it("reports a save as saved when only the local cache write fails", async () => {
     renderDetail({ bridge: false });
+    await editTab("Planning");
     await waitFor(() => expect(trackSelect().value).toBe(design.id));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const failing = failItemCacheWrites();
@@ -248,6 +315,7 @@ describe("Action Board detail: cache-write failures are not backend failures", (
 
   it("reports a delete as done when only the local cache write fails", async () => {
     renderDetail({ bridge: false });
+    await editTab("More");
     await screen.findByRole("button", { name: "Delete" });
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const failing = failItemCacheWrites();
@@ -273,6 +341,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
       "projects.action_item_delete: action item a1 has dependent records; pass delete_threads to delete them with it",
     );
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(
@@ -288,6 +357,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
       "projects.action_item_delete: action item b1 has 3 comment threads; pass delete_threads to delete them with it",
     );
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Not deleted:");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -298,6 +368,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "b1" });
     renderDetail();
+    await editTab("More");
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await screen.findByRole("dialog", { name: "Delete this task and its comment threads?" });
 
@@ -306,7 +377,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
     });
     await flush();
     expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() => expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Other task"));
+    expect(await screen.findByRole("heading", { name: "Other task" })).toBeTruthy();
     expect(deletes()).toEqual([{ id: "a1" }]);
     expect(backend.table.has("a1")).toBe(true);
     expect(backend.table.has("b1")).toBe(true);
@@ -317,6 +388,7 @@ describe("Action Board detail: the delete-with-threads confirmation", () => {
   it("drops a refusal that answers after the selection moved, and never retries", async () => {
     await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     renderDetail();
+    await editTab("More");
     await screen.findByRole("button", { name: "Delete" });
     backend.state.holdDeletes = true;
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));

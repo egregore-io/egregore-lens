@@ -1,0 +1,91 @@
+{
+  "comment": "Shared validation cases for the Lens ask-user tool (C44). The Python tool (lens/mcp/ask_user.py) and the TypeScript row reader (src/ui/features/chat/askUser/askUserModel.ts) must agree on every case.",
+  "ask_user": [
+    {
+      "name": "minimal single question",
+      "args": {
+        "questions": [
+          {
+            "question": "Which widgets are on by default?",
+            "header": "Widgets",
+            "options": [
+              { "label": "All of them (Recommended)", "description": "Every widget starts visible" },
+              { "label": "Core four" }
+            ]
+          }
+        ]
+      },
+      "ok": true,
+      "question_ids": ["q1"],
+      "recommended": { "q1": ["All of them"] },
+      "labels": { "q1": ["All of them", "Core four"] }
+    },
+    {
+      "name": "four questions, agent ids, multi-select, assigned ids skip used names",
+      "args": {
+        "questions": [
+          { "id": "q2", "question": "A?", "header": "A", "options": [{ "label": "x" }, { "label": "y" }] },
+          { "question": "B?", "header": "B", "options": [{ "label": "x" }, { "label": "y" }] },
+          { "id": "layouts", "question": "C?", "header": "C", "multiSelect": true, "options": [{ "label": "No cards (Recommended)" }, { "label": "Bento (recommended)" }, { "label": "Focus + rail" }] },
+          { "question": "D?", "header": "D", "options": [{ "label": "x" }, { "label": "y" }, { "label": "z" }, { "label": "w" }] }
+        ],
+        "expires_in_seconds": 600
+      },
+      "ok": true,
+      "question_ids": ["q2", "q1", "layouts", "q3"],
+      "recommended": { "q2": [], "q1": [], "layouts": ["No cards", "Bento"], "q3": [] }
+    },
+    { "name": "agent requests sterile mode", "args": { "mode": "sterile", "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": true, "question_ids": ["q1"] },
+    { "name": "invalid mode", "args": { "mode": "send", "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "mode" },
+    { "name": "no questions", "args": { "questions": [] }, "ok": false, "error": "questions" },
+    {
+      "name": "five questions",
+      "args": { "questions": [
+        { "question": "1?", "header": "1", "options": [{ "label": "a" }, { "label": "b" }] },
+        { "question": "2?", "header": "2", "options": [{ "label": "a" }, { "label": "b" }] },
+        { "question": "3?", "header": "3", "options": [{ "label": "a" }, { "label": "b" }] },
+        { "question": "4?", "header": "4", "options": [{ "label": "a" }, { "label": "b" }] },
+        { "question": "5?", "header": "5", "options": [{ "label": "a" }, { "label": "b" }] }
+      ] },
+      "ok": false,
+      "error": "questions"
+    },
+    { "name": "one option", "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a" }] }] }, "ok": false, "error": "options" },
+    {
+      "name": "five options",
+      "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a" }, { "label": "b" }, { "label": "c" }, { "label": "d" }, { "label": "e" }] }] },
+      "ok": false,
+      "error": "options"
+    },
+    { "name": "header too long", "args": { "questions": [{ "question": "Q?", "header": "Thirteen chrs", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "header" },
+    { "name": "html in question", "args": { "questions": [{ "question": "Pick <b>one</b>", "header": "H", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "HTML" },
+    { "name": "html in description", "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a", "description": "<img src=x>" }, { "label": "b" }] }] }, "ok": false, "error": "HTML" },
+    { "name": "less-than in prose is fine", "args": { "questions": [{ "question": "Is 2 < 3 and 5 > 4?", "header": "Math", "options": [{ "label": "Yes" }, { "label": "No" }] }] }, "ok": true, "question_ids": ["q1"] },
+    { "name": "duplicate labels", "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "Same" }, { "label": "same (Recommended)" }] }] }, "ok": false, "error": "unique" },
+    { "name": "reserved Other label", "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a" }, { "label": "Other…" }] }] }, "ok": false, "error": "Other" },
+    { "name": "two recommended on single select", "args": { "questions": [{ "question": "Q?", "header": "H", "options": [{ "label": "a (Recommended)" }, { "label": "b (Recommended)" }] }] }, "ok": false, "error": "Recommended" },
+    { "name": "duplicate question ids", "args": { "questions": [
+      { "id": "x", "question": "A?", "header": "A", "options": [{ "label": "a" }, { "label": "b" }] },
+      { "id": "x", "question": "B?", "header": "B", "options": [{ "label": "a" }, { "label": "b" }] }
+    ] }, "ok": false, "error": "id" },
+    { "name": "bad id characters", "args": { "questions": [{ "id": "has space", "question": "A?", "header": "A", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "id" },
+    { "name": "duplicate question text", "args": { "questions": [
+      { "question": "Same?", "header": "A", "options": [{ "label": "a" }, { "label": "b" }] },
+      { "question": "Same?", "header": "B", "options": [{ "label": "a" }, { "label": "b" }] }
+    ] }, "ok": false, "error": "unique" },
+    { "name": "unknown top-level key", "args": { "questions": [{ "question": "A?", "header": "A", "options": [{ "label": "a" }, { "label": "b" }] }], "title": "x" }, "ok": false, "error": "title" },
+    { "name": "unknown question key", "args": { "questions": [{ "question": "A?", "header": "A", "preview": "x", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "preview" },
+    { "name": "multiSelect must be boolean", "args": { "questions": [{ "question": "A?", "header": "A", "multiSelect": "yes", "options": [{ "label": "a" }, { "label": "b" }] }] }, "ok": false, "error": "multiSelect" },
+    { "name": "expiry too short", "args": { "questions": [{ "question": "A?", "header": "A", "options": [{ "label": "a" }, { "label": "b" }] }], "expires_in_seconds": 5 }, "ok": false, "error": "expires_in_seconds" },
+    { "name": "label with newline", "args": { "questions": [{ "question": "A?", "header": "A", "options": [{ "label": "a\nb" }, { "label": "c" }] }] }, "ok": false, "error": "label" },
+    { "name": "empty label after stripping Recommended", "args": { "questions": [{ "question": "A?", "header": "A", "options": [{ "label": "(Recommended)" }, { "label": "c" }] }] }, "ok": false, "error": "label" }
+  ],
+  "reply_to_question": [
+    { "name": "valid reply", "args": { "set_id": "ask_0123456789ab", "question_id": "q1", "text": "Edit mode keeps the tray hidden until you need it." }, "ok": true },
+    { "name": "empty text", "args": { "set_id": "ask_0123456789ab", "question_id": "q1", "text": "   " }, "ok": false, "error": "text" },
+    { "name": "html text", "args": { "set_id": "ask_0123456789ab", "question_id": "q1", "text": "<script>x</script>" }, "ok": false, "error": "HTML" },
+    { "name": "bad set id", "args": { "set_id": "../etc", "question_id": "q1", "text": "hi" }, "ok": false, "error": "set_id" },
+    { "name": "bad question id", "args": { "set_id": "ask_0123456789ab", "question_id": "", "text": "hi" }, "ok": false, "error": "question_id" },
+    { "name": "unknown key", "args": { "set_id": "ask_0123456789ab", "question_id": "q1", "text": "hi", "answer": "x" }, "ok": false, "error": "answer" }
+  ]
+}

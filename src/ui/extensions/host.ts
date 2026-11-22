@@ -80,6 +80,10 @@ export {
   type CommentSubjectInput,
   type CommentThreadsProps,
 } from "@/ui/features/comments";
+// Bundled-extension door to comment delivery (C40 "Sending to an agent"):
+// where a project's task comments can be sent, built by the extension host
+// from the project's linked agents and their provider (C35). Not a plugin grant.
+export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";

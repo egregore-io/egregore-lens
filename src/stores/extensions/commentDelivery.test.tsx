@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+// The host's comment delivery for one project (C40 "Sending to an agent"):
+// which links are targets, how they are named, the explicit assignee
+// preselection, and that a send goes to the link's own provider with the
+// host-stamped provider id. The registry and runtime are faked; the hook is real.
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectIntegrationRuntimeLink } from "@/ports";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+
+const { registry, runtimeStub } = vi.hoisted(() => ({
+  registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
+  runtimeStub: { get: vi.fn(), present: true },
+}));
+
+vi.mock("./extensionHost", () => ({
+  listRegisteredProjectIntegrations: () => registry.integrations,
+  registeredExtensionsRevision: () => registry.revision,
+  subscribeRegisteredExtensions: (listener: () => void) => {
+    registry.listeners.add(listener);
+    return () => registry.listeners.delete(listener);
+  },
+}));
+
+vi.mock("@/runtime", () => {
+  const runtime = { projects: { get: (id: string) => runtimeStub.get(id) } };
+  return { useLensRuntimeOptional: () => (runtimeStub.present ? runtime : null) };
+});
+
+import { NO_AGENT_REASON, NO_PROJECT_REASON, NO_PROVIDER_REASON, useProjectCommentDelivery } from "./commentDelivery";
+
+function link(id: string, overrides: Partial<ProjectRuntimeLink> = {}): ProjectRuntimeLink {
+  return {
+    id,
+    project_id: "p1",
+    kind: "nexus-agent",
+    source: "http://127.0.0.1:4100",
+    target_id: `a_${id}`,
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: { label: `stored-${id}` },
+    provider_id: "lens.nexus",
+    integration_id: "nexus",
+    ...overrides,
+  };
+}
+
+function provider(
+  id = "lens.nexus",
+  send = vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })),
+  rows = (links: readonly ProjectIntegrationRuntimeLink[]) =>
+    links.map((item) => ({ linkId: item.id, label: `live-${item.target_id}`, state: "online" as const })),
+) {
+  return {
+    send,
+    entry: {
+      extension: { id, name: "Nexus" },
+      integration: {
+        id: "nexus",
+        fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        fleet: {
+          getSnapshot: rows,
+          subscribe: () => () => undefined,
+          refresh: async (links: readonly ProjectIntegrationRuntimeLink[]) => rows(links),
+        },
+        commentDelivery: { send },
+      },
+    },
+  };
+}
+
+beforeEach(() => {
+  registry.integrations = [];
+  registry.revision += 1;
+  runtimeStub.present = true;
+  runtimeStub.get.mockReset();
+});
+
+afterEach(cleanup);
+
+function renderDelivery(props: { projectId: string | null; assigneeId?: string | null }) {
+  return renderHook((current: typeof props) => useProjectCommentDelivery(current), { initialProps: props });
+}
+
+describe("useProjectCommentDelivery", () => {
+  it("offers the project's linked agents of the provider's Fleet kinds, named by its Fleet", async () => {
+    const nexus = provider();
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [
+        link("t"),
+        link("thread", { kind: "nexus-thread", target_id: "ops" }),
+        link("legacy", { source: null }),
+        link("foreign", { provider_id: "lens.other", integration_id: "nexus" }),
+        link("other-project", { project_id: "p2" }),
+      ],
+    });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    expect(result.current!.targets[0]).toEqual({
+      linkId: "t",
+      label: "live-a_t",
+      recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_t" },
+      state: "online",
+    });
+    expect(result.current!.unavailableReason).toBeNull();
+  });
+
+  it("falls back to the stored label and an unknown state when the Fleet has no row", async () => {
+    const nexus = provider(undefined, undefined, () => []);
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    expect(result.current!.targets[0]).toMatchObject({ label: "stored-t", state: "unavailable" });
+  });
+
+  it("preselects the assignee only by its exact agent id, never by a name", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t"), link("b")] });
+    const { result, rerender } = renderDelivery({ projectId: "p1", assigneeId: "a_b" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(2));
+    expect(result.current!.assigneeLinkId).toBe("b");
+    rerender({ projectId: "p1", assigneeId: "live-a_b" });
+    expect(result.current!.assigneeLinkId).toBeNull();
+    rerender({ projectId: "p1", assigneeId: "" });
+    expect(result.current!.assigneeLinkId).toBeNull();
+  });
+
+  it("says why there is nothing to send to", async () => {
+    const none = renderDelivery({ projectId: null });
+    expect(none.result.current!.unavailableReason).toBe(NO_PROJECT_REASON);
+
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const noProvider = renderDelivery({ projectId: "p1" });
+    await act(async () => {});
+    expect(noProvider.result.current!.unavailableReason).toBe(NO_PROVIDER_REASON);
+
+    registry.integrations = [provider().entry];
+    registry.revision += 1;
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [] });
+    const noAgent = renderDelivery({ projectId: "p1" });
+    await act(async () => {});
+    expect(noAgent.result.current!.unavailableReason).toBe(NO_AGENT_REASON);
+
+    runtimeStub.present = false;
+    expect(renderDelivery({ projectId: "p1" }).result.current).toBeNull();
+  });
+
+  it("sends through the link's own provider and stamps the provider id itself", async () => {
+    const nexus = provider("lens.nexus", vi.fn(async () => ({ status: "accepted" as const, messageId: "m_9" })));
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+
+    const outcome = await result.current!.send(result.current!.targets[0], {
+      text: "[lens] Comment on T-1",
+      key: "lens-comment:snap-1",
+    });
+
+    expect(outcome).toEqual({ status: "accepted", providerId: "lens.nexus", messageId: "m_9" });
+    expect(nexus.send).toHaveBeenCalledWith({
+      link: link("t"),
+      message: "[lens] Comment on T-1",
+      idempotencyKey: "lens-comment:snap-1",
+    });
+  });
+
+  it("refuses a target whose link is gone or changed, and contains a provider throw", async () => {
+    const send = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    registry.integrations = [provider("lens.nexus", send as never).entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    const target = result.current!.targets[0];
+
+    await expect(result.current!.send(target, { text: "x", key: "k" })).resolves.toMatchObject({ status: "unknown" });
+    await expect(
+      result.current!.send({ ...target, recipient: { ...target.recipient, source: "http://elsewhere" } }, { text: "x", key: "k" }),
+    ).resolves.toEqual({ status: "refused", reason: "This agent is no longer linked to this project." });
+    await expect(
+      result.current!.send({ ...target, linkId: "gone" }, { text: "x", key: "k" }),
+    ).resolves.toMatchObject({ status: "refused" });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets a failing project read reach the host", async () => {
+    registry.integrations = [provider().entry];
+    runtimeStub.get.mockImplementation(() => {
+      throw new Error("no projects runtime");
+    });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await act(async () => {});
+    expect(result.current!.targets).toEqual([]);
+  });
+});

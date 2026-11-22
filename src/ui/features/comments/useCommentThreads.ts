@@ -23,11 +23,27 @@
 // the latest refusal and whose page is then adopted for the same current
 // owner opens it: the published state and the dispatch latch open together,
 // and a page that cannot be applied leaves both closed.
+//
+// Sending to an agent (`deliver`) is one operation of the owner too: it
+// selects the thread recipient, admits the saved comment (an identical
+// repeat replays and is never resent once accepted), hands the exact message
+// to the host's provider with a key stable per admitted recipient, and
+// records the provider's answer as a receipt. Only a recorded
+// `accepted_by_bus` receipt is shown as sent; a send whose receipt could not
+// be recorded says so and stays unsent in the row.
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import type {
+  CommentDelivery,
+  CommentDeliveryOutcome,
+  CommentDeliveryTarget,
+} from "@/ports/comments/CommentDeliveryPort";
 import {
   CommentsPortError,
   type CommentCursor,
+  type CommentDeliveryView,
   type CommentEntryView,
+  type CommentReceiptInputView,
+  type CommentRecipientInput,
   type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadPageView,
@@ -58,7 +74,23 @@ export type CommentThreadState = {
   recipientsError: string | null;
   error: CommentNotice | null;
   busy: "append" | "close" | "reopen" | null;
+  /** Comments being sent to an agent right now: comment id → the target's label. */
+  sending: Readonly<Record<string, string>>;
+  /** A send's outcome that is not a receipt (refused admission, unsaved receipt): comment id → notice. */
+  deliveryNotices: Readonly<Record<string, CommentNotice>>;
 };
+
+/** What to send a saved comment to: a target now, or the recipient it was admitted for. */
+export type CommentDeliveryRequest =
+  | { kind: "target"; target: CommentDeliveryTarget }
+  | { kind: "retry"; threadRecipientId: string; label: string };
+
+/** Send a comment, once saved, to this target through the host's delivery. */
+export type CommentSendIntent = { target: CommentDeliveryTarget; delivery: CommentDelivery };
+
+export type CommentDeliverResult =
+  | { ok: true; state: "accepted_by_bus" | "already_accepted" }
+  | { ok: false; error: CommentNotice };
 
 export type CommentPanelState = {
   identity: string;
@@ -154,7 +186,63 @@ function freshThread(thread: CommentThreadView, page?: CommentThreadPageView): C
     recipientsError: null,
     error: null,
     busy: null,
+    sending: {},
+    deliveryNotices: {},
   };
+}
+
+function without<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function sameRecipient(a: CommentRecipientInput, b: CommentRecipientInput): boolean {
+  return (
+    a.projectId === b.projectId && a.kind === b.kind && a.source === b.source && a.targetId === b.targetId
+  );
+}
+
+/** The host's send, contained: a throw or a malformed answer may have sent. */
+async function sendThrough(
+  delivery: CommentDelivery,
+  target: CommentDeliveryTarget,
+  message: { text: string; key: string },
+): Promise<CommentDeliveryOutcome> {
+  const lost: CommentDeliveryOutcome = {
+    status: "unknown",
+    reason: "The agent's provider did not confirm the message; it may have been sent.",
+  };
+  try {
+    const answer: unknown = await delivery.send(target, message);
+    if (!answer || typeof answer !== "object") return lost;
+    const status = (answer as { status?: unknown }).status;
+    if (status === "accepted") {
+      const { providerId, messageId } = answer as { providerId?: unknown; messageId?: unknown };
+      return typeof providerId === "string" && providerId && typeof messageId === "string" && messageId
+        ? { status: "accepted", providerId, messageId }
+        : lost;
+    }
+    if (status === "refused" || status === "unknown") {
+      const reason = (answer as { reason?: unknown }).reason;
+      const words = typeof reason === "string" && reason.trim() ? reason : null;
+      return status === "refused"
+        ? { status, reason: words ?? "The agent's provider did not send it." }
+        : { status, reason: words ?? lost.reason };
+    }
+    return lost;
+  } catch {
+    return lost;
+  }
+}
+
+/** The receipt a provider's answer, or a send Lens did not make, is recorded as. */
+function receiptFor(outcome: CommentDeliveryOutcome): CommentReceiptInputView {
+  if (outcome.status === "accepted") {
+    return { state: "accepted_by_bus", providerId: outcome.providerId, messageId: outcome.messageId };
+  }
+  return { state: outcome.status === "refused" ? "failed" : "unknown", detail: outcome.reason };
 }
 
 /** A port call that can never throw synchronously. */
@@ -574,10 +662,148 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     [latch, updateThread],
   );
 
+  // One send of one saved comment, bound to `controller` throughout.
+  const deliverWith = useCallback(
+    async (
+      controller: Controller,
+      threadId: string,
+      entryId: string,
+      request: CommentDeliveryRequest,
+      delivery: CommentDelivery,
+    ): Promise<CommentDeliverResult> => {
+      if (controller.refused) {
+        return { ok: false, error: { ...READ_ONLY, message: "Not sent: comments are read-only right now." } };
+      }
+      const current = controller.port;
+      const admit = current.admitForDelivery;
+      const record = current.recordReceipt;
+      if (typeof admit !== "function" || typeof record !== "function") {
+        return { ok: false, error: { message: "Not sent: this comment store cannot send to agents.", detail: null } };
+      }
+      const known = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
+      if (known?.sending[entryId] !== undefined) {
+        return { ok: false, error: { message: "This comment is already being sent.", detail: null } };
+      }
+      const label = request.kind === "target" ? request.target.label : request.label;
+      updateThread(controller, threadId, (state) => ({
+        ...state,
+        sending: { ...state.sending, [entryId]: label },
+        deliveryNotices: without(state.deliveryNotices, entryId),
+      }));
+      const finish = (problem: CommentNotice | null, recorded?: CommentDeliveryView) =>
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          sending: without(state.sending, entryId),
+          deliveryNotices: problem
+            ? { ...state.deliveryNotices, [entryId]: problem }
+            : without(state.deliveryNotices, entryId),
+          entries: recorded
+            ? state.entries.map((entry) =>
+                entry.id !== entryId
+                  ? entry
+                  : {
+                      ...entry,
+                      delivery: [
+                        ...entry.delivery.filter((row) => row.snapshotId !== recorded.snapshotId),
+                        recorded,
+                      ],
+                    },
+              )
+            : state.entries,
+        }));
+      let sent: CommentDeliveryOutcome | null = null;
+      try {
+        let threadRecipientId: string;
+        if (request.kind === "target") {
+          // Adding an active recipient again returns it: the selection is exact.
+          const added = await contained(() => current.addRecipient(threadId, request.target.recipient));
+          controller.localRevision += 1;
+          threadRecipientId = added.id;
+        } else {
+          threadRecipientId = request.threadRecipientId;
+        }
+        const admission = await contained(() =>
+          admit.call(current, entryId, [{ threadRecipientId, label }]),
+        );
+        controller.localRevision += 1;
+        const admitted = admission.recipients[0];
+        if (!admitted) {
+          const problem: CommentNotice = { message: "Not sent: Lens admitted it for no agent.", detail: null };
+          finish(problem);
+          return { ok: false, error: problem };
+        }
+        if (admitted.deliveryState === "accepted_by_bus") {
+          finish(null);
+          void runRefresh(controller);
+          return { ok: true, state: "already_accepted" };
+        }
+        const target = delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
+        let receipt: CommentReceiptInputView;
+        if (!target) {
+          receipt = { state: "failed", detail: "The agent is no longer linked to this project." };
+        } else if (!admitted.replyReady) {
+          receipt = { state: "failed", detail: admitted.replyProblem ?? "Its reply key cannot be used." };
+        } else {
+          sent = await sendThrough(delivery, target, {
+            text: admitted.message,
+            key: `lens-comment:${admitted.snapshotId}`,
+          });
+          receipt = receiptFor(sent);
+        }
+        try {
+          await contained(() => record.call(current, admitted.snapshotId, receipt));
+        } catch (error) {
+          const problem = failure(error);
+          if (isStoreRefusal(problem)) latch(controller, problem);
+          const words =
+            sent?.status === "accepted"
+              ? `The provider accepted it (${sent.messageId}), but Lens could not save the receipt, so it is not shown as sent.`
+              : "Lens could not save what happened to this send.";
+          const result = notice(words, problem);
+          finish(result);
+          void runRefresh(controller);
+          return { ok: false, error: result };
+        }
+        controller.localRevision += 1;
+        finish(null, {
+          snapshotId: admitted.snapshotId,
+          threadRecipientId,
+          recipientLabel: admitted.label,
+          targetId: admitted.recipient.targetId,
+          state: receipt.state,
+          detail: receipt.state === "accepted_by_bus" ? "" : receipt.detail,
+          messageId: receipt.state === "accepted_by_bus" ? receipt.messageId : null,
+        });
+        void runRefresh(controller);
+        if (receipt.state === "accepted_by_bus") return { ok: true, state: "accepted_by_bus" };
+        return { ok: false, error: { message: "Not sent.", detail: receipt.detail } };
+      } catch (error) {
+        const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
+        const result = notice(
+          problem.code === "thread_closed" ? "Not sent: this thread is closed." : "Not sent.",
+          problem,
+        );
+        finish(result);
+        void runRefresh(controller);
+        return { ok: false, error: result };
+      }
+    },
+    [latch, runRefresh, updateThread],
+  );
+
   // One append, bound to `controller` from its call to its follow-up refresh.
   // A latched owner dispatches nothing (a retained callback included).
+  // With `send`, a saved comment is then sent to that target by the SAME
+  // owner (never by whichever owner is current later); the save's result
+  // does not wait for the send, whose state shows on the comment's row.
   const appendWith = useCallback(
-    async (controller: Controller, threadId: string, body: string): Promise<CommentWriteResult> => {
+    async (
+      controller: Controller,
+      threadId: string,
+      body: string,
+      send?: CommentSendIntent,
+    ): Promise<CommentWriteResult> => {
       if (controller.refused) return { ok: false, threadId, error: READ_ONLY };
       const current = controller.port;
       updateThread(controller, threadId, (state) => ({ ...state, busy: "append", error: null }));
@@ -586,6 +812,9 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         controller.localRevision += 1;
         updateThread(controller, threadId, (state) => ({ ...withEntry(state, entry), busy: null }));
         void runRefresh(controller);
+        if (send && !controller.refused && !controller.disposed) {
+          void deliverWith(controller, threadId, entry.id, { kind: "target", target: send.target }, send.delivery);
+        }
         return { ok: true, threadId, entry };
       } catch (error) {
         const problem = failure(error);
@@ -604,11 +833,11 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         return { ok: false, threadId, error: result };
       }
     },
-    [latch, runRefresh, updateThread],
+    [deliverWith, latch, runRefresh, updateThread],
   );
 
   const appendTo = useCallback(
-    (threadId: string, body: string): Promise<CommentWriteResult> => {
+    (threadId: string, body: string, send?: CommentSendIntent): Promise<CommentWriteResult> => {
       const controller = controllerRef.current;
       if (!controller || controller.disposed) {
         return Promise.resolve({
@@ -617,7 +846,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           error: { message: "Comments are not available.", detail: null },
         });
       }
-      return appendWith(controller, threadId, body);
+      return appendWith(controller, threadId, body, send);
     },
     [appendWith],
   );
@@ -627,7 +856,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
   // and its append goes to the port that opened the thread, even if the panel
   // has moved on (the caller still gets the outcome for its draft).
   const startThread = useCallback(
-    async (body: string): Promise<CommentWriteResult> => {
+    async (body: string, send?: CommentSendIntent): Promise<CommentWriteResult> => {
       const controller = controllerRef.current;
       if (!controller || controller.disposed) {
         return { ok: false, threadId: null, error: { message: "Comments are not available.", detail: null } };
@@ -679,13 +908,29 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           updateThread(controller, opened.id, (state) => ({ ...state, error: READ_ONLY }));
           return { ok: false, threadId: opened.id, error: READ_ONLY };
         }
-        return await appendWith(controller, opened.id, body);
+        return await appendWith(controller, opened.id, body, send);
       } finally {
         controller.starting = false;
         apply(controller, (state) => ({ ...state, openingThread: false }));
       }
     },
     [appendWith, apply, latch, updateThread],
+  );
+
+  const deliver = useCallback(
+    (
+      threadId: string,
+      entryId: string,
+      request: CommentDeliveryRequest,
+      delivery: CommentDelivery,
+    ): Promise<CommentDeliverResult> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed) {
+        return Promise.resolve({ ok: false, error: { message: "Comments are not available.", detail: null } });
+      }
+      return deliverWith(controller, threadId, entryId, request, delivery);
+    },
+    [deliverWith],
   );
 
   const setThreadState = useCallback(
@@ -726,6 +971,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     loadOlderEntries,
     appendTo,
     startThread,
+    deliver,
     closeThread: (threadId: string) => setThreadState(threadId, "close"),
     reopenThread: (threadId: string) => setThreadState(threadId, "reopen"),
   };

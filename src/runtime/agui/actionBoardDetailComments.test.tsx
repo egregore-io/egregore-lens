@@ -202,3 +202,160 @@ describe("Action Board task detail: comment threads", () => {
     await waitFor(() => expect(backend.table.get("a1")?.title).toBe("Still editable"));
   });
 });
+
+// Sending from the task detail (C40 "Sending to an agent"), end to end in the
+// renderer: the Action Board detail, the host door's delivery hook, the REAL
+// Nexus project binding over a real NexusUi (only its backend invoke, the IPC
+// to the plugin's Python verbs, is faked) and the comments backend fake.
+describe("Action Board task detail: sending a comment to the task's agent", () => {
+  const GATEWAY = "http://127.0.0.1:4100";
+  const AGENT_LINK = {
+    id: "link-trisha",
+    project_id: "p1",
+    kind: "nexus-agent",
+    source: GATEWAY,
+    target_id: "a_trisha",
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: { label: "trisha (stored)" },
+    provider_id: "lens.nexus",
+    integration_id: "nexus",
+  };
+  let unregister: (() => void) | null = null;
+
+  async function registerNexus(dm: (args: unknown) => unknown) {
+    const { NexusUi } = await import("../../../plugins/lens.nexus/ui/runtime");
+    const { createProjectNexusIntegrationBinding } = await import(
+      "../../../plugins/lens.nexus/ui/ProjectNexusIntegration"
+    );
+    const { registerBundledExtension, unregisterExtension } = await import("@/stores/extensions/extensionHost");
+    const invoke = vi.fn(async (verb: string, args?: unknown) => {
+      if (verb === "status") return { configured: true, connected: true, gatewayUrl: GATEWAY, recordingMode: "gateway" };
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") {
+        return { members: [{ agentId: "a_trisha", name: "trisha", sessionId: "s_t", agent: "claude", role: null, presence: "online", currentWork: null }] };
+      }
+      if (verb === "dm_agent") return dm(args);
+      throw new Error(`unexpected verb ${verb}`);
+    });
+    const ui = new NexusUi({
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: { invoke },
+      nav: { openSurface: vi.fn() },
+      storage: { has: () => false, get: (_key: string, fallback?: unknown) => fallback, set: async () => undefined, delete: async () => undefined, keys: () => [], clear: async () => undefined },
+      events: { on: () => () => undefined },
+      fail: vi.fn(),
+    } as never);
+    const binding = createProjectNexusIntegrationBinding(ui);
+    registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "d", status: "installed", Icon: () => null } as never,
+      (host) => {
+        host.projectIntegrations.register({
+          id: "nexus",
+          contract: "lens.project-nexus",
+          version: 1,
+          title: "Agents and threads",
+          goToLabel: "Open",
+          fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
+          ...binding,
+        } as never);
+      },
+    );
+    unregister = () => unregisterExtension("lens.nexus");
+    return invoke;
+  }
+
+  function installWithLinks() {
+    installLensRuntime(
+      createTestRuntime({
+        actionItems: domainActionItemsRuntime(),
+        comments: domainCommentsRuntime(),
+        projects: {
+          list: async () => ({ projects: [{ id: "p1", name: "Project One" }] }),
+          get: async (id: string) => ({ project: { id }, runtime_links: id === "p1" ? [AGENT_LINK] : [] }),
+        } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+      }),
+    );
+  }
+
+  afterEach(() => {
+    unregister?.();
+    unregister = null;
+    backend.comments.reset();
+  });
+
+  it("sends to the task's assignee agent over Nexus and shows the receipt, then the agent's reply", async () => {
+    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "a_trisha" } } as PersistedActionItem);
+    const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_77", reason: "" }));
+    installWithLinks();
+    render(
+      <Bridge>
+        <ActionBoardDetailSurface
+          {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])}
+        />
+      </Bridge>,
+    );
+    await screen.findByRole("region", { name: "Task comments" });
+
+    // The target is explicit and visible before sending: the assignee's agent.
+    const picker = (await within(panel()).findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
+    await waitFor(() => expect(picker.value).toBe("link-trisha"));
+    await waitFor(() => expect(picker.selectedOptions[0].text).toBe("trisha"));
+
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+      target: { value: "Can you check the query string?" },
+    });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Send first comment of a new thread to trisha" }));
+
+    const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
+    await waitFor(() => expect(within(entry).getByText("trisha: Accepted by the bus · m_77")).toBeTruthy());
+    const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
+    expect(dms).toHaveLength(1);
+    const sent = dms[0][1] as Record<string, string>;
+    expect(sent).toMatchObject({
+      agentId: "a_trisha",
+      name: "trisha",
+      expectedGatewayUrl: GATEWAY,
+      idempotencyKey: "lens-comment:snap-1",
+    });
+    expect(sent.message.split("\n")[0]).toBe("[lens] Comment on T-1 · Plan release");
+    expect(sent.message).toContain("Can you check the query string?");
+    expect(sent.message).toContain("lens_reply.py");
+
+    // The agent answers with the reply command: the reply shows in the thread.
+    const [requestId] = [...backend.comments.capabilities.keys()];
+    act(() => {
+      backend.comments.doorReply(requestId, "Checked: the redirect drops it.");
+    });
+    const reply = await within(panel()).findByRole("listitem", { name: "Comment TH-1#2" });
+    expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: "Reply for trisha via Lens reply command" })).toBeTruthy();
+  });
+
+  it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {
+    backend.table.set("a1", { ...task("a1", "T-1", "Plan release"), assignee: { type: "user", id: "trisha" } } as PersistedActionItem);
+    const invoke = await registerNexus(() => ({ status: "refused", messageId: null, reason: "Nexus refused the message (404): unknown agent" }));
+    installWithLinks();
+    render(
+      <Bridge>
+        <ActionBoardDetailSurface
+          {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])}
+        />
+      </Bridge>,
+    );
+    await screen.findByRole("region", { name: "Task comments" });
+    const picker = (await within(panel()).findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
+    expect(picker.value).toBe("");
+
+    fireEvent.change(picker, { target: { value: "link-trisha" } });
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), { target: { value: "Ping" } });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Send first comment of a new thread to trisha" }));
+
+    const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
+    await waitFor(() =>
+      expect(within(entry).getByText("trisha: Not sent: failed · Nexus refused the message (404): unknown agent")).toBeTruthy(),
+    );
+    expect(invoke.mock.calls.filter((call) => call[0] === "dm_agent")).toHaveLength(1);
+  });
+});

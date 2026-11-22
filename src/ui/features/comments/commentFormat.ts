@@ -50,6 +50,41 @@ export const STORE_UNAVAILABLE_TEXT =
 /** Accessible name and tooltip of the lock on a draft kept, not sendable, while the store is refused. */
 export const KEPT_DRAFT_LABEL = "Unsent text, kept while comments are unavailable";
 
+/** The target picker's accessible name; its first option saves without sending. */
+export const SEND_TO_LABEL = "Send to";
+export const SAVE_ONLY_OPTION = "Save only";
+
+/** A presence word beside a target that is not online (as the Fleet shows it). */
+export function targetStateWord(state: "online" | "offline" | "unavailable" | "unresolved"): string | null {
+  switch (state) {
+    case "online":
+      return null;
+    case "offline":
+      return "offline";
+    case "unresolved":
+      return "unresolved";
+    default:
+      return "status unknown";
+  }
+}
+
+/** While the provider has the message and has not answered. */
+export function sendingWords(label: string): string {
+  return `Sending to ${label}…`;
+}
+
+/**
+ * One delivery record, in words: the recipient, the receipt's own words, then
+ * the receipt (the bus message id) or the reason it was not sent.
+ */
+export function deliveryLine(recipient: CommentDeliveryView): string {
+  const words = `${recipient.recipientLabel}: ${deliveryWords(recipient.state)}`;
+  if (recipient.state === "accepted_by_bus") {
+    return recipient.messageId ? `${words} · ${recipient.messageId}` : words;
+  }
+  return recipient.detail ? `${words} · ${recipient.detail}` : words;
+}
+
 /** Accessible name of the local reply command icon: the full phrase. */
 export function replyDoorAuthorText(label: string): string {
   return `Reply for ${label} via Lens reply command`;

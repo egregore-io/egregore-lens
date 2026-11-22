@@ -28,7 +28,7 @@ const read = (file: string) => readFileSync(join(ROOT, file), "utf8");
 const HOST_IMPORT =
   /from\s+["'][^"']*(?:action-board|nexus|projects-dashboard|project-wiki|@\/plugin|plugins\/|@\/ui\/extensions)[^"']*["']/;
 const WIRE_FIELD =
-  /\b(?:thread_id|subject_ref|subject_kind|subject_key|entry_count|entries_before|threads_before|created_at|closed_at|removed_at|added_at|target_id|project_id|thread_recipient_id|entry_recipient_id|entry_limit|thread_limit|include_removed|recipient_id|reply_to_entry_id|reply_capability_id|local_reply_door|mention_ordinal|link_id)\b/;
+  /\b(?:thread_id|subject_ref|subject_kind|subject_key|entry_count|entries_before|threads_before|created_at|closed_at|removed_at|added_at|target_id|project_id|thread_recipient_id|entry_recipient_id|entry_limit|thread_limit|include_removed|recipient_id|reply_to_entry_id|reply_capability_id|local_reply_door|mention_ordinal|link_id|snapshot_id|reply_ready|entry_ref|delivery_state|capability_state|request_id|provider_id|message_id|expires_at_ms)\b/;
 /** Provenance wire names the adapter must read itself, so no component has to. */
 const ADAPTER_PROVENANCE_FIELDS = ["reply_to_entry_id", "reply_capability_id", "local_reply_door"];
 
@@ -58,6 +58,21 @@ describe("core comments boundary", () => {
       .filter((entry) => /\.(ts|tsx)$/.test(entry))
       .filter((entry) => /@\/ui\/features|@\/ports\/comments|features\/comments/.test(read(`src/ui/extensions/action-board/${entry}`)));
     expect(actionBoard).toEqual([]);
+  });
+
+  it("gets delivery from the extension host as one named hook, and imports no host itself", () => {
+    const host = read("src/ui/extensions/host.ts");
+    const fromDelivery = [
+      ...host.matchAll(/export\s*(\*|\{[^}]*\})\s*from\s*["']@\/stores\/extensions\/commentDelivery["']/g),
+    ];
+    expect(fromDelivery.map((match) => match[1].replace(/[{}\s]/g, ""))).toEqual(["useProjectCommentDelivery"]);
+    // Core comments code reads a CommentDelivery; it never builds one.
+    const offenders = coreFiles({ tests: true })
+      .filter((file) => file !== "src/ui/features/comments/commentsBoundary.test.ts")
+      .filter((file) =>
+        /from\s+["']@\/stores\/extensions|registerManifestPlugins|ProjectIntegrationPort/.test(read(file)),
+      );
+    expect(offenders).toEqual([]);
   });
 
   it("draws author avatars only through the design-layer identicon primitive, never a plugin door", () => {

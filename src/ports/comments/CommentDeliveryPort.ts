@@ -1,0 +1,43 @@
+// Where a subject's comments can be sent (contract C40, "Sending to an
+// agent"). The HOST builds it from the subject's project runtime links and
+// the provider that links them (C35 `commentDelivery`); core comments code
+// only reads it and never imports a provider, plugin or host module.
+import type { CommentRecipientInput } from "./CommentsPort";
+
+/** One linked agent a comment can be sent to: one project runtime link. */
+export type CommentDeliveryTarget = {
+  /** The runtime link's id: the stable key of this target. */
+  linkId: string;
+  /** Display name: the provider's current name, else the link's stored label. */
+  label: string;
+  /** The exact runtime-link identity, copied verbatim (the C39 recipient). */
+  recipient: CommentRecipientInput;
+  /** Presence as the provider projects it. Shown; never a reason to send or not. */
+  state: "online" | "offline" | "unavailable" | "unresolved";
+};
+
+/**
+ * A provider's answer for one send. `accepted` carries the receipt (the
+ * host stamps `providerId` from its own registry); `refused` sent nothing;
+ * `unknown` may have sent (a retry with the same key is safe).
+ */
+export type CommentDeliveryOutcome =
+  | { status: "accepted"; providerId: string; messageId: string }
+  | { status: "refused" | "unknown"; reason: string };
+
+export type CommentDelivery = {
+  /** The subject project's linked agents, in stored order. */
+  targets: readonly CommentDeliveryTarget[];
+  /**
+   * The target the task's assignee names exactly (by its target id), else
+   * `null`. Names never match. Preselected, and always shown before sending.
+   */
+  assigneeLinkId: string | null;
+  /** Why there is nothing to send to (no project, no linked agent), else `null`. */
+  unavailableReason: string | null;
+  /** Send the exact text to one target; `key` is stable per admitted recipient. */
+  send(
+    target: CommentDeliveryTarget,
+    message: { text: string; key: string },
+  ): Promise<CommentDeliveryOutcome>;
+};

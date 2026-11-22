@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { describe, expect, it } from "vitest";
-import { vimCoreGuard } from "../../../vite/vimCoreGuard";
+import { VIM_PACKAGES, installedAdapterEntry, vimCoreGuard } from "../../../vite/vimCoreGuard";
 import { provenance } from "../verifier.mjs";
-import { REPO } from "./fixtureTree";
+import { REPO, fixtureTree } from "./fixtureTree";
 
 // A real dev server (middleware mode, no websocket or watcher) on the actual
 // vite.config.ts. What the browser would receive is followed import by import:
@@ -97,7 +97,28 @@ describe("the Vite vim core guard (real dev server)", () => {
     expectApprovedServed(await withServer(serve(), servedChain, path.join(REPO, "node_modules", ".vite")));
   }, 120000);
 
-  it("refuses a wrong core target in dev", async () => {
+  it("vim off: the editor's own modules transform and no vim module is loaded", async () => {
+    // Discovery off: transforming the editor would otherwise start optimizing every app dependency.
+    const quiet = createServer({
+      configFile: path.join(REPO, "vite.config.ts"),
+      root: REPO,
+      logLevel: "silent",
+      appType: "custom",
+      cacheDir: mkdtempSync(path.join(tmpdir(), "lens-vim-serve-cache-")),
+      optimizeDeps: { noDiscovery: true, entries: [] },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    });
+    await withServer(quiet, async (server) => {
+      const viewer = await server.transformRequest("/src/ui/features/editor/CodeMirrorViewer.tsx");
+      const vimFile = await server.transformRequest("/src/ui/features/editor/vim.ts");
+      expect(viewer!.code.length).toBeGreaterThan(0);
+      expect(vimFile!.code).toMatch(/import\(\s*["'][^"']*@replit\/codemirror-vim/);
+      const adapter = server.moduleGraph.getModuleById(installedAdapterEntry(REPO));
+      expect(adapter?.transformResult ?? null).toBeNull();
+    });
+  }, 120000);
+
+  it("a wrong core target is refused when vim is requested: the adapter request gets the refusal module", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "lens-vim-wrong-"));
     const wrong = path.join(dir, "vim.js");
     writeFileSync(wrong, "export function initVim() { return {}; }\n");
@@ -108,9 +129,59 @@ describe("the Vite vim core guard (real dev server)", () => {
         return id === "@replit/codemirror-vim-core" ? wrong : null;
       },
     };
-    await expect(
-      withServer(serve({ cacheDir: mkdtempSync(path.join(tmpdir(), "lens-vim-serve-cache-")), plugins: [redirect] }), servedChain),
-    ).rejects.toThrow(/unapproved core/);
+    await withServer(serve({ cacheDir: mkdtempSync(path.join(tmpdir(), "lens-vim-serve-cache-")), plugins: [redirect] }), async (server) => {
+      const entry = await server.transformRequest(ENTRY_URL);
+      const adapter = await server.transformRequest(importedUrl(entry!.code, "/@replit/codemirror-vim/"));
+      expect(adapter!.code).toContain("Vim keys are unavailable");
+      expect(adapter!.code).toMatch(/unapproved core/);
+      expect(adapter!.code).not.toContain("initVim");
+    });
+  }, 120000);
+
+  // A dev server whose guard root is an unverified install (a pnpm marker) or
+  // a tree without vim: it starts, the editor transforms, and only a request
+  // of vim itself gets the refusal module (adapter and direct core requests).
+  function bareServer(guardRoot: string, root = REPO) {
+    return createServer({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      appType: "custom",
+      cacheDir: mkdtempSync(path.join(tmpdir(), "lens-vim-serve-cache-")),
+      optimizeDeps: { exclude: VIM_PACKAGES, noDiscovery: true },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      plugins: [vimCoreGuard({ root: guardRoot, previewBuild: true })],
+    });
+  }
+
+  it("an unverified install: the server starts, and adapter and direct core requests get the refusal module", async () => {
+    const guardRoot = fixtureTree();
+    mkdirSync(path.join(guardRoot, "node_modules/.pnpm"));
+    await withServer(bareServer(guardRoot), async (server) => {
+      const lazy = await server.transformRequest("/vendor/codemirror-vim-core/test/fixtures/lazy-entry.js");
+      expect(lazy!.code).toContain("import(");
+      const adapter = await server.transformRequest("/node_modules/@replit/codemirror-vim/dist/index.js");
+      expect(adapter!.code).toContain("Vim keys are unavailable");
+      expect(adapter!.code).toMatch(/not an npm install/);
+      const core = await server.transformRequest("/node_modules/@replit/codemirror-vim-core/vim.js");
+      expect(core!.code).toContain("Vim keys are unavailable");
+      expect(core!.code).not.toContain("initVim");
+    });
+  }, 120000);
+
+  it("a tree without vim: the lazy import still transforms, and requesting it gives the refusal module", async () => {
+    const bare = mkdtempSync(path.join(tmpdir(), "lens-vim-missing-"));
+    writeFileSync(path.join(bare, "entry.js"), 'export const loadVim = () => import("@replit/codemirror-vim");\n');
+    writeFileSync(path.join(bare, "package.json"), JSON.stringify({ name: "missing-vim", private: true }));
+    await withServer(bareServer(bare, bare), async (server) => {
+      const entry = await server.transformRequest("/entry.js");
+      const url = [...entry!.code.matchAll(/import\(\s*["']([^"']+)["']/g)].map((m) => m[1])[0];
+      expect(url).toContain("lens-vim-unavailable");
+      // The dev server's request middleware unwraps /@id/__x00__ to the virtual id.
+      const refused = await server.transformRequest(url.replace(/^\/@id\/__x00__/, "\0"));
+      expect(refused!.code).toContain("Vim keys are unavailable");
+      expect(refused!.code).toMatch(/not installed in this tree/);
+    });
   }, 120000);
 
   it("refuses to serve when the vim packages are not excluded from pre-bundling", async () => {

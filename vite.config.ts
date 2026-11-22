@@ -47,7 +47,12 @@ export default defineConfig(async ({ command }) => ({
     ),
   },
   base: "./",
-  plugins: [vimCoreGuard({ root: realpathSync(__dirname) }), lensDevIdentityPlugin(), react(), inspectorPlugin()],
+  plugins: [
+    vimCoreGuard({ root: realpathSync(__dirname), previewBuild: editorPreviewBuild(command) }),
+    lensDevIdentityPlugin(),
+    react(),
+    inspectorPlugin(),
+  ],
   build: {
     minify: preserveLoggingBuild ? false : "esbuild",
     sourcemap: preserveLoggingBuild,

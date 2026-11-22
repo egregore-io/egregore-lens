@@ -11,6 +11,7 @@ vi.mock("@/stores/userActions/userActionErrors", async (importOriginal) => {
   return { ...actual, surfaceUserActionError: vi.fn(actual.surfaceUserActionError) };
 });
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { recentInteractions } from "@/lib/interactionLog";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import { projectIntegrationViewRef } from "@/ui/extensions/projects-dashboard/projectIntegrationNavigation";
 import { useProjectLinkedFleet } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
@@ -3101,6 +3102,31 @@ describe("project integration open admission (C35)", () => {
     expect(mounted.spies.record).not.toHaveBeenCalled();
     expect(uncaught).not.toHaveBeenCalled();
     expectOneLoudRefusal();
+  });
+
+  it.each([
+    ["a non-string value", { zzDistinctParamKey42zz: 7 }],
+    ["an over-long value", { zzDistinctParamKey42zz: "v".repeat(4097) }],
+  ])("never echoes the provider's param key for %s, in the report or the log", async (_label, params) => {
+    await readyProvider();
+    providerOpen = () => ({ ...valid(), params });
+    const info = vi.spyOn(console, "info");
+    try {
+      expect(contribution().open(INPUT)).toBeNull();
+      expectOneLoudRefusal();
+      const [error, options] = openReports()[0]!;
+      expect((error as Error).message).not.toContain("zzDistinctParamKey42zz");
+      expect(JSON.stringify(options.details)).not.toContain("zzDistinctParamKey42zz");
+      // The refusal WAS logged; the key is not in it.
+      const logged = recentInteractions(400).filter(
+        (entry) => entry.message === `${OPEN_ACTION}:error`,
+      );
+      expect(logged.length).toBeGreaterThan(0);
+      expect(JSON.stringify(recentInteractions(400))).not.toContain("zzDistinctParamKey42zz");
+      expect(JSON.stringify(info.mock.calls)).not.toContain("zzDistinctParamKey42zz");
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("never reflects provider-supplied ids in a refusal", async () => {

@@ -1452,10 +1452,10 @@ function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
     }
     const value = (params as Record<string, unknown>)[key];
     if (typeof value !== "string") {
-      return { ok: false, reason: `returned a non-string param ${JSON.stringify(key)}` };
+      return { ok: false, reason: "returned a non-string param" };
     }
     if (value.length > MAX_OPEN_TARGET_PARAM_VALUE_LENGTH) {
-      return { ok: false, reason: `returned an over-long param ${JSON.stringify(key)}` };
+      return { ok: false, reason: "returned an over-long param value" };
     }
     entries.push([key, value]);
   }

@@ -309,8 +309,9 @@ seat (`ProjectIntegrationContribution.open`) returns the admitted target or
   The report is a host-created `Error` with a fixed reason and the manifest's
   own ids only: a thrown value is never passed on, formatted, logged or kept
   (so a revoked Proxy, a Symbol or an object whose `message` or `toString`
-  throws cannot break reporting), and provider-supplied extension or surface
-  ids are never echoed. Both callers, the dashboard Bento and the Fleet, then
+  throws cannot break reporting), and nothing the provider supplied (an
+  extension or surface id, a param name or value) is echoed into the report
+  or the log. Both callers, the dashboard Bento and the Fleet, then
   open nothing, record no history and report nothing more. A ready
   provider's output never falls back to the provider's home.
 - **Unchanged.** The not-ready fallback (the provider's first declared surface

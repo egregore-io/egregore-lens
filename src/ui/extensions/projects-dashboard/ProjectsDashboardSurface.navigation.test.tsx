@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,8 @@ const {
   mockRemoveScopedRuntimeLink,
   runtimeStub,
   decisionsReader,
+  mockLinkFolder,
+  mockAddResource,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -34,17 +36,21 @@ const {
   mockRemoveScopedRuntimeLink: vi.fn(),
   runtimeStub: { current: null as unknown },
   decisionsReader: { current: null as unknown },
+  mockLinkFolder: vi.fn(),
+  mockAddResource: vi.fn(),
 }));
 
 vi.mock("@/runtime", () => ({
   useLensRuntime: () => {
     runtimeStub.current ??= {
       projects: {
-        addResource: vi.fn(),
+        addResource: mockAddResource,
         removeResource: vi.fn(),
+        linkFolder: mockLinkFolder,
         addScopedRuntimeLink: mockAddScopedRuntimeLink,
         removeScopedRuntimeLink: mockRemoveScopedRuntimeLink,
       },
+      windows: { pickFolderPath: vi.fn(async () => undefined) },
     };
     return runtimeStub.current;
   },
@@ -55,6 +61,9 @@ vi.mock("@/ui/design/primitives", () => ({
     React.createElement("button", props, children),
   Textarea: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
     React.createElement("textarea", props),
+  Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>((props, ref) =>
+    React.createElement("input", { ...props, ref }),
+  ),
   Disclosure: ({ label, children }: { label: React.ReactNode; children: React.ReactNode }) =>
     React.createElement("details", null, React.createElement("summary", null, label), children),
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
@@ -147,6 +156,7 @@ vi.mock("@/ui/extensions/host", async () => {
   };
 });
 
+import { pickFolderPath, projectGitChanges, readProjectDashboardLayout } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 describe("ProjectsDashboardSurface navigation", () => {
@@ -178,6 +188,8 @@ describe("ProjectsDashboardSurface navigation", () => {
     storageState.clear();
     projectIntegrations.splice(0);
     decisionsReader.current = null;
+    mockLinkFolder.mockReset();
+    mockAddResource.mockReset();
   });
 
   it("shows Overview/Metrics and keeps only one project bento expanded", async () => {
@@ -461,6 +473,122 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(tab.textContent).toBe("Decisions?");
     fireEvent.click(tab);
     expect(screen.getByRole("alert").textContent).toContain("Decisions are not available in this window.");
+  });
+
+  it("lists linked repos in the REPOS panel and the header strip, and links through the host only", async () => {
+    const workspace = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      project_id: "project-1",
+      kind,
+      label: id,
+      uri: `file:///home/u/${id}`,
+      path: `/home/u/${id}`,
+      external_source: null,
+      external_id: null,
+      role: "supporting",
+      trust_level: "ask",
+      created_at: 1,
+      updated_at: 1,
+      metadata: {},
+      ...extra,
+    });
+    const detail = {
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "ask" },
+      },
+      resources: [workspace("lens", "repo"), workspace("notes", "folder"), workspace("nerve", "folder", { role: "internal" })],
+      runtime_links: [],
+      sessions: [],
+    };
+    mockGetProject.mockResolvedValue(detail);
+    mockLinkFolder.mockResolvedValue({ status: "linked", resource: workspace("egregore", "repo"), detail });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const repos = await screen.findByRole("article", { name: "Repos" });
+    await waitFor(() => expect(within(repos).getByRole("heading", { name: "2 linked" })).toBeTruthy());
+    const rows = within(repos).getAllByRole("listitem").map((row) => row.textContent ?? "");
+    expect(rows).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);
+    // One source of truth: the header strip shows the same rows with the same chip.
+    const strip = document.querySelector(".lens-projects-repo-strip") as HTMLElement;
+    expect(within(strip).getByRole("img", { name: "Repository" })).toBeTruthy();
+    expect(strip.textContent).toContain("notes");
+    expect(strip.textContent).not.toContain("nerve");
+
+    const reads = mockGetProject.mock.calls.length;
+    fireEvent.click(within(repos).getByRole("button", { name: "Link repo" }));
+    const input = within(repos).getByRole("textbox", { name: "Folder path" });
+    fireEvent.change(input, { target: { value: "/home/u/Projects/egregore" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/Projects/egregore"));
+    await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(reads));
+
+    vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/picked");
+    fireEvent.click(screen.getByRole("button", { name: "+ attach folder" }));
+    await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/picked"));
+    // The host decides repo or folder: nothing here runs git or writes a resource directly.
+    expect(projectGitChanges).not.toHaveBeenCalled();
+    expect(mockAddResource).not.toHaveBeenCalled();
+  });
+
+  it("shows the nerve center as one compact row that copies its path instead of printing it", async () => {
+    const root = "/home/u/.local/state/lens-projects-dev/projects/58838ccc278b435c9cb1a7142f505dad";
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.mocked(readProjectDashboardLayout).mockResolvedValueOnce({ content: null, path: `${root}/ui/dashboard.json` } as never);
+    mockGetProject.mockResolvedValue(null);
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const copy = await screen.findByRole("button", { name: "Copy nerve center path" });
+    const row = copy.closest(".lens-projects-nerve") as HTMLElement;
+    expect(row.textContent).toContain("Nerve center");
+    expect(row.textContent).not.toContain(root);
+    expect(row.textContent).not.toContain("shared by the fleet");
+    expect(within(row).getByRole("button", { name: /Open folder/ })).toBeTruthy();
+    // The explanation is kept for hover and assistive technology.
+    expect(document.getElementById(copy.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Shared by the fleet and every session's .internal",
+    );
+    await act(async () => {
+      fireEvent.click(copy);
+    });
+    expect(writeText).toHaveBeenCalledWith(root);
   });
 
   it("renders the Concept B aggregate without the legacy widget host", async () => {

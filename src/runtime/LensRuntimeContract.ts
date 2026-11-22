@@ -145,6 +145,8 @@ export interface LensProjectsRuntime {
   replyComment: typeof Domain.replyProjectPlanComment;
   resolveComment: typeof Domain.resolveProjectPlanComment;
   addResource: typeof Domain.addProjectResource;
+  /** Link a local directory (C44): host-validated, repo or folder decided by the host. */
+  linkFolder: typeof Domain.linkProjectFolder;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
   addRuntimeLink: typeof Domain.addProjectRuntimeLink;

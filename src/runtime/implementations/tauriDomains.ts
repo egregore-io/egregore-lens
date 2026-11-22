@@ -1778,6 +1778,55 @@ export async function addProjectResource(
   return invokeBackend<ProjectResource>("projects.add_project_resource", { project_id, ...input });
 }
 
+/**
+ * `linked`: a new row. `already_linked`: the same directory (by real path)
+ * was linked to this project already; `resource` is that row (C44).
+ */
+export interface ProjectFolderLinkResult {
+  status: "linked" | "already_linked";
+  resource: ProjectResource;
+  detail: ProjectDetail;
+}
+
+function projectFolderLinkResult(raw: unknown): ProjectFolderLinkResult {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const resource =
+    record?.resource && typeof record.resource === "object"
+      ? (record.resource as Record<string, unknown>)
+      : null;
+  if (
+    !record ||
+    (record.status !== "linked" && record.status !== "already_linked") ||
+    !resource ||
+    typeof resource.id !== "string" ||
+    resource.id === "" ||
+    (resource.kind !== "repo" && resource.kind !== "folder") ||
+    !record.detail ||
+    typeof record.detail !== "object"
+  ) {
+    throw new Error("invalid project folder link result");
+  }
+  return {
+    status: record.status,
+    resource: record.resource as ProjectResource,
+    detail: record.detail as ProjectDetail,
+  };
+}
+
+/**
+ * Link a local directory to a project (C44). The host validates the path
+ * (absolute, existing, a directory) and records a directory with a `.git`
+ * entry as a repo; this sends only the project and the path.
+ */
+export async function linkProjectFolder(
+  project_id: string,
+  path: string,
+): Promise<ProjectFolderLinkResult> {
+  return projectFolderLinkResult(
+    await invokeBackend<unknown>("projects.link_project_folder", { project_id, path }),
+  );
+}
+
 export async function updateProjectResource(
   resource_id: string,
   patch: Partial<

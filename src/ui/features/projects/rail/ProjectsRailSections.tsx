@@ -478,7 +478,9 @@ export function ProjectsRailSections({
  * focus in an active window (keyboard activation, or a click that focused
  * it), focus moves to the scoped view's project button as soon as that view
  * commits, unless focus has meanwhile gone anywhere else. A click that left
- * focus elsewhere, or an inactive window, moves nothing.
+ * focus elsewhere, or an inactive window, moves nothing. The window is
+ * checked again at the transfer: if it lost focus after the pick, the move is
+ * discarded and not replayed when the window returns.
  */
 function useProjectRowFocusHandoff(
   scopedProjectId: string | null,
@@ -493,7 +495,10 @@ function useProjectRowFocusHandoff(
     const focused = document.activeElement;
     if (scopedProjectId === pending.projectId && projectButtonRef.current) {
       pendingRef.current = null;
-      if (!focused || focused === document.body || focused === pending.row) {
+      if (
+        document.hasFocus() &&
+        (!focused || focused === document.body || focused === pending.row)
+      ) {
         projectButtonRef.current.focus();
       }
       return;

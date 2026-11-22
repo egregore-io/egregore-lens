@@ -177,6 +177,20 @@ describe("default rail project rows", () => {
 describe("focus after a rail row opens its project", () => {
   type SwapState = { scopeProject: ProjectMeta | null; homeActive: boolean };
 
+  // Whether the window is active. jsdom's document.hasFocus() reports whether
+  // an element holds focus (it turns false once the focused row is removed),
+  // not window activity, so these tests model the window explicitly.
+  let windowActive = true;
+  let hasFocus: { mockRestore(): void } | null = null;
+  beforeEach(() => {
+    windowActive = true;
+    hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => windowActive);
+  });
+  afterEach(() => {
+    hasFocus?.mockRestore();
+    hasFocus = null;
+  });
+
   function SwapHost({ start, onOpened }: { start: SwapState; onOpened?: () => void }) {
     const [state, setState] = React.useState<SwapState>(start);
     return rail({
@@ -260,14 +274,39 @@ describe("focus after a rail row opens its project", () => {
     render(<SwapHost start={{ scopeProject: null, homeActive: false }} />);
     const row = screen.getByRole("button", { name: /^Other/ });
     act(() => row.focus());
-    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
-    try {
-      act(() => pressOnFocused("Enter"));
-    } finally {
-      hasFocus.mockRestore();
-    }
+    windowActive = false;
+    act(() => pressOnFocused("Enter"));
     const chip = screen.getByRole("button", { name: "Other" });
     expect(chip.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).not.toBe(chip);
+  });
+
+  it("discards the move when the window loses focus before the project view commits, and does not replay it", () => {
+    const view = render(
+      <SwapHost
+        start={{ scopeProject: null, homeActive: false }}
+        onOpened={() => {
+          windowActive = false;
+        }}
+      />,
+    );
+    const row = screen.getByRole("button", { name: /^Other/ });
+    act(() => row.focus());
+    // Picked in an active window; it goes inactive before the view commits.
+    act(() => pressOnFocused("Enter"));
+    const chip = screen.getByRole("button", { name: "Other" });
+    expect(chip.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).not.toBe(chip);
+
+    // The window is active again and the rail renders again: still no move.
+    windowActive = true;
+    act(() => {
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+    view.rerender(
+      <SwapHost start={{ scopeProject: null, homeActive: false }} onOpened={() => undefined} />,
+    );
+    expect(screen.getByRole("button", { name: "Other" })).toBe(chip);
     expect(document.activeElement).not.toBe(chip);
   });
 });

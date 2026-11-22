@@ -5,6 +5,7 @@ export type {
   ProjectDocsListResult,
   ProjectDocSummary,
   ProjectDetail,
+  ProjectFolderLinkResult,
   ProjectGitChange,
   ProjectGitChangesResult,
   ProjectStatusDigestResult,

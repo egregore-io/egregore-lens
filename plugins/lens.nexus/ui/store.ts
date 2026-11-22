@@ -233,9 +233,12 @@ export class NexusStore {
     });
   }
 
+  /** `expectedGatewayUrl`: a linked thread's captured Gateway. The backend
+   * refuses the read unless it is exactly the Gateway it resolves to. */
   async threadHistory(
     name: string,
     limit?: number,
+    expectedGatewayUrl?: string,
   ): Promise<
     readonly {
       messageId?: string | null;
@@ -271,7 +274,11 @@ export class NexusStore {
         last_reply_at?: unknown;
         lastAt?: unknown;
       }[];
-    }>("thread_history", limit === undefined ? { name } : { name, limit });
+    }>("thread_history", {
+      name,
+      ...(limit === undefined ? {} : { limit }),
+      ...(expectedGatewayUrl === undefined ? {} : { expectedGatewayUrl }),
+    });
     return result.entries;
   }
 

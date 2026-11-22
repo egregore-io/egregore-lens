@@ -14,10 +14,11 @@ import {
   isLivePresence,
   visibleMembers,
   type NexusMember,
+  type NexusThread,
 } from "./model";
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
-import { exactAgentSideChatTarget } from "./exactAgentSideChat";
+import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -27,19 +28,20 @@ import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 //   The saved link is agent-level. Open resolves that exact agentId in the
 //   CURRENT roster of the SAME source and captures its then-current session.
 //   Names are labels only and never used for matching.
-// - `nexus-thread`: target = the thread name. Stored thread links are listed,
-//   but thread history, posts and the thread conversation are NOT source-
-//   fenced end to end yet (the thread routes have no Gateway check in the
-//   Python backend). Until they are, a linked thread is never opened,
-//   previewed or matched from here: it reads THREAD_LINK_UNAVAILABLE and
-//   `open` returns the Nexus home. There is no "Link thread" control.
+// - `nexus-thread`: target = the thread's exact NAME, the only identifier the
+//   Gateway exposes for a thread (its internal id is not on the wire). A link
+//   resolves only on the SAME source, to the one thread of that exact name
+//   in the current list; it is never matched by a near name. Open returns the
+//   thread as its own right-panel tab bound to {Gateway, name}; the side
+//   conversation reads, posts and subscribes through the backend's source-
+//   fenced thread routes (expectedGatewayUrl). A renamed thread no longer
+//   resolves (relink it); a thread deleted and re-created under the same name
+//   on the same Gateway is not told apart.
 // A null source (legacy row) is "unresolved": shown, never matched by name,
 // never opened, never removed from here.
 
 export const NEXUS_AGENT_LINK_KIND = "nexus-agent";
 export const NEXUS_THREAD_LINK_KIND = "nexus-thread";
-export const THREAD_LINK_UNAVAILABLE =
-  "Linked thread — opening is unavailable until this Gateway check is supported";
 const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_INTEGRATION_ID = "nexus";
 const SOURCE_MAX = 512;
@@ -68,6 +70,7 @@ export type ProjectNexusUi = {
 
 export type NexusLinkResolution =
   | { state: "resolved"; kind: "nexus-agent"; member: NexusMember; gatewayUrl: string }
+  | { state: "resolved"; kind: "nexus-thread"; thread: NexusThread; gatewayUrl: string }
   | { state: "unavailable"; reason: string }
   | { state: "unresolved" };
 
@@ -114,10 +117,6 @@ export function resolveNexusLink(
 ): NexusLinkResolution {
   // `undefined` covers a host older than C35 that sends no source at all.
   if (link.source === null || link.source === undefined) return { state: "unresolved" };
-  // Refused, not matched: thread routes cannot be fenced by source yet.
-  if (link.kind === NEXUS_THREAD_LINK_KIND) {
-    return { state: "unavailable", reason: THREAD_LINK_UNAVAILABLE };
-  }
   const status = snapshot.status;
   const gatewayUrl = status?.connected ? status.gatewayUrl : null;
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) {
@@ -139,6 +138,12 @@ export function resolveNexusLink(
       return { state: "unavailable", reason: "No current session" };
     }
     return { state: "resolved", kind: NEXUS_AGENT_LINK_KIND, member, gatewayUrl };
+  }
+  if (link.kind === NEXUS_THREAD_LINK_KIND) {
+    const matches = snapshot.threads.filter((thread) => thread.name === link.target_id);
+    if (matches.length === 0) return { state: "unavailable", reason: "Not on this Gateway" };
+    if (matches.length > 1) return { state: "unavailable", reason: "More than one thread of this name" };
+    return { state: "resolved", kind: NEXUS_THREAD_LINK_KIND, thread: matches[0]!, gatewayUrl };
   }
   return { state: "unavailable", reason: "Not a Nexus link" };
 }
@@ -189,8 +194,16 @@ export function openProjectNexusLink(
   const link = (input.runtimeLinks ?? []).find((candidate) => candidate.id === input.selectedId);
   if (!link || link.project_id !== input.projectId || !isNexusLinkKind(link.kind)) return home;
   const resolution = resolveNexusLink(link, snapshot);
-  // Only an exactly resolved AGENT link opens; thread links never resolve.
+  // Only an exactly resolved link opens.
   if (resolution.state !== "resolved") return home;
+  // A thread opens as its own RIGHT-panel tab, one per exact Gateway + name;
+  // the dashboard stays in the centre.
+  if (resolution.kind === NEXUS_THREAD_LINK_KIND) {
+    return exactThreadSideChatTarget(
+      { gatewayUrl: resolution.gatewayUrl, thread: resolution.thread.name },
+      input.projectId,
+    );
+  }
   // The agent's chat opens as its own RIGHT-panel tab, one per exact
   // Gateway + agent + session; the dashboard stays in the centre.
   const { member, gatewayUrl } = resolution;
@@ -285,7 +298,11 @@ export function ProjectNexusIntegrationView({
   );
   const { agents, threads } = projectNexusLinks(runtimeLinks, snapshot, projectId);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [threadNotice, setThreadNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
+  // The thread section has its own in-flight state, so an agent write never
+  // relabels the thread control (and the other way round).
+  const [threadPending, setThreadPending] = useState(false);
 
   useEffect(() => {
     if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
@@ -300,6 +317,18 @@ export function ProjectNexusIntegrationView({
     const result = await runtimeLinkActions.remove({ id: link.id });
     setPending(false);
     setNotice(result.status === "committed" ? null : refusalNotice(result, "remove", label));
+  };
+
+  const removeThread = async (link: ProjectIntegrationRuntimeLink, label: string) => {
+    if (!runtimeLinkActions || threadPending) return;
+    setThreadPending(true);
+    setThreadNotice(null);
+    // One call per click; an unknown outcome is reported, never retried.
+    const result = await runtimeLinkActions.remove({ id: link.id });
+    setThreadPending(false);
+    setThreadNotice(
+      result.status === "committed" ? null : refusalNotice(result, "remove", label, "thread"),
+    );
   };
 
   return (
@@ -352,19 +381,45 @@ export function ProjectNexusIntegrationView({
         {threads.length === 0 ? (
           <div className="nx-project-empty">No Nexus threads are linked to this project.</div>
         ) : (
-          // Linked threads are listed only: no selection, open or preview
-          // until thread routes are source-fenced (see THREAD_LINK_UNAVAILABLE).
-          <div className="nx-project-thread-list">
+          // Selecting a resolved row asks the host to open the thread as its
+          // own right-panel tab (C35 side target); the panel reads no history.
+          <ul className="nx-project-link-list">
             {threads.map(({ link, resolution }) => (
-              <div key={link.id} className="nx-project-link-unavailable">
-                <span>{link.target_id}</span>
-                <span className="nx-project-link-state" data-state={resolution.state}>
-                  {resolutionText(resolution)}
-                </span>
-              </div>
+              <LinkedThreadRow
+                key={link.id}
+                link={link}
+                resolution={resolution}
+                selected={selectedId === link.id}
+                onSelect={onSelect}
+                onRemove={
+                  runtimeLinkActions && removableHere(link)
+                    ? (label) => void removeThread(link, label)
+                    : undefined
+                }
+                pending={threadPending}
+              />
             ))}
-          </div>
+          </ul>
         )}
+        {runtimeLinkActions ? (
+          <LinkThreadControl
+            actions={runtimeLinkActions}
+            linkedThreadNames={threads
+              .filter(({ link }) => link.source !== null)
+              .filter(({ link }) => link.source === snapshot.status?.gatewayUrl)
+              .map(({ link }) => link.target_id)}
+            pending={threadPending}
+            setPending={setThreadPending}
+            setNotice={setThreadNotice}
+            snapshot={snapshot}
+            ui={ui}
+          />
+        ) : null}
+        {threadNotice ? (
+          <div className="nx-project-notice" data-tone={threadNotice.tone} role={threadNotice.tone}>
+            {threadNotice.text}
+          </div>
+        ) : null}
       </section>
     </div>
   );
@@ -373,7 +428,9 @@ export function ProjectNexusIntegrationView({
 function resolutionText(resolution: NexusLinkResolution): string {
   if (resolution.state === "unresolved") return UNRESOLVED_COPY;
   if (resolution.state === "unavailable") return resolution.reason;
-  return resolution.kind === NEXUS_AGENT_LINK_KIND ? resolution.member.presence : "";
+  if (resolution.kind === NEXUS_AGENT_LINK_KIND) return resolution.member.presence;
+  const count = resolution.thread.members.length;
+  return count === 1 ? "1 member" : `${count} members`;
 }
 
 function removableHere(link: ProjectIntegrationRuntimeLink): boolean {
@@ -588,17 +645,220 @@ function LinkAgentControl({
   );
 }
 
+function storedThreadLabel(link: ProjectIntegrationRuntimeLink): string {
+  // The thread's name is its display title; a row made outside this panel
+  // may carry no label, and then the stored name is shown.
+  const label = link.metadata?.label;
+  return typeof label === "string" && label.trim() ? label : link.target_id;
+}
+
+function LinkedThreadRow({
+  link,
+  resolution,
+  selected,
+  onSelect,
+  onRemove,
+  pending,
+}: {
+  link: ProjectIntegrationRuntimeLink;
+  resolution: NexusLinkResolution;
+  selected: boolean;
+  onSelect(id: string): void;
+  onRemove?: (label: string) => void;
+  pending: boolean;
+}) {
+  const resolved =
+    resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
+      ? resolution.thread
+      : null;
+  const label = `#${resolved ? resolved.name : storedThreadLabel(link)}`;
+  const stateText = resolutionText(resolution);
+  const external = link.source !== null && link.provider_id === null;
+  return (
+    <li className="nx-project-link-row">
+      {resolved ? (
+        <button
+          type="button"
+          className="nx-project-link-main"
+          aria-pressed={selected}
+          aria-label={`${label}, ${stateText}`}
+          onClick={() => onSelect(link.id)}
+        >
+          <span className="nx-project-link-name">{label}</span>
+          <span className="nx-project-link-state" data-state="resolved">
+            {stateText}
+          </span>
+        </button>
+      ) : (
+        <div className="nx-project-link-main nx-project-link-unavailable">
+          <span className="nx-project-link-name">{label}</span>
+          <span className="nx-project-link-state" data-state={resolution.state}>
+            {stateText}
+          </span>
+        </div>
+      )}
+      {external ? <span className="nx-project-link-note">Linked outside this panel</span> : null}
+      {onRemove ? (
+        <button
+          type="button"
+          className="nx-project-link-remove"
+          aria-label={`Unlink ${label}`}
+          disabled={pending}
+          onClick={() => onRemove(label)}
+        >
+          Unlink
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+/** The picker filter appears only above this many threads. */
+const THREAD_FILTER_THRESHOLD = 8;
+
+function threadOptions(snapshot: NexusSnapshot, exclude: ReadonlySet<string>): string[] {
+  // Names only: the name is the thread's only Gateway identifier, and the
+  // Gateway keeps names unique.
+  const names = new Set<string>();
+  for (const thread of snapshot.threads) {
+    if (typeof thread.name !== "string" || thread.name.trim().length === 0) continue;
+    if (!exclude.has(thread.name)) names.add(thread.name);
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+
+function LinkThreadControl({
+  actions,
+  linkedThreadNames,
+  pending,
+  setPending,
+  setNotice,
+  snapshot,
+  ui,
+}: {
+  actions: ProjectRuntimeLinkActions;
+  linkedThreadNames: readonly string[];
+  pending: boolean;
+  setPending(pending: boolean): void;
+  setNotice(notice: Notice | null): void;
+  snapshot: NexusSnapshot;
+  ui: ProjectNexusUi;
+}) {
+  const [choice, setChoice] = useState("");
+  const [filter, setFilter] = useState("");
+  const linked = useMemo(() => new Set(linkedThreadNames), [linkedThreadNames]);
+  const all = threadOptions(snapshot, linked);
+  const filtering = all.length > THREAD_FILTER_THRESHOLD;
+  const needle = filtering ? filter.trim().toLocaleLowerCase() : "";
+  const options = needle ? all.filter((name) => name.toLocaleLowerCase().includes(needle)) : all;
+  const status = snapshot.status;
+  const connected = status?.connected === true;
+  const sourceProblem = connected ? gatewaySourceProblem(status?.gatewayUrl) : null;
+  // The Gateway-level reasons are already shown once by the agent control
+  // above; here they only disable the control (and explain on hover).
+  const gatewayReason = !status
+    ? "Checking the Nexus Gateway…"
+    : !connected
+      ? "Connect to a Nexus Gateway to link threads."
+      : sourceProblem
+        ? `This Gateway address can't be saved as a link source: ${sourceProblem}.`
+        : null;
+  const listReason =
+    gatewayReason === null && all.length === 0 ? "No other threads on this Gateway." : null;
+  const disabled = Boolean(gatewayReason || listReason);
+  const selected = options.includes(choice) ? choice : "";
+
+  const link = async () => {
+    if (pending || disabled || !selected) return;
+    // Re-read the store at the click: the source and the thread are the
+    // CURRENT ones, and the raw source is checked again before any call.
+    const current = ui.store.getSnapshot();
+    const source = current.status?.connected ? current.status.gatewayUrl : null;
+    const problem = gatewaySourceProblem(source);
+    if (problem || typeof source !== "string") {
+      setNotice({
+        tone: "alert",
+        text: `This Gateway address can't be saved as a link source: ${problem ?? "Nexus is not connected"}.`,
+      });
+      return;
+    }
+    if (!current.threads.some((thread) => thread.name === selected)) {
+      setNotice({ tone: "alert", text: "That thread is no longer on this Gateway; nothing was saved." });
+      return;
+    }
+    setPending(true);
+    setNotice(null);
+    // One call per click. An unknown outcome is reported, never retried.
+    const result = await actions.add({
+      kind: NEXUS_THREAD_LINK_KIND,
+      source,
+      targetId: selected,
+      metadata: { label: selected },
+    });
+    setPending(false);
+    if (result.status === "committed") {
+      setChoice("");
+      setFilter("");
+      setNotice({ tone: "status", text: `Linked #${selected}.` });
+      return;
+    }
+    setNotice(refusalNotice(result, "add", `#${selected}`, "thread"));
+  };
+
+  return (
+    <div className="nx-project-link-agent" title={gatewayReason ?? undefined}>
+      {filtering ? (
+        <input
+          type="search"
+          aria-label="Filter threads"
+          placeholder="Filter"
+          className="nx-project-link-agent-select"
+          disabled={disabled || pending}
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      ) : null}
+      <div className="nx-project-link-agent-row">
+        <select
+          aria-label="Thread to link"
+          className="nx-project-link-agent-select"
+          disabled={disabled || pending}
+          value={selected}
+          onChange={(event) => setChoice(event.target.value)}
+        >
+          <option value="">Choose a thread</option>
+          {options.map((name) => (
+            <option key={name} value={name}>
+              {`#${name}`}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="nx-project-link-agent-button"
+          disabled={disabled || pending || !selected}
+          onClick={() => void link()}
+        >
+          {pending ? "Linking…" : "Link thread"}
+        </button>
+      </div>
+      {listReason ? <div className="nx-project-link-agent-reason">{listReason}</div> : null}
+    </div>
+  );
+}
+
 function refusalNotice(
   result: Exclude<RuntimeLinkResult, { status: "committed" }>,
   op: "add" | "remove",
   label: string,
+  noun: "agent" | "thread" = "agent",
 ): Notice {
   const nothing = op === "add" ? "nothing was saved" : "nothing was removed";
   switch (result.code) {
     case "owner_conflict":
       return {
         tone: "alert",
-        text: "This agent is already linked to this project from somewhere else; nothing was changed.",
+        text: `This ${noun} is already linked to this project from somewhere else; nothing was changed.`,
       };
     case "not_found":
       return {
@@ -610,7 +870,7 @@ function refusalNotice(
     case "unavailable":
       return { tone: "alert", text: `Projects is unavailable; ${nothing}.` };
     case "kind_not_declared":
-      return { tone: "alert", text: `This panel is not allowed to link agents; ${nothing}.` };
+      return { tone: "alert", text: `This panel is not allowed to link ${noun}s; ${nothing}.` };
     case "retired":
       return result.committed
         ? {

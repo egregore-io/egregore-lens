@@ -73,6 +73,16 @@ async function harness(gatewayUrl = A) {
   return { ui, invoke, backend };
 }
 
+// The thread's chat is mounted and its history was read. Row bodies render
+// through the asynchronous markdown renderer, so the read itself (and its
+// captured Gateway) is the deterministic evidence, not the rendered text.
+function seeHistoryRead(invoke: ReturnType<typeof vi.fn>) {
+  return waitFor(() => {
+    expect(calls(invoke, "thread_history").length).toBeGreaterThan(0);
+    expect(document.querySelector('[data-chat-id="nexus:thread:ops"]')).not.toBeNull();
+  });
+}
+
 function calls(invoke: ReturnType<typeof vi.fn>, verb: string) {
   return invoke.mock.calls.filter(([name]) => name === verb).map(([, args]) => args as Record<string, unknown>);
 }
@@ -155,7 +165,7 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const SideChat = makeSideChat(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
 
     const reads = calls(invoke, "thread_history");
     expect(reads.length).toBeGreaterThan(0);
@@ -167,20 +177,20 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const SideChat = makeSideChat(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
 
-    fireEvent.change(screen.getByPlaceholderText("Message # ops…"), { target: { value: "hello" } });
+    fireEvent.change(await screen.findByPlaceholderText("Message # ops…"), { target: { value: "hello" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(calls(invoke, "post")).toHaveLength(1));
     expect(calls(invoke, "post")[0]).toEqual({ thread: "ops", message: "hello", expectedGatewayUrl: A });
   });
 
   it("claims no lane, so no name-only thread brief or members scope is reachable from it", async () => {
-    const { ui } = await harness();
+    const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const SideChat = makeSideChat(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
     expect(ui.activeLane()).toBeNull();
   });
 
@@ -199,7 +209,8 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     await act(async () => {
       await ui.store.refresh();
     });
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
+    expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
     expect(calls(invoke, "thread_history").every((args) => args.expectedGatewayUrl === A)).toBe(true);
   });
 
@@ -208,14 +219,14 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const SideChat = makeSideChat(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
 
     backend.gatewayUrl = B;
     await act(async () => {
       await ui.store.refresh();
     });
     expect(screen.getByTestId("nexus-linked-source-unavailable")).toBeTruthy();
-    expect(screen.queryByText(`from ${A}`)).toBeNull();
+    expect(document.querySelector("[data-chat-id]")).toBeNull();
     expect(screen.queryByPlaceholderText("Message # ops…")).toBeNull();
     expect(calls(invoke, "thread_history").every((args) => args.expectedGatewayUrl === A)).toBe(true);
   });
@@ -239,12 +250,12 @@ describe("exact thread side chat: the conversation on its captured Gateway", () 
   });
 
   it("never retitles a thread tab: the name is its identity", async () => {
-    const { ui } = await harness();
+    const { ui, invoke } = await harness();
     const opened = exactThreadSideChatTarget(OPS, "project-7");
     const updateParams = vi.fn();
     const SideChat = makeSideChat(ui);
     render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
-    await waitFor(() => expect(screen.getByText(`from ${A}`)).toBeTruthy());
+    await seeHistoryRead(invoke);
     expect(updateParams).not.toHaveBeenCalled();
   });
 });

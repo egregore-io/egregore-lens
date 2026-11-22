@@ -18,7 +18,11 @@ import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { conversationTitle } from "../runtime";
-import { classifySideChatBinding, exactAgentParamsAgree } from "../exactAgentSideChat";
+import {
+  classifySideChatBinding,
+  exactAgentParamsAgree,
+  exactThreadParamsAgree,
+} from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
@@ -103,12 +107,13 @@ export function makeConversation(
       capturedBriefGateway.current.gatewayUrl = typeof params.gatewayUrl === "string" && params.gatewayUrl
         ? params.gatewayUrl : status?.gatewayUrl ?? undefined;
     }
-    // A session pane whose params carry a Gateway is bound to that CAPTURED
-    // source: every request carries it, and the pane is usable only while
-    // the store is connected to exactly that Gateway. Without the param the
-    // pane follows the connected Gateway as before.
+    // A session or thread pane whose params carry a Gateway is bound to that
+    // CAPTURED source: every request carries it, and the pane is usable only
+    // while the store is connected to exactly that Gateway. Without the param
+    // the pane follows the connected Gateway as before (only a project open
+    // gives a thread pane a Gateway).
     const linkedGatewayUrl =
-      mode === "session" &&
+      (mode === "session" || mode === "thread") &&
       typeof params.gatewayUrl === "string" &&
       params.gatewayUrl.trim()
         ? params.gatewayUrl
@@ -130,7 +135,7 @@ export function makeConversation(
     // no controls, and nothing from the connected Gateway is shown.
     const linkedSourceBlocked =
       linkedGatewayUrl !== null &&
-      (!explicitSessionAuthority ||
+      ((mode === "session" && !explicitSessionAuthority) ||
         status?.connected !== true ||
         status.gatewayUrl !== linkedGatewayUrl);
     const sessionAuthority = useMemo<
@@ -235,11 +240,14 @@ export function makeConversation(
     // restored surfaces claim it on mount (openConversation never ran for
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
+    // A linked thread claims no lane: the lane's thread brief and members
+    // scope read by name on whatever Gateway is connected.
+    const linkedThread = mode === "thread" && linkedGatewayUrl !== null;
     useEffect(() => {
-      if (!active || !target || linkedSourceBlocked) return;
+      if (!active || !target || linkedSourceBlocked || linkedThread) return;
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, linkedSourceBlocked, mode, sessionAuthority, target, ui]);
+    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -392,9 +400,19 @@ export function makeConversation(
 
     const load = useCallback(async () => {
       if (!target) return;
+      // A linked thread reads only while its captured Gateway is connected,
+      // and a read that settles after the connection moved is dropped.
+      const linkedThreadGateway = mode === "thread" ? linkedGatewayUrl : null;
+      if (linkedThreadGateway !== null && linkedSourceBlocked) return;
+      const linkedThreadCurrent = () => {
+        if (linkedThreadGateway === null) return true;
+        const current = ui.store.getSnapshot().status;
+        return current?.connected === true && current.gatewayUrl === linkedThreadGateway;
+      };
       const request = ++historyLoadRequest.current;
       const isCurrent = () =>
         historyLoadRequest.current === request &&
+        linkedThreadCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
@@ -410,7 +428,12 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        const nextRows = await ui.conversationRows(mode, target, viewAs);
+        const nextRows = await ui.conversationRows(
+          mode,
+          target,
+          viewAs,
+          linkedThreadGateway ?? undefined,
+        );
         if (!isCurrent()) return;
         setRows(nextRows);
         setLoadError(null);
@@ -430,6 +453,8 @@ export function makeConversation(
         if (mode !== "session") setRows([]);
       }
     }, [
+      linkedGatewayUrl,
+      linkedSourceBlocked,
       mode,
       runtimeSessionId,
       sessionAuthority,
@@ -755,7 +780,10 @@ export function makeConversation(
                     // catalog and authority, never the name.
                     sessionAuthority
                     ? { sessionAuthority }
-                    : undefined,
+                    : // A linked thread posts only to its captured Gateway.
+                      mode === "thread" && linkedGatewayUrl
+                      ? { gatewayUrl: linkedGatewayUrl }
+                      : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
@@ -794,6 +822,7 @@ export function makeConversation(
         load,
         ui,
         requireSendReady,
+        linkedGatewayUrl,
       ],
     );
 
@@ -805,7 +834,7 @@ export function makeConversation(
             role="status"
             data-testid="nexus-linked-source-unavailable"
           >
-            {!explicitSessionAuthority
+            {mode === "session" && !explicitSessionAuthority
               ? "This linked conversation has no exact agent session. Reopen it from its project."
               : !status
                 ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
@@ -1089,13 +1118,17 @@ export function makeSideChat(ui: NexusUi) {
         ? params.mode
         : "thread";
     const target = typeof params.target === "string" ? params.target : "";
-    // An exact agent tab (opened from a project): the conversation reads its
-    // authority from params, so they must name exactly the binding's
-    // Gateway, agent and session, on open and on restore.
+    // An exact agent or thread tab (opened from a project): the conversation
+    // reads its authority from params, so they must name exactly the
+    // binding's Gateway and agent session, or Gateway and thread name, on
+    // open and on restore.
     const bindingKind = classifySideChatBinding(props.chatBinding);
     const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
+    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
     const mismatched =
-      bindingKind.kind === "malformed" || (exact !== null && !exactAgentParamsAgree(exact, params));
+      bindingKind.kind === "malformed" ||
+      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
+      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
     // The tab follows the agent's CURRENT name (found by the exact ids on
     // the same Gateway); identity never changes.
     const snapshot = useNexusSnapshot(ui.store);
@@ -1205,7 +1238,9 @@ export function makeSideChat(ui: NexusUi) {
       return (
         <div className="nx-main" data-testid="nexus-side-chat-unavailable">
           <div className="nx-banner" role="status">
-            Unavailable. Reopen this agent from its project.
+            {exactThread || mode === "thread"
+              ? "Unavailable. Reopen this thread from its project."
+              : "Unavailable. Reopen this agent from its project."}
           </div>
         </div>
       );

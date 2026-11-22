@@ -426,6 +426,58 @@ def test_catalog_discovery_reads_pyvenv_cfg_as_text(tmp_path, system_site):
     assert (base_site in found) is (system_site != "false")
 
 
+# CPython's site (3.11-3.14): the value is stripped and lowercased, and only
+# "true" enables system site-packages; any other explicit value disables it.
+_SYSTEM_SITE_RULE = [
+    ("true", True), ("TRUE", True), ("True", True), ("  true  ", True),
+    ("false", False), ("FALSE", False), ("yes", False), ("1", False), ("on", False), ("", False),
+]
+
+
+@pytest.mark.parametrize(("value", "enabled"), _SYSTEM_SITE_RULE)
+def test_include_system_site_packages_follows_cpythons_rule(tmp_path, value, enabled):
+    guard = _load_guard()
+    venv, venv_site = _synthetic_venv(tmp_path, f"home = /nonexistent/bin\ninclude-system-site-packages = {value}\n")
+    base = tmp_path / "base"
+    base_site = base / "lib" / venv_site.parent.name / "site-packages"
+    base_site.mkdir(parents=True)
+
+    found = guard._site_package_dirs(executable=str(venv / "bin" / "python"), base_prefixes=(str(base),))
+
+    assert (base_site in found) is enabled
+
+
+def _base_purelib() -> Path:
+    import sysconfig
+
+    return Path(sysconfig.get_path("purelib", vars={"base": sys.base_prefix, "platbase": sys.base_prefix}))
+
+
+def test_include_system_site_packages_matches_the_running_interpreters_site(tmp_path):
+    # Differential: the real interpreter's site decides, the guard must agree.
+    guard = _load_guard()
+    base_site = _base_purelib()
+    assert base_site.is_dir(), "the base install has no site-packages; the comparison would prove nothing"
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   check=True, capture_output=True, timeout=120, env=_minimal_env())
+    cfg = venv / "pyvenv.cfg"
+    original = cfg.read_text()
+    probe = (
+        "import sys, sysconfig; "
+        "base = sysconfig.get_path('purelib', vars={'base': sys.base_prefix, 'platbase': sys.base_prefix}); "
+        "print(base in sys.path)"
+    )
+    for value, _expected in _SYSTEM_SITE_RULE:
+        kept = [line for line in original.splitlines() if not line.lower().startswith("include-system-site-packages")]
+        cfg.write_text("\n".join(kept + [f"include-system-site-packages = {value}"]) + "\n")
+        real = subprocess.run([str(venv / "bin" / "python"), "-I", "-c", probe],
+                              check=True, capture_output=True, text=True, timeout=60, env=_minimal_env())
+        cpython_enables = real.stdout.strip() == "True"
+        ours = base_site in guard._site_package_dirs(executable=str(venv / "bin" / "python"))
+        assert ours is cpython_enables, (value, cpython_enables, ours)
+
+
 def test_catalog_discovery_refuses_a_pyvenv_cfg_without_home(tmp_path):
     guard = _load_guard()
     venv, _site = _synthetic_venv(tmp_path, "include-system-site-packages = false\n")

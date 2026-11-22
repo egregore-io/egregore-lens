@@ -200,10 +200,13 @@ def _site_package_dirs(
     Python 3.14 it names the base install, not the venv, because ``site``
     is what switches it. So the venv is found from ``sys.executable`` and its
     pyvenv.cfg, read as text, which must name a ``home``. Its
-    ``include-system-site-packages`` is honoured as ``site`` honours it: the
-    base install's site-packages are searched too, after the venv's, unless
-    it is ``false`` (it defaults to true when absent). Outside a venv the
-    interpreter's own install is searched.
+    ``include-system-site-packages`` is honoured exactly as CPython's ``site``
+    code (3.11-3.14) honours it: the stripped value, lowercased, must equal
+    ``true`` for the base install's site-packages to be searched too, after
+    the venv's; any other explicit value (``false``, ``yes``, ``1``, empty)
+    disables them, and an absent key counts as ``true``. (site.py's module
+    docstring says "anything other than false"; its code says only "true".)
+    Outside a venv the interpreter's own install is searched.
     """
 
     executable = sys.executable if executable is None else executable
@@ -216,7 +219,7 @@ def _site_package_dirs(
         if not keys.get("home"):
             raise LookupError(f"{cfg} has no 'home =' line, so it does not describe a virtualenv")
         prefixes = [str(root)]
-        if keys.get("include-system-site-packages", "true").lower() != "false":
+        if keys.get("include-system-site-packages", "true").lower() == "true":
             prefixes += list(base)
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     if "t" in getattr(sys, "abiflags", ""):

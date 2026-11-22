@@ -111,20 +111,6 @@ export const KANBAN_STATUSES: ActionStatus[] = [
   "done",
 ];
 
-/**
- * The list view's row order: status groups in this order (cancelled tasks
- * are in none of them and are not listed), then priority, then the most
- * recently updated first.
- */
-export const STATUS_GROUP_ORDER: ActionStatus[] = [
-  "in_progress",
-  "in_review",
-  "blocked",
-  "todo",
-  "backlog",
-  "done",
-];
-
 const PRIORITY_ORDER = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 } as const;
 
 export function byTriageOrder(a: ActionItem, b: ActionItem) {

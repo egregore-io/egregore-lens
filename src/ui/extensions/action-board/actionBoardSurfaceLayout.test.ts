@@ -21,14 +21,22 @@ describe("Action Board surface layout", () => {
 });
 
 describe("Board columns", () => {
-  it.each([".lens-board-kanban-grid", ".lens-project-action-board"])(
-    "keeps all status columns in one horizontal track in %s",
-    (selector) => {
-      expect(cssRule(selector)).toMatch(/grid-auto-flow:\s*column/);
-      expect(cssRule(selector)).toMatch(/grid-auto-columns:\s*minmax/);
-      expect(css).not.toMatch(/\.lens-board-kanban-grid\s*\{[^}]*grid-template-columns:/s);
-    },
-  );
+  it("sizes whole-column pages from the widget and exposes the local scrollbar", () => {
+    expect(cssRule(".lens-board-column-track")).toContain("display: flex");
+    expect(cssRule(".lens-board-column")).toContain("var(--board-column-basis)");
+    expect(cssRule(".lens-board-columns-viewport::-webkit-scrollbar-thumb")).toMatch(/background-color: var\(--lens-/);
+    expect(cssRule(".lens-board-column")).not.toMatch(/(?:width|flex-basis):\s*\d+px/);
+    expect(cssRule(".lens-board-columns-viewport")).toContain("scroll-snap-type: x mandatory");
+    expect(cssRule('.lens-board-column[data-page-start="true"]')).toContain("scroll-snap-align: start");
+    expect(cssRule('.lens-board-columns-frame[data-overflow="true"] .lens-board-columns-viewport')).toContain("overflow-x: scroll");
+    expect(css).toMatch(/@container project-widget \(width < 28rem\)/);
+    expect(css).toMatch(/\.lens-board-columns-frame[^{}]+::after\s*\{[^}]*linear-gradient/);
+  });
+
+  it("lets editor controls wrap inside a narrow card", () => {
+    expect(cssRule(".lens-board-column")).toContain("container: board-column / inline-size");
+    expect(css).toMatch(/@container board-column[^{}]*\{[^}]*\.lens-board-detail-body[^}]*padding-inline:/);
+  });
 
   it.each([".lens-board-kanban-col-header", ".lens-project-action-column-head"])(
     "keeps %s visible at the page scroll offset",

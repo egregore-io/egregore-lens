@@ -869,16 +869,66 @@
   /* ActionBoardViews — KanbanBoard                                      */
   /* ------------------------------------------------------------------ */
 
-  .lens-board-kanban-scroll {
-    overflow-x: auto;
-    padding: var(--lens-space-5);
+  .lens-board-columns-frame {
+    position: relative;
+    min-inline-size: 0;
   }
 
-  .lens-board-kanban-grid {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(15rem, 1fr);
-    gap: var(--lens-space-3);
+  .lens-board-columns-viewport {
+    overflow: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-color: var(--lens-text-muted) var(--lens-bg-secondary);
+  }
+
+  .lens-board-columns-viewport::-webkit-scrollbar-thumb {
+    background-color: var(--lens-text-muted);
+  }
+
+  .lens-board-columns-frame[data-overflow="true"] .lens-board-columns-viewport {
+    overflow-x: scroll;
+    max-block-size: max(9rem, var(--board-available-height, 65dvh));
+  }
+
+  .lens-board-column-track {
+    display: flex;
+    inline-size: 100%;
+    align-items: stretch;
+  }
+
+  .lens-board-column {
+    container: board-column / inline-size;
+    flex: 0 0 var(--board-column-basis);
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-board-column[data-page-start="true"] {
+    scroll-snap-align: start;
+  }
+
+  .lens-board-columns-frame[data-more-right="true"]::after,
+  .lens-board-columns-frame[data-more-left="true"]::before {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    z-index: 3;
+    inset-block: 0 var(--lens-space-3);
+    width: var(--lens-space-2);
+  }
+
+  .lens-board-columns-frame[data-more-right="true"]::after {
+    inset-inline-end: 0;
+    background: linear-gradient(to left, var(--lens-border-default), transparent);
+  }
+
+  .lens-board-columns-frame[data-more-left="true"]::before {
+    inset-inline-start: 0;
+    background: linear-gradient(to right, var(--lens-border-default), transparent);
+  }
+
+  .lens-board-columns-frame:has(> .lens-board-kanban-scroll) {
+    margin: var(--lens-space-3);
   }
 
   .lens-board-kanban-col {
@@ -1000,11 +1050,32 @@
     gap: var(--lens-space-2);
   }
 
-  .lens-board-card-status {
-    min-width: 0;
-    margin-inline-start: auto;
-    background: var(--lens-surface-control);
+  .lens-board-status-chip {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lens-space-1);
+    min-inline-size: 1.5rem;
+    min-block-size: 1.5rem;
+    padding: 0 var(--lens-space-1);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
     cursor: pointer;
+  }
+
+  .lens-board-status-chip:is(:hover, :focus-visible) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-board-detail-header-row[data-inline-controls] {
+    justify-content: flex-end;
   }
 
   .lens-board-kanban-card-disclosure {
@@ -1026,7 +1097,7 @@
     content: "";
   }
 
-  .lens-board-kanban-card-top :is(button, select),
+  .lens-board-kanban-card-top button,
   .lens-project-action-card-meta > span {
     position: relative;
     z-index: 1;
@@ -1794,7 +1865,7 @@
   }
 
   .lens-board-outline-toggle[aria-expanded="true"] .lens-board-outline-chevron,
-  [aria-expanded="true"] > .lens-project-action-caret {
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-caret {
     transform: rotate(90deg);
   }
 
@@ -1996,6 +2067,7 @@
   }
 
   .lens-project-action-row {
+    position: relative;
     display: flex;
     width: 100%;
     min-height: 2.25rem;
@@ -2013,13 +2085,44 @@
   }
 
   .lens-project-action-row:hover,
-  .lens-project-action-row[aria-expanded="true"] {
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row {
     color: var(--lens-text-primary);
+  }
+
+  .lens-project-action-row-toggle {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    min-width: 0;
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-project-action-row-toggle::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+
+  .lens-project-action-row .lens-board-alias {
+    position: relative;
+    z-index: 1;
+  }
+
+  .lens-project-action-row-toggle > * {
+    position: relative;
+    z-index: 1;
   }
 
   .lens-project-action-title {
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2051,12 +2154,48 @@
     text-transform: uppercase;
   }
 
-  .lens-project-action-board {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(13rem, 1fr);
-    overflow-x: auto;
+  .lens-project-action-panel {
+    container: project-widget / inline-size;
   }
+
+  .lens-board-width-probe {
+    position: absolute;
+    width: 0;
+    height: 1px;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  @container project-widget (width < 28rem) {
+    .lens-board-width-probe { width: 1px; }
+
+    .lens-project-action-view-switch { margin-inline-start: 0; }
+  }
+
+  .lens-project-action-board,
+  .lens-board-columns-frame[data-overflow="true"] .lens-project-action-board,
+  .lens-project-action-cards[data-expanded-group] .lens-project-action-list {
+    max-block-size: min(30rem, max(9rem, var(--board-available-height, 65dvh)));
+    overflow-y: auto;
+  }
+
+  .lens-project-action-more {
+    justify-self: start;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
+  }
+
+  .lens-project-action-more:hover { color: var(--lens-text-primary); }
+
+  .lens-project-action-view-switch button:disabled {
+    color: var(--lens-text-muted);
+    opacity: 0.6;
+    pointer-events: none;
+  }
+
 
   .lens-project-action-column {
     display: flex;
@@ -2092,6 +2231,30 @@
 
   .lens-project-action-column-head .lens-project-action-count {
     margin-inline-start: auto;
+  }
+
+  .lens-board-column[data-collapsed="true"] {
+    padding-inline: 0;
+  }
+
+  .lens-board-column[data-collapsed="true"] :is(.lens-project-action-column-head, .lens-board-kanban-col-header) {
+    display: flex;
+    flex-direction: column;
+    padding: var(--lens-space-2) 0;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-board-column[data-collapsed="true"] :is(h2, h4) {
+    writing-mode: vertical-rl;
+    white-space: nowrap;
+  }
+
+  .lens-board-column[data-collapsed="true"] :is(.lens-project-action-count, .lens-board-kanban-col-count) {
+    margin: 0;
+  }
+
+  .lens-board-column[data-collapsed="true"] .lens-board-kanban-col-body {
+    display: none;
   }
 
   .lens-project-action-column-cards {
@@ -2160,6 +2323,29 @@
     bottom: var(--board-visible-bottom, 0px);
     background: var(--lens-panel-quiet);
     z-index: 1;
+  }
+
+  @container board-column (max-width: 16rem) {
+    .lens-board-detail-body,
+    .lens-board-detail-header,
+    .lens-board-detail-footer {
+      padding-inline: var(--lens-space-1);
+    }
+
+    .lens-board-detail-footer,
+    .lens-board-detail-header-row {
+      flex-wrap: wrap;
+    }
+
+    .lens-board-detail-body :is(button, input, textarea, select) {
+      min-inline-size: 0;
+      max-inline-size: 100%;
+    }
+
+    .lens-board-detail-body button {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
   }
 
   /* In a card, a rule between its head and its task. */

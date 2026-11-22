@@ -1,4 +1,4 @@
-import { BoardColumnsViewport } from "./BoardColumnsViewport";
+import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import { Fragment, useMemo, type ReactNode } from "react";
 import {
   CalendarDays,
@@ -16,7 +16,6 @@ import {
   SOURCE_LABEL,
   statusLabel,
   KANBAN_STATUSES,
-  STATUS_GROUP_ORDER,
   actionDisplayTitle,
   addDays,
   byTriageOrder,
@@ -109,7 +108,7 @@ export function TickTickActionList({
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
   );
-  const groups = STATUS_GROUP_ORDER.map((status) => ({
+  const groups = KANBAN_STATUSES.map((status) => ({
     status,
     items: items
       .filter((item) => item.status === status)
@@ -263,58 +262,49 @@ export function KanbanBoard({
     onMove(item.id, status);
     onSelect(item.id);
   });
-  const statuses = KANBAN_STATUSES;
-
   return (
-    <BoardColumnsViewport className="lens-board-kanban-scroll">
-      <div className="lens-board-kanban-grid">
-        {statuses.map((status) => {
-          const columnItems = items.filter((item) => item.status === status);
-          return (
-            <section
-              key={status}
-              className="lens-board-kanban-col"
-              {...drag.columnProps(status)}
-            >
-              <SectionHeaderCount
-                className="lens-board-kanban-col-header"
-                title={statusLabel(status)}
-                titleAs="h2"
-                titleClassName="lens-board-kanban-col-title"
-                count={columnItems.length}
-                countClassName="lens-board-kanban-col-count"
-              />
-              <div className="lens-board-kanban-col-body">
-                {columnItems.length === 0 ? (
-                  <div className="lens-board-kanban-empty">
-                    Drop actions here
-                  </div>
-                ) : (
-                  columnItems.map((item) => (
-                    <article
-                      key={item.id}
-                      className="lens-board-kanban-card"
-                      data-selected={selectedId === item.id ? "true" : "false"}
-                    >
-                      <ActionCardFace
-                        dragProps={drag.cardProps(item.id)}
-                        item={item}
-                        onMove={(next) => onMove(item.id, next)}
-                        toggleProps={{
-                          "aria-label": `Open ${actionDisplayTitle(item)}`,
-                          ...disclosure(item, inline),
-                          onClick: () => onOpenDetail(item.id),
-                        }}
-                      />
-                      {inline?.openId === item.id && inline.content}
-                    </article>
-                  ))
-                )}
+    <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
+      columns={statusColumns(items)} columnProps={drag.columnProps} openId={inline?.openId}>
+      {({ status, items: columnItems }) => (
+        <>
+          <SectionHeaderCount
+            className="lens-board-kanban-col-header"
+            leading={<span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />}
+            title={statusLabel(status)}
+            titleAs="h2"
+            titleClassName="lens-board-kanban-col-title"
+            count={columnItems.length}
+            countClassName="lens-board-kanban-col-count"
+          />
+          <div className="lens-board-kanban-col-body">
+            {columnItems.length === 0 ? (
+              <div className="lens-board-kanban-empty">
+                Drop actions here
               </div>
-            </section>
-          );
-        })}
-      </div>
+            ) : (
+              columnItems.map((item) => (
+                <article
+                  key={item.id}
+                  className="lens-board-kanban-card"
+                  data-selected={selectedId === item.id ? "true" : "false"}
+                >
+                  <ActionCardFace
+                    dragProps={drag.cardProps(item.id)}
+                    item={item}
+                    onMove={(next) => onMove(item.id, next)}
+                    toggleProps={{
+                      "aria-label": `Open ${actionDisplayTitle(item)}`,
+                      ...disclosure(item, inline),
+                      onClick: () => onOpenDetail(item.id),
+                    }}
+                  />
+                  {inline?.openId === item.id && inline.content}
+                </article>
+              ))
+            )}
+          </div>
+        </>
+      )}
     </BoardColumnsViewport>
   );
 }

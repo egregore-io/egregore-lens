@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/lib/types";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import { LensMessageView } from "./LensMessageView";
+import { ChatRowRevealContext, createChatRowReveal } from "../revealChatRow";
 
 vi.mock("@/stores/userActions", () => ({
   surfaceUserActionError: vi.fn(),
@@ -149,6 +150,23 @@ describe("LensMessageView autoscroll", () => {
   beforeEach(() => {
     resizeObservations = [];
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  });
+
+  it("reveals the original message only in the pane that requested it", () => {
+    const panes = [createChatRowReveal(), createChatRowReveal()];
+    const view = render(<>{panes.map((scope, index) => (
+      <ChatRowRevealContext.Provider key={index} value={scope}>
+        <LensMessageView viewModel={viewModel({ rows: [assistantMessage, userMessage] })} />
+      </ChatRowRevealContext.Provider>
+    ))}</>);
+    const firstRows = [...view.container.querySelectorAll(".lens-copilot__column")].map(column => {
+      const row = column.firstElementChild as HTMLElement;
+      return (row.scrollIntoView = vi.fn());
+    });
+    expect(firstRows).toHaveLength(2);
+    panes[1].reveal(assistantMessage.id);
+    expect(firstRows[0]).not.toHaveBeenCalled();
+    expect(firstRows[1]).toHaveBeenCalledWith({ block: "center" });
   });
 
   it("sticks to the bottom when a pinned scroll frame resizes", async () => {

@@ -2082,10 +2082,13 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
   function sharedModulePlugin(options: {
     holdFirstActivate?: Promise<void>;
     holdDeactivate?: Promise<void>;
+    /** Delay (ms, on the test clock) before the Nth load resolves. */
+    loadDelayMs?: (load: number) => number;
   }) {
     const events: string[] = [];
     let current: (() => void) | null = null;
     let count = 0;
+    let loads = 0;
     const shared: LensPlugin = {
       async activate(ctx) {
         count += 1;
@@ -2110,7 +2113,14 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     const moduleObject = { default: shared };
     registerManifestPlugins({
       manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
-      entries: { "lens.testnexus": async () => moduleObject },
+      entries: {
+        "lens.testnexus": async () => {
+          loads += 1;
+          const delay = options.loadDelayMs?.(loads) ?? 0;
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          return moduleObject;
+        },
+      },
     });
     return events;
   }
@@ -2221,6 +2231,159 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     await waitFor(() => expect(events).toEqual(["activate#1", "activate#2", "deactivate#1"]));
     expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
   });
+
+  // --- the same-object wait bound (fake clock) ------------------------------
+  const PREDECESSOR_BUSY =
+    "The previous plugin instance hasn't finished. Retry after it finishes, or restart Lens.";
+  const fakeClockCleanups: Array<() => void> = [];
+
+  async function flushFake() {
+    for (let index = 0; index < 10; index += 1) await vi.advanceTimersByTimeAsync(0);
+  }
+
+  /** Runs on a fake clock; held predecessors are released and watchers stopped even on failure. */
+  async function withFakeClock(run: () => Promise<void>) {
+    vi.useFakeTimers();
+    try {
+      await run();
+    } finally {
+      for (const stop of fakeClockCleanups.splice(0)) stop();
+      await flushFake();
+      vi.useRealTimers();
+    }
+  }
+
+  function watchErrors() {
+    const errors: string[] = [];
+    fakeClockCleanups.push(
+      integration().activation!.subscribe(() => {
+        const snapshot = integration().activation!.getSnapshot();
+        if (snapshot.status === "error") errors.push(snapshot.message);
+      }),
+    );
+    return errors;
+  }
+
+  /** Activation #1 is held inside activate(); a retry makes #2 wait on it. */
+  async function heldPredecessor(loadDelayMs?: (load: number) => number) {
+    let releaseFirst: () => void = () => undefined;
+    const events = sharedModulePlugin({
+      holdFirstActivate: new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      }),
+      loadDelayMs,
+    });
+    const release = () => releaseFirst();
+    fakeClockCleanups.push(release);
+    integration().activation!.activate();
+    await flushFake();
+    expect(events).toEqual(["activate#1"]);
+    return { events, release };
+  }
+
+  it("expires 10 s after the successor actually starts waiting, with one visible error and no activation", () =>
+    withFakeClock(async () => {
+      // The successor's own load takes 3 s; its wait starts only after that.
+      const { events } = await heldPredecessor((load) => (load === 2 ? 3_000 : 0));
+      const errors = watchErrors();
+      integration().activation!.retry();
+      expect(resolveChatPaneBinding(BOUND)).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(12_999);
+      expect(integration().activation!.getSnapshot()).toEqual({ status: "loading" });
+      expect(errors).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(integration().activation!.getSnapshot()).toEqual({
+        status: "error",
+        message: PREDECESSOR_BUSY,
+      });
+      expect(errors).toEqual([PREDECESSOR_BUSY]);
+      expect(events).toEqual(["activate#1"]);
+      expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    }));
+
+  it("a waiter superseded while waiting publishes nothing; only the current waiter errors, once", () =>
+    withFakeClock(async () => {
+      const { events } = await heldPredecessor();
+      const errors = watchErrors();
+      integration().activation!.retry();
+      await flushFake();
+      await vi.advanceTimersByTimeAsync(5_000);
+      integration().activation!.retry();
+      await flushFake();
+
+      // The first waiter's bound passes after it was superseded.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(integration().activation!.getSnapshot()).toEqual({ status: "loading" });
+      expect(errors).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(errors).toEqual([PREDECESSOR_BUSY]);
+      expect(events).toEqual(["activate#1"]);
+    }));
+
+  async function expiredSuccessor() {
+    const held = await heldPredecessor();
+    const errors = watchErrors();
+    integration().activation!.retry();
+    await flushFake();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(errors).toEqual([PREDECESSOR_BUSY]);
+    return { ...held, errors };
+  }
+
+  it("a late predecessor release after expiry never activates, cleans up or re-publishes the timed-out successor", () =>
+    withFakeClock(async () => {
+      const { events, release, errors } = await expiredSuccessor();
+      release();
+      await flushFake();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // Only the predecessor's own host cleanup ran (once); #2 never activated.
+      expect(events).toEqual(["activate#1", "deactivate", "deactivated"]);
+      expect(integration().activation!.getSnapshot()).toEqual({
+        status: "error",
+        message: PREDECESSOR_BUSY,
+      });
+      expect(errors).toEqual([PREDECESSOR_BUSY]);
+      expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBeNull();
+    }));
+
+  it("an explicit retry after the predecessor settles activates normally", () =>
+    withFakeClock(async () => {
+      const { events, release, errors } = await expiredSuccessor();
+      release();
+      await flushFake();
+
+      integration().activation!.retry();
+      await flushFake();
+      expect(integration().activation!.getSnapshot()).toEqual({ status: "ready" });
+      expect(events).toEqual(["activate#1", "deactivate", "deactivated", "activate#2"]);
+      expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing#2");
+      expect(errors).toEqual([PREDECESSOR_BUSY]);
+    }));
+
+  it("is not a timeout on ordinary activation: a slow activate with no predecessor still becomes ready", () =>
+    withFakeClock(async () => {
+      registerManifestPlugins({
+        manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+        entries: entriesWith({
+          async activate(ctx) {
+            ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve: backing });
+            bindRest(ctx);
+            await new Promise((resolve) => setTimeout(resolve, 20_000));
+          },
+        }),
+      });
+      const errors = watchErrors();
+      integration().activation!.activate();
+      await flushFake();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await flushFake();
+      expect(integration().activation!.getSnapshot()).toEqual({ status: "ready" });
+      expect(errors).toEqual([]);
+    }));
 
   it("a retry during a held unload waits for that unload's cleanup before activating", async () => {
     let releaseDeactivate: () => void = () => undefined;

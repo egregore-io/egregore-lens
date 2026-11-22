@@ -236,6 +236,24 @@ function trackPluginWork(pluginId: string, plugin: LensPlugin, work: Promise<unk
   });
 }
 
+// A UI wait bound for a same-object successor, measured from when it starts
+// waiting. It does not cancel the predecessor, time out ordinary activation,
+// or let the successor start anyway: on expiry the still-current waiter
+// shows one error, and only an explicit retry tries again.
+const PREDECESSOR_WAIT_MS = 10_000;
+const PREDECESSOR_BUSY_MESSAGE =
+  "The previous plugin instance hasn't finished. Retry after it finishes, or restart Lens.";
+
+function waitForPredecessor(work: Promise<void>): Promise<"settled" | "expired"> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("expired"), PREDECESSOR_WAIT_MS);
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve("settled");
+    });
+  });
+}
+
 function pendingWorkOfPlugin(pluginId: string, plugin: LensPlugin): Promise<void> | null {
   const pending = [...(pluginLifecycleWork.get(pluginId) ?? [])]
     .filter((record) => record.plugin === plugin)
@@ -795,8 +813,19 @@ async function ensureActivated(
     const earlier = pendingWorkOfPlugin(manifest.id, activePlugin);
     trackPluginWork(manifest.id, activePlugin, runFinished);
     if (earlier) {
-      await earlier;
+      const outcome = await waitForPredecessor(earlier);
+      // A superseded waiter publishes nothing.
       if (!isCurrent()) { retireResolvers(); return; }
+      if (outcome === "expired") {
+        // This run never activated: nothing of it is cleaned up and the
+        // predecessor is not cancelled. Its late completion cannot resume
+        // this run, and it is no longer current, so it publishes nothing.
+        retireResolvers();
+        void interop.retire({ failed: true }).catch(() => undefined);
+        console.error(`[plugin-gate] ${manifest.id}: ${PREDECESSOR_BUSY_MESSAGE}`);
+        setActivation(manifest.id, { status: "error", error: PREDECESSOR_BUSY_MESSAGE });
+        return;
+      }
     }
     plugin = activePlugin;
     const ctx = buildCtx(manifest, binds, interop, resolverLifetime);

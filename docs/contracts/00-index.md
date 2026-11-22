@@ -115,7 +115,7 @@ than inferring durable offline state.
 | C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
-| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; each activation has a host-owned resolver lifetime (register while activating, serve backing only once ready, revoked synchronously on deactivation, retry, failure or supersession before any plugin cleanup, removing exactly its entries; results from a call that retired or replaced itself are dropped; a retry revokes before publishing idle; an activation of the same plugin object calls `activate()` only after that object's earlier activate and cleanup have finished, a different module object does not wait); duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
+| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; each activation has a host-owned resolver lifetime (register while activating, serve backing only once ready, revoked synchronously on deactivation, retry, failure or supersession before any plugin cleanup, removing exactly its entries; results from a call that retired or replaced itself are dropped; a retry revokes before publishing idle; an activation of the same plugin object calls `activate()` only after that object's earlier activate and cleanup have finished, an object-identity guarantee, and a different module object does not wait; that wait is a 10 s UI bound from when it starts, after which only the current waiter shows one error and only an explicit retry tries again); duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
 | C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. |
 | C15 | Settings contributions and left rail | [settings.md](./settings.md) | Iris | Iris | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
@@ -158,6 +158,21 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C13 same-object wait bound (owner's rulings: ordering
+  confirmed, held predecessor option (b)). The same-object ordering is an
+  object-identity guarantee (same plugin id, same plugin object), not a
+  guarantee that different JavaScript objects cannot share external state.
+  A successor waiting on a predecessor that never settles no longer stays
+  `loading` indefinitely: the wait is bounded at 10 s from when the
+  successor starts waiting. On expiry only the still-current waiter
+  publishes one visible error ("The previous plugin instance hasn't
+  finished. Retry after it finishes, or restart Lens."); a superseded waiter
+  publishes nothing. The bound does not cancel the predecessor, does not time
+  out ordinary activation and never starts the successor anyway. The
+  predecessor's late completion does not activate the timed-out successor,
+  calls no cleanup for it (it never activated) and does not overwrite the
+  error or a newer status; an explicit retry after the predecessor settles
+  activates normally. Revocation stays immediate.
 - 2026-11-22 — C35 open admission corrections (owner's review of Part B).
   A provider's thrown value was handed to the failure reporter, which reads
   `error.message` or `String(error)`, so a revoked Proxy or an object whose

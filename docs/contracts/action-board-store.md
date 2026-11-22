@@ -224,6 +224,37 @@ task keeps its old `project` label after the project is renamed); a task
 without a project id is not (No project keeps it). Only a route without an
 id matches by the stored name, as before.
 
+## Board instances (the global surface and project tabs)
+
+The board can be mounted more than once: the global surface (main region)
+and a project page's Action Board tab ([C35](./project-runtime-link-port.md)
+"Project view"). Both are the same components (`ActionBoard`,
+`ActionBoardControls`, `ActionBoardDetailPanel` in `ActionBoardSurface.tsx`);
+an instance differs only in where its UI state lives.
+
+- **Global surface.** Unchanged and byte-compatible: its route is the pane's
+  restorable params, its selection is the `selected` key
+  (`globalActionBoardSelection`), its detail is the
+  `action-board-detail` companion in the right region, and it still closes
+  the right slot on open unless a detail was requested.
+- **Project tab.** Locked to its project: the route always carries that
+  project (a lock mark named "Scoped to <project>" replaces the list glyph;
+  the Projects view, which spans every project, is not offered; the track
+  tabs, Overview and every track tool work as on the surface). Its UI state
+  (route: view, search, filter, track; the selected task) is one in-memory
+  scope per project (`projectTabBoardScope`): nothing is stored, the
+  `selected` key and the pane params are never read or written, the global
+  board never moves it nor it the global board, and the tab gets its state
+  back when it returns within the session. Its task detail is the same
+  detail panel opened inline beside the board, bound to the tab's
+  selection; it never opens the companion, never navigates and never
+  changes the right slot (the right panel stays the user's, side chats
+  included). Escape inside it closes it unless a picker or popover already
+  consumed the key; the close button does the same. A task created on a
+  locked board belongs to its project.
+- **Data** is shared: every instance reads the one item and track cache
+  under the store's one window listener (C38).
+
 ## Projects view
 
 The fourth view (`view=projects`, a restorable route value like `list`,

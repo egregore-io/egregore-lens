@@ -249,6 +249,18 @@ export type ProjectIntegrationRenderProps = {
   runtimeLinkActions?: ProjectRuntimeLinkActions;
 };
 
+/**
+ * Props of a provider's full view of ONE project, mounted by the project
+ * page in its own tab (C35 "Project view"). The view is locked to
+ * `projectId`; `projectName` is display only. `openItemId`: an item to show
+ * when the tab opens (the Overview panel's selection), or none.
+ */
+export type ProjectIntegrationProjectViewProps = {
+  projectId: string;
+  projectName: string;
+  openItemId?: string | null;
+};
+
 export type ProjectIntegrationOpenTarget = {
   extensionId: string;
   surfaceId: string;
@@ -314,6 +326,12 @@ export type ProjectIntegrationContribution = {
   actionItems?: ProjectActionItemsSource;
   /** Host-only; only the bundled Action Board supplies it. */
   decisions?: ProjectDecisionsSource;
+  /**
+   * Host-only: the provider's full view of one project for the project
+   * page's tab, with its own per-instance state. Only the bundled Action
+   * Board supplies it; with it, the page's "Go to" selects that tab.
+   */
+  ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
@@ -345,6 +363,7 @@ export type ProjectIntegrationBinding = Omit<
   | "runtimeLinkWrite"
   | "fleetDeclaration"
   | "decisions"
+  | "ProjectView"
   | "open"
 > & {
   /** The provider's own open always returns a target; only the host refuses. */

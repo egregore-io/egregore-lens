@@ -39,6 +39,16 @@ vi.mock("./actionBoardStore", () => ({
 vi.mock("@/ui/extensions/host", () => ({
   surfaceUserActionError: hostMocks.surfaceUserActionError,
   updateActionItem: hostMocks.updateActionItem,
+  // The contribution also carries the full board (ProjectView), whose
+  // modules create their storage on import; nothing here renders it.
+  createExtensionStorage: () => ({
+    readJson: (_key: string, fallback: unknown) => fallback,
+    readText: () => null,
+    remove: () => undefined,
+    subscribe: () => () => undefined,
+    writeJson: () => undefined,
+    writeText: () => undefined,
+  }),
 }));
 
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";

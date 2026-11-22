@@ -57,6 +57,7 @@ import type {
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import { useLensRuntime } from "@/runtime";
+import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
@@ -174,6 +175,17 @@ export function ProjectsDashboardSurface({
     useState<ExpandedProjectBento>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  // The task the Overview's Action Board panel hands to the Action Board tab
+  // ("Go to Action Board" with a selection); none when the tab is chosen.
+  const [boardOpenItemId, setBoardOpenItemId] = useState<string | null>(null);
+  const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
+    setBoardOpenItemId(null);
+    setDashboardTab(tab);
+  }, []);
+  const openActionBoardTab = useCallback((selectedId: string | null) => {
+    setBoardOpenItemId(selectedId);
+    setDashboardTab("action-board");
+  }, []);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
   // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
@@ -201,6 +213,7 @@ export function ProjectsDashboardSurface({
     setExpandedBento(null);
     setSelectedActionId(null);
     setSelectedThreadId(null);
+    setBoardOpenItemId(null);
   }, [projectGeneration]);
 
   useEffect(() => {
@@ -558,7 +571,7 @@ export function ProjectsDashboardSurface({
           <ProjectDashboardTabs
             active={dashboardTab}
             decisions={openDecisions}
-            onChange={setDashboardTab}
+            onChange={chooseDashboardTab}
           />
         ) : null}
 
@@ -598,6 +611,7 @@ export function ProjectsDashboardSurface({
                     setExpandedBento((current) => toggleProjectBento(current, id))
                   }
                   onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
+                  onOpenActionBoardTab={openActionBoardTab}
                 />
                 <section className="lens-projects-reference-grid">
                   <article>
@@ -624,6 +638,13 @@ export function ProjectsDashboardSurface({
                   session={contract.capabilities.session}
                 />
               </>
+            ) : dashboardTab === "action-board" ? (
+              <ProjectActionBoardTab
+                integrations={projectIntegrations}
+                openItemId={boardOpenItemId}
+                projectId={scope.projectId}
+                projectName={selectedProject?.name ?? "Project"}
+              />
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel decisions={openDecisions} />
@@ -926,6 +947,7 @@ function ProjectIntegrationArea({
   onSelectThread,
   onToggle,
   onNavigate,
+  onOpenActionBoardTab,
 }: {
   integrations: readonly OwnedProjectIntegration[];
   projectId: string;
@@ -940,8 +962,12 @@ function ProjectIntegrationArea({
   onSelectThread(id: string): void;
   onToggle(id: ProjectIntegrationId): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
+  onOpenActionBoardTab(selectedId: string | null): void;
 }) {
   const actionBoard = useProjectDependency(integrations, "action-board");
+  // With the provider's own project view, "Go to Action Board" selects the
+  // page's Action Board tab instead of leaving the page.
+  const actionBoardHasTab = actionBoard.status === "ready" && Boolean(actionBoard.contract.ProjectView);
   const nexus = useProjectDependency(integrations, "nexus");
   // Built from the registry entry; undefined unless its manifest declared writes.
   const actionBoardWriter = useProjectRuntimeLinkActions({
@@ -970,6 +996,7 @@ function ProjectIntegrationArea({
         onSelect={onSelectAction}
         onToggle={() => onToggle("action-board")}
         onNavigate={onNavigate}
+        {...(actionBoardHasTab ? { onGoTo: onOpenActionBoardTab } : {})}
       />
       <ProjectIntegrationBento
         state={nexus}
@@ -984,6 +1011,40 @@ function ProjectIntegrationArea({
         onNavigate={onNavigate}
       />
     </section>
+  );
+}
+
+/**
+ * The project page's Action Board tab: the official Action Board
+ * contribution's host-only ProjectView (C35 "Project view"), under the same
+ * readiness and failure isolation as its Overview panel.
+ */
+function ProjectActionBoardTab({
+  integrations,
+  openItemId,
+  projectId,
+  projectName,
+}: {
+  integrations: readonly OwnedProjectIntegration[];
+  openItemId: string | null;
+  projectId: string;
+  projectName: string;
+}) {
+  const state = useProjectDependency(integrations, "action-board");
+  const View = state.status === "ready" ? state.contract.ProjectView : undefined;
+  if (!View) {
+    return (
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
+        <span>The Action Board is not available in this window.</span>
+      </div>
+    );
+  }
+  return (
+    <div className="lens-projects-board-tab">
+      <RegionErrorBoundary label="Action Board" resetKey={projectId}>
+        <View projectId={projectId} projectName={projectName} openItemId={openItemId} />
+      </RegionErrorBoundary>
+    </div>
   );
 }
 

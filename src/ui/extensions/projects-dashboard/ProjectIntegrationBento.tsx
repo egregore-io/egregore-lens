@@ -25,6 +25,12 @@ export type ProjectIntegrationBentoProps = {
   onSelect(id: string): void;
   onToggle(): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
+  /**
+   * The project page's own place for this integration (its tab). When given,
+   * "Go to" calls it with the selection instead of opening the provider's
+   * surface, so the page never navigates away.
+   */
+  onGoTo?(selectedId: string | null): void;
 };
 
 function projectOpenInput(
@@ -54,6 +60,7 @@ export function ProjectIntegrationBento({
   onSelect,
   onToggle,
   onNavigate,
+  onGoTo,
 }: ProjectIntegrationBentoProps) {
   const expandRef = useRef<HTMLButtonElement | null>(null);
   // Only this project's links reach the provider, for display and for open.
@@ -115,6 +122,10 @@ export function ProjectIntegrationBento({
             className="lens-project-integration-goto"
             disabled={openInput === null}
             onClick={() => {
+              if (onGoTo) {
+                onGoTo(selectedId);
+                return;
+              }
               if (!openInput) return;
               // null: the host refused and already reported it. An
               // acknowledgement: the host opened a side target itself.

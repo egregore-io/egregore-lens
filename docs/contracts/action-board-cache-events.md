@@ -64,6 +64,12 @@ keeps the user's typing, and which callers still go around the store.
   not read, so a task edit re-reads open decisions as well (one bounded
   page per owner per event).
 
+- A project page's Action Board tab is another board instance (C37 "Board
+  instances"). It subscribes the items and tracks exactly as the surface
+  does, so with both mounted the store still holds one window listener and
+  one coalesced refresh per event; its per-instance UI state is in memory and
+  writes no cache key.
+
 ## Dashboard decision owners
 
 - One state per host-made owner OBJECT (identity is the generation),
@@ -297,6 +303,9 @@ explicit and never inferred from equal values.
   after the selection moved, and the track editors (ported from the owner's
   review probes, plus rename and Add track).
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
+- `src/runtime/agui/actionBoardProjectTab.test.tsx`: the board in a project
+  tab beside the global board (isolated selection, inline detail, one
+  listener, burst coalescing).
 - `src/runtime/agui/dashboardDecisionsSource.test.ts`: dashboard decision
   owners on the real store (first page and true total, the shared listener,
   burst coalescing, released and replaced owners, failed and stale reads,

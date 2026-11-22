@@ -1900,4 +1900,34 @@
   .lens-board-outline-empty {
     padding-inline: var(--lens-space-4);
   }
+
+  /* --- The board in a project page's tab: toolbar, board, inline detail --- */
+  .lens-board-project-view {
+    height: 100%;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    overflow: hidden;
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-board-project-view-toolbar {
+    min-height: 2.5rem;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: 0 var(--lens-space-3);
+  }
+
+  .lens-board-project-view-body {
+    align-items: stretch;
+  }
+
+  .lens-board-project-view-board {
+    height: 100%;
+  }
+
+  .lens-board-project-view-detail {
+    width: min(26rem, 45%);
+    flex: 0 0 auto;
+    height: 100%;
+    overflow: hidden;
+  }
 }

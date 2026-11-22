@@ -28,6 +28,7 @@ import {
   updateActionBoardItem,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { ActionBoardProjectView } from "./ActionBoardSurface";
 
 export type ProjectActionStage = "staged" | "doing" | "blocked" | "done";
 
@@ -78,6 +79,9 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       getSnapshot: readDashboardDecisions,
       refresh: refreshDashboardDecisions,
     },
+    // Host-only (C35): the full board of one project for the project page's
+    // tab, with its own per-instance state (C37/C38).
+    ProjectView: ActionBoardProjectView,
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({
       extensionId: "lens.action-board",

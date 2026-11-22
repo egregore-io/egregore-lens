@@ -726,6 +726,35 @@ listens to the change event itself.
   "+N more" is `openTotal` minus the rows of the same snapshot, plain text
   with its explanation (the full Decisions list is not built).
 
+## Project view (the Action Board tab)
+
+A project page's strip is `Overview | Metrics | Decisions | Action Board`.
+The Action Board tab shows the REAL Action Board of that project, provided
+through the port; Projects still imports no Action Board code.
+
+- **Port.** `ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>`
+  on the contribution, with props `{projectId, projectName, openItemId?}`
+  (`projectName` is display only; `openItemId` is an item to show when the
+  tab opens). It is host-only: omitted from `ProjectIntegrationBinding`, and
+  the adapter builds contributions field by field, so a manifest binding's
+  value never reaches the registry (pinned in `registerManifestPlugins.test.tsx`).
+  Only the bundled Action Board supplies it (`ActionBoardProjectView`).
+- **Host.** The tab reads the official Action Board contribution through
+  the same `useProjectDependency` readiness as its Overview panel and
+  mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
+  without a ready contribution or a `ProjectView` it says "The Action Board
+  is not available in this window." The tab is one bounded box (the board
+  scrolls inside it, as on the surface; the page scrolls around it).
+- **Go to.** When the contribution has a `ProjectView`, the Overview
+  panel's "Go to Action Board" selects the tab and hands it the panel's
+  selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
+  and navigates nowhere. Choosing the tab directly hands it nothing. Without
+  a `ProjectView`, Go to opens the provider's surface as before.
+- **Provider** ([C37](./action-board-store.md) "Board instances"). The same
+  board, controls and detail components as the surface, locked to the
+  project, with a per-project in-memory scope; it never opens the detail
+  companion, never navigates and never changes the right slot.
+
 ## Not covered
 
 - Thread linking, and opening or previewing linked threads, until thread
@@ -776,6 +805,14 @@ listens to the change event itself.
   `src/runtime/agui/dashboardDecisionsSource.test.ts`,
   `src/stores/extensions/openDecisionsReader.test.tsx`, the adapter pin in
   `registerManifestPlugins.test.tsx`.
+- Project view: port `ProjectIntegrationProjectViewProps`/`ProjectView`;
+  provider `ActionBoardProjectView` (`ActionBoardSurface.tsx`); host
+  `ProjectActionBoardTab` (`ProjectsDashboardSurface.tsx`) and
+  `ProjectIntegrationBento.tsx` `onGoTo` (tests:
+  `src/runtime/agui/actionBoardProjectTab.test.tsx`,
+  `ProjectsDashboardSurface.navigation.test.tsx`,
+  `ProjectIntegrationBento.test.tsx`, `projectDashboardTabs.test.ts`, the
+  adapter pin).
 - Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
   `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
   `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:

@@ -977,3 +977,101 @@ export function readDashboardDecisions(owner: ProjectDecisionsOwner): ProjectDec
 export function refreshDashboardDecisions(owner: ProjectDecisionsOwner): void {
   requestDecisionsRead(owner);
 }
+
+// --- Board instances: the global surface and each project tab --------------
+//
+// A board instance owns its UI state: route (view, search, filter, track),
+// the selected task and whether its detail is open. The global surface keeps
+// exactly what it kept before: its route in the pane's params and its
+// selection in the `selected` key, read and written through
+// `globalActionBoardSelection` (byte-compatible with saved state). A project
+// page's Action Board tab gets its own in-memory scope per project: nothing
+// is stored, the global key is never read or written, and the tab gets its
+// state back when it returns within the session. The DATA is shared: both
+// read the one item and track cache under the one window listener (C38).
+
+export type ActionBoardSelection = Readonly<{
+  read(): string | null;
+  write(id: string): void;
+  clear(): void;
+  subscribe(listener: () => void): () => void;
+}>;
+
+export const globalActionBoardSelection: ActionBoardSelection = Object.freeze({
+  read: readSelectedActionId,
+  write: writeSelectedActionId,
+  clear: clearSelectedActionId,
+  subscribe: listenSelectedActionIdChange,
+});
+
+export type ActionBoardParams = Readonly<Record<string, string>>;
+
+export type ActionBoardInstanceScope = Readonly<{
+  selection: ActionBoardSelection;
+  readParams(): ActionBoardParams;
+  /** Merges string values into the route, as a pane's params update does. */
+  writeParams(patch: Record<string, unknown>): void;
+  subscribeParams(listener: () => void): () => void;
+}>;
+
+function notifyAll(listeners: Set<() => void>) {
+  for (const listener of [...listeners]) listener();
+}
+
+function createMemoryBoardScope(): ActionBoardInstanceScope {
+  let selected: string | null = null;
+  let params: ActionBoardParams = Object.freeze({});
+  const selectionListeners = new Set<() => void>();
+  const paramListeners = new Set<() => void>();
+  const listen = (listeners: Set<() => void>) => (listener: () => void) => {
+    const entry = () => listener();
+    listeners.add(entry);
+    return () => void listeners.delete(entry);
+  };
+  return Object.freeze({
+    selection: Object.freeze({
+      read: () => selected,
+      write: (id: string) => {
+        if (selected === id) return;
+        selected = id;
+        notifyAll(selectionListeners);
+      },
+      clear: () => {
+        if (selected === null) return;
+        selected = null;
+        notifyAll(selectionListeners);
+      },
+      subscribe: listen(selectionListeners),
+    }),
+    readParams: () => params,
+    writeParams: (patch: Record<string, unknown>) => {
+      const next: Record<string, string> = { ...params };
+      for (const [key, value] of Object.entries(patch)) {
+        if (typeof value === "string") next[key] = value;
+      }
+      if (Object.keys(next).length === Object.keys(params).length && Object.entries(next).every(([key, value]) => params[key] === value)) {
+        return;
+      }
+      params = Object.freeze(next);
+      notifyAll(paramListeners);
+    },
+    subscribeParams: listen(paramListeners),
+  });
+}
+
+const projectTabScopes = new Map<string, ActionBoardInstanceScope>();
+
+/** The project tab's own board scope for `projectId` (one per project, in memory). */
+export function projectTabBoardScope(projectId: string): ActionBoardInstanceScope {
+  let scope = projectTabScopes.get(projectId);
+  if (!scope) {
+    scope = createMemoryBoardScope();
+    projectTabScopes.set(projectId, scope);
+  }
+  return scope;
+}
+
+/** Tests only: forget every project tab's in-memory board scope. */
+export function resetProjectTabBoardScopesForTest(): void {
+  projectTabScopes.clear();
+}

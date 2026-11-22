@@ -320,6 +320,17 @@
     margin-top: var(--lens-space-3);
   }
 
+  /* The Action Board tab: one bounded box, so the board scrolls inside it
+     (its own scroller, as on the surface) and the page scrolls only around. */
+  .lens-projects-board-tab {
+    height: clamp(28rem, calc(100vh - 16rem), 72rem);
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-projects-board-tab-note {
+    margin-top: var(--lens-space-3);
+  }
+
   .lens-projects-decisions {
     container-type: inline-size;
     margin: 0;

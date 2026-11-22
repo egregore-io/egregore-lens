@@ -16,6 +16,7 @@ import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
 import {
   ActionBoardDetailSurface,
   ActionBoardProjectView,
@@ -118,6 +119,7 @@ async function flush() {
 beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
+  resetProjectTabBoardScopesForTest();
   backend.install();
   navigateTo.mockClear();
   openSurface.mockClear();

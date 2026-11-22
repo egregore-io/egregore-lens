@@ -2586,17 +2586,18 @@
    threads where the widget is wide enough, one column in the rail. Words
    (presence, reasons) are hover and visually hidden labels. */
 .nx-project {
-  container-type: inline-size;
+  container: nexus-project / inline-size;
   display: grid;
   gap: var(--lens-space-2);
 }
 
 .nx-project-columns {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--lens-space-2);
 }
 
-@container (min-width: 18rem) {
+@container nexus-project (min-width: 32rem) {
   .nx-project-columns {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     column-gap: var(--lens-space-3);
@@ -2610,6 +2611,7 @@
 
 .nx-project-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   align-content: start;
   gap: 0;
@@ -2660,6 +2662,11 @@ button.nx-project-link-main[aria-pressed="true"] {
   background: var(--lens-row-selected);
 }
 
+button.nx-project-link-main:hover,
+button.nx-project-link-main:focus-visible {
+  background: var(--lens-bg-hover);
+}
+
 .nx-project-avatar {
   width: 1.25rem;
   height: 1.25rem;
@@ -2678,6 +2685,17 @@ button.nx-project-link-main[aria-pressed="true"] {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nx-project-member-count {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--lens-space-1);
+  margin-inline-start: auto;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Presence: a filled dot for online, a ring for offline, faint when it
@@ -2770,6 +2788,7 @@ button.nx-project-link-main[aria-pressed="true"] {
 
 .nx-project-link-agent {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--lens-space-1);
   margin-top: var(--lens-space-1);
 }
@@ -2783,8 +2802,10 @@ button.nx-project-link-main[aria-pressed="true"] {
 }
 
 .nx-project-link-agent-select {
-  min-width: 8rem;
-  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 8rem;
+  text-overflow: ellipsis;
   border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-control);
   background: var(--lens-surface-inset);
@@ -2814,6 +2835,7 @@ button.nx-project-link-main[aria-pressed="true"] {
 }
 
 .nx-project-notice {
+  overflow-wrap: anywhere;
   color: var(--lens-text-secondary);
   font-size: calc(var(--lens-font-ui-size) * .78);
 }

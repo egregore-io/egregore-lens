@@ -75,6 +75,12 @@ describe("Nexus project integration: threads", () => {
   it("omits real threads without an authoritative nexus-thread runtime link", () => {
     render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")] }));
 
+    const sections = screen.getByRole("region", { name: "Linked threads" }).closest(".nx-project-columns");
+    expect(sections?.closest(".nx-project")).toBeTruthy();
+    expect(Array.from(sections!.children, (section) => section.getAttribute("aria-label"))).toEqual([
+      "Linked agents",
+      "Linked threads",
+    ]);
     expect(screen.getByRole("button", { name: /thread-one/ })).toBeTruthy();
     expect(screen.queryByText(/unlinked-thread/)).toBeNull();
   });
@@ -104,12 +110,20 @@ describe("Nexus project integration: threads", () => {
           runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
           selectedId: "link-thread-one",
           onSelect,
+          runtimeLinkActions: fakeActions(),
         }),
       );
       await act(async () => {});
       const row = screen.getByRole("button", { name: "#thread-one, 1 member" });
       expect(row.getAttribute("aria-pressed")).toBe("true");
       expect(row.textContent).toContain("#thread-one");
+      expect(row.title).toContain("#thread-one");
+      const count = within(row).getByText("1");
+      expect(count.querySelector("svg")).toBeTruthy();
+      const unlink = screen.getByRole("button", { name: "Unlink #thread-one" });
+      expect(row.contains(unlink)).toBe(false);
+      expect(unlink.querySelector("svg")).toBeTruthy();
+      expect(unlink.textContent).toBe("");
       fireEvent.click(row);
       expect(onSelect).toHaveBeenCalledWith("link-thread-one");
       expect(ui.conversationRows).not.toHaveBeenCalled();
@@ -148,6 +162,7 @@ describe("Nexus project integration: threads", () => {
 
   it("shows a legacy thread link as unresolved, with no button and no Unlink", async () => {
     const ui = fakeUi();
+    const onSelect = vi.fn();
     render(
       view({
         ui,
@@ -155,10 +170,15 @@ describe("Nexus project integration: threads", () => {
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one", { source: null })],
         selectedId: "link-thread-one",
         runtimeLinkActions: fakeActions(),
+        onSelect,
       }),
     );
     expect(screen.getByText("Unresolved source — relink required")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /thread-one/ })).toBeNull();
+    const row = screen.getByTitle(/Unresolved source — relink required/);
+    expect(within(row).getByText("#thread-one")).toBeTruthy();
+    fireEvent.click(row);
+    expect(onSelect).not.toHaveBeenCalled();
     await act(async () => {});
     expect(ui.conversationRows).not.toHaveBeenCalled();
   });

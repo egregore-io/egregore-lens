@@ -12,7 +12,7 @@
 // tab the second time. The project dashboard stays in the main area, and the
 // pick never reaches navigation, so history does not grow. A linked thread
 // opened through the same seat (the panel row) behaves the same way.
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
@@ -31,6 +31,7 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import {
   useProjectLinkedFleet,
   type ProjectLinkedFleet,
@@ -171,7 +172,7 @@ function registerDashboard() {
   );
 }
 
-async function mountOnDashboard() {
+async function mountOnDashboard(children?: ReactNode) {
   let probe: Probe | null = null;
   const spies = { to: vi.fn(), record: vi.fn() };
   const wrapped = new WeakSet<object>();
@@ -194,7 +195,9 @@ async function mountOnDashboard() {
           },
         });
       }}
-    />,
+    >
+      {children}
+    </Shell>,
   );
   await waitFor(() => expect(probe).not.toBeNull());
   const current = () => probe!;
@@ -298,23 +301,36 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     });
   });
 
-  it("opens a linked thread from the panel row's open seat as its own right-panel tab, then refocuses it", async () => {
+  it("opens a linked thread from its row as its own right-panel tab, then refocuses it", async () => {
     await registerAndActivateNexus();
     registerDashboard();
-    const { current, spies, dashboardId } = await mountOnDashboard();
+    const integration = nexusIntegration();
+    const open = vi.fn(integration.open);
+    const { current, spies, dashboardId } = await mountOnDashboard(
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.nexus", version: "1", contract: { ...integration, open } }}
+        expanded={false}
+        projectId={PROJECT}
+        runtimeLinks={LINKS}
+        selectedId={null}
+        selection="runtime-link"
+        onSelect={() => undefined}
+        onNavigate={() => { throw new Error("Thread row navigated away"); }}
+      />,
+    );
     // The Fleet's refresh of the provider store also reads the thread list.
     await waitFor(() =>
       expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
     );
     expect(current().fleet.members.map((member) => member.label)).toEqual(["ada"]);
 
-    const openOps = () =>
-      nexusIntegration().open({ projectId: PROJECT, selectedId: "link-ops", runtimeLinks: LINKS });
-    let ack: ReturnType<typeof openOps> = null;
-    act(() => {
-      ack = openOps();
-    });
-    expect(ack).toMatchObject({ status: "opened" });
+    const row = screen.getByRole("button", { name: "#ops, 1 member" });
+    expect(row).toBeInstanceOf(HTMLButtonElement);
+    expect(row.tabIndex).toBe(0);
+    // Activating even the trailing member count opens the row.
+    fireEvent.click(within(row).getByText("1"));
+    expect(open).toHaveBeenCalledWith({ projectId: PROJECT, selectedId: THREAD_LINK.id, runtimeLinks: LINKS });
+    expect(open.mock.results[0]?.value).toMatchObject({ status: "opened" });
     await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
     const [sideId] = rightSideChats(current);
     let state = current().layout.state;
@@ -331,10 +347,8 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(state.regions.main.activeSurfaceId).toBe(dashboardId);
 
     act(() => current().layout.focusSurface(dashboardId));
-    act(() => {
-      ack = openOps();
-    });
-    expect(ack).toMatchObject({ status: "refocused" });
+    fireEvent.click(row);
+    expect(open.mock.results[1]?.value).toMatchObject({ status: "refocused" });
     await waitFor(() => expect(current().layout.state.activeSurfaceId).toBe(sideId));
     state = current().layout.state;
     expect(rightSideChats(current)).toEqual([sideId]);

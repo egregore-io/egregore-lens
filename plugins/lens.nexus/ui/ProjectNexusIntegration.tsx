@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
-import { Link2, Plus, X } from "lucide-react";
+import { Link2, Plus, Users, X } from "lucide-react";
 import type {
   ProjectAgentWorkdir,
   ProjectFleetLinkRow,
@@ -521,6 +521,34 @@ function storedLabel(link: ProjectIntegrationRuntimeLink): string {
   return typeof label === "string" && label.trim() ? label : "Linked agent";
 }
 
+function LinkedOutsideNote() {
+  return (
+    <span className="nx-project-link-note" title="Linked outside this panel">
+      <Link2 aria-hidden="true" className="nx-project-glyph" />
+      <span className="nx-project-sr">Linked outside this panel</span>
+    </span>
+  );
+}
+
+function UnlinkButton({ label, pending, onRemove }: {
+  label: string;
+  pending: boolean;
+  onRemove: (label: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="nx-project-link-remove"
+      aria-label={`Unlink ${label}`}
+      title={`Unlink ${label}`}
+      disabled={pending}
+      onClick={() => onRemove(label)}
+    >
+      <X aria-hidden="true" className="nx-project-glyph" />
+    </button>
+  );
+}
+
 function LinkedAgentRow({
   link,
   resolution,
@@ -577,24 +605,8 @@ function LinkedAgentRow({
           </span>
         </div>
       )}
-      {external ? (
-        <span className="nx-project-link-note" title="Linked outside this panel">
-          <Link2 aria-hidden="true" className="nx-project-glyph" />
-          <span className="nx-project-sr">Linked outside this panel</span>
-        </span>
-      ) : null}
-      {onRemove ? (
-        <button
-          type="button"
-          className="nx-project-link-remove"
-          aria-label={`Unlink ${label}`}
-          title={`Unlink ${label}`}
-          disabled={pending}
-          onClick={() => onRemove(label)}
-        >
-          <X aria-hidden="true" className="nx-project-glyph" />
-        </button>
-      ) : null}
+      {external && <LinkedOutsideNote />}
+      {onRemove && <UnlinkButton label={label} pending={pending} onRemove={onRemove} />}
     </li>
   );
 }
@@ -778,33 +790,27 @@ function LinkedThreadRow({
           className="nx-project-link-main"
           aria-pressed={selected}
           aria-label={`${label}, ${stateText}`}
+          title={`${label}, ${stateText}`}
           onClick={() => onSelect(link.id)}
         >
           <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-link-state" data-state="resolved">
-            {stateText}
+          <span className="nx-project-member-count" aria-hidden="true">
+            <Users className="nx-project-glyph" />
+            {resolved.members.length}
           </span>
+          {external && <LinkedOutsideNote />}
         </button>
       ) : (
-        <div className="nx-project-link-main nx-project-link-unavailable">
+        <div className="nx-project-link-main nx-project-link-unavailable" title={`${label}, ${stateText}`}>
           <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-link-state" data-state={resolution.state}>
+          <span className="nx-project-presence" data-state={resolution.state} aria-hidden="true" />
+          <span className="nx-project-link-state nx-project-sr">
             {stateText}
           </span>
+          {external && <LinkedOutsideNote />}
         </div>
       )}
-      {external ? <span className="nx-project-link-note">Linked outside this panel</span> : null}
-      {onRemove ? (
-        <button
-          type="button"
-          className="nx-project-link-remove"
-          aria-label={`Unlink ${label}`}
-          disabled={pending}
-          onClick={() => onRemove(label)}
-        >
-          Unlink
-        </button>
-      ) : null}
+      {onRemove && <UnlinkButton label={label} pending={pending} onRemove={onRemove} />}
     </li>
   );
 }

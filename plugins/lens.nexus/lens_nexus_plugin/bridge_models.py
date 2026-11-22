@@ -280,6 +280,20 @@ class _ExactSessionMutationArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     pass
 
 
+# Thread routes (C35 linked threads). A thread is addressed by its NAME, the
+# only identifier the Gateway exposes, so the selector proves the same Gateway
+# URL, not the same thread: a rename, or a delete and re-create under the same
+# name, is not detected. Omitted: the legacy ambient behaviour. Present: the
+# route refuses unless it is exactly the one Gateway the request resolves to.
+class NexusThreadsArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Thread history only. DM history keeps NexusHistoryArgs, which has no
+    selector, so a selector sent there is never silently ignored."""
+
+
 class NexusPromptArgs(_ExactSessionMutationArgs):
     message: StrictStr
     client_message_id: StrictStr | None = Field(
@@ -769,7 +783,7 @@ class NexusThreadMemberArgs(_Camel):
     member: str
 
 
-class NexusThreadMetadataArgs(_Camel):
+class NexusThreadMetadataArgs(_GatewaySelectorArgs):
     name: str
 
 

@@ -506,7 +506,9 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
     monkeypatch.setattr(backend, "_get", get_history)
 
     result = _run(
-        backend.thread_history(NexusHistoryArgs(name="core-leads"), object())
+        backend.thread_history(
+            bridge_models_module.NexusThreadHistoryArgs(name="core-leads"), object()
+        )
     )
 
     assert result.model_dump(by_alias=True)["entries"] == [

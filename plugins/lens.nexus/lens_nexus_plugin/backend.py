@@ -121,6 +121,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusThreadMemberArgs,
     NexusThreadMetadataArgs,
     NexusThreadMetadataResult,
+    NexusThreadHistoryArgs,
+    NexusThreadsArgs,
     NexusThreadsResult,
 )
 
@@ -617,18 +619,35 @@ _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
 
 
 class _IntegrationTransport:
-    """Adapt existing plugin auth/provenance policy to portable resources."""
+    """Adapt existing plugin auth/provenance policy to portable resources.
 
-    def __init__(self, backend: "NexusBackend", gateway: str, auth: NexusAuth) -> None:
+    ``captured`` (the sibling a source-fenced route uses, see
+    ``NexusBackend._source_client``): every request carries the captured
+    Gateway and auth into the existing outgoing-request check, so a later
+    resolution to another URL or credential refuses before sending, and every
+    read re-checks after its body is read that the source is still the one
+    captured, discarding the result otherwise. Writes are checked before
+    dispatch only; an uncertain write is reported, never retried."""
+
+    def __init__(
+        self, backend: "NexusBackend", gateway: str, auth: NexusAuth, *, captured: bool = False
+    ) -> None:
         self._backend = backend
         self.gateway = gateway
         self._auth = auth
+        self._captured = captured
         scope = backend._control_scope
         self._control_scope = scope if scope and auth.bearer and backend._control_auth.bearer(scope) == auth.bearer else None
 
     async def _check_control_auth(self) -> None:
         if self._control_scope is not None:
             await self._backend._check_control_scope(self._control_scope, self._auth.bearer)
+
+    def _scope_kwargs(self) -> dict[str, Any]:
+        return (
+            {"captured_scope": (self.gateway, self._auth)}
+            if self._captured or self._control_scope else {}
+        )
 
     @property
     def write_authenticated(self) -> bool:
@@ -642,6 +661,13 @@ class _IntegrationTransport:
         anonymous: bool = False,
     ) -> Any:
         await self._check_control_auth()
+        if self._captured:
+            payload = await self._backend._get(
+                path, params=params, anonymous=anonymous,
+                captured_scope=(self.gateway, self._auth),
+            )
+            await self._backend._check_captured_source(self.gateway, self._auth)
+            return payload
         parts = path.split("/")
         exact_session_models = (
             len(parts) == 6
@@ -660,20 +686,17 @@ class _IntegrationTransport:
 
     async def post(self, path: str, payload: dict[str, Any]) -> Any:
         await self._check_control_auth()
-        return await self._backend._post_json(path, payload,
-            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {}))
+        return await self._backend._post_json(path, payload, **self._scope_kwargs())
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         await self._check_control_auth()
-        return await self._backend._patch_json(path, payload,
-            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {}))
+        return await self._backend._patch_json(path, payload, **self._scope_kwargs())
 
     async def delete(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> Any:
         await self._check_control_auth()
-        return await self._backend._delete_json(path, params,
-            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {}))
+        return await self._backend._delete_json(path, params, **self._scope_kwargs())
 
 
 class NexusBackend:
@@ -688,7 +711,15 @@ class NexusBackend:
         # Process-wide reserved-topic subscriber (the generic bus lane);
         # started on the first members read (gateway known + rail exists).
         self._fleet: TopicEventReader | None = None
+        # The authority (headers) the current reader was started with: reuse
+        # needs the same URL, topics AND credentials.
+        self._fleet_headers: dict[str, str] | None = None
+        # Ambient topics follow whichever Gateway the reader runs on (legacy
+        # unbound lanes). Captured topics (topic, Gateway) are subscribed only
+        # on their own Gateway, so an ambient members refresh never replays a
+        # linked thread's name-topic on another Gateway.
         self._bus_topics: tuple[str, ...] = _BUS_TOPICS
+        self._source_topics: tuple[tuple[str, str], ...] = ()
         self._portable_clients: dict[
             tuple[str, str | None, str | None, str | None], Nexus
         ] = {}
@@ -747,48 +778,138 @@ class NexusBackend:
             clients[key] = client
         return client
 
+    async def _source_client(
+        self, expected_gateway_url: str | None, *, lane: str = "thread"
+    ) -> Nexus:
+        """One resolution per route. Omitted selector: the legacy ambient
+        client, unchanged. With a selector: compare it once against the one
+        resolved client (trailing slashes as in the session routes), then
+        return a sibling client on a CAPTURED transport: every request is
+        checked against that Gateway and auth before dispatch, and every read
+        re-checks currency after its body is read. Nothing is subscribed,
+        read or written before the comparison."""
+        if expected_gateway_url is None:
+            return await self._nexus()
+        client, _gateway, _auth = await self._captured_source(expected_gateway_url, lane=lane)
+        return client
+
+    async def _captured_source(
+        self, expected_gateway_url: str, *, lane: str = "thread"
+    ) -> tuple[Nexus, str, NexusAuth]:
+        """`_source_client` with a selector, also returning the captured
+        Gateway URL and auth for callers that subscribe on that source."""
+        portable = await self._nexus()
+        # `_nexus()` set the key of the client it returned synchronously, with
+        # no await since: (resolved URL as the HTTP client will use it, bearer,
+        # cookie, csrf).
+        scope = getattr(self, "_portable_scope", None)
+        gateway = portable.configured_gateway
+        if (
+            not scope or not isinstance(gateway, str) or not gateway
+            or expected_gateway_url.rstrip("/") != gateway.rstrip("/")
+        ):
+            raise PluginCommandError(
+                f"{lane} gateway no longer matches the captured gateway", kind="user"
+            )
+        url, bearer, cookie, csrf = scope
+        auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
+        client = Nexus(
+            gateway=url,
+            auth=auth,
+            http_transport=_IntegrationTransport(self, url, auth, captured=True),
+        )
+        return client, url, auth
+
+    async def _check_captured_source(self, gateway: str, auth: NexusAuth) -> None:
+        """Post-read currency: the source still resolves to the captured
+        Gateway with the captured credentials, or the result is discarded."""
+        url, _source = await self._resolve_gateway()
+        cookie, csrf = self._scoped_pair(url)
+        if url != gateway or (self._scoped_bearer(url), cookie, csrf) != (
+            auth.bearer, auth.human_cookie, auth.csrf_token
+        ):
+            raise PluginCommandError(
+                "Gateway source scope changed; discard stale read", kind="user"
+            )
+
+    def _topics_for(self, url: str) -> tuple[str, ...]:
+        """The reader topics for `url`: every ambient topic, then the captured
+        topics recorded for exactly this Gateway."""
+        captured = tuple(
+            topic for topic, gateway in self._source_topics
+            if gateway == url and topic not in self._bus_topics
+        )
+        return (*self._bus_topics, *captured)
+
+    @staticmethod
+    def _fleet_headers_for(bearer: str | None, cookie: str | None) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        if cookie:
+            headers["Cookie"] = f"nexus_human={cookie}"
+        return headers
+
     def _ensure_fleet_reader(
         self,
         url: str,
         app_handle: "AppHandle",
         topics: tuple[str, ...] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Start (or restart after a gateway move) the bus-topic reader.
 
         Best-effort: the push lane is an enhancement over the REST snapshot,
-        never a reason to fail the members read itself.
+        never a reason to fail the members read itself. `headers` is the
+        captured authority of a source-fenced caller; otherwise the scoped
+        credentials for `url` are read here. A reader is reused only for the
+        same URL, topics and credentials.
         """
-        desired_topics = topics or self._bus_topics
+        desired_topics = topics or self._topics_for(url)
+        if headers is None:
+            headers = self._fleet_headers_for(
+                self._scoped_bearer(url), self._scoped_pair(url)[0]
+            )
         if (
             self._fleet is not None
             and self._fleet.base_url == url
             and self._fleet.topics == desired_topics
+            and self._fleet_headers == headers
         ):
             return
         if self._fleet is not None:
             self._fleet.stop()
-        headers: dict[str, str] = {}
-        bearer = self._scoped_bearer(url)
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
-        cookie, _csrf = self._scoped_pair(url)
-        if cookie:
-            headers["Cookie"] = f"nexus_human={cookie}"
 
         def emit(event: dict[str, Any]) -> None:
             app_handle.emit(FLEET_EVENT, event)
 
-        self._fleet = TopicEventReader(url, headers, desired_topics, emit)
+        self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
+        self._fleet_headers = dict(headers)
 
     async def _ensure_conversation_topic(
         self, topic: str, app_handle: "AppHandle"
     ) -> None:
-        """Mount-time subscription for one thread/DM metadata lane."""
+        """Mount-time subscription for one thread/DM metadata lane (ambient:
+        follows whichever Gateway resolves)."""
         if topic not in self._bus_topics:
             self._bus_topics = (*self._bus_topics, topic)
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
-        self._ensure_fleet_reader(url, app_handle, self._bus_topics)
+        self._ensure_fleet_reader(url, app_handle, self._topics_for(url))
+
+    def _ensure_captured_topic(
+        self, topic: str, gateway: str, auth: NexusAuth, app_handle: "AppHandle"
+    ) -> None:
+        """Subscription for a source-fenced lane, called only AFTER its
+        selector was checked: the topic is recorded for `gateway` alone and the
+        reader runs on the captured URL and auth, with no second resolution."""
+        _assert_loopback(gateway)
+        if (topic, gateway) not in self._source_topics:
+            self._source_topics = (*self._source_topics, (topic, gateway))
+        self._ensure_fleet_reader(
+            gateway, app_handle, self._topics_for(gateway),
+            self._fleet_headers_for(auth.bearer, auth.human_cookie),
+        )
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
@@ -1225,25 +1346,37 @@ class NexusBackend:
         return {"ok": True, "url": url, "source": "storage"}
 
     async def threads(
-        self, body: NexusEmptyArgs, app_handle: "AppHandle"
+        self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
-        page = await (await self._nexus()).threads.list()
+        """The thread list. With `expectedGatewayUrl`, only that Gateway's."""
+        client = await self._source_client(body.expected_gateway_url)
+        page = await client.threads.list()
         return NexusThreadsResult.model_validate(
             page.model_dump(by_alias=True)
         )
 
     async def thread_history(
-        self, body: NexusHistoryArgs, app_handle: "AppHandle"
+        self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
-        try:
-            await self._ensure_conversation_topic(
-                f"sys.message.thread.{body.name}", app_handle
-            )
-        except Exception:  # noqa: BLE001 — bounded read still serves history
-            logger.exception("thread push subscription failed for %s", body.name)
-        page = await (await self._nexus()).threads.history(
-            body.name, limit=body.limit
-        )
+        """Thread history by name. With `expectedGatewayUrl` (a linked thread)
+        the selector is checked BEFORE the push topic is touched; the topic is
+        then recorded for that Gateway only and the reader uses the captured
+        URL and auth, and the read itself is fenced (`_source_client`).
+        Without it: the legacy ambient path, unchanged."""
+        topic = f"sys.message.thread.{body.name}"
+        if body.expected_gateway_url is None:
+            try:
+                await self._ensure_conversation_topic(topic, app_handle)
+            except Exception:  # noqa: BLE001 — bounded read still serves history
+                logger.exception("thread push subscription failed for %s", body.name)
+            client = await self._nexus()
+        else:
+            client, gateway, auth = await self._captured_source(body.expected_gateway_url)
+            try:
+                self._ensure_captured_topic(topic, gateway, auth, app_handle)
+            except Exception:  # noqa: BLE001 — bounded read still serves history
+                logger.exception("thread push subscription failed for %s", body.name)
+        page = await client.threads.history(body.name, limit=body.limit)
         return NexusHistoryResult.model_validate(
             page.model_dump(by_alias=True)
         )
@@ -1734,7 +1867,8 @@ class NexusBackend:
     async def thread_metadata(
         self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
     ) -> NexusThreadMetadataResult:
-        metadata = await (await self._nexus()).threads.metadata(body.name)
+        client = await self._source_client(body.expected_gateway_url)
+        metadata = await client.threads.metadata(body.name)
         return NexusThreadMetadataResult(metadata=metadata)
 
     async def set_thread_description(

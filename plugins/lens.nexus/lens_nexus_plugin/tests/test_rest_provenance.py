@@ -28,6 +28,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusLoginArgs,
+    NexusThreadHistoryArgs,
+    NexusThreadsArgs,
 )
 
 _RUN_ID = "v015-prov-test"
@@ -136,7 +138,7 @@ def test_threads_read_records_row(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.threads(NexusEmptyArgs(), object()))
+    _run(backend.threads(NexusThreadsArgs(), object()))
 
     row = _row_for(tmp_path, "/api/v1/threads")
     assert row["authenticated"] is True
@@ -147,7 +149,7 @@ def test_thread_history_records_row(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.thread_history(NexusHistoryArgs(name="core-leads"), object()))
+    _run(backend.thread_history(NexusThreadHistoryArgs(name="core-leads"), object()))
 
     row = _row_for(tmp_path, "/api/v1/threads/core-leads/history")
     assert row["runId"] == _RUN_ID

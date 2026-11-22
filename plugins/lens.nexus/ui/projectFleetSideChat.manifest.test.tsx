@@ -10,7 +10,8 @@
 // Picking a linked agent opens that exact agent session (Gateway + agent +
 // session) as its own RIGHT-panel tab the first time and refocuses that same
 // tab the second time. The project dashboard stays in the main area, and the
-// pick never reaches navigation, so history does not grow.
+// pick never reaches navigation, so history does not grow. A linked thread
+// opened through the same seat (the panel row) behaves the same way.
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -64,7 +65,7 @@ vi.mock("@/runtime/transports/nativeBackend", async (importActual) => ({
       return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: A, recordingMode: "gateway" };
     }
     if (wire === "nexus.members") return { members: fake.members };
-    if (wire === "nexus.threads") return { threads: [] };
+    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["ada"], lastAt: 1 }] };
     return {};
   }),
 }));
@@ -87,7 +88,16 @@ const LINK: ProjectRuntimeLink = {
   provider_id: "lens.nexus",
   integration_id: "nexus",
 };
-const LINKS = [LINK];
+// A linked thread rides along: it is not a Fleet kind, so the Fleet ignores
+// it, and it opens through the integration's own open seat (the panel row).
+const THREAD_LINK: ProjectRuntimeLink = {
+  ...LINK,
+  id: "link-ops",
+  kind: "nexus-thread",
+  target_id: "ops",
+  metadata: { label: "ops" },
+};
+const LINKS = [LINK, THREAD_LINK];
 
 const runtime = createTestRuntime();
 const dashboards: RegisteredExtension[] = [];
@@ -286,5 +296,50 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "p0" },
     });
+  });
+
+  it("opens a linked thread from the panel row's open seat as its own right-panel tab, then refocuses it", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, spies, dashboardId } = await mountOnDashboard();
+    // The Fleet's refresh of the provider store also reads the thread list.
+    await waitFor(() =>
+      expect(current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+    );
+    expect(current().fleet.members.map((member) => member.label)).toEqual(["ada"]);
+
+    const openOps = () =>
+      nexusIntegration().open({ projectId: PROJECT, selectedId: "link-ops", runtimeLinks: LINKS });
+    let ack: ReturnType<typeof openOps> = null;
+    act(() => {
+      ack = openOps();
+    });
+    expect(ack).toMatchObject({ status: "opened" });
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+    const [sideId] = rightSideChats(current);
+    let state = current().layout.state;
+    expect(state.surfaces[sideId!]).toMatchObject({
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-side-chat",
+      params: { mode: "thread", target: "ops", gatewayUrl: A, projectId: PROJECT },
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", gatewayUrl: A, target: "ops" },
+      },
+    });
+    expect(state.regions.right.activeSurfaceId).toBe(sideId);
+    expect(state.regions.main.activeSurfaceId).toBe(dashboardId);
+
+    act(() => current().layout.focusSurface(dashboardId));
+    act(() => {
+      ack = openOps();
+    });
+    expect(ack).toMatchObject({ status: "refocused" });
+    await waitFor(() => expect(current().layout.state.activeSurfaceId).toBe(sideId));
+    state = current().layout.state;
+    expect(rightSideChats(current)).toEqual([sideId]);
+    expect(state.regions.main.activeSurfaceId).toBe(dashboardId);
+    expect(spies.to).not.toHaveBeenCalled();
+    expect(spies.record).not.toHaveBeenCalled();
   });
 });

@@ -506,7 +506,9 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
     monkeypatch.setattr(backend, "_get", get_history)
 
     result = _run(
-        backend.thread_history(NexusHistoryArgs(name="core-leads"), object())
+        backend.thread_history(
+            bridge_models_module.NexusThreadHistoryArgs(name="core-leads"), object()
+        )
     )
 
     assert result.model_dump(by_alias=True)["entries"] == [
@@ -3700,3 +3702,372 @@ def test_mutation_refuses_no_auth_at_all_zero_requests(monkeypatch):
 
     assert hits == []
     assert getattr(err.value, "kind", None) == "user"
+
+
+# -- thread route source fences (C35: a linked thread names its Gateway) ------
+
+_THREAD_A = "http://localhost:19999"
+_THREAD_B = "http://localhost:20000"
+
+
+def _thread_args(route, **selectors):
+    models = bridge_models_module
+    if route == "thread_history":
+        return models.NexusThreadHistoryArgs(name="core-leads", limit=5, **selectors)
+    if route == "thread_metadata":
+        return models.NexusThreadMetadataArgs(name="core-leads", **selectors)
+    if route == "threads":
+        return models.NexusThreadsArgs(**selectors)
+    raise AssertionError(route)
+
+
+def _thread_payload(path):
+    if path.endswith("/history"):
+        return {"entries": [{"messageId": "m_a", "from": "hugo", "when": 1, "body": "from A"}]}
+    if path.endswith("/metadata"):
+        return {"metadata": {"description": "A"}}
+    return {"threads": [{"name": "core-leads", "members": ["hugo"], "lastAt": 1}]}
+
+
+def _thread_fence_backend(monkeypatch, tmp_path, auth_kind="bearer"):
+    """A signed-in backend (explicit bearer or cookie pair bound to Gateway A)
+    whose resolution and credentials a test can change between awaits. Only
+    the HTTP transport is mocked."""
+    backend = _backend(monkeypatch)
+    credentials = (
+        {"bearer": "test-only", "bearerGatewayUrl": _THREAD_A}
+        if auth_kind == "bearer" else
+        {"humanCookie": "human", "csrfToken": "csrf", "authGatewayUrl": _THREAD_A}
+    )
+    backend._host.storage = SimpleNamespace(get=credentials.get, set=credentials.__setitem__)
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    state = {"gateway": _THREAD_A, "resolutions": 0, "on_resolve": {}}
+
+    async def resolve_gateway():
+        state["resolutions"] += 1
+        change = state["on_resolve"].pop(state["resolutions"], None)
+        if change == "gateway":
+            state["gateway"] = _THREAD_B
+        elif change == "auth":
+            credentials["bearer" if auth_kind == "bearer" else "csrfToken"] = "replacement"
+        return state["gateway"], "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    requests = []
+
+    def receive(request):
+        requests.append(request)
+        if state.get("lose_response"):
+            raise httpx.ReadTimeout("response lost", request=request)
+        if request.method == "GET":
+            return httpx.Response(200, json=_thread_payload(request.url.path))
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, receive)
+    return backend, state, requests
+
+
+def _assert_captured_auth(request, auth_kind):
+    if auth_kind == "bearer":
+        assert request.headers["authorization"] == "Bearer test-only"
+        assert "cookie" not in request.headers
+    else:
+        assert request.headers["cookie"] == "nexus_human=human; nexus_csrf=csrf"
+        assert request.headers["x-nexus-csrf"] == "csrf"
+        assert "authorization" not in request.headers
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+@pytest.mark.parametrize("selector", [None, "", " \t", 3, False, {}])
+def test_thread_read_selector_rejects_malformed_values(route, selector):
+    with pytest.raises(ValueError):
+        _thread_args(route, expectedGatewayUrl=selector)
+
+
+def test_dm_history_takes_no_gateway_selector_it_would_ignore():
+    # dm_history keeps its own args: a selector there is not silently dropped
+    # by sharing the thread class.
+    assert "expected_gateway_url" not in NexusHistoryArgs.model_fields
+    assert "expected_gateway_url" in bridge_models_module.NexusThreadHistoryArgs.model_fields
+    assert backend_module.NexusBackend.thread_history.__annotations__["body"] in (
+        "NexusThreadHistoryArgs", bridge_models_module.NexusThreadHistoryArgs,
+    )
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_thread_reads_refuse_a_foreign_gateway_with_zero_requests_and_no_topic(monkeypatch, tmp_path, route, auth_kind):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    readers = []
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: readers.append(args))
+    state["gateway"] = _THREAD_B  # the link names A; the connected Gateway is B
+    with pytest.raises(backend_module.PluginCommandError, match="gateway no longer matches") as error:
+        _run(getattr(backend, route)(_thread_args(route, expectedGatewayUrl=_THREAD_A), object()))
+    assert error.value.kind == "user"
+    assert requests == []
+    assert readers == []
+    assert backend._bus_topics == ("sys.fleet.status",)
+    assert backend._topics_for(_THREAD_A) == ("sys.fleet.status",)
+    assert backend._topics_for(_THREAD_B) == ("sys.fleet.status",)
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("selector", [_THREAD_A, _THREAD_A + "/"])
+def test_thread_reads_serve_the_captured_gateway_once(monkeypatch, tmp_path, route, auth_kind, selector):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: None)
+    result = _run(getattr(backend, route)(_thread_args(route, expectedGatewayUrl=selector), object()))
+    assert len(requests) == 1
+    assert str(requests[0].url).startswith(_THREAD_A + "/api/v1/threads")
+    _assert_captured_auth(requests[0], auth_kind)
+    # entry resolution, the request's own client, the post-read currency check
+    assert state["resolutions"] == 3
+    dumped = result.model_dump(by_alias=True)
+    if route == "thread_history":
+        assert dumped["entries"][0]["body"] == "from A"
+        assert str(requests[0].url) == _THREAD_A + "/api/v1/threads/core-leads/history?limit=5"
+    elif route == "thread_metadata":
+        assert dumped["metadata"] == {"description": "A"}
+    else:
+        assert dumped["threads"][0]["name"] == "core-leads"
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("changed", ["gateway", "auth"])
+def test_thread_reads_refuse_a_source_change_before_dispatch(monkeypatch, tmp_path, route, auth_kind, changed):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: None)
+    state["on_resolve"][2] = changed  # after the check, before the HTTP request
+    with pytest.raises(backend_module.PluginCommandError, match="scope"):
+        _run(getattr(backend, route)(_thread_args(route, expectedGatewayUrl=_THREAD_A), object()))
+    assert requests == []
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("changed", ["gateway", "auth"])
+def test_thread_reads_discard_a_result_read_while_the_source_changed(monkeypatch, tmp_path, route, auth_kind, changed):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: None)
+    state["on_resolve"][3] = changed  # the response arrived; the source moved meanwhile
+    with pytest.raises(backend_module.PluginCommandError, match="scope changed"):
+        _run(getattr(backend, route)(_thread_args(route, expectedGatewayUrl=_THREAD_A), object()))
+    # The one request went to the captured Gateway with its own credentials.
+    assert len(requests) == 1
+    assert str(requests[0].url).startswith(_THREAD_A + "/")
+    _assert_captured_auth(requests[0], auth_kind)
+
+
+@pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
+def test_thread_reads_without_a_selector_keep_the_legacy_ambient_path(monkeypatch, tmp_path, route):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path)
+    readers = []
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: readers.append(args))
+    _run(getattr(backend, route)(_thread_args(route), object()))
+    assert len(requests) == 1
+    # No post-read check: the entry resolution and the request's client only
+    # (thread_history also resolves for its legacy, unbound topic).
+    assert state["resolutions"] == (3 if route == "thread_history" else 2)
+    if route == "thread_history":
+        assert backend._bus_topics == ("sys.fleet.status", "sys.message.thread.core-leads")
+
+
+class _RecordingTopicReader:
+    started = []
+
+    def __init__(self, base_url, headers, topics, emit):
+        self.base_url = base_url
+        self.topics = topics
+        self.headers = dict(headers)
+        self.stopped = False
+        _RecordingTopicReader.started.append(self)
+
+    def stop(self):
+        self.stopped = True
+
+
+def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refresh(monkeypatch, tmp_path):
+    backend, state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    _RecordingTopicReader.started = []
+    monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
+    real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
+    thread_topic = "sys.message.thread.core-leads"
+
+    _run(backend.thread_history(_thread_args("thread_history", expectedGatewayUrl=_THREAD_A), object()))
+    first = _RecordingTopicReader.started[-1]
+    assert first.base_url == _THREAD_A
+    assert first.topics == ("sys.fleet.status", thread_topic)
+    assert first.headers == {"Authorization": "Bearer test-only"}
+    # The captured topic never joins the process-wide ambient list.
+    assert backend._bus_topics == ("sys.fleet.status",)
+
+    # The ambient Gateway moves to B: a members refresh starts B's reader
+    # without A's thread topic.
+    state["gateway"] = _THREAD_B
+    backend._ensure_fleet_reader(_THREAD_B, object())
+    on_b = _RecordingTopicReader.started[-1]
+    assert first.stopped is True
+    assert on_b.base_url == _THREAD_B
+    assert on_b.topics == ("sys.fleet.status",)
+
+    # Back on A, the still-mounted captured topic resubscribes on A only.
+    state["gateway"] = _THREAD_A
+    backend._ensure_fleet_reader(_THREAD_A, object())
+    assert _RecordingTopicReader.started[-1].topics == ("sys.fleet.status", thread_topic)
+
+
+def test_fleet_reader_reuse_accounts_for_authority_not_url_and_topics_alone(monkeypatch, tmp_path):
+    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    _RecordingTopicReader.started = []
+    monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
+    real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
+
+    backend._ensure_fleet_reader(_THREAD_A, object())
+    backend._ensure_fleet_reader(_THREAD_A, object())
+    assert len(_RecordingTopicReader.started) == 1
+    # Same URL and topics, replaced credential: a new reader, the old one stops.
+    backend._host.storage = SimpleNamespace(get={"bearer": "rotated", "bearerGatewayUrl": _THREAD_A}.get)
+    backend._ensure_fleet_reader(_THREAD_A, object())
+    assert len(_RecordingTopicReader.started) == 2
+    assert _RecordingTopicReader.started[0].stopped is True
+    assert _RecordingTopicReader.started[1].headers == {"Authorization": "Bearer rotated"}
+
+
+_THREAD_WRITES = {
+    # route: (args class name, fields, method, path, body)
+    "post": ("NexusPostArgs", {"thread": "core-leads", "message": "hi"},
+             "POST", "/api/v1/messages", {"to": {"verb": "post", "thread": "core-leads"}, "body": "hi"}),
+    "create_thread": ("NexusCreateThreadArgs", {"name": "core-leads", "members": ["hugo"]},
+                      "POST", "/api/v1/threads", {"name": "core-leads", "members": ["hugo"]}),
+    "rename_thread": ("NexusRenameThreadArgs", {"name": "core-leads", "newName": "core"},
+                      "PATCH", "/api/v1/threads/core-leads", {"name": "core"}),
+    "delete_thread": ("NexusDeleteThreadArgs", {"name": "core-leads"},
+                      "DELETE", "/api/v1/threads/core-leads", None),
+    "add_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "liv"},
+                          "POST", "/api/v1/threads/core-leads/members", {"member": "liv"}),
+    "remove_thread_member": ("NexusThreadMemberArgs", {"name": "core-leads", "member": "liv"},
+                             "DELETE", "/api/v1/threads/core-leads/members/liv", None),
+}
+
+
+def _thread_write_args(route, **selectors):
+    class_name, fields, *_rest = _THREAD_WRITES[route]
+    return getattr(bridge_models_module, class_name)(**fields, **selectors)
+
+
+def _description_args(**selectors):
+    return bridge_models_module.NexusThreadDescriptionArgs(
+        name="core-leads", description="B", **selectors
+    )
+
+
+@pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])
+@pytest.mark.parametrize("selector", [None, "", " \t", 3, False, {}])
+def test_thread_write_selector_rejects_malformed_values(route, selector):
+    with pytest.raises(ValueError):
+        if route == "set_thread_description":
+            _description_args(expectedGatewayUrl=selector)
+        else:
+            _thread_write_args(route, expectedGatewayUrl=selector)
+
+
+def _call_write(backend, route, **selectors):
+    if route == "set_thread_description":
+        return backend.set_thread_description(_description_args(**selectors), object())
+    return getattr(backend, route)(_thread_write_args(route, **selectors), object())
+
+
+@pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_thread_writes_refuse_a_foreign_gateway_with_zero_requests(monkeypatch, tmp_path, route, auth_kind):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    state["gateway"] = _THREAD_B
+    with pytest.raises(backend_module.PluginCommandError, match="gateway no longer matches") as error:
+        _run(_call_write(backend, route, expectedGatewayUrl=_THREAD_A))
+    assert error.value.kind == "user"
+    assert requests == []
+
+
+@pytest.mark.parametrize("route", list(_THREAD_WRITES))
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_thread_writes_send_once_to_the_captured_gateway(monkeypatch, tmp_path, route, auth_kind):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    _class, _fields, method, path, body = _THREAD_WRITES[route]
+    _run(_call_write(backend, route, expectedGatewayUrl=_THREAD_A + "/"))
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.method == method
+    assert request.url.raw_path.decode() == path
+    assert str(request.url).startswith(_THREAD_A + "/")
+    if body is not None:
+        assert json.loads(request.content) == body
+    _assert_captured_auth(request, auth_kind)
+    assert state["resolutions"] == 2
+
+
+@pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("changed", ["gateway", "auth"])
+def test_thread_writes_refuse_a_source_change_before_dispatch(monkeypatch, tmp_path, route, auth_kind, changed):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    state["on_resolve"][2] = changed
+    with pytest.raises(backend_module.PluginCommandError, match="scope"):
+        _run(_call_write(backend, route, expectedGatewayUrl=_THREAD_A))
+    assert requests == []
+
+
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("changed_at", [3, 4])
+@pytest.mark.parametrize("changed", ["gateway", "auth"])
+def test_thread_description_never_writes_after_a_changed_read(monkeypatch, tmp_path, auth_kind, changed_at, changed):
+    # 1 entry, 2 the metadata GET, 3 its post-read check, 4 the PATCH.
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    state["on_resolve"][changed_at] = changed
+    with pytest.raises(backend_module.PluginCommandError, match="scope"):
+        _run(_call_write(backend, "set_thread_description", expectedGatewayUrl=_THREAD_A))
+    assert [request.method for request in requests] == ["GET"]
+
+
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_thread_description_reads_and_patches_through_one_captured_client(monkeypatch, tmp_path, auth_kind):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path, auth_kind)
+    resolved = []
+    real_nexus = backend._nexus
+
+    async def counting_nexus():
+        resolved.append(True)
+        return await real_nexus()
+
+    monkeypatch.setattr(backend, "_nexus", counting_nexus)
+    _run(_call_write(backend, "set_thread_description", expectedGatewayUrl=_THREAD_A))
+    assert resolved == [True]
+    assert [(r.method, r.url.raw_path.decode()) for r in requests] == [
+        ("GET", "/api/v1/threads/core-leads/metadata"),
+        ("PATCH", "/api/v1/threads/core-leads/metadata"),
+    ]
+    assert json.loads(requests[1].content) == {"metadata": {"description": "B"}}
+    for request in requests:
+        assert str(request.url).startswith(_THREAD_A + "/")
+        _assert_captured_auth(request, auth_kind)
+
+
+def test_an_uncertain_linked_post_is_reported_once_and_never_retried(monkeypatch, tmp_path):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path)
+    state["lose_response"] = True
+    with pytest.raises(backend_module.PluginCommandError, match="unreachable"):
+        _run(_call_write(backend, "post", expectedGatewayUrl=_THREAD_A))
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("route", [*_THREAD_WRITES, "set_thread_description"])
+def test_thread_writes_without_a_selector_keep_the_legacy_ambient_path(monkeypatch, tmp_path, route):
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path)
+    _run(_call_write(backend, route))
+    assert [request.method for request in requests] == (
+        ["GET", "PATCH"] if route == "set_thread_description" else [_THREAD_WRITES[route][2]]
+    )

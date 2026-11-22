@@ -441,11 +441,13 @@ types in this note.
   (C13 §5). The host opens it as the agent's own right-panel tab and the
   dashboard stays in the centre; opening the same exact agent session again
   refocuses that tab. A link made outside this panel (unstamped) opens the
-  same way; it only lacks Unlink. In any other case, including every thread
-  link, `open` returns `nexus` with `{projectId}` only. A tab that is already
-  open keeps its session (a new session of the agent is another identity and
-  another tab). Opening never launches, revives, attaches a terminal or
-  sends. The first-thread fallback for unmatched selections is removed.
+  same way; it only lacks Unlink. A thread link that resolves (see Threads
+  below) returns the same side surface with the thread's exact pair. In any
+  other case `open` returns `nexus` with `{projectId}` only. A tab that is
+  already open keeps its session (a new session of the agent is another
+  identity and another tab). Opening never launches, revives, attaches a
+  terminal or sends. The first-thread fallback for unmatched selections is
+  removed.
   `nexus-side-chat` declares `projectId` as a restorable param
   (provenance, not identity).
 - **Receiver (requirement, implemented).** A session conversation whose
@@ -506,15 +508,73 @@ types in this note.
     does not replay user input. Until a current catalog arrives, existing
     slash-text passthrough behaviour remains. The composer passes the same
     captured authority for both prompt and structured-command routing.
-- **Threads.** Thread links can be stored and listed. Opening or previewing
-  them from a project is refused until thread routes have a source fence.
-  Thread history, posts and the thread conversation currently read by name
-  against whatever Gateway is connected. A stored thread link with a source
-  reads "Linked thread — opening is unavailable until this Gateway check is
-  supported". It has no open or selection, no history is read, and `open`
-  returns the Nexus home. A thread link with a null source stays unresolved.
-  The plugin's own thread experience outside projects is unchanged. There is
-  no Link thread control.
+- **Threads.** A thread's only Gateway identifier is its NAME (the Gateway
+  keeps names unique and does not expose its internal thread id), so a
+  thread link is `{kind: "nexus-thread", source, targetId: <exact name>,
+  metadata: {label: <name>}}`.
+  - **Link control.** "Choose a thread" lists the store's current threads
+    by name (the existing store read; no new poller), sorted, leaving out
+    threads already linked to this project on the connected Gateway; a
+    filter appears above eight. "Link thread" re-reads the store at the
+    click, applies the same raw source checks as agents, refuses a thread no
+    longer listed, and makes one `add` call that is never retried. Unlink
+    follows the agent rules (stamped rows only). The Gateway-level reasons
+    (checking, not connected, unusable source) are shown once by the agent
+    control and only disable the thread control.
+  - **Resolution.** On the same source only, to the one listed thread whose
+    name equals `target_id` exactly (never a near or case-folded name).
+    Otherwise unavailable: "Linked on another Gateway", "Not on this
+    Gateway" (also a renamed thread: relink it), "Nexus is not connected".
+    A null source stays unresolved. A resolved row shows `#<name>` and its
+    member count and selects the link by id.
+  - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
+    gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
+    and the binding `{resolverId: "lens.nexus.conversation", target: {mode:
+    "thread", gatewayUrl, target: <name>}, bindingRef: {subject: {kind:
+    "lens.plugins.nexus.thread", id: <name>, label: "#<name>"}, title:
+    <title>}}` (C13 §5). All four params were already restorable. One tab
+    per Gateway + name; opening it again refocuses that tab.
+  - **Receiver.** A thread pane whose params carry a non-empty `gatewayUrl`
+    (only this open makes one) is bound to that Gateway like a session pane:
+    history and posts send `expectedGatewayUrl`, nothing is read while
+    another Gateway (or none) is connected (the same linked-elsewhere
+    banner, no composer), a read that settles after the connection moved is
+    dropped, and reconnecting to the captured Gateway reloads. It claims no
+    lane, so the name-only thread brief and members scope are not reachable
+    from it. The side chat refuses params that disagree with an exact thread
+    binding (`mode`, `gatewayUrl`, `target`, or any `me`, `agentId`,
+    `sessionId`).
+  - **Backend fences.** `thread_history`, `thread_metadata`, `threads`,
+    `post`, `create_thread`, `rename_thread`, `delete_thread`,
+    `add_thread_member`, `remove_thread_member` and `set_thread_description`
+    accept `expectedGatewayUrl` (`NexusThreadHistoryArgs` for history, so
+    `dm_history` takes no selector it would ignore). Omission keeps the
+    legacy ambient path; explicit null, blank and non-string selectors are
+    rejected; trailing slashes compare as in the session routes. With a
+    selector the route resolves once, compares, and then runs on a sibling
+    client over a CAPTURED transport: every request carries the captured
+    Gateway and auth into the existing outgoing-request check (a later
+    resolution to another URL or credential refuses before sending, as a
+    scope change), and every read re-checks after its body is read that the
+    source and credentials are unchanged, discarding the result otherwise.
+    The description update reads and patches through that one client, so a
+    metadata bag read on one source is never written to another. A lost
+    post response is reported once, never retried. A fenced history read
+    checks the selector before touching its push topic, records the topic
+    for that Gateway only and starts the topic reader on the captured URL
+    and auth with no second resolution; an ambient members refresh never
+    replays it on another Gateway, and the reader is reused only for the
+    same URL, topics and credentials.
+  - **Limits.** The fence proves the same Gateway URL, not the same thread:
+    a thread deleted and re-created under the same name on the same Gateway
+    is not told apart. Push events carry no Gateway (the topic is a name),
+    so they only trigger a fenced re-read. The picker's list is the store's
+    last read, which is not source-stamped; a link to a name that is not on
+    its Gateway only ever reads through the fenced routes. A very long name
+    can exceed the 2 KiB side-binding cap (names to about 300 ASCII
+    characters fit with the longest Gateway); the host then refuses the
+    open with its one visible failure. The plugin's own thread experience
+    outside projects (no `gatewayUrl` param) is unchanged.
 
 ## Fleet source
 
@@ -793,8 +853,8 @@ through the port; Projects still imports no Action Board code.
 
 ## Not covered
 
-- Thread linking, and opening or previewing linked threads, until thread
-  history and posts are source-fenced end to end (needs the Python backend).
+- Previewing a linked thread inside the project panel (it opens in the
+  right panel instead), and stable thread identity beyond the name.
 - Linking from the chat surface (a project picker on a conversation) and the
   embedded full chat inside a project.
 - Storage enforcement of declared kinds.
@@ -879,4 +939,16 @@ through the port; Projects still imports no Action Board code.
   (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the
   opened target through the real side chat and conversation surface;
   `exactAgentSideChat.test.tsx` pins the identity, the 2 KiB fit, manifest
-  parity, tuple agreement on restore, retitle and the inspect scope).
+  parity, tuple agreement on restore, retitle and the inspect scope;
+  `exactThreadSideChat.test.tsx` pins the thread pair, its fit and manifest
+  parity, pair agreement on restore, and the side conversation's fenced
+  reads and posts, linked-elsewhere state, reload and absent lane;
+  `projectFleetSideChat.manifest.test.tsx` opens and refocuses a linked
+  thread through the real manifest, activation and adapter). Thread route
+  fences: `plugins/lens.nexus/lens_nexus_plugin/backend.py`
+  (`_source_client`, `_captured_source`, `_check_captured_source`, the
+  captured `_IntegrationTransport`, `_topics_for`, `_ensure_captured_topic`)
+  and `bridge_models.py`, tested in `test_backend_routes.py` (bearer and
+  cookie, real HTTP transport mocked only: foreign and changed sources with
+  zero requests, post-read discard, one client for the description update,
+  no retry, topic carry-over and reader authority).

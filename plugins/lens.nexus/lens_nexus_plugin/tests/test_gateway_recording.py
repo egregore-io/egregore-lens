@@ -507,7 +507,6 @@ def test_real_generic_sdk_reads_exact_history_and_status_with_bound_bearer(monke
     assert history.url.params["cursor"] == "opaque-after"
 
 
-@pytest.mark.loopback
 def test_scope_change_during_read_discards_old_result(monkeypatch):
     egregore_nexus = pytest.importorskip("egregore_nexus", reason="optional SDK must be on the test import path")
     instance = backend(monkeypatch)

@@ -46,24 +46,70 @@ export type ChatPaneBindingResolverOwner = Readonly<{
   activation: object;
 }>;
 
-/** The host's grant for one plugin activation's registrations. */
-export type ChatPaneBindingResolverGrant = ChatPaneBindingResolverOwner &
-  Readonly<{ isCurrent(): boolean }>;
+/**
+ * The host's resolver lifetime for ONE plugin activation, separate from the
+ * host's own activation bookkeeping. While `activating` the plugin may
+ * register; only after `markReady` may its resolvers serve backing; `revoke`
+ * closes both synchronously and removes exactly this lifetime's entries. Only
+ * lifetimes created here are honoured.
+ */
+export type ChatPaneBindingResolverLifetime = Readonly<{
+  owner: ChatPaneBindingResolverOwner;
+  markReady(): void;
+  revoke(): void;
+}>;
 
 export type ChatPaneBindingResolverRegistration = Readonly<{
   id: string;
   owner: ChatPaneBindingResolverOwner | null;
+  /** May serve backing now: always for built-ins, only a ready lifetime's for plugins. */
+  ready: boolean;
 }>;
+
+type LifetimeRecord = {
+  readonly owner: ChatPaneBindingResolverOwner;
+  state: "activating" | "ready" | "revoked";
+  readonly entries: Set<ResolverEntry>;
+};
 
 // Each registration is its own entry object, so a disposer removes only the
 // entry it created: a stale or repeated disposer never removes a successor,
 // even one that re-registered the same resolver object.
 type ResolverEntry = Readonly<{
-  registration: ChatPaneBindingResolverRegistration;
+  id: string;
+  owner: ChatPaneBindingResolverOwner | null;
+  lifetime: LifetimeRecord | null;
   resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
 }>;
 
 const resolvers = new Map<string, ResolverEntry>();
+const lifetimeRecords = new WeakMap<object, LifetimeRecord>();
+
+export function createChatPaneBindingResolverLifetime(
+  pluginId: string,
+  activation: object,
+): ChatPaneBindingResolverLifetime {
+  const record: LifetimeRecord = {
+    owner: Object.freeze({ pluginId, activation }),
+    state: "activating",
+    entries: new Set(),
+  };
+  const lifetime: ChatPaneBindingResolverLifetime = Object.freeze({
+    owner: record.owner,
+    markReady() {
+      if (record.state === "activating") record.state = "ready";
+    },
+    revoke() {
+      record.state = "revoked";
+      for (const entry of record.entries) {
+        if (resolvers.get(entry.id) === entry) resolvers.delete(entry.id);
+      }
+      record.entries.clear();
+    },
+  });
+  lifetimeRecords.set(lifetime, record);
+  return lifetime;
+}
 
 /** Built-in (core) resolvers: unowned, no namespace fence (C13 §1 `egregore.*`). */
 export function registerChatPaneBindingResolver(
@@ -85,26 +131,31 @@ export function registerChatPaneBindingResolver(
   }
 
   const registeredResolver = id === resolver.id ? resolver : { ...resolver, id };
-  return insertResolverEntry(id, {
-    registration: Object.freeze({ id, owner: null }),
+  return insertResolverEntry({
+    id,
+    owner: null,
+    lifetime: null,
     resolve: (binding) => registeredResolver.resolve(binding),
   });
 }
 
 /**
- * Plugin resolvers (the `ctx.chatPlane` door). The host passes its grant; the
- * caller supplies only the resolver. `id` and `resolve` are read exactly once,
- * then the activation is checked, so a getter cannot retire it unseen. The id
- * must be `<pluginId>.<name>` with a dot-free name: the owner is the id
- * without its last segment, so nested plugin ids never share a namespace.
- * Nothing calls `resolve` to check ownership.
+ * Plugin resolvers (the `ctx.chatPlane` door). The host passes the
+ * activation's lifetime; the caller supplies only the resolver. `id` and
+ * `resolve` are read exactly once, then admission is checked, so a getter
+ * cannot retire it unseen. The id must be `<pluginId>.<name>` with a dot-free
+ * name: the owner is the id without its last segment, so nested plugin ids
+ * never share a namespace. Nothing calls `resolve` to check ownership.
  */
 export function registerOwnedChatPaneBindingResolver(
-  grant: ChatPaneBindingResolverGrant,
+  lifetime: ChatPaneBindingResolverLifetime,
   resolver: unknown,
 ): () => void {
-  const pluginId = grant.pluginId;
-  const activation = grant.activation;
+  const record = lifetimeRecords.get(lifetime);
+  if (!record) {
+    throw new Error("[plugin-gate] chat pane binding resolver lifetime was not issued by the host.");
+  }
+  const { pluginId, activation } = record.owner;
   const gate = (message: string) =>
     new Error(`[plugin-gate] ${pluginId}: chat pane binding resolver ${message}`);
   let rawId: unknown;
@@ -120,7 +171,7 @@ export function registerOwnedChatPaneBindingResolver(
     throw gate("id must be a non-empty string.");
   }
   const id = rawId.trim();
-  if (!grant.isCurrent()) {
+  if (record.state === "revoked") {
     throw gate(`${JSON.stringify(id)} cannot be registered by a retired activation.`);
   }
   if (!isPluginResolverId(pluginId, id)) {
@@ -134,37 +185,52 @@ export function registerOwnedChatPaneBindingResolver(
     // built-in or another owner's entry stays a hard error.
     if (
       !hmrCanReplaceRegistrations() ||
-      existing.registration.owner?.pluginId !== pluginId
+      existing.owner?.pluginId !== pluginId
     ) {
       throw new Error(`Chat pane binding resolver "${id}" is already registered.`);
     }
     warnHmrReplacement("chat-pane", id);
   }
 
-  const owner = Object.freeze({ pluginId, activation });
-  return insertResolverEntry(id, {
-    registration: Object.freeze({ id, owner }),
+  return insertResolverEntry({
+    id,
+    owner: Object.freeze({ pluginId, activation }),
+    lifetime: record,
     resolve: (binding) =>
       Reflect.apply(resolve as ChatPaneBindingResolver["resolve"], resolver, [binding]),
   });
 }
 
-/** Host-held registration record; never calls the resolver. */
+/**
+ * Host-held registration record; never calls the resolver. A retired owner is
+ * never returned (its entries are gone); `ready` says whether it may serve
+ * backing now.
+ */
 export function getChatPaneBindingResolverRegistration(
   resolverId: string,
 ): ChatPaneBindingResolverRegistration | null {
-  return resolvers.get(resolverId)?.registration ?? null;
+  const entry = resolvers.get(resolverId);
+  if (!entry || entry.lifetime?.state === "revoked") return null;
+  return Object.freeze({
+    id: entry.id,
+    owner: entry.owner,
+    ready: entry.lifetime === null || entry.lifetime.state === "ready",
+  });
 }
 
-function insertResolverEntry(id: string, fields: ResolverEntry): () => void {
+function insertResolverEntry(fields: ResolverEntry): () => void {
   const entry: ResolverEntry = Object.freeze({ ...fields });
-  resolvers.set(id, entry);
+  const replaced = resolvers.get(entry.id);
+  replaced?.lifetime?.entries.delete(replaced);
+  resolvers.set(entry.id, entry);
+  entry.lifetime?.entries.add(entry);
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
-    if (resolvers.get(id) === entry) {
-      resolvers.delete(id);
+    entry.lifetime?.entries.delete(entry);
+    if (resolvers.get(entry.id) === entry) {
+      resolvers.delete(entry.id);
     }
   };
 }
@@ -183,7 +249,16 @@ export function resolveChatPaneBinding(
     return null;
   }
 
-  return resolvers.get(binding.resolverId)?.resolve(binding) ?? null;
+  const entry = resolvers.get(binding.resolverId);
+  if (!entry?.lifetime) return entry?.resolve(binding) ?? null;
+  // A plugin resolver serves backing only while its lifetime is ready, and a
+  // result is dropped when the call retired the lifetime or replaced the entry.
+  if (entry.lifetime.state !== "ready") return null;
+  const resolved = entry.resolve(binding);
+  if (entry.lifetime.state !== "ready" || resolvers.get(binding.resolverId) !== entry) {
+    return null;
+  }
+  return resolved ?? null;
 }
 
 export function isChatPaneBinding(value: unknown): value is ChatPaneBinding {

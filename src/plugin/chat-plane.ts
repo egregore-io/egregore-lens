@@ -19,7 +19,7 @@ import {
 } from "@/ui/workbench/protocol";
 import type {
   ChatPaneBindingResolver,
-  ChatPaneBindingResolverGrant,
+  ChatPaneBindingResolverLifetime,
 } from "@/ui/workbench/protocol";
 
 export type ChatPlaneMessage = ChatMessage;
@@ -75,21 +75,15 @@ export interface ChatPlaneContract {
 }
 
 /**
- * The plugin host passes its grant (plugin id, activation, currency check),
- * captured here once; every resolver registered through this plane is
- * stamped with it and fenced to the plugin's namespace (C13 §1). Without a
- * grant the plane is the core door and registers built-in resolvers.
+ * The plugin host passes the activation's resolver lifetime (C13 §1). Every
+ * resolver registered through this plane is stamped with its owner, fenced to
+ * the plugin's namespace, and lives only as long as that lifetime; the plane
+ * gives the plugin no handle on it. Without a lifetime the plane is the core
+ * door and registers built-in resolvers.
  */
 export function createChatPlaneContract(
-  grant?: ChatPaneBindingResolverGrant,
+  lifetime?: ChatPaneBindingResolverLifetime,
 ): ChatPlaneContract {
-  const owner: ChatPaneBindingResolverGrant | undefined = grant
-    ? Object.freeze({
-        pluginId: grant.pluginId,
-        activation: grant.activation,
-        isCurrent: grant.isCurrent.bind(grant),
-      })
-    : undefined;
   return {
     buildConversation(input) {
       const fallbackAddOns = createUnavailableChatAddOns(
@@ -196,8 +190,8 @@ export function createChatPlaneContract(
     },
     // Only the resolver is taken from the caller; extra arguments are ignored.
     registerResolver(resolver) {
-      return owner
-        ? registerOwnedChatPaneBindingResolver(owner, resolver)
+      return lifetime
+        ? registerOwnedChatPaneBindingResolver(lifetime, resolver)
         : registerChatPaneBindingResolver(resolver);
     },
   };

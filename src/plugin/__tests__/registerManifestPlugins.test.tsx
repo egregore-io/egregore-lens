@@ -35,6 +35,8 @@ import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import {
   getChatPaneBindingResolverRegistration,
   registerChatPaneBindingResolver,
+  resolveChatPaneBinding,
+  type ChatPaneBinding,
 } from "@/ui/workbench/protocol/chatPaneBinding";
 import {
   clearPanePickerContributionsForTest,
@@ -1662,7 +1664,7 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     expect(second?.owner?.activation).not.toBe(first?.owner?.activation);
 
     disposers[0]!();
-    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBe(second);
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toEqual(second);
     expect(resolve).not.toHaveBeenCalled();
 
     disposers[1]!();
@@ -1778,7 +1780,214 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     }
   });
 
-  it("runs the real lens.nexus activate unmodified: its resolver passes the fence, stamped with lens.nexus", async () => {
+  // --- host-owned resolver lifetime (C13 §1) --------------------------------
+  const BOUND = { resolverId: RESOLVER_ID, target: { id: "a" } } as const;
+
+  function backing(binding: ChatPaneBinding) {
+    return { binding, chatId: "backing", sessionId: "s_old" };
+  }
+
+  it("a failed activation's retained plane can neither register nor resolve, and does not block the successor", async () => {
+    const contexts: PluginContext[] = [];
+    let attempt = 0;
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          attempt += 1;
+          contexts.push(ctx);
+          // Never disposed: the plugin has no deactivate.
+          ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve: backing });
+          bindRest(ctx);
+          if (attempt === 1) throw new Error("activation boom");
+        },
+      }),
+    });
+    integration().activation!.activate();
+    await waitFor(() =>
+      expect(integration().activation!.getSnapshot()).toEqual({
+        status: "error",
+        message: "activation boom",
+      }),
+    );
+
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBeNull();
+    expect(() =>
+      contexts[0]!.chatPlane!.registerResolver({ id: "lens.testnexus.late", resolve: backing }),
+    ).toThrow(/retired activation/);
+    expect(getChatPaneBindingResolverRegistration("lens.testnexus.late")).toBeNull();
+
+    // The successor registers the same id without HMR replacement.
+    integration().activation!.retry();
+    await activateAndWait();
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toMatchObject({
+      owner: { pluginId: "lens.testnexus" },
+      ready: true,
+    });
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing");
+  });
+
+  it("a resolver leaked past a held unload is unavailable at once and never revived", async () => {
+    let releaseDeactivate: () => void = () => undefined;
+    const deactivate = vi.fn(
+      () => new Promise<void>((resolve) => {
+        releaseDeactivate = resolve;
+      }),
+    );
+    const resolve = vi.fn(backing);
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve });
+          bindRest(ctx);
+        },
+        deactivate,
+      }),
+    });
+    await activateAndWait();
+    expect(resolveChatPaneBinding(BOUND)?.sessionId).toBe("s_old");
+    resolve.mockClear();
+
+    const unloading = unregisterExtension("lens.testnexus");
+    // Admission and use close before any plugin cleanup runs.
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toBeNull();
+    await waitFor(() => expect(deactivate).toHaveBeenCalledOnce());
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+
+    releaseDeactivate();
+    await unloading;
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("drops a backing whose resolve call retired its own activation", async () => {
+    let unloading: Promise<unknown> | undefined;
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.chatPlane!.registerResolver({
+            id: RESOLVER_ID,
+            resolve(binding) {
+              unloading = unregisterExtension("lens.testnexus");
+              return backing(binding);
+            },
+          });
+          bindRest(ctx);
+        },
+      }),
+    });
+    await activateAndWait();
+
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    await unloading;
+  });
+
+  it("drops a backing whose resolve call replaced its own registration", async () => {
+    const contexts: PluginContext[] = [];
+    let dispose: () => void = () => undefined;
+    let swapped = false;
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          contexts.push(ctx);
+          dispose = ctx.chatPlane!.registerResolver({
+            id: RESOLVER_ID,
+            resolve(binding) {
+              if (!swapped) {
+                swapped = true;
+                dispose();
+                ctx.chatPlane!.registerResolver({
+                  id: RESOLVER_ID,
+                  resolve: (next) => ({ binding: next, chatId: "successor" }),
+                });
+              }
+              return backing(binding);
+            },
+          });
+          bindRest(ctx);
+        },
+      }),
+    });
+    await activateAndWait();
+
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("successor");
+  });
+
+  it("retry without the plugin's help: the old resolver is unavailable at once, the same id re-registers without HMR, and a late old cleanup cannot remove it", async () => {
+    const resolver = { id: RESOLVER_ID, resolve: vi.fn(backing) };
+    const disposers: Array<() => void> = [];
+    const errors: unknown[] = [];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          // Deliberately does NOT dispose the previous activation's registration.
+          try {
+            disposers.push(ctx.chatPlane!.registerResolver(resolver));
+          } catch (error) {
+            errors.push(error);
+          }
+          bindRest(ctx);
+        },
+        deactivate: () => {
+          for (const dispose of disposers) dispose();
+        },
+      }),
+    });
+    await activateAndWait();
+    const first = getChatPaneBindingResolverRegistration(RESOLVER_ID);
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing");
+    resolver.resolve.mockClear();
+
+    integration().activation!.retry();
+    expect(resolveChatPaneBinding(BOUND)).toBeNull();
+    expect(resolver.resolve).not.toHaveBeenCalled();
+
+    await activateAndWait();
+    expect(errors).toEqual([]);
+    const second = getChatPaneBindingResolverRegistration(RESOLVER_ID);
+    expect(second?.owner?.activation).not.toBe(first?.owner?.activation);
+    expect(second?.ready).toBe(true);
+
+    disposers[0]!();
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)).toEqual(second);
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing");
+  });
+
+  it("registers while activating but serves no backing until the activation is ready", async () => {
+    const seen: Array<unknown> = [];
+    const resolve = vi.fn(backing);
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: chatPlaneManifest() }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.chatPlane!.registerResolver({ id: RESOLVER_ID, resolve });
+          seen.push(getChatPaneBindingResolverRegistration(RESOLVER_ID));
+          seen.push(resolveChatPaneBinding(BOUND));
+          bindRest(ctx);
+        },
+      }),
+    });
+    await activateAndWait();
+
+    expect(seen[0]).toMatchObject({ owner: { pluginId: "lens.testnexus" }, ready: false });
+    expect(seen[1]).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(0);
+    expect(getChatPaneBindingResolverRegistration(RESOLVER_ID)?.ready).toBe(true);
+    expect(resolveChatPaneBinding(BOUND)?.chatId).toBe("backing");
+  });
+
+  // This shows the real plugin's resolver REGISTRATION through the real host
+  // grant. It does not show a successful activation: in jsdom the activation
+  // later ends in `error` at the interop step (no interop transport).
+  it("registers the real lens.nexus resolver unmodified (registration only; activation does not complete in jsdom)", async () => {
     const raw = await realNexusManifestRaw();
     const nexus = (await import("../../../plugins/lens.nexus/ui/index"))
       .default as unknown as LensPlugin;
@@ -1800,16 +2009,19 @@ describe("chat plane resolver ownership through the host (C13 §1)", () => {
     integration("lens.nexus").activation!.activate();
     await waitFor(() => expect(seen).toHaveLength(1));
 
+    // Registered and stamped, but not usable as backing while activating.
     expect(seen[0]?.owner?.pluginId).toBe("lens.nexus");
     expect(seen[0]?.owner?.activation).toEqual(expect.any(Object));
-    // Whatever this jsdom host lacks later (the interop transport), the
-    // activation never fails on the resolver fence.
+    expect(seen[0]?.ready).toBe(false);
+    // The activation then settles; in jsdom it fails at the interop step. It
+    // never fails on the resolver fence, and the host retires the resolver.
     await waitFor(() =>
       expect(integration("lens.nexus").activation!.getSnapshot().status).not.toBe("loading"),
     );
     const snapshot = integration("lens.nexus").activation!.getSnapshot();
     if (snapshot.status === "error") {
       expect(snapshot.message).not.toMatch(/chat pane binding resolver/);
+      expect(getChatPaneBindingResolverRegistration("lens.nexus.conversation")).toBeNull();
     }
 
     await unregisterExtension("lens.nexus");

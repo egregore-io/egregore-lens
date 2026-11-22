@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "./chat-plane";
 import {
+  createChatPaneBindingResolverLifetime,
   getChatPaneBindingResolverRegistration,
   resolveChatPaneBinding,
   type ChatPaneBinding,
@@ -12,40 +13,38 @@ describe("plugin chat plane resolver registration (C13 §1)", () => {
     resolve: vi.fn((binding: ChatPaneBinding) => ({ binding, chatId: id })),
   });
 
-  it("stamps the host's owner and activation; arguments the caller adds cannot forge them", () => {
+  it("stamps the host lifetime's owner; arguments the caller adds cannot forge it", () => {
     const activation = {};
-    const plane = createChatPlaneContract({
-      pluginId: "lens.alpha",
-      activation,
-      isCurrent: () => true,
-    });
+    const lifetime = createChatPaneBindingResolverLifetime("lens.alpha", activation);
+    lifetime.markReady();
+    const plane = createChatPlaneContract(lifetime);
     const register = plane.registerResolver as (...args: unknown[]) => () => void;
-    const forged = { pluginId: "lens.beta", activation: {}, isCurrent: () => true };
+    const forged = createChatPaneBindingResolverLifetime("lens.beta", {});
+    forged.markReady();
     const target = resolver("lens.alpha.conversation");
     const dispose = register(target, forged);
     try {
       expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toEqual({
         id: "lens.alpha.conversation",
         owner: { pluginId: "lens.alpha", activation },
+        ready: true,
       });
       expect(target.resolve).not.toHaveBeenCalled();
     } finally {
       dispose();
+      lifetime.revoke();
+      forged.revoke();
     }
     expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toBeNull();
   });
 
-  it("refuses an id outside the owner's namespace and a retired activation", () => {
-    let current = true;
-    const plane = createChatPlaneContract({
-      pluginId: "lens.alpha",
-      activation: {},
-      isCurrent: () => current,
-    });
+  it("refuses an id outside the owner's namespace and a revoked lifetime", () => {
+    const lifetime = createChatPaneBindingResolverLifetime("lens.alpha", {});
+    const plane = createChatPlaneContract(lifetime);
     expect(() => plane.registerResolver(resolver("lens.beta.conversation"))).toThrow(
       /must be "lens\.alpha\.<name>"/,
     );
-    current = false;
+    lifetime.revoke();
     expect(() => plane.registerResolver(resolver("lens.alpha.conversation"))).toThrow(
       /retired activation/,
     );
@@ -53,20 +52,15 @@ describe("plugin chat plane resolver registration (C13 §1)", () => {
     expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")).toBeNull();
   });
 
-  it("captures the owner once: later changes to the host's grant object do not move the stamp", () => {
-    const activation = {};
-    const grant = { pluginId: "lens.alpha", activation, isCurrent: () => true };
-    const plane = createChatPlaneContract(grant);
-    grant.pluginId = "lens.beta";
-    grant.activation = {};
-    const dispose = plane.registerResolver(resolver("lens.alpha.conversation"));
+  it("gives the plugin no handle on the lifetime: the plane exposes only its two members", () => {
+    const lifetime = createChatPaneBindingResolverLifetime("lens.alpha", {});
     try {
-      expect(getChatPaneBindingResolverRegistration("lens.alpha.conversation")?.owner).toEqual({
-        pluginId: "lens.alpha",
-        activation,
-      });
+      expect(Object.keys(createChatPlaneContract(lifetime)).sort()).toEqual([
+        "buildConversation",
+        "registerResolver",
+      ]);
     } finally {
-      dispose();
+      lifetime.revoke();
     }
   });
 
@@ -76,6 +70,7 @@ describe("plugin chat plane resolver registration (C13 §1)", () => {
       expect(getChatPaneBindingResolverRegistration("egregore.session")).toEqual({
         id: "egregore.session",
         owner: null,
+        ready: true,
       });
       expect(
         resolveChatPaneBinding({ resolverId: "egregore.session", target: {} })?.chatId,

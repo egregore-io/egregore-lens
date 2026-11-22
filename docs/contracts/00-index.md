@@ -115,7 +115,7 @@ than inferring durable offline state.
 | C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
-| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
+| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; each activation has a host-owned resolver lifetime (register while activating, serve backing only once ready, revoked synchronously on deactivation, retry, failure or supersession before any plugin cleanup, removing exactly its entries; results from a call that retired or replaced itself are dropped); duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
 | C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. |
 | C15 | Settings contributions and left rail | [settings.md](./settings.md) | Iris | Iris | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
@@ -158,6 +158,26 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C13 resolver lifetime correction (owner's review of the
+  ownership repair). A host-stamped resolver kept serving backing after its
+  activation ended unless the plugin disposed it: `resolveChatPaneBinding`
+  never checked currency, disable dropped the generation before awaiting
+  plugin cleanup (so a missing or held deactivate left old code resolving),
+  a failed activation kept its generation mapped so a retained plane could
+  still register, and a retry left the old registration in place so the
+  same id failed as a duplicate. Each activation now gets a host-owned
+  resolver lifetime from the registry, separate from the generation map so
+  the host's error publication is unchanged: the plugin may register while
+  activating, its resolvers serve backing only after the host marks the
+  lifetime ready (just before the ready publication), and the host revokes
+  it synchronously, before awaiting plugin code, on deactivation, retry or
+  re-activation, failure and supersession. Revocation closes admission and
+  removes exactly that lifetime's entries, so a retired owner is never
+  returned or resolved and a same-id successor registers without HMR; a
+  result from a call that retired or replaced its own entry is dropped.
+  Stale disposers and revocations still miss successors. Built-in
+  registration and restore are unchanged. The real `lens.nexus` test is
+  renamed: it shows registration, not a completed activation.
 - 2026-11-22 — C13 resolver ownership and lifetime (core repair, per the
   owner's rulings). `ctx.chatPlane.registerResolver` had no owner or
   namespace fence, and a stale disposer could remove a successor that

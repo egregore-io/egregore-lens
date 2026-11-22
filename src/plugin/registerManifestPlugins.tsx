@@ -30,6 +30,10 @@ import { useSettings } from "@/stores/workbench/appChrome";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
+  createChatPaneBindingResolverLifetime,
+  type ChatPaneBindingResolverLifetime,
+} from "@/ui/workbench/protocol/chatPaneBinding";
+import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
   type TerminalProvider,
@@ -185,7 +189,22 @@ const activations = new Map<string, Activation>();
 const interopHandles = new Map<string, PluginInteropHandle>();
 const activationGenerations = new Map<string, object>();
 const activationCleanups = new Map<string, () => Promise<void>>();
+// C13 §1: each activation's chat resolver lifetime, kept apart from the
+// generation map so revoking it never suppresses the host's own error
+// publication. Revoked synchronously on every retirement path, before any
+// plugin cleanup is awaited; a missing or held deactivate cannot keep it.
+const resolverLifetimes = new Map<string, ChatPaneBindingResolverLifetime>();
 const listeners = new Set<() => void>();
+
+function revokeResolverLifetime(
+  pluginId: string,
+  lifetime: ChatPaneBindingResolverLifetime | undefined = resolverLifetimes.get(pluginId),
+): void {
+  lifetime?.revoke();
+  if (lifetime && resolverLifetimes.get(pluginId) === lifetime) {
+    resolverLifetimes.delete(pluginId);
+  }
+}
 
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
 // SAME object until state changes (fresh objects loop the render).
@@ -479,7 +498,7 @@ function buildCtx(
   manifest: PluginManifest,
   binds: Binds,
   interop: PluginInteropHandle,
-  activation: { generation: object; isCurrent: () => boolean },
+  resolverLifetime: ChatPaneBindingResolverLifetime,
 ): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
@@ -626,14 +645,11 @@ function buildCtx(
       ? createPluginStorage(manifest.id)
       : undefined,
     events: createPluginEvents(manifest.capabilities ?? []),
-    // C13 §1: the host stamps every resolver with this plugin and THIS
-    // activation, and fences it to the plugin's namespace.
+    // C13 §1: every resolver is stamped with this plugin and THIS activation,
+    // fenced to the plugin's namespace, and lives only as long as the
+    // activation's resolver lifetime.
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
-      ? createChatPlaneContract({
-          pluginId: manifest.id,
-          activation: activation.generation,
-          isCurrent: activation.isCurrent,
-        })
+      ? createChatPlaneContract(resolverLifetime)
       : undefined,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
@@ -689,6 +705,12 @@ async function ensureActivated(
   const generation = {};
   activationGenerations.set(manifest.id, generation);
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  // A replaced activation (a retry never runs its cleanup) stops serving and
+  // admitting resolvers now; this activation gets its own lifetime.
+  revokeResolverLifetime(manifest.id);
+  const resolverLifetime = createChatPaneBindingResolverLifetime(manifest.id, generation);
+  resolverLifetimes.set(manifest.id, resolverLifetime);
+  const retireResolvers = () => revokeResolverLifetime(manifest.id, resolverLifetime);
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
   let plugin: LensPlugin | undefined;
@@ -719,16 +741,16 @@ async function ensureActivated(
       );
     }
     const module = await loader();
-    if (!isCurrent()) return;
+    if (!isCurrent()) { retireResolvers(); return; }
     plugin = module.default;
-    const ctx = buildCtx(manifest, binds, interop, { generation, isCurrent });
+    const ctx = buildCtx(manifest, binds, interop, resolverLifetime);
     try {
       await plugin.activate(ctx);
     } finally {
       moduleSettled = true;
       if (cleanupRequested) await cleanup();
     }
-    if (!isCurrent()) { await cleanup(); return; }
+    if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -788,9 +810,13 @@ async function ensureActivated(
     if (manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
       await interop.activate();
     }
-    if (!isCurrent()) { await cleanup(); return; }
+    if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
+    // Registration was admitted while activating; backing is served from here.
+    resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
+    // Close resolver admission and use before any plugin cleanup is awaited.
+    retireResolvers();
     const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
     await retirement;
@@ -803,6 +829,8 @@ async function ensureActivated(
 
 async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   activationGenerations.delete(pluginId);
+  // Synchronously, before the plugin's (possibly held) cleanup is awaited.
+  revokeResolverLifetime(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -1798,6 +1826,8 @@ export function registerManifestPlugins(options?: {
 
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
+  for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
+  resolverLifetimes.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();
   for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);

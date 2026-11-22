@@ -4316,6 +4316,55 @@ describe("project integration action items read status", () => {
   });
 });
 
+// Pin (C35 "Decisions source"): the dashboard's `decisions` source is
+// host-only. Only the bundled Action Board supplies it; a manifest binding
+// cannot, because the adapter builds each contribution field by field. This
+// guards existing adapter behaviour, so it passes before the source exists.
+describe("project integration decisions source is host-only", () => {
+  it("never carries a manifest binding's decisions onto the contribution, before or after activation", async () => {
+    const smuggled = {
+      subscribe: vi.fn(() => () => undefined),
+      getSnapshot: vi.fn(() => null),
+      refresh: vi.fn(),
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    const extra: Record<string, unknown> = { decisions: smuggled };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          ...extra,
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = () =>
+      listRegisteredExtensions()
+        .find((extension) => extension.id === "lens.testnexus")!
+        .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    expect("decisions" in contribution()).toBe(false);
+    await contribution().actionItems!.refresh();
+    expect(contribution().activation!.getSnapshot()).toEqual({ status: "ready" });
+    expect("decisions" in contribution()).toBe(false);
+    expect(smuggled.subscribe).not.toHaveBeenCalled();
+    expect(smuggled.getSnapshot).not.toHaveBeenCalled();
+  });
+});
+
 describe("dev proof seam (window.__lensPluginProof)", () => {
   type ProofSeam = {
     forceBackendFailure(wire: string, on?: boolean): void;

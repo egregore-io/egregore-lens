@@ -75,7 +75,7 @@ manifest:
 
 ```json
 { "id": "nexus", "contract": "lens.project-nexus", "version": 1,
-  "title": "Agents and threads", "goToLabel": "Open",
+  "title": "Agents and channels", "goToLabel": "Open",
   "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] } }
 ```
 
@@ -512,15 +512,12 @@ types in this note.
   keeps names unique and does not expose its internal thread id), so a
   thread link is `{kind: "nexus-thread", source, targetId: <exact name>,
   metadata: {label: <name>}}`.
-  - **Link control.** "Choose a thread" lists the store's current threads
-    by name (the existing store read; no new poller), sorted, leaving out
-    threads already linked to this project on the connected Gateway; a
-    filter appears above eight. "Link thread" re-reads the store at the
-    click, applies the same raw source checks as agents, refuses a thread no
-    longer listed, and makes one `add` call that is never retried. Unlink
-    follows the agent rules (stamped rows only). The Gateway-level reasons
-    (checking, not connected, unusable source) are shown once by the agent
-    control and only disable the thread control.
+  - **Link control.** The header button “Link an agent or channel” opens a
+    searchable picker with Agents and Channels groups. Each group is sorted
+    by name. Links already on this project and Gateway are checked and
+    disabled. Choosing a row closes the picker and makes one scoped `add`
+    call after rechecking the Gateway and target. Gateway failures disable
+    the button with the reason on hover.
   - **Resolution.** On the same source only, to the one listed thread whose
     name equals `target_id` exactly (never a near or case-folded name).
     Otherwise unavailable: "Linked on another Gateway", "Not on this
@@ -528,7 +525,7 @@ types in this note.
     A null source stays unresolved. The resolved row is a keyboard-reachable
     button that opens the link by ID from either its name or its member count.
     The name uses the available width and has a full-name tooltip. Unlink is
-    a separate named icon button. An unresolved or unavailable row shows the
+    in the row’s actions menu. An unresolved or unavailable row shows the
     reason on hover and offers no open action.
   - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
     gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
@@ -951,7 +948,7 @@ and Projects still imports no Action Board or Nexus code.
 
 - **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
   reading and focus order by slot: `top` the stat strip; `main` the Action
-  Board; `rail` Needs you, Agents and threads, Repos and Metrics; `below`
+  Board; `rail` Needs you, Agents and channels, Repos and Metrics; `below`
   Trackers and Activity. The header, the tab strip and the Nerve center
   footer are not widgets.
 - **Edit mode.** An "Edit widgets" button at the end of the tab row (the
@@ -980,14 +977,14 @@ and Projects still imports no Action Board or Nexus code.
   Double-click restores the 416px default. At 56rem of Overview width or
   less the rail drops below the main area and the separator disappears.
   The compact widgets sit side by side where they fit, without horizontal
-  scrolling. Agents stack above Threads when their widget is narrower than
-  32rem. Each widget places its heading and count on the left and its controls
-  on the right. Thin rules separate adjacent rail widgets.
+  scrolling. Agents stack above Channels at every rail width. Each widget
+  places its heading and count on the left and its controls on the right.
+  Thin rules separate adjacent rail widgets.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the
   content. The Action Board renders `expanded` in the main slot (its view
-  switch and Go to in the header); Agents and threads renders `summary` in
+  switch and Go to in the header); Agents and channels renders `summary` in
   the rail. Selection, Go to, runtime link writers and the open seat are
   unchanged. A host that passes `onToggle` keeps the expand control and
   the Escape collapse.

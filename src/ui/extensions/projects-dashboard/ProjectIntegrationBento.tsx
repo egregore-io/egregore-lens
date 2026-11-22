@@ -1,11 +1,12 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { useId, useMemo, useRef, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
 } from "@/ports";
+import { ProjectWidgetHeaderContext, useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type { ProjectDependencyState } from "./projectDependencyState";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 
@@ -22,12 +23,11 @@ export type ProjectIntegrationBentoProps = {
   selection?: "item" | "runtime-link";
   /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
-  headerAction?: ReactNode;
   onSelect(id: string): void;
   /**
    * The host's expand and collapse. Absent: the host's layout fixes the
    * form (the Overview's widget slots give the Action Board the main area
-   * and Agents and threads the rail): the title is the section's heading,
+   * and Agents and channels the rail): the title is the section's heading,
    * there is no expand control and Escape is left to the content.
    */
   onToggle?(): void;
@@ -66,15 +66,16 @@ export function ProjectIntegrationBento({
   selectedId,
   selection = "item",
   runtimeLinkActions,
-  headerAction,
   onSelect,
   onToggle,
   onNavigate,
   onGoTo,
   headerEnd,
 }: ProjectIntegrationBentoProps) {
+  const { projectManager } = useProjectWidgetSlots();
   const expandRef = useRef<HTMLButtonElement | null>(null);
   const titleId = useId();
+  const [headerSlot, setHeaderSlot] = useState<HTMLSpanElement | null>(null);
   // Only this project's links reach the provider, for display and for open.
   const projectLinks = useMemo(
     () => runtimeLinks.filter((link) => link.project_id === projectId),
@@ -98,7 +99,7 @@ export function ProjectIntegrationBento({
     state.status === "ready"
       ? state.contract.title
       : state.pluginId === "lens.nexus"
-        ? "Agents and threads"
+        ? "Agents and channels"
         : "Action Board";
 
   return (
@@ -146,7 +147,7 @@ export function ProjectIntegrationBento({
             />
           </RegionErrorBoundary>
         ) : null}
-        {headerAction}
+        {selection === "runtime-link" && state.status === "ready" && <span className="lens-project-integration-header-slot" ref={setHeaderSlot} />}
         {state.status === "ready" && (
           <button
             type="button"
@@ -176,17 +177,22 @@ export function ProjectIntegrationBento({
             label={`${title} integration`}
             resetKey={`${projectId}:${selectedId ?? ""}:${expanded}`}
           >
-            <state.contract.Render
-              mode={expanded ? "expanded" : "summary"}
-              projectId={projectId}
-              runtimeLinks={projectLinks}
-              selectedId={selectedId}
-              onSelect={select}
-              {...(writer ? { runtimeLinkActions: writer } : {})}
-            />
+            <ProjectWidgetHeaderContext.Provider value={selection === "runtime-link" ? headerSlot : undefined}>
+              <state.contract.Render
+                mode={expanded ? "expanded" : "summary"}
+                projectId={projectId}
+                runtimeLinks={projectLinks}
+                selectedId={selectedId}
+                onSelect={select}
+                {...(writer ? { runtimeLinkActions: writer } : {})}
+              />
+            </ProjectWidgetHeaderContext.Provider>
           </RegionErrorBoundary>
         ) : (
-          <DependencyState state={state} />
+          <>
+            <DependencyState state={state} />
+            {projectManager?.status}
+          </>
         )}
       </div>
     </section>

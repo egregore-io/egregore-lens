@@ -264,7 +264,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
           id: "nexus",
           contract: "lens.project-nexus",
           version: 1,
-          title: "Agents and threads",
+          title: "Agents and channels",
           goToLabel: "Open",
           fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
           ...binding,

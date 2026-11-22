@@ -120,7 +120,7 @@ beforeEach(() => {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Agents and threads",
+        title: "Agents and channels",
         goToLabel: "Open",
         fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
         fleet: source,

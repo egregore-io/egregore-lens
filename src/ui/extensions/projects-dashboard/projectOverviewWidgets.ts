@@ -2,7 +2,7 @@
  * The project Overview's widgets: every block of the page except the header,
  * the tab strip and the Nerve center footer. The dashboard owns this list,
  * the layout slots, the widget frame and edit mode; a contributed widget
- * (Action Board, Agents and threads) draws only its inside, through the
+ * (Action Board, Agents and channels) draws only its inside, through the
  * project integration port. Every widget is shown by default.
  *
  * Slots: `top` spans the page; `main` is the large left column; `below`
@@ -14,7 +14,7 @@ export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "stats", title: "Stats", slot: "top" },
   { id: "action-board", title: "Action Board", slot: "main" },
   { id: "needs-you", title: "Needs you", slot: "rail" },
-  { id: "agents", title: "Agents and threads", slot: "rail" },
+  { id: "agents", title: "Agents and channels", slot: "rail" },
   { id: "repos", title: "Repos", slot: "rail" },
   { id: "metrics", title: "Metrics", slot: "rail" },
   { id: "trackers", title: "Trackers", slot: "below" },

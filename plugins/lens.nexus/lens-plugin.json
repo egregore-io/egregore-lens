@@ -140,7 +140,7 @@
         "id": "nexus",
         "contract": "lens.project-nexus",
         "version": 1,
-        "title": "Agents and threads",
+        "title": "Agents and channels",
         "goToLabel": "Open",
         "projectManagerKind": "nexus-agent",
         "runtimeLinks": {

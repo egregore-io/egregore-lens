@@ -2077,6 +2077,16 @@
     padding-inline: var(--lens-space-1);
   }
 
+  .lens-project-integration-header-slot {
+    display: inline-flex;
+    align-items: center;
+    margin-inline-start: auto;
+  }
+
+  .lens-project-integration-bento[data-slotted="true"] .lens-project-integration-header-slot + .lens-project-integration-goto {
+    margin-inline-start: 0;
+  }
+
   .lens-project-integration-bento[data-slotted="true"] > .lens-project-integration-body {
     padding: 0;
   }

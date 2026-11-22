@@ -288,12 +288,13 @@ existing owner and not-found rules and before it is deleted,
 
 ## Project page and comment defaults
 
-The project page shows a compact avatar marked PM. Its picker offers
-linked agents of the declared kind by runtime-link row id. The source
+The Overview marks the designated agent’s row with a PM badge. The row
+menu offers “Make PM” for eligible linked agents and “Remove as PM” for
+the current designation, using the runtime-link row id. The source
 and target id are captured from that row, including for an offline agent.
 Setting or clearing uses the current revision and full link set. An unlink
 that vacated the designation, or a dangling stored reference, shows a stale
-PM mark with a clear action. Re-linking an agent creates a new row and
+PM mark with a clear action inside the Agents list. Re-linking an agent creates a new row and
 requires a new selection.
 
 For Action Board comments the current PM supplies a visible recipient

@@ -2581,44 +2581,30 @@
   line-height: 1.45;
 }
 
-/* Project integration panel: linked agents (C35 runtime links). Tokens only.
-   A compact widget: agents (avatar, name, presence dot) beside the linked
-   threads where the widget is wide enough, one column in the rail. Words
-   (presence, reasons) are hover and visually hidden labels. */
+/* Project Overview rail (C35). Keep the presence, role and member count
+   beside the name, even at the widest rail setting. */
 .nx-project {
-  container: nexus-project / inline-size;
-  display: grid;
-  gap: var(--lens-space-2);
-}
-
-.nx-project-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--lens-space-2);
-}
-
-@container nexus-project (min-width: 32rem) {
-  .nx-project-columns {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    column-gap: var(--lens-space-3);
-  }
-
-  .nx-project-columns > .nx-project-section + .nx-project-section {
-    border-left: 1px solid var(--lens-border-default);
-    padding-left: var(--lens-space-3);
-  }
+  gap: var(--lens-space-3);
 }
 
 .nx-project-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  align-content: start;
-  gap: 0;
+  max-width: 24rem;
+  gap: var(--lens-space-1);
 }
 
-.nx-project-sr,
 .nx-project-section-title {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+}
+
+.nx-project-sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2651,7 +2637,7 @@
   border: 0;
   border-radius: var(--lens-radius-sm);
   background: transparent;
-  padding: 0;
+  padding: var(--lens-space-1);
   color: var(--lens-text-primary);
   font: inherit;
   font-size: var(--lens-text-sm);
@@ -2692,7 +2678,6 @@ button.nx-project-link-main:focus-visible {
   flex: 0 0 auto;
   align-items: center;
   gap: var(--lens-space-1);
-  margin-inline-start: auto;
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
   font-variant-numeric: tabular-nums;
@@ -2704,7 +2689,6 @@ button.nx-project-link-main:focus-visible {
   width: 0.5rem;
   height: 0.5rem;
   flex: 0 0 auto;
-  margin-inline-start: auto;
   border: 1px solid var(--lens-text-faint);
   border-radius: var(--lens-radius-full);
 }
@@ -2734,104 +2718,83 @@ button.nx-project-link-main:focus-visible {
   font-weight: 500;
 }
 
-.nx-project-link-note {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--lens-text-faint);
-}
-
-.nx-project-link-remove {
-  display: inline-grid;
-  width: 1.5rem;
-  height: 1.5rem;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 0;
+.nx-project-pm {
+  flex: none;
+  border: 1px solid var(--lens-border-subtle);
   border-radius: var(--lens-radius-sm);
-  background: transparent;
-  padding: 0;
-  color: var(--lens-text-faint);
-}
-
-.nx-project-link-remove:hover:not(:disabled) {
-  color: var(--lens-text-primary);
-}
-
-.nx-project-thread-list {
-  display: grid;
-}
-
-.nx-project-thread-list > div {
-  display: flex;
-  min-width: 0;
-  min-height: 2rem;
-  align-items: center;
-  gap: var(--lens-space-2);
-  font-size: var(--lens-text-sm);
-}
-
-.nx-project-thread-list .nx-project-glyph {
-  color: var(--lens-text-faint);
+  background: var(--lens-bg-tertiary);
+  padding-inline: var(--lens-space-1);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-tight);
 }
 
 .nx-project-empty {
   padding-block: var(--lens-space-1);
-  color: var(--lens-text-faint);
+  color: var(--lens-text-muted);
   font-size: var(--lens-text-sm);
 }
 
-.nx-project-link-state,
-.nx-project-link-agent-reason {
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-}
-
-.nx-project-link-agent {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--lens-space-1);
-  margin-top: var(--lens-space-1);
-}
-
-.nx-project-link-agent-row {
+.nx-project-picker {
+  box-sizing: border-box;
   display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--lens-space-1) var(--lens-space-2);
+  flex-direction: column;
+  width: min(18rem, var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  padding: var(--lens-space-2);
+  gap: var(--lens-space-2);
 }
 
-.nx-project-link-agent-select {
+.nx-project-picker-search {
+  width: 100%;
+  flex: none;
+}
+
+.nx-project-picker-list {
+  min-height: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.nx-project-picker-group + .nx-project-picker-group {
+  margin-top: var(--lens-space-2);
+  border-top: 1px solid var(--lens-border-subtle);
+  padding-top: var(--lens-space-2);
+}
+
+.nx-project-picker-group > .nx-project-section-title {
+  padding: var(--lens-space-1) var(--lens-space-2);
+}
+
+.nx-project-picker-option {
+  display: flex;
+  width: 100%;
   min-width: 0;
-  max-width: 100%;
-  flex: 1 1 8rem;
-  text-overflow: ellipsis;
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-control);
-  background: var(--lens-surface-inset);
-  padding: 2px var(--lens-space-2);
+  min-height: 2rem;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  padding: var(--lens-space-1) var(--lens-space-2);
   color: var(--lens-text-primary);
   font: inherit;
-  font-size: var(--lens-text-xs);
+  font-size: var(--lens-text-sm);
+  text-align: start;
 }
 
-.nx-project-link-agent-button {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--lens-space-1);
-  border: 0;
-  border-radius: var(--lens-radius-control);
-  background: transparent;
-  padding: 2px var(--lens-space-1);
-  color: var(--lens-text-secondary);
-  font: inherit;
-  font-size: var(--lens-text-xs);
+.nx-project-picker-option:not(:disabled):hover,
+.nx-project-picker-option[data-active="true"] {
+  background: var(--lens-bg-hover);
 }
 
-.nx-project-link-agent-button:disabled,
-.nx-project-link-agent-select:disabled {
-  color: var(--lens-text-faint);
+.nx-project-picker-option:disabled {
+  color: var(--lens-text-muted);
+}
+
+.nx-project-picker-option .nx-project-presence,
+.nx-project-picker-option .nx-project-member-count {
+  margin-inline-start: auto;
 }
 
 .nx-project-notice {

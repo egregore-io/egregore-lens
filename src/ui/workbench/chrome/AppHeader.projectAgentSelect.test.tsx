@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
-// Where a Projects-page agent selection lands, through the real Fleet hook,
-// the real navigation realizer, the real layout store and the real header tab
-// strip. These tests pin CURRENT behaviour (a product decision is pending on
-// whether an agent's chat should open in the side panel instead):
-//   - the selected agent's conversation opens in the MAIN region;
+// Where a Projects-page Fleet selection lands when the provider's `open`
+// returns a MAIN target, through the real Fleet hook, the real navigation
+// realizer, the real layout store and the real header tab strip.
+//
+// The provider here is generic main-target coverage, not the production Nexus
+// destination: it is registered under the official Nexus integration id only
+// because the Fleet lists official integrations, and its `open` is written
+// by hand to return the main-slot "conversation" surface declared below. The
+// real Nexus provider opens a linked agent as a right-panel side chat instead
+// (plugins/lens.nexus/ui/projectFleetSideChat.manifest.test.tsx). For a
+// generic main target:
+//   - the target opens in the MAIN region;
 //   - the side panel (right region) is never touched by the selection, so an
 //     inspector (the ⓘ "Session" tab) that was already active stays active and
-//     no chat tab is added there.
+//     no tab is added there.
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -94,7 +101,8 @@ function registerProvider() {
           refresh: async (links: readonly ProjectIntegrationRuntimeLink[]) => rows(links),
         },
         Render: () => null,
-        // The Nexus provider's agent-link target (C35): a main-slot conversation.
+        // A generic main target (C35): the main-slot "conversation" surface
+        // declared below. Not what the real Nexus provider returns.
         open: ({ selectedId }: { selectedId: string | null }) => {
           const name = selectedId?.replace("link-", "") ?? "";
           return {
@@ -107,7 +115,8 @@ function registerProvider() {
       },
     },
   ];
-  // Surfaces shaped like the provider's manifest declarations.
+  // Test surfaces: the main-slot target of the generic provider, and the
+  // right-slot inspector surfaces the side-panel tests open by hand.
   registered.push(
     registerBundledExtension(
       { id: PROVIDER, name: "Nexus", description: "d", status: "installed", Icon },
@@ -223,8 +232,8 @@ afterEach(async () => {
   while (registered.length > 0) await registered.pop()?.dispose();
 });
 
-describe("Projects page agent selection: where the chat lands (current behaviour)", () => {
-  it("opens the agent's conversation in the main region and leaves a closed side panel closed", async () => {
+describe("Projects page Fleet selection with a generic provider returning a main target", () => {
+  it("opens the generic main target in the main region and leaves a closed side panel closed", async () => {
     registerProvider();
     const { view, current } = await mountOnProjectsPage();
 
@@ -243,7 +252,7 @@ describe("Projects page agent selection: where the chat lands (current behaviour
     expect(stripTabs(view.container)).toEqual([{ label: "Session", selected: false }]);
   });
 
-  it("keeps an already active side-panel inspector as the active tab and adds no chat tab there", async () => {
+  it("a generic main target keeps an already active side-panel inspector as the active tab and adds no tab there", async () => {
     registerProvider();
     const { view, current } = await mountOnProjectsPage();
     openBrief(current, "trisha");
@@ -252,7 +261,7 @@ describe("Projects page agent selection: where the chat lands (current behaviour
     select(current, "trisha");
 
     const state = current().layout.state;
-    // The conversation is the active surface, but in MAIN, not the side panel.
+    // The main target is the active surface, in MAIN, not the side panel.
     expect(state.surfaces[state.activeSurfaceId]?.extensionSurfaceId).toBe("conversation");
     expect(state.activeRegionId).toBe("main");
     // The side panel is exactly as it was: the inspector stays its active tab.
@@ -261,7 +270,7 @@ describe("Projects page agent selection: where the chat lands (current behaviour
     expect(stripTabs(view.container)).toEqual([{ label: "Session", selected: true }]);
   });
 
-  it("re-selecting an agent reuses the one main conversation instead of adding a duplicate", async () => {
+  it("re-selecting with a generic main target reuses the one main surface instead of adding a duplicate", async () => {
     registerProvider();
     const { current } = await mountOnProjectsPage();
 
@@ -271,7 +280,7 @@ describe("Projects page agent selection: where the chat lands (current behaviour
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(firstId);
     expect(regionKinds(current, "main").filter((kind) => kind === "conversation")).toHaveLength(1);
 
-    // A different agent retargets that same main pane (no second chat tab).
+    // A different member retargets that same main pane (no second tab).
     select(current, "bob");
     const state = current().layout.state;
     expect(state.regions.main.activeSurfaceId).toBe(firstId);
@@ -279,7 +288,7 @@ describe("Projects page agent selection: where the chat lands (current behaviour
     expect(regionKinds(current, "main").filter((kind) => kind === "conversation")).toHaveLength(1);
   });
 
-  it("never moves focus afterwards: background Fleet updates keep the user's later tab choice", async () => {
+  it("after a generic main target opens, background Fleet updates keep the user's later tab choice", async () => {
     registerProvider();
     const { view, current } = await mountOnProjectsPage();
     openBrief(current, "trisha");

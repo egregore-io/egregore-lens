@@ -1,7 +1,8 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Ellipsis, Users } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
+import { Button, Input } from "@/ui/design/primitives/controls";
 import { IconButton } from "@/ui/design/primitives/controls/IconButton";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/design/primitives/overlays";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type {
   ProjectAgentWorkdir,
@@ -13,6 +14,7 @@ import type {
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
+  ProjectRuntimeLinkActions,
 } from "./plugin-api";
 import {
   harnessKind,
@@ -26,8 +28,7 @@ import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { Identicon } from "./identicon";
-import { ProjectNexusLinkPicker } from "./ProjectNexusLinkPicker";
-import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
 
 export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
 
@@ -634,5 +635,273 @@ function nexusSessionProvenance(
     members
       .map((member) => member.sessionId)
       .filter((sessionId) => requested.has(sessionId)),
+  );
+}
+
+type PickerProps = {
+  actions: ProjectRuntimeLinkActions;
+  linkedAgentIds: readonly string[];
+  linkedThreadNames: readonly string[];
+  pending: boolean;
+  setPending(pending: boolean): void;
+  setNotice(notice: Notice | null): void;
+  snapshot: NexusSnapshot;
+  ui: ProjectNexusUi;
+};
+
+type Choice = {
+  targetId: string;
+  label: string;
+  linked: boolean;
+} & (
+  | { kind: typeof NEXUS_AGENT_LINK_KIND; member: NexusMember }
+  | { kind: typeof NEXUS_THREAD_LINK_KIND; channel: NexusThread }
+);
+
+function pickerChoices({ snapshot, linkedAgentIds, linkedThreadNames }: PickerProps): Choice[] {
+  const members = new Map<string, NexusMember>();
+  const counts = new Map<string, number>();
+  for (const member of visibleMembers(snapshot.members)) {
+    const id = member.agentId;
+    if (typeof id !== "string" || !id.trim() || members.has(id)) continue;
+    members.set(id, member);
+    counts.set(member.name, (counts.get(member.name) ?? 0) + 1);
+  }
+  const channels = new Map<string, NexusThread>();
+  for (const channel of snapshot.threads) {
+    if (typeof channel.name === "string" && channel.name.trim()) channels.set(channel.name, channel);
+  }
+  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+  const agents = new Set(linkedAgentIds);
+  const threads = new Set(linkedThreadNames);
+  return [
+    ...[...members].sort(([, a], [, b]) => byName(a.name, b.name)).map(([targetId, member]): Choice => ({
+      kind: NEXUS_AGENT_LINK_KIND, targetId, member, linked: agents.has(targetId),
+      label: counts.get(member.name)! > 1 ? `${member.name} (${targetId})` : member.name,
+    })),
+    ...[...channels].sort(([a], [b]) => byName(a, b)).map(([targetId, channel]): Choice => ({
+      kind: NEXUS_THREAD_LINK_KIND, targetId, channel, linked: threads.has(targetId), label: `#${targetId}`,
+    })),
+  ];
+}
+
+const triggerLabel = "Link an agent or channel";
+
+function ProjectNexusLinkPicker(props: PickerProps) {
+  const { actions, pending, setPending, setNotice, snapshot, ui } = props;
+  const [openedSource, setOpenedSource] = useState<string | null>(null);
+  const { status } = snapshot;
+  const source = status?.connected ? status.gatewayUrl : null;
+  const sourceProblem = gatewaySourceProblem(source);
+  const reason = !status ? "Checking the Nexus Gateway…"
+    : !status.connected ? "Connect to a Nexus Gateway to link agents or channels."
+    : sourceProblem ? `This Gateway address can't be saved as a link source: ${sourceProblem}.`
+    : null;
+  const open = openedSource !== null && openedSource === source && !reason;
+  const reasonId = useId();
+
+  useEffect(() => {
+    if (!open) setOpenedSource(null);
+  }, [open]);
+
+  async function link(choice: Choice) {
+    if (pending || choice.linked || !open) return;
+    setOpenedSource(null);
+    const current = ui.store.getSnapshot();
+    const currentSource = current.status?.connected ? current.status.gatewayUrl : null;
+    const problem = gatewaySourceProblem(currentSource);
+    if (typeof currentSource !== "string" || problem) {
+      setNotice({ tone: "alert", text: `This Gateway address can't be saved as a link source: ${problem ?? "Nexus is not connected"}.` });
+      return;
+    }
+    if (currentSource !== openedSource) {
+      setNotice({ tone: "alert", text: "The Gateway changed; nothing was saved." });
+      return;
+    }
+    const agent = choice.kind === NEXUS_AGENT_LINK_KIND;
+    const noun = agent ? "agent" : "channel";
+    const item = agent
+      ? visibleMembers(current.members).find(member => member.agentId === choice.targetId)
+      : current.threads.find(channel => channel.name === choice.targetId);
+    if (!item) {
+      setNotice({ tone: "alert", text: `That ${noun} is no longer on this Gateway; nothing was saved.` });
+      return;
+    }
+    setPending(true);
+    setNotice(null);
+    const label = agent ? item.name : `#${item.name}`;
+    try {
+      const result = await actions.add({
+        kind: choice.kind, source: currentSource, targetId: choice.targetId, metadata: { label: item.name },
+      });
+      setNotice(result.status === "committed"
+        ? { tone: "status", text: `Linked ${label}.` }
+        : refusalNotice(result, "add", label, noun));
+    } catch {
+      setNotice({ tone: "alert", text: "Outcome unknown, not retried." });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Popover open={open} onOpenChange={next => setOpenedSource(next && !reason && !pending ? source ?? null : null)}>
+      <span title={reason ?? triggerLabel}>
+        <PopoverTrigger asChild>
+          <Button size="icon-xs" variant="ghost"
+            aria-label={triggerLabel} aria-describedby={reason ? reasonId : undefined}
+            disabled={Boolean(reason)} aria-disabled={Boolean(reason) || pending} title={reason ?? triggerLabel}>
+            <Plus className="nx-project-glyph" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        {reason && <span id={reasonId} className="nx-project-sr">{reason}</span>}
+      </span>
+      {open && (
+        <PopoverContent side="right" align="end" collisionPadding={8} className="nx-project-picker" aria-label={triggerLabel}>
+          <PickerList choices={pickerChoices(props)} onChoose={choice => void link(choice)} />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+function choiceKey(choice: Choice) {
+  return `${choice.kind}:${choice.targetId}`;
+}
+
+const pickerSections = [
+  { kind: NEXUS_AGENT_LINK_KIND, name: "Agents" },
+  { kind: NEXUS_THREAD_LINK_KIND, name: "Channels" },
+] as const;
+type FoldedSections = Partial<Record<Choice["kind"], boolean>>;
+const foldPreference = "lens.nexus.project-link-picker.folded";
+
+function readFoldedSections(): FoldedSections {
+  try {
+    const saved = JSON.parse(localStorage.getItem(foldPreference) ?? "{}");
+    return {
+      [NEXUS_AGENT_LINK_KIND]: saved?.[NEXUS_AGENT_LINK_KIND] === true,
+      [NEXUS_THREAD_LINK_KIND]: saved?.[NEXUS_THREAD_LINK_KIND] === true,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function PickerList({ choices, onChoose }: { choices: Choice[]; onChoose(choice: Choice): void }) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const activeOption = useRef<HTMLButtonElement>(null);
+  const [folded, setFolded] = useState<FoldedSections>(readFoldedSections);
+  const [searchFolded, setSearchFolded] = useState<FoldedSections>({});
+  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const needle = query.trim().toLocaleLowerCase();
+  const collapsed = needle ? searchFolded : folded;
+  const matches = choices.filter(choice => choice.label.toLocaleLowerCase().includes(needle));
+  const enabled = matches.filter(choice => !choice.linked && !collapsed[choice.kind]);
+  const active = enabled.find(choice => choiceKey(choice) === activeKey) ?? (needle ? enabled[0] : undefined);
+  const activeId = active ? `${id}-option-${matches.indexOf(active)}` : undefined;
+
+  useEffect(() => {
+    const option = activeOption.current;
+    const scroller = option?.parentElement;
+    if (!option || !scroller) return;
+    const row = option.getBoundingClientRect();
+    const bounds = scroller.getBoundingClientRect();
+    if (row.bottom > bounds.bottom) scroller.scrollTop += row.bottom - bounds.bottom;
+    else if (row.top < bounds.top) scroller.scrollTop += row.top - bounds.top;
+  }, [activeId, active]);
+
+  function setSectionFolded(kind: Choice["kind"], next: boolean) {
+    const updated = { ...collapsed, [kind]: next };
+    if (needle) {
+      setSearchFolded(updated);
+    } else {
+      setFolded(updated);
+      try { localStorage.setItem(foldPreference, JSON.stringify(updated)); } catch { /* The picker still works in memory. */ }
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent, headerKind?: Choice["kind"]) {
+    if (event.nativeEvent.isComposing) return;
+    if (headerKind && ["ArrowLeft", "ArrowRight", "Enter"].includes(event.key)) {
+      event.preventDefault();
+      setSectionFolded(headerKind, event.key === "Enter" ? !collapsed[headerKind] : event.key === "ArrowLeft");
+      return;
+    }
+    if (!enabled.length) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onChoose(active ?? enabled[0]!);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      let next = down ? 0 : enabled.length - 1;
+      if (headerKind) {
+        const before = headerKind === NEXUS_THREAD_LINK_KIND
+          ? enabled.filter(choice => choice.kind === NEXUS_AGENT_LINK_KIND).length : 0;
+        next = down ? before : before - 1;
+      } else if (active) {
+        next = enabled.indexOf(active) + (down ? 1 : -1);
+      }
+      setActiveKey(choiceKey(enabled[(next + enabled.length) % enabled.length]!));
+      input.current?.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <>
+      <Input ref={input} type="search" role="combobox" aria-label="Search agents and channels"
+        placeholder="Search agents and channels" className="nx-project-picker-search" aria-autocomplete="list"
+        aria-controls={pickerSections.map(({ kind }) => `${id}-${kind}`).join(" ")}
+        aria-expanded="true" aria-activedescendant={activeId} value={query}
+        onChange={event => { setQuery(event.target.value); setActiveKey(null); setSearchFolded({}); }}
+        onKeyDown={event => onKeyDown(event)} />
+      <div className="nx-project-picker-list">
+        {pickerSections.map(({ kind, name }) => {
+          const rows = matches.filter(choice => choice.kind === kind);
+          const expanded = !collapsed[kind];
+          const rowsId = `${id}-${kind}`;
+          return (
+            <div key={kind} role="group" aria-label={name} className="nx-project-picker-group">
+              <Button variant="ghost" size="xs" className="nx-project-picker-header nx-project-section-title"
+                aria-expanded={expanded} aria-controls={rowsId} onClick={() => setSectionFolded(kind, expanded)}
+                onKeyDown={event => onKeyDown(event, kind)}>
+                <ChevronDown className="nx-project-glyph nx-signal-caret" data-open={expanded} aria-hidden="true" />
+                {name} <span data-count="">{rows.length}</span>
+              </Button>
+              <div id={rowsId} role="listbox" aria-label={name} className="nx-project-picker-rows" hidden={!expanded}>
+                {rows.map(choice => {
+                  const isActive = choice === active;
+                  const description = choice.kind === NEXUS_AGENT_LINK_KIND ? choice.member.presence
+                    : `${choice.channel.members.length} ${choice.channel.members.length === 1 ? "member" : "members"}`;
+                  return (
+                    <button type="button" role="option" key={choice.targetId}
+                      id={isActive ? activeId : undefined} ref={isActive ? activeOption : undefined}
+                      aria-label={choice.label} aria-description={description} title={`${choice.label}, ${description}`}
+                      className="nx-project-picker-option" data-active={isActive} aria-selected={choice.linked}
+                      disabled={choice.linked} aria-disabled={choice.linked} tabIndex={-1}
+                      onMouseDown={event => event.preventDefault()} onClick={() => onChoose(choice)}>
+                      {choice.kind === NEXUS_AGENT_LINK_KIND
+                        ? <Identicon name={choice.member.name} className="nx-project-avatar" />
+                        : <MessageSquare aria-hidden="true" className="nx-project-glyph" />}
+                      <span className="nx-project-link-name">
+                        {choice.kind === NEXUS_THREAD_LINK_KIND ? choice.channel.name : choice.label}
+                      </span>
+                      {choice.kind === NEXUS_AGENT_LINK_KIND
+                        ? <span className="nx-project-presence" data-state={isLivePresence(choice.member.presence) ? "online" : choice.member.presence} aria-hidden="true" />
+                        : <span className="nx-project-member-count" aria-hidden="true"><Users className="nx-project-glyph" />{choice.channel.members.length}</span>}
+                      {choice.linked && <Check className="nx-project-glyph" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                {rows.length === 0 && <div className="nx-project-empty">{needle ? "No matches" : `No ${name.toLowerCase()}`}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }

@@ -447,4 +447,116 @@ describe("EscapeCoordinator", () => {
       cleanup();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // L7 I2: the window listener is the FALLBACK. A component that handled
+  // Escape itself (a Radix popover or menu dismissing calls preventDefault in
+  // its document capture listener) has consumed it before the window sees it.
+  // ---------------------------------------------------------------------------
+  describe("an Escape already consumed before the window (fallback)", () => {
+    /** A cancelable native keydown Escape, as a browser dispatches it. */
+    function nativeEscape(): KeyboardEvent {
+      const event = new Event("keydown", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "key", { value: "Escape" });
+      return event as KeyboardEvent;
+    }
+
+    /**
+     * A native event target whose first listener stands in for a component's
+     * own dismissal: it consumes Escape while `consume` is true.
+     */
+    function targetWithConsumer() {
+      const target = new EventTarget();
+      const component = { consume: true };
+      target.addEventListener("keydown", (event) => {
+        if (component.consume) event.preventDefault();
+      });
+      return { target: target as unknown as EscapeCoordinatorTarget, native: target, component };
+    }
+
+    it("takes zero host actions for a consumed Escape, then a fresh unconsumed one closes the top overlay first", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance());
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: true });
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+      const { target, native, component } = targetWithConsumer();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+
+      const consumed = nativeEscape();
+      const stop = vi.spyOn(consumed, "stopPropagation");
+      const stopNow = vi.spyOn(consumed, "stopImmediatePropagation");
+      native.dispatchEvent(consumed);
+      expect(consumed.defaultPrevented).toBe(true);
+      expect(peekTopModalOverlay).not.toHaveBeenCalled();
+      expect(getDismissal).not.toHaveBeenCalled();
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      expect(activeWorkbenchViewIdFromSnapshot).not.toHaveBeenCalled();
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      expect(getExclusiveRegionExit).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+      // It does not stop propagation again.
+      expect(stop).not.toHaveBeenCalled();
+      expect(stopNow).not.toHaveBeenCalled();
+
+      component.consume = false;
+      const fresh = nativeEscape();
+      native.dispatchEvent(fresh);
+      expect(fresh.defaultPrevented).toBe(true);
+      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("leaves a consumed Escape to the takeover and region exits too; fresh ones then reach them in order", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+      const { target, native, component } = targetWithConsumer();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+
+      native.dispatchEvent(nativeEscape());
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      expect(getExclusiveRegionExit).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+
+      component.consume = false;
+      native.dispatchEvent(nativeEscape());
+      expect(requestWorkbenchViewDeactivation).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).toHaveBeenCalledWith("coding");
+      expect(exclusiveExit).not.toHaveBeenCalled();
+
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+      native.dispatchEvent(nativeEscape());
+      expect(exclusiveExit).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).toHaveBeenCalledTimes(1);
+      cleanup();
+    });
+
+    it("ignores a consumed Escape under a non-dismissible top modal; an unconsumed one is still blocked there", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("create-project"));
+      vi.mocked(getDismissal).mockReturnValue({ escape: false, backdrop: false });
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+      const { target, native, component } = targetWithConsumer();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+
+      native.dispatchEvent(nativeEscape());
+      expect(peekTopModalOverlay).not.toHaveBeenCalled();
+
+      component.consume = false;
+      const fresh = nativeEscape();
+      native.dispatchEvent(fresh);
+      // Blocked by the modal: consumed, not closed, no fall-through.
+      expect(peekTopModalOverlay).toHaveBeenCalledTimes(1);
+      expect(fresh.defaultPrevented).toBe(true);
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+  });
 });

@@ -36,11 +36,19 @@ const viewOf = (container: HTMLElement) =>
 const textOf = (container: HTMLElement) => viewOf(container).state.doc.toString();
 const select = (container: HTMLElement, anchor: number, head: number) =>
   act(() => viewOf(container).dispatch({ selection: { anchor, head } }));
-// A pointer right-click (button 2) unless said otherwise.
-const openMenu = (container: HTMLElement, init: MouseEventInit = {}) =>
+// A pointer right-click (button 2) unless said otherwise. jsdom has no layout,
+// so what posAtCoords returns there depends on the CodeMirror build (it throws
+// in one, returns 0 in another). Unless a test sets it, the click lands on the
+// selection's start, as a user right-clicking the selected text would.
+const openMenu = (container: HTMLElement, init: MouseEventInit = {}) => {
+  const view = viewOf(container);
+  if (!vi.isMockFunction(view.posAtCoords)) {
+    vi.spyOn(view, "posAtCoords").mockImplementation(() => view.state.selection.main.from);
+  }
   act(() => {
     fireEvent.contextMenu(container.querySelector(".cm-content")!, { clientX: 5, clientY: 5, button: 2, ...init });
   });
+};
 const item = (name: string) => screen.getByRole("menuitem", { name });
 const isDisabled = (element: HTMLElement) => element.hasAttribute("data-disabled");
 const choose = async (name: string) => {

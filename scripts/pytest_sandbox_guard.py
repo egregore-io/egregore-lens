@@ -171,14 +171,18 @@ def network_problems_from(
         problems.append("the routing tables could not be read; network isolation is unverifiable")
     if links is None or routes is None:
         return problems
+    lo = next((link for link in links if link.get("name") == "lo"), None)
+    if lo is None:
+        # Every network namespace has lo: an inventory without it is incomplete.
+        problems.append("the interface inventory has no lo, so it is incomplete; network isolation is unverifiable")
+        return problems
     extra = [link.get("name") for link in links if link.get("name") != "lo"]
     if extra:
         problems.append(f"network interfaces present besides lo: {extra}")
-    lo = next((link for link in links if link.get("name") == "lo"), None)
-    lo_index = lo.get("index") if lo else None
-    if mode == "loopback" and not (lo and lo.get("up")):
-        problems.append("lo is down (or missing), so loopback mode has no loopback")
-    if mode == "none" and lo and lo.get("up"):
+    lo_index = lo.get("index")
+    if mode == "loopback" and not lo.get("up"):
+        problems.append("lo is down, so loopback mode has no loopback")
+    if mode == "none" and lo.get("up"):
         problems.append("lo is up, but the default run must have no loopback either")
     for family, label in (("ipv4", "IPv4"), ("ipv6", "IPv6")):
         found = [route for route in routes if route.get("family") == family]
@@ -194,13 +198,86 @@ def network_problems_from(
 
 
 # rtnetlink, read with the standard library only (no ip, no new tools).
-_NETLINK_ROUTE, _RTM_GETLINK, _RTM_GETROUTE = 0, 18, 26
-_NLM_F_REQUEST, _NLM_F_DUMP, _NLMSG_ERROR, _NLMSG_DONE = 0x1, 0x300, 2, 3
+_NETLINK_ROUTE, _RTM_GETLINK, _RTM_GETROUTE, _RTM_NEWLINK, _RTM_NEWROUTE = 0, 18, 26, 16, 24
+_NLM_F_REQUEST, _NLM_F_DUMP, _NLM_F_DUMP_INTR = 0x1, 0x300, 0x10
+_NLMSG_NOOP, _NLMSG_ERROR, _NLMSG_DONE = 1, 2, 3
 _IFF_UP, _IFLA_IFNAME, _RTA_DST, _RTA_OIF, _RTA_TABLE = 0x1, 3, 1, 4, 15
+_NETLINK_SEQ, _NETLINK_RECV_BYTES = 1, 1 << 20
 
 
-def _netlink_dump(message_type: int, payload: bytes) -> list[bytes]:
-    """One rtnetlink dump request; every reply body. Raises OSError on any failure."""
+class NetlinkDumpError(OSError):
+    """An rtnetlink dump that cannot be trusted to be complete."""
+
+
+def _netlink_parse_dump(datagrams, *, expect_type: int, seq: int, port: int) -> list[bytes]:
+    """The reply bodies of one complete, consistent dump; anything else raises.
+
+    ``datagrams`` yields one (bytes, recvmsg flags) pair per datagram, in
+    order; an error it raises (ENOBUFS after a socket overrun) propagates.
+    Every message must be framed exactly, belong to this request (sequence
+    number and port id), and not carry NLM_F_DUMP_INTR; no datagram may be
+    truncated; an NLMSG_ERROR must carry zero; and the dump must end in an
+    NLMSG_DONE whose status is zero. Only then are the bodies returned: a
+    partial dump is not evidence that what it omits is absent.
+    """
+
+    import socket
+    import struct
+
+    bodies: list[bytes] = []
+    for data, flags in datagrams:
+        if flags & socket.MSG_TRUNC:
+            raise NetlinkDumpError("an rtnetlink datagram was truncated")
+        if not data:
+            raise NetlinkDumpError("rtnetlink closed before the dump finished")
+        offset = 0
+        while offset < len(data):
+            if len(data) - offset < 16:
+                raise NetlinkDumpError("an rtnetlink message header is short")
+            length, kind, msg_flags, msg_seq, msg_port = struct.unpack_from("=LHHLL", data, offset)
+            if length < 16 or offset + length > len(data):
+                raise NetlinkDumpError(f"an rtnetlink message length is malformed ({length})")
+            if msg_seq != seq or msg_port != port:
+                raise NetlinkDumpError(f"an rtnetlink message is for another request (seq {msg_seq}, port {msg_port})")
+            if msg_flags & _NLM_F_DUMP_INTR:
+                raise NetlinkDumpError("the rtnetlink dump was interrupted (NLM_F_DUMP_INTR) and may be inconsistent")
+            body = data[offset + 16: offset + length]
+            next_offset = offset + ((length + 3) & ~3)
+            if kind == _NLMSG_DONE:
+                if len(body) < 4:
+                    raise NetlinkDumpError("the rtnetlink NLMSG_DONE carries no status")
+                (status,) = struct.unpack_from("=i", body)
+                if status:
+                    raise NetlinkDumpError(abs(status), "the rtnetlink dump ended with an error status")
+                if next_offset < len(data):
+                    raise NetlinkDumpError("rtnetlink data follows NLMSG_DONE")
+                return bodies
+            if kind == _NLMSG_ERROR:
+                if len(body) < 4:
+                    raise NetlinkDumpError("an rtnetlink NLMSG_ERROR carries no error code")
+                (error,) = struct.unpack_from("=i", body)
+                if error:
+                    raise NetlinkDumpError(abs(error), "the rtnetlink dump was refused")
+            elif kind == expect_type:
+                bodies.append(body)
+            elif kind != _NLMSG_NOOP:
+                raise NetlinkDumpError(f"an unexpected rtnetlink message type {kind} arrived")
+            offset = next_offset
+    raise NetlinkDumpError("the rtnetlink dump ended without NLMSG_DONE")
+
+
+def _netlink_datagrams(sock):
+    """Datagrams with their recvmsg flags, so truncation is visible; kernel only."""
+
+    while True:
+        data, _ancillary, flags, address = sock.recvmsg(_NETLINK_RECV_BYTES)
+        if address and address[0] != 0:
+            raise NetlinkDumpError(f"an rtnetlink reply came from port {address[0]}, not the kernel")
+        yield data, flags
+
+
+def _netlink_dump(message_type: int, payload: bytes, expect_type: int) -> list[bytes]:
+    """One rtnetlink dump request; every reply body, or NetlinkDumpError/OSError."""
 
     import socket
     import struct
@@ -208,26 +285,10 @@ def _netlink_dump(message_type: int, payload: bytes) -> list[bytes]:
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_ROUTE) as sock:
         sock.settimeout(5)
         sock.bind((0, 0))
-        sock.send(struct.pack("=LHHLL", 16 + len(payload), message_type, _NLM_F_REQUEST | _NLM_F_DUMP, 1, 0) + payload)
-        bodies: list[bytes] = []
-        while True:
-            data = sock.recv(1 << 16)
-            if not data:
-                raise OSError("rtnetlink closed before the dump finished")
-            offset = 0
-            while offset + 16 <= len(data):
-                length, kind, _flags, _seq, _pid = struct.unpack_from("=LHHLL", data, offset)
-                if length < 16 or offset + length > len(data):
-                    raise OSError("malformed rtnetlink message")
-                if kind == _NLMSG_DONE:
-                    return bodies
-                if kind == _NLMSG_ERROR:
-                    (error,) = struct.unpack_from("=i", data, offset + 16)
-                    if error:
-                        raise OSError(-error, "rtnetlink dump refused")
-                else:
-                    bodies.append(data[offset + 16: offset + length])
-                offset += (length + 3) & ~3
+        port = sock.getsockname()[0]
+        sock.send(struct.pack("=LHHLL", 16 + len(payload), message_type,
+                              _NLM_F_REQUEST | _NLM_F_DUMP, _NETLINK_SEQ, 0) + payload)
+        return _netlink_parse_dump(_netlink_datagrams(sock), expect_type=expect_type, seq=_NETLINK_SEQ, port=port)
 
 
 def _netlink_attributes(body: bytes, start: int) -> dict[int, bytes]:
@@ -250,7 +311,7 @@ def read_links() -> list[dict]:
     import struct
 
     links = []
-    for body in _netlink_dump(_RTM_GETLINK, struct.pack("=BxHiII", 0, 0, 0, 0, 0)):
+    for body in _netlink_dump(_RTM_GETLINK, struct.pack("=BxHiII", 0, 0, 0, 0, 0), _RTM_NEWLINK):
         _family, _type, index, flags, _change = struct.unpack_from("=BxHiII", body, 0)
         name = _netlink_attributes(body, 16).get(_IFLA_IFNAME, b"").rstrip(b"\0").decode("utf-8", "replace")
         links.append({"index": index, "name": name, "up": bool(flags & _IFF_UP)})
@@ -265,7 +326,7 @@ def read_routes() -> list[dict]:
 
     routes = []
     for family, label in ((socket.AF_INET, "ipv4"), (socket.AF_INET6, "ipv6")):
-        for body in _netlink_dump(_RTM_GETROUTE, struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0)):
+        for body in _netlink_dump(_RTM_GETROUTE, struct.pack("=BBBBBBBBI", family, 0, 0, 0, 0, 0, 0, 0, 0), _RTM_NEWROUTE):
             _family, dst_len, _src_len, _tos, table, _protocol, _scope, kind, _flags = struct.unpack_from("=BBBBBBBBI", body, 0)
             attributes = _netlink_attributes(body, 12)
             if _RTA_TABLE in attributes:
@@ -326,13 +387,15 @@ def network_problems(env: os._Environ[str] | dict[str, str]) -> list[str]:
         netns_inode = os.stat("/proc/self/ns/net").st_ino
     except OSError as err:
         return [f"cannot read /proc/self/ns/net ({err}); network isolation is unverifiable"]
+    # Any failure to read or decode a complete dump (NetlinkDumpError, other
+    # OSErrors, struct.error, ValueError, ...) is unreadable state: fail closed.
     try:
         links: list[dict] | None = read_links()
-    except (OSError, ValueError):
+    except Exception:
         links = None
     try:
         routes: list[dict] | None = read_routes()
-    except (OSError, ValueError):
+    except Exception:
         routes = None
     outer = env.get(OUTER_NETNS_ENV, "")
     return network_problems_from(

@@ -27,11 +27,13 @@ They prove that:
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -670,6 +672,141 @@ def test_guard_fails_closed_on_unreadable_network_state(monkeypatch):
     for mode in ("none", "loopback"):
         problems = guard.network_problems({"LENS_PYTEST_OUTER_NETNS": "1", "LENS_PYTEST_NETWORK_MODE": mode})
         assert any("unverifiable" in p for p in problems), (mode, problems)
+
+
+# --- rtnetlink framing: a partial dump is not evidence of absence ------------
+
+_PORT, _SEQ = 4242, 1
+_NLM_F_MULTI, _NLM_F_DUMP_INTR = 0x2, 0x10
+
+
+def _nlmsg(kind, body=b"", *, flags=_NLM_F_MULTI, seq=_SEQ, pid=_PORT, length=None):
+    size = 16 + len(body) if length is None else length
+    message = struct.pack("=LHHLL", size, kind, flags, seq, pid) + body
+    return message + b"\0" * (-len(message) % 4)
+
+
+def _newlink(index, name, *, up=False, **header):
+    raw = name.encode() + b"\0"
+    attribute = struct.pack("=HH", 4 + len(raw), 3) + raw
+    attribute += b"\0" * (-len(attribute) % 4)
+    return _nlmsg(16, struct.pack("=BxHiII", 0, 772, index, 0x1 if up else 0, 0) + attribute, **header)
+
+
+def _done(status=0, **header):
+    return _nlmsg(3, struct.pack("=i", status), **header)
+
+
+def _nlerror(code, **header):
+    return _nlmsg(2, struct.pack("=i", code) + struct.pack("=LHHLL", 16, 18, 0x301, _SEQ, _PORT), **header)
+
+
+class _FakeNetlinkSocket:
+    """Stands in for the AF_NETLINK socket and replays crafted datagrams.
+
+    Each datagram is bytes, (bytes, recvmsg flags) or an exception to raise.
+    recv() cannot report flags, as with a real socket.
+    """
+
+    def __init__(self, datagrams):
+        self.datagrams = list(datagrams)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def settimeout(self, _timeout):
+        pass
+
+    def bind(self, _address):
+        pass
+
+    def getsockname(self):
+        return (_PORT, 0)
+
+    def send(self, data):
+        return len(data)
+
+    def _next(self):
+        if not self.datagrams:
+            return b"", 0
+        item = self.datagrams.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item if isinstance(item, tuple) else (item, 0)
+
+    def recv(self, _size, _flags=0):
+        return self._next()[0]
+
+    def recvmsg(self, _size, *_ancillary):
+        data, flags = self._next()
+        return data, [], flags, (0, 0)
+
+
+def _links_from(monkeypatch, guard, datagrams):
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: _FakeNetlinkSocket(datagrams))
+    return guard.read_links()
+
+
+def test_netlink_multipart_dump_completes(monkeypatch):
+    guard = _load_guard()
+    links = _links_from(monkeypatch, guard, [_newlink(1, "lo") + _newlink(2, "d0", up=True), _newlink(3, "d1") + _done()])
+    assert links == [
+        {"index": 1, "name": "lo", "up": False},
+        {"index": 2, "name": "d0", "up": True},
+        {"index": 3, "name": "d1", "up": False},
+    ]
+
+
+_REFUSED_DUMPS = {
+    "dump-interrupted": [_newlink(1, "lo", flags=_NLM_F_MULTI | _NLM_F_DUMP_INTR) + _done()],
+    "dump-interrupted-on-done": [_newlink(1, "lo") + _done(flags=_NLM_F_MULTI | _NLM_F_DUMP_INTR)],
+    "truncated-datagram": [(_newlink(1, "lo") + _done(), socket.MSG_TRUNC)],
+    "socket-overrun": [_newlink(1, "lo"), OSError(errno.ENOBUFS, "No buffer space available")],
+    "length-beyond-buffer": [_nlmsg(16, b"\0" * 16, length=64)],
+    "length-below-header": [_nlmsg(16, b"", length=8) + _done()],
+    "short-header": [_newlink(1, "lo") + b"\0" * 8, _done()],
+    "wrong-sequence": [_newlink(1, "lo", seq=_SEQ + 1) + _done()],
+    "wrong-port": [_newlink(1, "lo", pid=_PORT + 1) + _done()],
+    "error-message": [_newlink(1, "lo") + _nlerror(-errno.EPERM)],
+    "done-with-error-status": [_newlink(1, "lo") + _done(status=-errno.EINTR)],
+    "ended-without-done": [_newlink(1, "lo")],
+    "unexpected-message-type": [_nlmsg(24, b"\0" * 12) + _done()],
+}
+
+
+@pytest.mark.parametrize("case", list(_REFUSED_DUMPS))
+def test_netlink_refuses_incomplete_or_inconsistent_dumps(monkeypatch, case):
+    guard = _load_guard()
+    with pytest.raises(OSError):
+        _links_from(monkeypatch, guard, _REFUSED_DUMPS[case])
+
+
+def test_netlink_parser_takes_datagrams_and_flags_without_a_socket():
+    guard = _load_guard()
+    stream = [(_newlink(1, "lo"), 0), (_done(), 0)]
+    assert len(guard._netlink_parse_dump(stream, expect_type=16, seq=_SEQ, port=_PORT)) == 1
+    with pytest.raises(OSError):
+        guard._netlink_parse_dump([(_newlink(1, "lo") + _done(), socket.MSG_TRUNC)], expect_type=16, seq=_SEQ, port=_PORT)
+
+
+def test_netlink_refused_dump_makes_the_namespace_unverifiable(monkeypatch):
+    # An interrupted link dump never reaches the decision as a partial inventory.
+    guard = _load_guard()
+    monkeypatch.setattr(guard, "read_routes", lambda: [])
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: _FakeNetlinkSocket(_REFUSED_DUMPS["dump-interrupted"]))
+    problems = guard.network_problems({"LENS_PYTEST_OUTER_NETNS": "1"})
+    assert any("unverifiable" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("mode", ["none", "loopback"])
+def test_guard_treats_an_inventory_without_lo_as_unreadable(mode):
+    guard = _load_guard()
+    for links in ([], [{"index": 2, "name": "d0", "up": False}]):
+        problems = guard.network_problems_from(netns_inode=11, outer_inode=10, links=links, routes=[], mode=mode)
+        assert any("unverifiable" in p for p in problems), (mode, links, problems)
 
 
 def test_guard_catalog_validation_is_strict(tmp_path):

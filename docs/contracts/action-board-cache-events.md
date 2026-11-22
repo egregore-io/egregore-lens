@@ -57,6 +57,33 @@ keeps the user's typing, and which callers still go around the store.
 - `subscribeActionBoardTracks(source, listener)` shares that one listener.
   Each event re-reads the items while items are subscribed and the tracks
   while tracks are subscribed; the payload is still not read.
+- `subscribeDashboardDecisions(owner, listener)` (the Projects dashboard's
+  `decisions` source, [C35](./project-runtime-link-port.md) "Decisions
+  source") shares it too. Each event also asks every subscribed decision
+  owner for one coalesced re-read of its first page; the payload is still
+  not read, so a task edit re-reads open decisions as well (one bounded
+  page per owner per event).
+
+## Dashboard decision owners
+
+- One state per host-made owner OBJECT (identity is the generation),
+  created at `loading` by its first subscription and deleted by its last
+  unsubscribe. It lives in memory only: no localStorage key, no cursor, no
+  page beyond the first, no resume across windows or reloads.
+- Reads are single-flight per owner with one trailing read (a burst costs
+  at most two reads, applied in start order) and start only from
+  subscribe, `refresh(owner)` and the one listener; nothing polls. After the
+  last unsubscribe nothing is read for that owner, and `refresh` of an owner
+  that is not subscribed does nothing.
+- An answer is applied only while the owner is still registered with the
+  same state object. A released owner's late answer, success or failure, is
+  dropped and notifies nobody, so a replaced runtime or scope can never
+  publish into its successor.
+- Success: `current` with the page as returned and `openTotal =
+  counts.open` of the same response. Failure (the backend's words, transport
+  prefixes removed by `backendRefusalText`): `stale` with the last rows,
+  total and read time when a read had succeeded, otherwise `failed` with no
+  rows and no total. The next success is `current` again.
 
 ## Refresh
 
@@ -270,6 +297,10 @@ explicit and never inferred from equal values.
   after the selection moved, and the track editors (ported from the owner's
   review probes, plus rename and Add track).
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
+- `src/runtime/agui/dashboardDecisionsSource.test.ts`: dashboard decision
+  owners on the real store (first page and true total, the shared listener,
+  burst coalescing, released and replaced owners, failed and stale reads,
+  nothing read after the last unsubscribe, nothing stored).
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,
   `ActionBoardProjectIntegration.persistence.test.tsx`: consumers and

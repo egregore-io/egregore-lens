@@ -20,8 +20,11 @@ import {
 import {
   readActionBoardItems,
   readActionBoardReadStatus,
+  readDashboardDecisions,
   refreshActionBoardItems,
+  refreshDashboardDecisions,
   subscribeActionBoardItems,
+  subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -67,6 +70,13 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
+    },
+    // Host-only (C35): open decisions for the Projects dashboard, read
+    // through each host-made owner under the store's one listener (C38).
+    decisions: {
+      subscribe: subscribeDashboardDecisions,
+      getSnapshot: readDashboardDecisions,
+      refresh: refreshDashboardDecisions,
     },
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({

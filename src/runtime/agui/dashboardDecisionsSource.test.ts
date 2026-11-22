@@ -278,7 +278,7 @@ describe("dashboard decisions source", () => {
     backend.state.failDecisionList = null;
     refreshDashboardDecisions(all);
     await vi.waitFor(() => expect(readDashboardDecisions(all)?.state).toBe("current"));
-    const current = readDashboardDecisions(all) as Extract<ProjectDecisionsSnapshot, { state: "current" }>;
+    const current = readDashboardDecisions(all) as Extract<ProjectDecisionsSnapshot, { decisions: unknown }>;
     expect(current.openTotal).toBe(3);
 
     backend.state.failDecisionList = new Error("projects.action_decisions_list: Backend offline");

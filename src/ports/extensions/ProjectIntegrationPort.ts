@@ -1,5 +1,7 @@
 import type { ComponentType } from "react";
 import type {
+  ActionDecision,
+  ActionDecisionsListResult,
   PersistedActionItem,
   ProjectRuntimeLink,
   ProjectRuntimeLinkMetadataValue,
@@ -34,6 +36,62 @@ export type ProjectActionItemsSource = {
    * it is never read as `current`.
    */
   readStatus?(): ProjectActionItemsReadStatus | undefined;
+};
+
+/** Scope of the dashboard's "Needs you" panel. `all`: every open decision, with or without a project. */
+export type ProjectDecisionsScope =
+  | Readonly<{ kind: "all" }>
+  | Readonly<{ kind: "project"; projectId: string }>;
+
+/**
+ * Ownership token AND the only read capability (C35 "Decisions source").
+ * The HOST builds it per capture: the runtime-bound reader from the host
+ * door, the scope, the page size and the provider contribution it was built
+ * for. Object identity is the generation. A new runtime binding, scope or
+ * registry capture gets a new object, never matched by value, so project
+ * 1 -> 2 -> 1 never revives 1. `readFirstPage` reads the FIRST page of OPEN
+ * decisions in `scope` with `limit` rows. It takes no argument, so a
+ * provider cannot widen the scope, the state or the page.
+ */
+export type ProjectDecisionsOwner = Readonly<{
+  scope: ProjectDecisionsScope;
+  /** Host constant; C43 allows 1..100. */
+  limit: number;
+  readFirstPage(): Promise<ActionDecisionsListResult>;
+}>;
+
+export type ProjectDecisionsSnapshot =
+  | Readonly<{ owner: ProjectDecisionsOwner; state: "loading" }>
+  /** No read has succeeded for this owner. The count is UNKNOWN. */
+  | Readonly<{ owner: ProjectDecisionsOwner; state: "failed"; error: string }>
+  | Readonly<{
+      owner: ProjectDecisionsOwner;
+      /** `stale`: the latest re-read failed. These are the last rows and total read. */
+      state: "current" | "stale";
+      /** The first page as the backend returned it: `D-<n>` ascending, at most `owner.limit` rows, all `open`. */
+      decisions: readonly ActionDecision[];
+      /** `counts.open` of the SAME response: the backend's true total for the scope. */
+      openTotal: number;
+      /** Epoch ms of the read that produced `decisions` and `openTotal`. */
+      readAt: number;
+      /** Present only when `state` is `stale`: the backend's words. */
+      error?: string;
+    }>;
+
+/**
+ * Open decisions for the Projects dashboard (C43 data, C38 listener).
+ * Read-only. Host-only: not part of ProjectIntegrationBinding.
+ */
+export type ProjectDecisionsSource = {
+  /**
+   * Retains the store's one change listener. Reads `owner` now and on every
+   * change while subscribed. The returned unsubscribe is idempotent.
+   */
+  subscribe(owner: ProjectDecisionsOwner, listener: () => void): () => void;
+  /** `null` when `owner` is not subscribed. Never another owner's data. */
+  getSnapshot(owner: ProjectDecisionsOwner): ProjectDecisionsSnapshot | null;
+  /** One more coalesced read for a subscribed owner (Retry). The outcome arrives through `subscribe`. */
+  refresh(owner: ProjectDecisionsOwner): void;
 };
 
 /**
@@ -254,6 +312,8 @@ export type ProjectIntegrationContribution = {
   goToLabel: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Host-only; only the bundled Action Board supplies it. */
+  decisions?: ProjectDecisionsSource;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
@@ -284,6 +344,7 @@ export type ProjectIntegrationBinding = Omit<
   | "goToLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
+  | "decisions"
   | "open"
 > & {
   /** The provider's own open always returns a target; only the host refuses. */

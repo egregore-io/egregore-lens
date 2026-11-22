@@ -16,6 +16,8 @@ export {
   listProjects,
   // Instance-bound projects reader (C37 Projects view); listProjects stays as is.
   useProjectsListReader,
+  // Instance-bound open-decisions reader (C35 Needs you panel).
+  useOpenDecisionsReader,
   onTurnComplete,
   openProjectWorkspaceFolder,
   promoteProjectDoc,
@@ -45,6 +47,7 @@ export {
   type ProjectGitChange,
   type ProjectGitChangesResult,
   type ProjectMeta,
+  type OpenDecisionsReader,
   type ProjectsListReader,
   type ProjectResource,
   type ProjectStatusDigestResult,

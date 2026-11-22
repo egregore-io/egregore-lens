@@ -30,6 +30,10 @@ vi.mock("./actionBoardStore", () => ({
     storeMocks.listeners.add(listener);
     return () => storeMocks.listeners.delete(listener);
   },
+  // The contribution also carries the dashboard decisions source (C35).
+  subscribeDashboardDecisions: vi.fn(() => () => undefined),
+  readDashboardDecisions: vi.fn(() => null),
+  refreshDashboardDecisions: vi.fn(),
 }));
 
 vi.mock("@/ui/extensions/host", () => ({

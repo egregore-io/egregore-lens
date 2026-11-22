@@ -621,6 +621,55 @@ links that providers declare as Fleet members (for example linked agents).
   online or busy); a row that does not resolve, or whose roster was not read
   from the link's source, has no mark.
 
+## Decisions source (Needs you)
+
+The Projects dashboard shows the user's OPEN decisions
+([C43](./action-board-decisions.md)) without importing Action Board code.
+The Action Board provides a read-only `decisions` source on its existing
+project integration; Projects never resolves a runtime for it and never
+listens to the change event itself.
+
+- **Types** (`ProjectIntegrationPort.ts`). `ProjectDecisionsScope` is
+  `{kind: "all"}` or `{kind: "project", projectId}`.
+  `ProjectDecisionsOwner` is a frozen `{scope, limit, readFirstPage()}`
+  built by the HOST: `readFirstPage` takes no argument and reads the first
+  page of OPEN decisions in that scope with that page size, so a provider
+  cannot widen the scope, the state or the page. `ProjectDecisionsSnapshot`
+  is `loading`, `failed` (no read has succeeded: the count is unknown, with
+  the backend's words), or `current`/`stale` with the page's
+  `decisions` as the backend returned them, `openTotal` (that SAME
+  response's `counts.open`, the backend's true total for the scope),
+  `readAt` and, when `stale`, the error. `ProjectDecisionsSource` is
+  `{subscribe(owner, listener), getSnapshot(owner), refresh(owner)}`:
+  `getSnapshot` is `null` for an owner that is not subscribed and never
+  another owner's data; `refresh` asks for one more coalesced read.
+- **Host-only.** `decisions?` is a field of the contribution and is
+  omitted from `ProjectIntegrationBinding`, so `bind()` cannot declare it;
+  the adapter builds each contribution field by field, so a value smuggled
+  into a binding never reaches the registry (pinned by
+  `registerManifestPlugins.test.tsx`, "project integration decisions source
+  is host-only"). Only the bundled Action Board supplies it
+  (`createActionBoardProjectIntegration`). A wave-2 manifest migration of
+  the Action Board would lose the field until a reviewed door forwards it;
+  the dashboard then shows decisions as unavailable.
+- **Ownership.** The owner object IS the generation: a new runtime binding,
+  scope or registry capture is a new object, never matched by value, so a
+  scope 1 -> 2 -> 1 never revives 1. A new owner starts at `loading` and
+  never inherits a predecessor's rows or total.
+- **Read door.** `useOpenDecisionsReader()` (`src/stores/extensions/extensionRuntime.ts`,
+  re-exported by `src/ui/extensions/host.ts`) returns a reader bound to the
+  runtime the hook resolved, like `useProjectsListReader`: it never
+  re-resolves the installed runtime, its identity is stable per binding, it
+  is `null` with no runtime or no `actionItems.listDecisions`, and it sends
+  `{project_id?, state: "open", limit}` only (never a cursor). The host puts
+  it in the owner; the Action Board never calls `getLensRuntime()`.
+- **Provider side** ([C38](./action-board-cache-events.md)). The store keeps
+  one in-memory state per owner object; reads are single-flight per owner
+  with one trailing read and are triggered only by subscribe, refresh and
+  the store's one change listener; a released owner's late answer is
+  dropped; a failed re-read keeps the last rows, total and read time as
+  `stale`.
+
 ## Not covered
 
 - Thread linking, and opening or previewing linked threads, until thread
@@ -663,6 +712,14 @@ links that providers declare as Fleet members (for example linked agents).
   covers descendant layout cleanup and setup, unmount, ABA, an uncommitted
   render, and late hydration).
 - Types: `src/ports/extensions/ProjectIntegrationPort.ts`.
+- Decisions source: provider `subscribeDashboardDecisions`,
+  `readDashboardDecisions`, `refreshDashboardDecisions` in
+  `src/ui/extensions/action-board/actionBoardStore.ts`, supplied by
+  `ActionBoardProjectIntegration.tsx`; door `useOpenDecisionsReader`
+  (`src/stores/extensions/extensionRuntime.ts`, `host.ts`). Tests:
+  `src/runtime/agui/dashboardDecisionsSource.test.ts`,
+  `src/stores/extensions/openDecisionsReader.test.tsx`, the adapter pin in
+  `registerManifestPlugins.test.tsx`.
 - Fleet: manifest `fleet` (schema `projectIntegrationFleet`, both generated
   gates, fixtures `*project-integration-fleet*`), adapter
   `makeLazyProjectFleet`, host `projectFleet.ts`

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
-import type { ProjectActionItemsReadStatus } from "@/ports";
+import type {
+  ProjectActionItemsReadStatus,
+  ProjectDecisionsOwner,
+  ProjectDecisionsSnapshot,
+} from "@/ports";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionTrack,
@@ -293,11 +297,13 @@ function endPersist() {
   }
 }
 
-// The one window listener serves the items and the tracks. Every event asks
-// each subscribed list for one coalesced re-read; the payload is not read.
+// The one window listener serves the items, the tracks and the dashboard's
+// decision owners. Every event asks each subscribed list, and every
+// subscribed owner, for one coalesced re-read; the payload is not read.
 function onBackendActionItemsChanged() {
   if (itemSubscribers > 0) void refreshActionBoardItems();
   if (trackSubscribers > 0) void refreshActionBoardTracks();
+  for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
 }
 
 function retainBackendChangeListener() {
@@ -830,4 +836,144 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
       remove: (id) => (source ? deleteActionBoardTrack(source, id) : unavailable()),
     };
   }, [enabled, runtimeSource, source, status, tracks]);
+}
+
+// --- Open decisions for the Projects dashboard ------------------------------
+//
+// The read-only `decisions` source of the project integration (C35, C38,
+// C43). The HOST builds each owner: a frozen object holding the scope, the
+// page size and a reader already bound to one runtime, so this store never
+// resolves a runtime and never widens a read. One state per owner OBJECT
+// (identity is the generation; equal values never match), in memory only: no
+// storage key, no cursor, page 1 only. Reads happen only while an owner is
+// subscribed: on subscribe, on refresh, and on every event of the one window
+// listener above. They are single-flight per owner with one trailing read,
+// so a burst costs at most two reads and reads apply in the order they
+// started. An answer is applied only while the owner is still registered
+// with the SAME state object: a released owner's late answer, success or
+// failure, is dropped and notifies nobody. A failed read keeps the last rows,
+// total and read time as `stale` (never empty, zero or current); with no
+// earlier success it is `failed`, an unknown count.
+
+type DecisionOwnerState = {
+  listeners: Set<{ listener: () => void }>;
+  reading: boolean;
+  again: boolean;
+  snapshot: ProjectDecisionsSnapshot;
+};
+
+const decisionOwners = new Map<ProjectDecisionsOwner, DecisionOwnerState>();
+
+function notifyDecisionOwner(state: DecisionOwnerState) {
+  for (const entry of [...state.listeners]) {
+    try {
+      entry.listener();
+    } catch (error) {
+      console.warn("Action Board decisions listener failed.", error);
+    }
+  }
+}
+
+function requestDecisionsRead(owner: ProjectDecisionsOwner) {
+  const state = decisionOwners.get(owner);
+  if (!state) return;
+  if (state.reading) {
+    state.again = true;
+    return;
+  }
+  state.reading = true;
+  void runDecisionsReads(owner, state);
+}
+
+async function runDecisionsReads(owner: ProjectDecisionsOwner, state: DecisionOwnerState) {
+  try {
+    do {
+      state.again = false;
+      await readDecisionsOnce(owner, state);
+    } while (state.again && decisionOwners.get(owner) === state);
+  } finally {
+    // Same synchronous step as the final loop check: a request made after it
+    // starts a new loop instead of being lost.
+    state.reading = false;
+  }
+}
+
+async function readDecisionsOnce(owner: ProjectDecisionsOwner, state: DecisionOwnerState) {
+  let next: ProjectDecisionsSnapshot;
+  try {
+    const page = await owner.readFirstPage();
+    if (decisionOwners.get(owner) !== state) return;
+    next = Object.freeze({
+      owner,
+      state: "current" as const,
+      decisions: Object.freeze([...page.decisions]),
+      openTotal: page.counts.open,
+      readAt: Date.now(),
+    });
+  } catch (error) {
+    if (decisionOwners.get(owner) !== state) return;
+    const text = backendRefusalText(error);
+    const previous = state.snapshot;
+    next =
+      previous.state === "current" || previous.state === "stale"
+        ? Object.freeze({
+            owner,
+            state: "stale" as const,
+            decisions: previous.decisions,
+            openTotal: previous.openTotal,
+            readAt: previous.readAt,
+            error: text,
+          })
+        : Object.freeze({ owner, state: "failed" as const, error: text });
+  }
+  state.snapshot = next;
+  notifyDecisionOwner(state);
+}
+
+/**
+ * Subscribe a host-made owner. The first subscription creates its state at
+ * `loading` and reads; every subscription holds the store's one window
+ * listener. The last unsubscribe deletes the state, so nothing more is read
+ * or applied for that owner. The returned function is idempotent.
+ */
+export function subscribeDashboardDecisions(
+  owner: ProjectDecisionsOwner,
+  listener: () => void,
+): () => void {
+  let state = decisionOwners.get(owner);
+  const created = !state;
+  if (!state) {
+    state = {
+      listeners: new Set(),
+      reading: false,
+      again: false,
+      snapshot: Object.freeze({ owner, state: "loading" as const }),
+    };
+    decisionOwners.set(owner, state);
+  }
+  const entry = { listener };
+  state.listeners.add(entry);
+  retainBackendChangeListener();
+  if (created) requestDecisionsRead(owner);
+  let subscribed = true;
+  return () => {
+    if (!subscribed) return;
+    subscribed = false;
+    const current = decisionOwners.get(owner);
+    if (current) {
+      current.listeners.delete(entry);
+      if (current.listeners.size === 0) decisionOwners.delete(owner);
+    }
+    releaseBackendChangeListener();
+  };
+}
+
+/** The owner's snapshot, or `null` when it is not subscribed. Never another owner's. */
+export function readDashboardDecisions(owner: ProjectDecisionsOwner): ProjectDecisionsSnapshot | null {
+  return decisionOwners.get(owner)?.snapshot ?? null;
+}
+
+/** One more coalesced read for a subscribed owner; nothing for any other. */
+export function refreshDashboardDecisions(owner: ProjectDecisionsOwner): void {
+  requestDecisionsRead(owner);
 }

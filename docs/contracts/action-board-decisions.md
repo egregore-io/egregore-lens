@@ -234,9 +234,24 @@ pattern of C37, no new plumbing): `{kind: "decision", change: "created" |
 "answered" | "reopened" | "withdrawn", decisionId, projectId, revision}`
 (`projectId` is `null` for a decision without a project). Refusals and
 conflicts emit nothing. The renderer store does not read the payload
-([C38](./action-board-cache-events.md)): until the Decisions view (S2)
-caches decisions, such an event is one more coalesced re-read of the items
-and tracks, like any other `action_items_changed`.
+([C38](./action-board-cache-events.md)): such an event is one more
+coalesced re-read of the items and tracks, like any other
+`action_items_changed`, and of every subscribed dashboard decision owner
+(below).
+
+## Renderer: open decisions for the Projects dashboard (S7a)
+
+The first renderer consumer is read-only. The Action Board store serves
+the Projects dashboard's `decisions` source
+([C35](./project-runtime-link-port.md) "Decisions source"): per host-made
+owner, the FIRST page of OPEN decisions only, through
+`listDecisions({project_id?, state: "open", limit})` (limit 5, the
+host's constant), never a cursor. `openTotal` is `counts.open` of the same
+response, the true total for the scope, never a count of loaded rows (with
+the bounds above a 5-row page always fits the byte budget, so the page is
+short only when fewer decisions are open). With no `project_id` the scope
+is every decision, those without a project included. No write verb, events
+list or `ref_lookup` is called.
 
 ## Runtime contract
 
@@ -312,3 +327,5 @@ the backend's validation errors.
   results, runtime routing, the `D-<n>` lookup type, and the fake's parity
   with the backend (create, bounds, membership, approve and change rules,
   transitions and conflicts, pages, history, the track-delete refusal).
+- `src/runtime/agui/dashboardDecisionsSource.test.ts`: the dashboard's open
+  first page with the true total through the real binding and the fake.

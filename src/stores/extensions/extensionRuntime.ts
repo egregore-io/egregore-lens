@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { getLensRuntime, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
+import type { ActionDecisionsListResult } from "@/runtime/types/projects";
 
 type AgentsRuntime = LensRuntimeContract["agents"];
 type ChatRuntime = LensRuntimeContract["chat"];
@@ -31,6 +32,32 @@ export type ProjectsListReader = ProjectsRuntime["list"];
 export function useProjectsListReader(): ProjectsListReader | null {
   const projects = useLensRuntimeOptional()?.projects ?? null;
   return useMemo(() => (projects ? (...args) => projects.list(...args) : null), [projects]);
+}
+/** One first page of OPEN decisions (C43) for a scope, from one runtime instance. */
+export type OpenDecisionsReader = (
+  scope: Readonly<{ projectId: string | null }>,
+  limit: number,
+) => Promise<ActionDecisionsListResult>;
+
+/**
+ * The Needs you panel's read door (C35 "Decisions source"): bound to the
+ * runtime this hook resolved, like useProjectsListReader, and never
+ * re-resolved, so another runtime cannot answer it. Null with no runtime or
+ * no decisions binding. Its identity is stable per binding. It sends
+ * `{project_id?, state: "open", limit}` only: never a cursor, never another
+ * state.
+ */
+export function useOpenDecisionsReader(): OpenDecisionsReader | null {
+  const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
+  return useMemo(() => {
+    if (!actionItems || typeof actionItems.listDecisions !== "function") return null;
+    return (scope, limit) =>
+      actionItems.listDecisions(
+        scope.projectId === null
+          ? { state: "open", limit }
+          : { project_id: scope.projectId, state: "open", limit },
+      );
+  }, [actionItems]);
 }
 export const getProject: ProjectsRuntime["get"] = (...args) =>
   getLensRuntime().projects.get(...args);

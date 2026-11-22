@@ -1,4 +1,9 @@
-import type { ComponentProps } from "react";
+import {
+  forwardRef,
+  type ComponentProps,
+  type ComponentPropsWithoutRef,
+  type ComponentRef,
+} from "react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -8,11 +13,14 @@ export function Popover(
   return <PopoverPrimitive.Root {...props} />;
 }
 
-export function PopoverTrigger(
-  props: ComponentProps<typeof PopoverPrimitive.Trigger>,
-) {
-  return <PopoverPrimitive.Trigger {...props} />;
-}
+// Forwards its ref: a Slot that wraps the trigger (a tooltip trigger) must
+// reach the real button, or React drops the ref and the wrapper is unanchored.
+export const PopoverTrigger = forwardRef<
+  ComponentRef<typeof PopoverPrimitive.Trigger>,
+  ComponentPropsWithoutRef<typeof PopoverPrimitive.Trigger>
+>(function PopoverTrigger(props, ref) {
+  return <PopoverPrimitive.Trigger ref={ref} {...props} />;
+});
 
 export function PopoverContent({
   align = "center",

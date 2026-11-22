@@ -5,6 +5,7 @@
 // the tooltip could show its text without being anchored to it.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
+import { Slot } from "radix-ui";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { Button } from "../controls/Button";
 import { Popover, PopoverContent, PopoverTrigger } from "./Popover";
@@ -25,14 +26,13 @@ function refWarnings(spy: MockInstance<(...args: unknown[]) => void>) {
 
 describe("PopoverTrigger ref forwarding", () => {
   // First in this file on purpose: React reports a dropped ref once per site.
-  it("hands a wrapping tooltip trigger's ref to the actual button, anchoring the tooltip, with no React ref warning", async () => {
+  it("anchors a wrapping tooltip to the actual button (the comments composition), with no React ref warning", async () => {
     const errors = vi.spyOn(console, "error");
-    const tooltipRef = createRef<HTMLButtonElement>();
     render(
       <TooltipProvider>
         <Popover>
           <TooltipRoot>
-            <TooltipTrigger asChild ref={tooltipRef}>
+            <TooltipTrigger asChild>
               <PopoverTrigger asChild>
                 <Button aria-label="Explain">i</Button>
               </PopoverTrigger>
@@ -44,13 +44,29 @@ describe("PopoverTrigger ref forwarding", () => {
       </TooltipProvider>,
     );
     const button = screen.getByRole("button", { name: "Explain" });
-    expect(tooltipRef.current).toBe(button);
     act(() => button.focus());
     const wrapper = (await screen.findByRole("tooltip")).closest<HTMLElement>(
       "[data-radix-popper-content-wrapper]",
     );
     // Unanchored popper content stays parked off screen at this transform.
     await waitFor(() => expect(wrapper?.style.transform).not.toBe("translate(0, -200%)"));
+    expect(refWarnings(errors)).toEqual([]);
+  });
+
+  it("hands the ref of a wrapping Slot (what a tooltip trigger uses) to the actual button", () => {
+    const errors = vi.spyOn(console, "error");
+    const slotRef = createRef<HTMLButtonElement>();
+    render(
+      <Popover>
+        <Slot.Root ref={slotRef}>
+          <PopoverTrigger asChild>
+            <Button aria-label="Explain">i</Button>
+          </PopoverTrigger>
+        </Slot.Root>
+        <PopoverContent>Details</PopoverContent>
+      </Popover>,
+    );
+    expect(slotRef.current).toBe(screen.getByRole("button", { name: "Explain" }));
     expect(refWarnings(errors)).toEqual([]);
   });
 

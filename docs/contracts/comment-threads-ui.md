@@ -253,7 +253,9 @@ It must behave as follows; each line is tested.
   note, saved-not-sent still in words; each icon's tooltip on focus, its
   popover on activation (a native button; the click stands in for Enter and
   Space, which jsdom does not synthesise), associated by `aria-controls` and
-  `aria-labelledby`, Escape closing it with focus back on the button; no
+  `aria-labelledby`, Escape closing it with focus back on the button; each
+  tooltip anchored to its trigger (the design `PopoverTrigger` forwards its
+  ref, `src/ui/design/primitives/overlays/Popover.test.tsx`); no
   capability id and no unrecognised stored label in the DOM. A refused store:
   the compact banner with its lock, the full copy and reason announced in
   its status region and behind the info button, no composer, actions or

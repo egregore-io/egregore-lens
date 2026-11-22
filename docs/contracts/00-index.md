@@ -159,6 +159,15 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C40 tooltip anchoring fix (the owner's review of 2c61dc4c).
+  The design `PopoverTrigger` was a plain function, so React dropped the ref
+  a wrapping tooltip trigger handed it (a ref warning): the provenance and
+  info tooltips showed their text but were never anchored to their button.
+  `PopoverTrigger` now forwards its ref to the Radix trigger; no other
+  overlay export or caller changes (the other callers pass no ref and are
+  not wrapped by another Slot). Tests prove a wrapping Slot's ref and the
+  trigger's own ref are the actual button, no React ref warning, the
+  tooltip anchored, and click, Escape and focus return unchanged.
 - 2026-11-22 — C40 visual provenance and compact read-only states (the
   owner's ruling: fewer words, more UI). Every comment shows an avatar and
   a name: the user a neutral glyph, agent rows the design-layer identicon

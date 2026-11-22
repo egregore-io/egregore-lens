@@ -1844,7 +1844,7 @@ function deliveryOutcome(
 /**
  * The provider's answer, read once into plain values. Only `accepted` with a
  * bounded message id is a receipt; `refused` and `unknown` keep the
- * provider's words, single-line and bounded (else a fixed reason). Anything
+ * provider's words, single-line and bounded (else a host-owned reason). Anything
  * else may have been sent, so it is `unknown`; nothing is ever fabricated.
  */
 function readCommentDeliveryResult(raw: unknown, name: string): ProjectCommentDeliveryResult {
@@ -1885,7 +1885,7 @@ function readCommentDeliveryResult(raw: unknown, name: string): ProjectCommentDe
  * bounded. Sending activates the plugin (as a Fleet refresh does), then calls
  * the CURRENT activation's bound `commentDelivery.send` with a frozen copy of
  * the request. A provider that is not ready, binds no delivery, or is
- * replaced before the call is refused with a fixed host reason (nothing was
+ * replaced before the call is refused with a host-owned reason (nothing was
  * sent). A throw or rejection after the call may have sent: `unknown`, with
  * no provider value kept. The answer is read once (`readCommentDeliveryResult`).
  */

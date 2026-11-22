@@ -106,7 +106,7 @@ describe("linked session pane on its captured Gateway", () => {
     });
     const Conversation = makeConversation(ui);
     render(<Conversation active params={linked ? LINKED : { mode: "session", target: "one" }} updateParams={() => {}} />);
-    expect(await screen.findByText("m/a")).toBeTruthy();
+    expect(await screen.findByText("A")).toBeTruthy();
     expect(calls(invoke, "models")).toEqual([
       { name: "one", ...IDS, gateway: A, expectedGatewayUrl: A },
     ]);

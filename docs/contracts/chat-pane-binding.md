@@ -191,6 +191,31 @@ gatewayUrl, agentId, sessionId}, bindingRef: {subject: {kind:
 - **Older bindings.** Name-bearing side chats (`openSideChat`) are
   unchanged.
 
+### Exact thread side chats (opened from a project)
+
+A linked thread opened from a project is a `nexus-side-chat` tab bound to
+its Gateway and exact name: `{resolverId: "lens.nexus.conversation", target:
+{mode: "thread", gatewayUrl, target: <name>}, bindingRef: {subject: {kind:
+"lens.plugins.nexus.thread", id: <name>, label: "#<name>"}, title: "#
+<name>"}}`.
+
+- **Identity.** Exactly those three target keys. The name IS the identity:
+  the Gateway exposes no other thread identifier, so a renamed thread is
+  another identity (the old tab's reads fail by name) and a thread deleted
+  and re-created under the same name is not told apart. The same name on
+  another Gateway is another tab.
+- **Classification.** A `lens.nexus.conversation` binding with mode
+  `thread` that carries a `gatewayUrl` key is this form or `malformed`; the
+  older name-only thread binding (no `gatewayUrl`) is unchanged.
+- **Pair agreement.** The side chat renders nothing (one short
+  "Unavailable" status, no history read or composer) when params' `mode`,
+  `gatewayUrl` or `target` differ from the binding's, or params carry `me`,
+  `agentId` or `sessionId`. `projectId` is provenance. The check runs on
+  every render, so it covers a restored tab.
+- **Name.** Never retitled: the name is the identity.
+- **Restore.** Unchanged (I6, I7), and the conversation applies the C35
+  receiver rule for threads (captured Gateway only).
+
 ## 6. Out of scope
 
-This contract does not define Nexus thread target fields, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.
+This contract does not define Nexus thread target fields beyond the exact project form in §5, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.

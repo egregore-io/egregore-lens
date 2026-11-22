@@ -1,6 +1,15 @@
 import "./comment-threads.css";
-import { useCallback, useState } from "react";
-import { Button } from "@/ui/design/primitives";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { ChevronDown, MessageSquarePlus } from "lucide-react";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
   CommentSubjectInput,
@@ -8,6 +17,7 @@ import type {
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import {
   NO_DRAFTS,
   commentDraftKey,
@@ -19,13 +29,27 @@ import {
 import { NOT_SENT_MARKER, unavailableText } from "./commentFormat";
 import {
   CommentComposer,
+  CommentDeliveryNote,
+  CommentKeptDraft,
   CommentNoticeLine,
+  CommentStoreAnnouncer,
+  CommentStoreReadOnly,
   CommentSubjectChip,
+  CommentTargetPicker,
   CommentThreadCard,
+  CommentUnavailableLine,
+  focusWithRing,
   useFocusRequest,
+  type ExplainButtonHandle,
 } from "./CommentThreadParts";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
-import { useCommentThreads, type CommentThreadState } from "./useCommentThreads";
+import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
+import {
+  sameRecipient,
+  useCommentThreads,
+  type CommentThreadState,
+  type CommentWriteResult,
+} from "./useCommentThreads";
 
 export type CommentThreadsProps = {
   /** What the threads are about. */
@@ -38,7 +62,17 @@ export type CommentThreadsProps = {
   unavailableReason?: string | null;
   /** Accessible name of the panel. */
   label?: string;
+  /**
+   * Where comments can be sent (the host's linked agents and provider send).
+   * Absent or `null`: comments are saved here only, as before.
+   */
+  delivery?: CommentDelivery | null;
+  /** Fold existing conversations into one-line previews with a single composer. */
+  presentation?: "full" | "discussion";
 };
+
+// undefined while initial reads are pending, null for Save only.
+type ComposerTarget = CommentDeliveryTarget | null | undefined;
 
 /**
  * Comment threads about one subject (C40). Everything goes through the
@@ -58,6 +92,8 @@ function CommentThreadsPanel({
   readOnly = false,
   unavailableReason = null,
   label = "Comments",
+  delivery = null,
+  presentation = "full",
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -66,42 +102,166 @@ function CommentThreadsPanel({
   const [drafts, setDrafts] = useState<CommentDrafts>(NO_DRAFTS);
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   const [composingNew, setComposingNew] = useState<string | null>(null);
-  const focus = useFocusRequest();
+  const compact = presentation === "discussion";
+  const [replyThreads, setReplyThreads] = useState<Readonly<Record<string, string>>>({});
+  const selectReply = (id: string) => {
+    setReplyThreads((previous) => ({ ...previous, [identity]: id }));
+    setComposingNew((previous) => previous === identity ? null : previous);
+  };
+  // The person's explicit target per draft key: a link id, or "" to save only.
+  const [choices, setChoices] = useState<Readonly<Record<string, string>>>({});
 
   const unavailable = Boolean(unavailableReason) || state.unavailable;
-  const canWrite = !readOnly && !unavailable && port !== null;
+  // A refused comment store (latched in the hook, which also refuses these
+  // actions itself): no write and no older page until it recovers.
+  const storeRefused = state.storeUnavailable;
+  // While read-only, a focus request is retired rather than kept for later.
+  const focus = useFocusRequest(storeRefused === null);
+  const panelRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const infoRef = useRef<ExplainButtonHandle>(null);
+  // The actual owner, as the hook owns it: this port instance and this
+  // subject. A new port on the same subject is a new owner.
+  const owner = useMemo<PanelOwner>(() => ({ port, identity }), [port, identity]);
+  const sendIntent = useSendIntent(panelRef, owner);
+  useReadOnlyFocus({ latched: storeRefused !== null, owner, panelRef, titleRef, infoRef, sendIntent });
+  const canPage = storeRefused === null;
+  const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
+  const openThreads = state.threads.filter((entry) => entry.thread.state === "open");
+  const replyThread = openThreads.find((entry) => entry.thread.id === replyThreads[identity]) ?? openThreads[0];
   const showNewComposer =
     canWrite &&
-    (composingNew === identity || (state.phase === "ready" && !state.loadError && state.threads.length === 0));
+    (composingNew === identity || (state.phase === "ready" && !state.loadError &&
+      (compact ? !replyThread : state.threads.length === 0)));
+
+  const taskId = compact && subject.kind === "task" ? subject.taskId : null;
+  useEffect(() => {
+    if (!taskId || state.phase !== "ready" || unavailable) return;
+    const visibleIds = state.threads.flatMap(({ entries }) => entries.at(-1)?.id ?? []);
+    if (!visibleIds.length) return;
+    let inView = typeof IntersectionObserver === "undefined";
+    const seen = () => {
+      if (inView && document.visibilityState === "visible" && document.hasFocus()) {
+        markTaskDiscussionSeen(taskId, visibleIds);
+      }
+    };
+    const observer = inView ? null : new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      seen();
+    });
+    if (panelRef.current) observer?.observe(panelRef.current);
+    seen();
+    window.addEventListener("focus", seen);
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("focus", seen);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [taskId, state.phase, state.threads, unavailable]);
+
+  // Sending to an agent needs the host's delivery and a port that admits.
+  const deliveryOn =
+    delivery !== null &&
+    port !== null &&
+    typeof port.admitForDelivery === "function" &&
+    typeof port.recordReceipt === "function";
+  const targets = deliveryOn ? delivery.targets : [];
+  const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
+  const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
+  const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
+    const choice = choices[key];
+    if (choice === "") return null;
+    const override = targets.find((target) => target.linkId === choice);
+    if (override) return override;
+    if (deliveryOn && (delivery.loading || (targets.length > 0 && entry?.recipientsLoaded === false))) {
+      return undefined;
+    }
+    if (entry) {
+      const current = targets.filter((target) =>
+        entry.recipients.some((recipient) => sameRecipient(target.recipient, recipient)),
+      );
+      if (current.length === 1) return current[0];
+    }
+    return projectManager ?? assignee ?? null;
+  };
+  const picker = (key: string, target: ComposerTarget) => {
+    if (!deliveryOn || (!targets.length && !delivery.loading)) return null;
+    const select = (
+      <CommentTargetPicker
+        targets={targets}
+        value={target === undefined ? undefined : target?.linkId ?? ""}
+        onChange={(linkId) => setChoices((current) => ({ ...current, [key]: linkId }))}
+      />
+    );
+    if (!compact) return select;
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label="Change recipient" title="Change recipient">
+            <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" aria-label="Change recipient">{select}</PopoverContent>
+      </Popover>
+    );
+  };
+  const composerLabels = (base: string, target: ComposerTarget) => {
+    if (!compact) return { sendLabel: sendLabelFor(base, target) };
+    const sendText = target ? `Send to ${target.label}` : target === null ? "Save comment" : "Send";
+    return {
+      sendText, sendLabel: sendText,
+      placeholder: target ? `Comment or ask ${target.label} about this` : "Write a comment",
+    };
+  };
+  const deliveryNote = deliveryOn && !delivery.loading && !targets.length ? delivery.unavailableReason : null;
+  const newTarget = targetFor(newKey, null);
 
   const edit = useCallback((key: string, text: string) => {
     setDrafts((current) => editCommentDraft(current, key, text));
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
   }, []);
 
-  const acknowledge = (key: string, entry: CommentEntryView | null) => {
-    const text = entry ? `Saved as ${entry.alias}. Not sent to an agent yet.` : NOT_SENT_MARKER;
+  // Saved, and (with a target) handed on to be sent: the row shows the send.
+  const acknowledge = (key: string, entry: CommentEntryView | null, sending: boolean) => {
+    const text = entry
+      ? sending
+        ? `Saved as ${entry.alias}.`
+        : `Saved as ${entry.alias}. Not sent to an agent yet.`
+      : NOT_SENT_MARKER;
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
-  const sendTo = async (thread: CommentThreadView) => {
+  const sendTo = async (thread: CommentThreadView, target: ComposerTarget) => {
     const key = commentDraftKey(identity, thread.id);
     const body = readCommentDraft(drafts, key);
-    if (!body.trim()) return;
-    const result = await threads.appendTo(thread.id, body);
+    if (!body.trim() || target === undefined) return;
+    const intent = sendIntent.capture();
+    const result = await threads.appendTo(
+      thread.id,
+      body,
+      target && delivery ? { target, delivery } : undefined,
+    );
+    sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
-    if (result.ok) acknowledge(key, result.entry);
+    if (result.ok) acknowledge(key, result.entry, target !== null);
   };
 
   const sendNew = async () => {
     const body = readCommentDraft(drafts, newKey);
-    if (!body.trim()) return;
-    const result = await threads.startThread(body);
+    if (!body.trim() || newTarget === undefined) return;
+    const intent = sendIntent.capture();
+    const result = await threads.startThread(body, newTarget && delivery ? { target: newTarget, delivery } : undefined);
+    sendIntent.settle(intent, result);
+    if (compact && result.threadId) {
+      const id = result.threadId;
+      setReplyThreads((previous) => ({ ...previous, [identity]: id }));
+    }
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
-      acknowledge(threadKey, result.entry);
+      acknowledge(threadKey, result.entry, newTarget !== null);
       setComposingNew((current) => (current === identity ? null : current));
       focus.request(threadKey);
       return;
@@ -119,8 +279,12 @@ function CommentThreadsPanel({
   const renderThread = (entry: CommentThreadState) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
+    const target = targetFor(key, entry);
+    const sendTargets = projectManager && projectManager !== target ? [projectManager] : [];
+    if (target) sendTargets.push(target);
     const open = thread.state === "open";
-    const actions = canWrite ? (
+    const active = replyThread?.thread.id === thread.id && !showNewComposer;
+    const threadAction = canWrite ? (
       open ? (
         <Button
           variant="ghost"
@@ -139,7 +303,10 @@ function CommentThreadsPanel({
           aria-label={`Reopen thread ${thread.alias}`}
           onClick={() => {
             void threads.reopenThread(thread.id).then((ok) => {
-              if (ok) focus.request(key);
+              if (ok) {
+                if (compact) selectReply(thread.id);
+                focus.request(key);
+              }
             });
           }}
         >
@@ -148,7 +315,7 @@ function CommentThreadsPanel({
       )
     ) : null;
     const earlier =
-      entry.olderEntries !== null ? (
+      canPage && entry.olderEntries !== null ? (
         <Button
           variant="ghost"
           size="xs"
@@ -160,39 +327,85 @@ function CommentThreadsPanel({
         </Button>
       ) : null;
     const composer =
-      canWrite && open ? (
+      canWrite && open && (!compact || active) ? (
         <CommentComposer
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
-          sendLabel={`Send comment on ${thread.alias}`}
+          {...composerLabels(`Send comment on ${thread.alias}`, target)}
           value={readCommentDraft(drafts, key)}
-          busy={entry.busy !== null}
+          busy={entry.busy !== null || target === undefined}
           acknowledgement={acks[key] ?? null}
-          onChange={(text) => edit(key, text)}
-          onSend={() => void sendTo(thread)}
+          onChange={(text) => {
+            if (compact && replyThreads[identity] !== thread.id) selectReply(thread.id);
+            edit(key, text);
+          }}
+          onSend={() => void sendTo(thread, target)}
+          target={picker(key, target)}
+          note={deliveryNote}
         />
+      ) : storeRefused ? (
+        <CommentKeptDraft text={readCommentDraft(drafts, key)} />
       ) : null;
+    const canAct = canWrite && open;
+    const entryDelivery =
+      deliveryOn && delivery
+        ? (comment: CommentEntryView) => (
+            <CommentDeliveryNote
+              entry={comment}
+              controls={{
+                sendingTo: entry.sending[comment.id] ?? null,
+                notice: entry.deliveryNotices[comment.id] ?? null,
+                sendTargets,
+                canAct,
+                onSend: (target) =>
+                  void threads.deliver(thread.id, comment.id, { kind: "target", target }, delivery),
+                onRetry: (record) => {
+                  if (record.threadRecipientId === null) return;
+                  void threads.deliver(
+                    thread.id,
+                    comment.id,
+                    { kind: "retry", threadRecipientId: record.threadRecipientId, label: record.recipientLabel },
+                    delivery,
+                  );
+                },
+              }}
+            />
+          )
+        : undefined;
     return (
       <li key={thread.id} className="lens-comments-thread-item">
         <CommentThreadCard
+          preview={compact}
           thread={thread}
           entries={entry.entries}
           recipients={entry.recipients}
           recipientsError={entry.recipientsError}
           error={entry.error}
-          actions={actions}
+          actions={<>
+            {compact && canWrite && open && !active && (
+              <Button variant="ghost" size="xs" aria-label={`Reply to ${thread.alias}`} onClick={() => {
+                selectReply(thread.id);
+                focus.request(key);
+              }}>Reply</Button>
+            )}
+            {threadAction}
+          </>}
           composer={composer}
           earlier={earlier}
+          entryDelivery={entryDelivery}
         />
       </li>
     );
   };
 
   return (
-    <section className="lens-comments" aria-label={label}>
+    <section ref={panelRef} className="lens-comments" aria-label={label} data-presentation={presentation}>
       <header className="lens-comments-head">
-        <h3 className="lens-comments-title">Comments</h3>
-        {state.threads.length ? (
+        {/* Focusable by script only: where focus goes when recovery removes the info button. */}
+        <h3 ref={titleRef} className={compact && state.threads.length ? "lens-comments-sr-only" : "lens-comments-title"} tabIndex={-1}>
+          {compact ? "Discuss" : "Comments"}
+        </h3>
+        {!compact && state.threads.length ? (
           <span className="lens-comments-count">
             {state.threads.length === 1 ? "1 thread" : `${state.threads.length} threads`}
           </span>
@@ -202,40 +415,55 @@ function CommentThreadsPanel({
             variant="ghost"
             size="xs"
             className="lens-comments-new"
+            aria-label="New thread"
+            title="New thread"
             onClick={() => {
               setComposingNew(identity);
               focus.request(newKey);
             }}
           >
-            New thread
+            {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New thread"}
           </Button>
         ) : null}
       </header>
-      <CommentSubjectChip subject={subject} />
+      {!compact && <CommentSubjectChip subject={subject} />}
+      <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
+      {storeRefused ? <CommentStoreReadOnly ref={infoRef} reason={storeRefused.reason} /> : null}
       {unavailable ? (
-        <p className="lens-comments-unavailable" role="status">
-          {unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
-        </p>
+        <CommentUnavailableLine
+          reason={unavailableReason || port ? "subject" : "port"}
+          text={unavailableReason || (port ? unavailableText(subject) : "Comments are not available in this window.")}
+        />
       ) : null}
       {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
+      {compact && state.threads.length > 0 && (
+        <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
+      )}
       {showNewComposer ? (
         <div className="lens-comments-new-thread">
           <CommentComposer
             ref={focus.register(newKey)}
             label={state.threads.length ? "First comment of a new thread" : "Start a thread"}
-            sendLabel="Send first comment of a new thread"
+            {...composerLabels("Send first comment of a new thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
-            busy={state.openingThread}
+            busy={state.openingThread || newTarget === undefined}
             acknowledgement={null}
-            onChange={(text) => edit(newKey, text)}
+            onChange={(text) => {
+              if (compact) setComposingNew(identity);
+              edit(newKey, text);
+            }}
             onSend={() => void sendNew()}
+            target={picker(newKey, newTarget)}
+            note={deliveryNote}
             onCancel={
-              state.threads.length
+              (compact ? replyThread : state.threads.length)
                 ? () => setComposingNew((current) => (current === identity ? null : current))
                 : undefined
             }
           />
         </div>
+      ) : storeRefused ? (
+        <CommentKeptDraft text={readCommentDraft(drafts, newKey)} />
       ) : null}
       {state.newThreadError ? <CommentNoticeLine notice={state.newThreadError} /> : null}
       {state.phase === "loading" && !state.threads.length ? (
@@ -243,13 +471,13 @@ function CommentThreadsPanel({
           Loading comments
         </p>
       ) : null}
-      {state.phase === "ready" && !state.threads.length && !state.loadError && !canWrite ? (
+      {state.phase === "ready" && !state.threads.length && !state.loadError && !canWrite && !storeRefused ? (
         <p className="lens-comments-empty">No comments.</p>
       ) : null}
-      {state.threads.length ? (
+      {!compact && state.threads.length ? (
         <ol className="lens-comments-threads">{state.threads.map(renderThread)}</ol>
       ) : null}
-      {state.olderThreads !== null ? (
+      {canPage && state.olderThreads !== null ? (
         <Button
           variant="ghost"
           size="xs"
@@ -262,6 +490,189 @@ function CommentThreadsPanel({
       ) : null}
     </section>
   );
+}
+
+/**
+ * A Send dispatched from a control of this panel that held the focus (the
+ * Send button, or the composer for Ctrl+Enter): this owner, that control.
+ * Send is disabled while the save is out and the browser then drops its
+ * focus to the body, so by the refusal the panel may no longer hold it.
+ */
+type SendIntent = { owner: PanelOwner; control: Element; release: () => void };
+
+/** One owner of the panel's state: compared by object identity, never by its subject key alone. */
+type PanelOwner = { port: CommentsPort | null; identity: string };
+
+type SendIntentControl = {
+  current: RefObject<SendIntent | null>;
+  /** At dispatch: record the focused control of this panel, superseding any earlier intent. */
+  capture: () => SendIntent | null;
+  /** When that operation settles: kept only for a store refusal, for the switch to read-only. */
+  settle: (intent: SendIntent | null, result: CommentWriteResult) => void;
+  drop: (only?: SendIntent | null) => void;
+};
+
+/**
+ * The intent is invalidated by any sign the person left on purpose after the
+ * dispatch: a Tab, a pointer press anywhere (blank space included), focus
+ * arriving on any other element (another panel included) or the window
+ * losing focus. Success, a non-store failure, a newer Send, a task switch and
+ * unmount drop it too.
+ */
+function useSendIntent(panel: RefObject<HTMLElement>, owner: PanelOwner): SendIntentControl {
+  const current = useRef<SendIntent | null>(null);
+  const drop = useCallback((only?: SendIntent | null) => {
+    const intent = current.current;
+    if (!intent || (only !== undefined && only !== intent)) return;
+    current.current = null;
+    intent.release();
+  }, []);
+  const capture = useCallback((): SendIntent | null => {
+    drop();
+    if (typeof document === "undefined") return null;
+    const control = document.activeElement;
+    const node = panel.current;
+    if (!control || control === document.body || !node || !node.contains(control)) return null;
+    const intent: SendIntent = { owner, control, release: () => undefined };
+    const leave = () => drop(intent);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") leave();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target !== control) leave();
+    };
+    document.addEventListener("pointerdown", leave, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    window.addEventListener("blur", leave);
+    intent.release = () => {
+      document.removeEventListener("pointerdown", leave, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("blur", leave);
+    };
+    current.current = intent;
+    return intent;
+  }, [drop, owner, panel]);
+  const settle = useCallback(
+    (intent: SendIntent | null, result: CommentWriteResult) => {
+      if (result.ok || result.error.code !== "store_unavailable") drop(intent);
+    },
+    [drop],
+  );
+  // Another owner (a task switch, or a new port on the same subject) or
+  // unmount drops it.
+  useEffect(() => () => drop(), [drop, owner]);
+  return useMemo(() => ({ current, capture, settle, drop }), [capture, settle, drop]);
+}
+
+/**
+ * Where focus goes when the panel switches to read-only and back:
+ * - To read-only: to the info button, as the app did it (a visible ring, no
+ *   tooltip), only if this panel's focused control was taken away: the panel
+ *   held the focus in the switching render, or a Send intent of this owner is
+ *   still valid and focus fell to the body (or stayed on the disabled
+ *   control). Never from another pane, a background refresh with nothing
+ *   focused here, or a repeated refusal.
+ * - Back: to the Comments heading, only for the owner that switched to
+ *   read-only itself, and only if focus was on the info button or in its
+ *   open popover and is lost with them. Never to a composer, never from a
+ *   surviving control, never across a task switch or a new port.
+ * The owner is the port instance and the subject together: a new owner's
+ * first renders still show the previous owner's state, so a switch counts
+ * only between two renders of the same owner. An inactive window never gets
+ * a programmatic focus move, and none is kept for its return. Switching
+ * renders still see the DOM before their commit, so they record where the
+ * focus was.
+ */
+function useReadOnlyFocus({
+  latched,
+  owner,
+  panelRef,
+  titleRef,
+  infoRef,
+  sendIntent,
+}: {
+  latched: boolean;
+  owner: PanelOwner;
+  panelRef: RefObject<HTMLElement>;
+  titleRef: RefObject<HTMLHeadingElement>;
+  infoRef: RefObject<ExplainButtonHandle>;
+  sendIntent: SendIntentControl;
+}) {
+  const seen = useRef<{ latched: boolean; owner: PanelOwner; latchedBy: PanelOwner | null }>({
+    latched,
+    owner,
+    latchedBy: null,
+  });
+  const panelHeldFocus = useRef(false);
+  const explanationHeldFocus = useRef(false);
+  const sameOwner = seen.current.owner === owner;
+  if (sameOwner && latched && !seen.current.latched) panelHeldFocus.current = focusIsWithin(panelRef.current);
+  if (sameOwner && !latched && seen.current.latched && seen.current.latchedBy === owner) {
+    explanationHeldFocus.current = focusIsOnExplanation(infoRef.current?.button() ?? null);
+  }
+  useLayoutEffect(() => {
+    const before = seen.current;
+    const same = before.owner === owner;
+    if (same && latched && !before.latched) {
+      const intent = sendIntent.current.current;
+      const intended = intent !== null && intent.owner === owner;
+      if (windowIsActive() && (panelHeldFocus.current || intended) && focusWasLost(intent?.control ?? null)) {
+        infoRef.current?.focusAutomatically();
+      }
+    } else if (same && !latched && before.latched && before.latchedBy === owner) {
+      const title = titleRef.current;
+      if (windowIsActive() && explanationHeldFocus.current && title && focusWasLost(null)) focusWithRing(title);
+    }
+    // An intent is honoured once, on this owner's switch; never later.
+    if (!same || latched !== before.latched) sendIntent.drop();
+    panelHeldFocus.current = false;
+    explanationHeldFocus.current = false;
+    seen.current = {
+      latched,
+      owner,
+      // Only a switch by this very owner makes the read-only state its own.
+      latchedBy: !same || !latched ? null : before.latched ? before.latchedBy : owner,
+    };
+  }, [latched, owner, panelRef, titleRef, infoRef, sendIntent]);
+}
+
+/** The window has focus: only then may the app move focus by script. */
+function windowIsActive(): boolean {
+  return typeof document !== "undefined" && document.hasFocus();
+}
+
+function focusIsWithin(node: HTMLElement | null): boolean {
+  if (!node || typeof document === "undefined") return false;
+  const active = document.activeElement;
+  return Boolean(active && active !== document.body && node.contains(active));
+}
+
+/** Focus is on the info button, or inside the popover it controls. */
+function focusIsOnExplanation(button: HTMLButtonElement | null): boolean {
+  if (!button || typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  if (active === button) return true;
+  const controlled = button.getAttribute("aria-controls");
+  const popover = controlled ? document.getElementById(controlled) : null;
+  return Boolean(popover && popover.contains(active));
+}
+
+/**
+ * The focused control is gone: focus is on the body, nowhere, on a removed
+ * node, or still on the intent's control now that it is disabled.
+ */
+function focusWasLost(control: Element | null): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected) return true;
+  return active === control && (control as HTMLButtonElement).disabled === true;
+}
+
+/** Send's accessible name says where it goes when it goes to an agent. */
+function sendLabelFor(base: string, target: ComposerTarget): string {
+  return target ? `${base} to ${target.label}` : base;
 }
 
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {

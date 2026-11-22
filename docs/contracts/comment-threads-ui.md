@@ -20,12 +20,15 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 
 | Port call | Runtime call (C39) |
 |---|---|
+| `listTaskSummaries(taskIds)` | `comments.listTaskSummaries(taskIds)`, in batches of up to 200 distinct IDs |
 | `listThreads(subject, {entryLimit?, threadLimit?, olderThan?})` | `comments.listThreads({subject: key fields}, {entry_limit, thread_limit, threads_before})` |
 | `listEntries(threadId, {olderThan?, limit?})` | `comments.listEntries(thread_id, {before, limit})` |
 | `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?})` (no recipients) |
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
+| `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
+| `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
 | `subjectKey(subject)` | the backend's key: task id, or `"<projectId or empty>:<path>"` |
 | `subscribe(listener)` | the change event below; idempotent unsubscribe |
 
@@ -41,16 +44,68 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   the backend; undefined optional fields are not sent.
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
-- Mapping rules: an entry's author is `agent` only when its stored
-  provenance is `relay` with relay ids and an agent author; every local
-  comment is the user's. A receipt state outside `not_sent`,
-  `accepted_by_bus`, `failed`, `unknown` maps to `unknown`; a missing receipt
-  stays `null`. There is no `delivered` state.
+- Each task summary carries `{taskId, count, latest}`. The latest entry
+  has `{id, createdAt, preview, author}` using the same author mapping as a
+  full entry. An empty thread has no latest entry. A task without threads
+  is omitted. Cards refresh summaries through the existing change event.
+  Legacy thread-only ports may omit this read.
+- Mapping rules: an entry's provenance has four explicit cases, and only the
+  first is the user's.
+  - `local_user`: the user (`author.kind` `user`, provenance `local`).
+  - `relay` with its relay ids (provider and message) and an agent author: a
+    verified agent (`agent`, `relay`).
+  - `local_reply_door` with its stored evidence (a `reply_capability_id` and
+    a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
+    label or id): a reply for that captured recipient (`reply_door`; the
+    label is the captured author label, else its id).
+  - Anything else (an unknown or missing source, a relay without its ids or
+    agent author, malformed or incomplete door evidence): `unrecognised`,
+    never falling through to the user or to a verified agent. Its view
+    author is `{kind: "unrecognised", label: ""}`: no stored label and no
+    stored id is exposed.
+
+  The author view's optional `id` is the stored author id, set only on a
+  recognised agent row (`agent` or `reply_door`) that has a non-empty one,
+  and read from the stored author alone (never from a capability, relay or
+  request id). It is display seed material for an avatar, not authenticated
+  caller proof. It is not qualified by source, so two sources (or two
+  surfaces) can give the same id and draw the same avatar: the same mark
+  never claims the same identity. The user's rows carry no `id`.
+
+  The capability id is a provenance reference, not a credential: the adapter
+  reads it only to recognise the row and never copies it into the view. A
+  receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
+  maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
+  state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
+  (the frozen label, else the target id), targetId, state, detail,
+  messageId}` (`messageId` is the latest receipt's bus message id, else
+  `null`).
+- The send side (both optional, so a read-only or legacy port can omit them
+  and then offers no agent send; the runtime adapter is a
+  `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
+  thread recipients and their labels only and maps the result to
+  `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
+  label, replyReady, replyProblem, deliveryState, message}]}`: `replyReady`
+  is the backend's `reply_ready` (missing or malformed is never ready),
+  `replyProblem` says why not in plain words (withdrawn, already replied,
+  not available in this profile, expired), and neither the request id, the
+  capability state nor any credential is in the view (the request id is in
+  the message, which is what is sent). `recordReceipt` sends only the
+  receipt's own fields: `{state: "accepted_by_bus", providerId, messageId}`
+  or `{state: "failed" | "unknown", detail}`. A refusal because the reply
+  door is not running is `failed` with the backend's words.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
-  `not_found | thread_closed | invalid | unavailable | failed`.
-- The port has no send, admit, relay or receipt verb. Appending stores a
-  comment; it never sends one.
+  `store_unavailable | not_found | thread_closed | invalid | unavailable |
+  failed`. `store_unavailable` (the profile's comment store was refused when
+  it opened, C39 "comment store unavailable") is decided first with
+  `isCommentStoreUnavailableError`, whatever the reason says ("must",
+  "cannot", "not found" or "is closed" included). `unavailable` is a missing
+  or failing bridge and `not_found` a missing subject or thread; the three
+  never share a code.
+- The port has no send or relay verb. Appending stores a comment; it never
+  sends one. Admission and receipts are records: the sending itself is a
+  provider's, outside this port.
 
 ## Change event
 
@@ -70,8 +125,10 @@ missing field).
 ## Shared UI behaviour
 
 `CommentThreads` (`src/ui/features/comments`) takes `{subject, port?,
-readOnly?, unavailableReason?, label?}`; `port` defaults to the runtime port
-(`useRuntimeCommentsPort`), and `null` means none is available. Its state
+readOnly?, unavailableReason?, label?, delivery?, presentation?}`; `port` defaults to the
+runtime port (`useRuntimeCommentsPort`), and `null` means none is available.
+`delivery` (a `CommentDelivery`, below) is where comments can be sent;
+absent or `null`, the panel only saves, exactly as before. Its state
 lives in `useCommentThreads(port, subject)`, drafts in `commentDrafts.ts`.
 It must behave as follows; each line is tested.
 
@@ -88,17 +145,87 @@ It must behave as follows; each line is tested.
    the backend refuses an append because the thread was closed elsewhere, the
    refusal is shown and the text is kept.
 4. Append acknowledgement is not delivery. After a successful append the UI
-   says the comment is saved, never sent or delivered. A user comment with no
-   recorded receipt shows "Saved here. Not sent to an agent yet." A recorded
-   receipt shows its own state; `unknown` (or any unrecognised state) is never
-   presented as sent.
+   says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
+   sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the
+   row shows the send). A user comment with no delivery record shows "Saved
+   here. Not sent to an agent yet." A recorded receipt shows its own state;
+   `unknown` (or any unrecognised state) is never presented as sent; only a
+   recorded `accepted_by_bus` receipt is. These delivery states stay as
+   visible words, never folded into an icon.
 5. Recipients are shown read-only, as the thread's selection ("Selected for
    this thread"), and only when the thread has some. They are never shown as
-   proof of delivery. There is no recipient picker.
-6. No pending send and no replay: reopening a thread sends nothing and
-   queues nothing; nothing in the UI calls a send, admit or relay verb.
-7. Agent-authored rows appear only when storage says the comment came in
-   through a relay (verified ingress). The UI has no way to create one.
+   proof of delivery. The only choice of recipient is the target picker of
+   "Sending to an agent" (below).
+6. No pending send and no automatic replay: reopening a thread sends nothing
+   and queues nothing; a send happens only on the person's Send (with a
+   target shown) or on a comment's own send or Retry button. Nothing in the
+   UI calls a relay verb.
+7. Provenance is shown by the port's four cases and nothing else, visually:
+   every comment shows an avatar and a name, then at most one provenance
+   icon, then its time and alias. No provenance phrase or explanation is
+   inline in the row.
+   - Avatars are decorative beside the name. The user: a neutral user glyph
+     and the stored name. A verified relay agent and a door reply: the shared
+     identicon (`Identicon` from `@/ui/design/primitives`, never a plugin
+     import) seeded from the view's stored author `id`, else the label.
+     That id is not qualified by source, so marks can collide across
+     sources: the same mark never claims the same identity. A door reply's
+     identicon takes the shared muted treatment, so a captured recipient's
+     mark never reads as verified authorship. An unrecognised row: a
+     placeholder and the name "Unknown"; no stored label or id is shown (or
+     present in the view).
+   - Icons are distinct by shape and by accessible name, never by colour
+     alone: the user has none; a verified relay has a relay icon named "Sent
+     by the agent over Nexus" (tooltip the same); a door reply has a terminal
+     icon named "Reply for <label> via Lens reply command" with the tooltip
+     "Answered with the Lens reply command", whose popover holds the
+     provenance note (possession of the comment's reply key and local-user
+     access in this profile, not which process or agent wrote it); an
+     unrecognised source has a warning icon named "Unrecognised source"
+     (tooltip the same). Agent rows appear only for verified relay ingress;
+     the UI has no way to create one. A door reply is never shown as the
+     user, never as a relay, never as verified or authenticated, has no
+     delivery marker, and never shows the capability id.
+   - Each icon is a native button: its tooltip shows on a deliberate hover
+     or keyboard focus, and click, Enter or Space opens its popover (the
+     `Popover` primitive: `aria-expanded`, `aria-controls` naming the
+     popover, a dialog labelled by its first line, which restates the
+     meaning). Escape closes it and focus returns to the same button
+     without reopening the tooltip, so with no other overlay open a second
+     Escape is the host's (an open tooltip may still consume one). A later
+     deliberate hover or Tab shows it again. Nothing is hover-only: the
+     accessible name and the popover carry every tooltip's meaning.
+   - One accessible name per button, and the tooltip is visual only: every
+     comments tooltip renders with `aria-hidden="true"` on its content,
+     which also hides Radix's `role="tooltip"` copy, and the button sets its
+     own `aria-describedby`, overriding the one Radix adds while open. A hint
+     equal to the name (relay, unrecognised, info, the kept-draft lock) has
+     no description. The door's distinct hint ("Answered with the Lens reply
+     command") is the button's one description: a visually hidden element
+     rendered with the button, with a unique id per trigger, referenced from
+     the first render and unchanged as the tooltip opens and closes. It is
+     spoken with the button's name, once. `aria-expanded` and the popover's
+     explanation stay.
+   - The popovers keep a collision padding from the window edge (local to
+     them) and show Lens's focus outline, not the browser's default. The
+     unrecognised icon uses the defined `--lens-warning` colour.
+   - An entry's head lays out by the entry's own width (the entry is an
+     `inline-size` container; the head is who: avatar, name, icon, then
+     meta: time, alias). Default: who takes its own line and the meta wraps
+     below it, aligned to the end. From 15.5rem (248 px; a 1600 px window's
+     278 px entry) one compact line, a long name ellipsised; 248 px holds
+     "Unknown" beside a longer alias such as "TH-128#12". At 7.25rem
+     (116 px) and below (the 800x600 window's 81.5 px entry) the name keeps
+     `min(3.5rem, 100%)` beside the avatar, the icon and the meta wrap to
+     their own lines, and the alias takes its own line when it must (an
+     alias longer than the line wraps inside itself, never clipped). At a
+     216 px panel (180 px entry) "Unknown" shows in full; at 117 px the
+     name, the icon and the whole alias stay reachable with no clipping and
+     no sideways scroll ("Unknown" may shorten to about "Unkno…" there, its
+     accessible name intact). The full name always stays in the DOM.
+   - Copy: one constant each in `commentFormat.ts` (`RELAY_PROVENANCE_LABEL`,
+     `replyDoorAuthorText`, `REPLY_DOOR_TOOLTIP`, `REPLY_DOOR_PROVENANCE_NOTE`,
+     `UNRECOGNISED_SOURCE_TEXT`, `UNKNOWN_AUTHOR_NAME`).
 8. Drafts belong to the user, per subject and thread (or per subject for a
    new thread). A draft typed in one thread or subject never appears in
    another; refreshes, change events and thread list changes never write over
@@ -109,9 +236,93 @@ It must behave as follows; each line is tested.
    arrives after the subject or thread changed, or after a newer request for
    the same list, is dropped. A refresh keeps older comments already loaded
    when they join up with the refreshed page.
-10. An unavailable subject (the host says so, the backend answers "not
-    found", or the subject was deleted with its threads) shows a clear
-    unavailable state and is read-only. Nothing crashes.
+10. Two unavailable states, never confused, and nothing crashes in either.
+    - An unavailable subject (the host says so, the backend answers "not
+      found", or the subject was deleted with its threads) shows "This task
+      is no longer available" (or the file range's line) and is read-only.
+      Its words are unchanged; it has its own icon, distinct from the
+      store's lock.
+    - A refused comment store (`store_unavailable` from any operation:
+      first, replacement or change-event read, older page, recipient read,
+      open, append, close, reopen) latches the owner that started it (the
+      `useCommentThreads` controller), also when a newer read of the same
+      list had superseded that read: a refusal is evidence about the store,
+      so it latches before stale content is dropped (a superseded ordinary
+      error is still dropped). A refusal answered for an owner that is no
+      longer current never latches the current one. The panel shows a
+      compact banner, not itself a live region: a lock icon (the defined
+      `--lens-warning` colour), "Comments are read-only"
+      (`STORE_READ_ONLY_TEXT`) and an info button named "Why comments are
+      read-only" (`STORE_DETAILS_LABEL`, tooltip the same, on hover and
+      focus) whose popover holds the full sentences (`STORE_UNAVAILABLE_TEXT`;
+      they never claim nothing was changed) and the backend's reason; Escape
+      closes it and focus returns to the button.
+      - One announcement: each panel always renders one polite, atomic
+        `role="status"` announcer, visually hidden and empty, and on the
+        transition its text becomes those sentences and the reason. The info
+        button is outside it. A repeated refusal does not change its text;
+        recovery empties it. No alert is raised for the same refusal: an
+        operation's outcome under a refused store (a write not saved, a
+        thread not started, closed or reopened) stays as visible, non-live
+        text, the notice keeping the typed `store_unavailable` code (never
+        matched from the backend's words). Other alerts and receipts are
+        unchanged, and nothing says every pending operation failed.
+      - Focus: focus moves to the info button, as the app did it (a visible
+        ring via `data-focus-ring`, no tooltip), only when this panel's
+        focused control was taken away: the panel held the focus in the
+        switching render, or a Send intent is still valid and focus fell to
+        the body (or stayed on the disabled control). The intent records,
+        at dispatch, the focused control of this panel (the Send button, or
+        the composer for Ctrl+Enter) and this owner, because Send is
+        disabled while the save is out and the browser drops its focus
+        before the refusal arrives. It is honoured once, on this owner's
+        switch, and dropped on a Tab, a pointer press anywhere (blank space
+        included), focus arriving on any other element (another panel
+        included), the window losing focus, success, a non-store failure, a
+        newer Send, a task switch or unmount. Never from another pane, never
+        when nothing in the panel was focused (a background refresh), never
+        on a repeated refusal. While read-only a focus request is retired,
+        so a later recovery never pulls focus into a composer.
+      - Recovery focus: on recovery of the same owner, if focus was on the
+        info button or inside its open popover and is lost with them, it
+        moves to the panel's "Comments" heading (`tabIndex=-1`, Lens's ring),
+        whether the panel has no threads or many. Never to a composer, never
+        from a surviving control or another pane, never across a task
+        switch.
+      - The owner is the port instance and the subject together (as
+        `useCommentThreads` owns them), never the subject key alone: the
+        same subject through a new port is a new owner. The send intent,
+        the switching snapshots and their cleanup belong to that owner; a
+        switch counts only between two renders of the same owner, and
+        recovery focus only for the owner that switched to read-only
+        itself, so a new owner neither recovers the previous owner's focus
+        nor consumes its pending intent.
+      - An inactive window (`document.hasFocus()` false) never gets a
+        programmatic focus move, to the info button or to the heading, by
+        either path; none is kept for the window's return.
+
+      While latched, the new-thread and
+      reply composers, Send,
+      Close/Reopen, New thread, the "Start a thread" empty state, "Show
+      older threads" and "Show earlier comments" are hidden (the panel has
+      no recipient actions), and the hook itself refuses append, start,
+      close, reopen and older pages, so a retained callback writes nothing.
+      A new thread's first comment re-checks the latch when the open
+      returns: a refusal that arrived meanwhile means it is never sent (the
+      open's result stands). Writes already dispatched keep their actual
+      result; nothing is resent, retried or polled. Loaded threads and
+      comments stay; drafts stay in memory, shown read-only as kept text
+      marked by a focusable lock whose accessible name and tooltip are
+      "Unsent text, kept while comments are unavailable"
+      (`KEPT_DRAFT_LABEL`).
+      It opens only when a full refresh (a change event or a replacement
+      read) that started after the latest refusal has its page adopted for
+      the same current owner: the replacement state is built first, and the
+      published unavailable state and the hook's dispatch latch open
+      together in that one step. A page that cannot be applied (malformed,
+      or throwing while it is applied) leaves both closed. A read that
+      started before the latest refusal, a success already received, a
+      retired or other owner's answer and an older page never open it.
 11. Failure isolation: a failing port call shows an inline error in the
     panel; the panel never throws into its host surface.
 12. A read-only thread list (`ReadOnlyCommentThreads`) renders threads an
@@ -131,6 +342,96 @@ It must behave as follows; each line is tested.
     recipient change that arrives during a read is served by the trailing
     read, and survives a read that failed or was dropped.
 
+## Sending to an agent
+
+The person sends a saved comment to one of the subject's linked agents; the
+agent receives a plain message with the subject, the comment and the exact
+reply command (C39 `comments.entry_admit`), and its reply shows in the same
+thread as a door reply (rule 7). Core comments code never imports a
+provider: the host passes a `CommentDelivery`
+(`src/ports/comments/CommentDeliveryPort.ts`):
+
+- `loading`: true during the first read of the project's links and
+  designation. A composer keeps its draft editable while it waits for a
+  default, including the thread's initial recipient read.
+- `targets`: the subject project's linked agents, each `{linkId, label,
+  recipient (the exact runtime-link identity), state}`; `state` (online,
+  offline, unavailable, unresolved) is shown, never a reason to send or not.
+- `assigneeLinkId`: the target the task's assignee names exactly by its
+  target id (names never match), else `null`.
+- `projectManagerLinkId`: the C41 designation's row id when its project,
+  kind, source and target id match a current delivery target, else `null`.
+- `unavailableReason`: why there is nothing to send to, else `null`.
+- `send(target, {text, key})` → `{status: "accepted", providerId,
+  messageId}` | `{status: "refused" | "unknown", reason}`.
+
+Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
+
+1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
+   and `recordReceipt`), and only on an open thread while comments are
+   writable.
+2. The target is explicit and visible before every send. The full panel
+   places its "Send to" picker beside Send. The compact presentation names
+   the target on Send and opens the same picker from Change recipient.
+   The first option is "Save only", followed by the targets ("bravo (offline)"
+   when not online). The default is the thread's one current
+   recipient that is a target, else the linked project manager, else the
+   exact assignee, else "Save only". The thread recipient is matched by
+   project, kind, source and target id. The user can choose another target
+   or "Save only" even when the project has a manager.
+   Never a silent default. Send's accessible name ends "to <label>" when it
+   will send. No targets: no picker, and the reason as a quiet line under
+   the composer.
+3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
+   SAME owner sends it (an operation chained like open plus first comment;
+   the save's result does not wait for the send). A saved, unsent comment
+   offers a one-click "Send to <PM name>" action whenever the PM is a
+   current target, including after "Save only". A different target chosen
+   in the picker has its own send action. When both refer to the same link
+   the row shows one action. Each button addresses only its named target.
+4. A send: add the target as a thread recipient (idempotent), admit the
+   comment for it with the target's label, and send the admitted message
+   with the key `lens-comment:<snapshot id>`; then record the provider's
+   answer as the receipt (`accepted` → `accepted_by_bus` with the provider
+   id and message id; `refused` → `failed` with the reason; `unknown` or any
+   unreadable answer → `unknown`). An admission replayed after acceptance is
+   not resent. No current target for the admitted identity (unlinked) or a
+   reply key that is not ready (`replyProblem`: withdrawn, already replied,
+   unavailable, expired) is recorded `failed` with that reason, and nothing
+   is sent.
+5. The row: "Sending to triage…" (status) while out; then one line per
+   recipient, "triage: Accepted by the bus · m_42" (the receipt), "triage:
+   Not sent: failed · <reason>", "triage: Delivery unknown · <reason>" or
+   "triage: No receipt yet" (admitted, send interrupted). A failed, unknown or
+   receipt-less record offers Retry ("Send TH-1#2 to triage again"): the same
+   admission replays (same snapshot, same message, same key, so the bus never
+   delivers it twice). A refused admission (the reply door not running,
+   frozen, the thread closed) shows "Not sent." with the backend's words
+   under the comment; nothing was sent. A receipt that cannot be recorded
+   after an accepted send says "The provider accepted it (<id>), but Lens
+   could not save the receipt, so it is not shown as sent."; the row stays
+   unsent.
+6. The store-unavailable latch holds: a latched owner sends nothing (checked
+   in the hook), any refusal during a send latches it, and the send and
+   retry buttons are hidden while read-only.
+7. Delivery records show on the user's comments only; a door reply has none.
+
+Host: the Action Board task detail passes `useProjectCommentDelivery({
+projectId: the stored task's project, assigneeId: the stored assignee id})`,
+the extension host's composition (`src/stores/extensions/commentDelivery.ts`,
+re-exported by name from the bundled-extension door `host.ts`). It reads the
+project's runtime links and C41 designation (re-read on `projects_changed`).
+An unavailable or vacated designation supplies no default. The host keeps
+links of a registered integration's declared Fleet kinds
+that the integration can deliver to (C35 `commentDelivery`; a link stamped
+for another owner never goes to another provider; no source: not offered),
+names them by the integration's Fleet rows (else the stored label) and
+refreshes that Fleet once per capture. Its `send` re-finds the current link
+by id and exact identity (else refused) and stamps `providerId` with the
+integration's registered extension id. Reasons: "This task has no project,
+so there is no agent to send it to.", "No agent provider is available in
+this window.", "No agent is linked to this project yet."
+
 ## Tests
 
 - `src/ui/features/comments/CommentThreads.test.tsx`: the panel over the real
@@ -142,25 +443,124 @@ It must behave as follows; each line is tested.
   after close and focus; plain-text bodies; relay-only agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
-  ports; the read-only list.
+  ports; the read-only list. Visual rows: avatar and name for every kind (the
+  identicon seeded from the stored id, else the label; the door's muted; the
+  user glyph; the unrecognised placeholder and "Unknown"), one icon per case
+  with its exact accessible name and a distinct shape, no inline phrase or
+  note, saved-not-sent still in words; each icon's tooltip on focus, its
+  popover on activation (a native button; the click stands in for Enter and
+  Space, which jsdom does not synthesise), associated by `aria-controls` and
+  `aria-labelledby`, Escape closing it with focus back on the button; each
+  tooltip anchored to its trigger (the design `PopoverTrigger` forwards its
+  ref, `src/ui/design/primitives/overlays/Popover.test.tsx`); no
+  capability id and no unrecognised stored label in the DOM. A refused store:
+  the compact banner with its lock, the full copy and reason behind the info
+  button, no composer, actions or paging, content and drafts kept (the lock's
+  name and tooltip), zero writes and no retry; the missing-subject copy kept
+  distinct with its own icon; an open in flight when the refusal arrives
+  never sends its first comment; recovery on a change event with the draft
+  intact; two panels isolated. One announcement: the announcer present and
+  empty before, the same node updated on the transition, the only live
+  region holding the refusal, no alert for it while the refused append's
+  outcome stays as non-live text, the info button outside it, unchanged on a
+  repeat. Focus: moved to the info button only when this panel's focused
+  control disappeared; kept when it stays, is in another pane or nothing was
+  focused; not moved on a repeat; a retired request never refocuses a
+  composer on recovery. Send intent: the info button focused with a visible
+  ring and no tooltip after a mouse click on Send, keyboard activation of
+  Send and Ctrl+Enter, each refused (Send's real `disabled` change, with
+  the browser's blur to the body simulated because jsdom neither blurs a
+  disabled control nor lets `blur()` leave one); no move after a Tab away,
+  a click on blank space, focus to another panel or the window losing
+  focus; dropped on success and on a task switch; its listeners removed on
+  unmount. No tooltip when a closing popover restores focus, a second
+  Escape not consumed, a deliberate Tab or hover showing it; one accessible
+  name (no `aria-describedby` repeating it) on the relay, unrecognised and
+  info buttons and the kept-draft lock. Recovery: focus to the heading
+  from the focused info button and from inside its open popover (with no
+  threads); kept on a surviving control; never across a task switch. An
+  inactive window (Ctrl+Enter, then the window blurs; recovery with the
+  window blurred) gets no move, now or on its return. A second port on the
+  same subject neither recovers the previous owner's heading focus nor
+  consumes its pending intent; the same port and subject still recover.
+  Descriptions: the door's description id and text the same before, while
+  and after its tooltip shows and after its popover closes, rendered with
+  the button; two door triggers, two ids; no description on equal-name
+  hints; every tooltip aria-hidden (no accessible `role="tooltip"`).
+- `src/ui/features/comments/commentThreadsStyles.test.ts`: the stylesheet's
+  load-bearing rules (the defined `--lens-warning` for the two warning
+  icons, the popover's Lens focus outline, the container-based entry head
+  with its 15.5rem and 7.25rem rules and the narrow alias wrap, the
+  measured widths for a "TH-128#12" alias, Lens's ring on script focus and on the
+  heading).
+- `src/ui/features/comments/commentDelivery.test.tsx`: sending, over the
+  real port and bindings with the fake backend and a host delivery double:
+  the four picker defaults, cross-source identities, stale PM fallback,
+  explicit agent and "Save only" overrides, the saved-row PM shortcut,
+  presence words, no picker and the quiet reason without targets; sending
+  then the receipt, with the exact wire calls, message and key; a refusal
+  with its reason and Retry replaying the same admission, message and key;
+  an unconfirmed or malformed answer recorded `unknown`; the reply door not
+  running (nothing sent, comment saved); a withdrawn reply key never sent;
+  an accepted send whose receipt cannot be saved, never shown as sent; the
+  latch (nothing sent, actions hidden); the agent's door reply in the same
+  thread with its provenance; no send or retry on a closed thread.
+- `src/stores/extensions/commentDelivery.test.tsx`: the host composition
+  (targets by Fleet kind, owner stamp and source; Fleet names, stored-label
+  fallback; exact-id assignee only; the three reasons and no runtime; the
+  send through the link's own provider with the host-stamped provider id;
+  a gone or changed link refused; a provider throw contained; a failing
+  project read contained).
+- `src/ui/features/comments/commentPopover.test.tsx`: the explanation
+  popover opens with a positive collision padding.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
 - `src/ui/features/comments/useCommentThreads.test.tsx`: operation ownership
   across a port and subject change (new thread, append, close), busy through
   open plus first comment (no duplicate thread or append), coalesced
   recipient requirements, including after a failed read. Ported from the
-  owner's review probes.
+  owner's review probes. The store-unavailable latch: from a read, a
+  recipient read, a write and an older page; retained callbacks write and
+  page nothing, with no polling; a refusal between the open and the first
+  append; a stale, retired-owner or older-page success never clears it, a
+  fresh refresh does; a malformed, throwing or mid-application recovery page
+  leaves the published state and the dispatch latch closed (a readable page
+  opens both); a superseded recipient or older-comments refusal latches
+  while a superseded ordinary error is dropped, and recovery needs a read
+  started after it; a retired owner's refusal never latches the current one.
+- `src/ui/features/comments/reviewGate2.test.tsx`: the owner's two Gate 2
+  review probes, verbatim (malformed recovery keeps both closed; a
+  superseded recipient refusal fences the owner).
 - `src/ui/features/comments/commentsBoundary.test.ts`: no host imports (tests
-  included); wire field names only in the adapter; the host door's exact
-  named exports and no Action Board import of core comments around it.
+  included); wire field names (reply and snapshot names included:
+  `reply_to_entry_id`, `reply_capability_id`, `local_reply_door`,
+  `mention_ordinal`, `link_id`) only in the adapter, which reads the reply
+  provenance names itself; the host door's exact named exports and no Action
+  Board import of core comments around it; avatars drawn only through the
+  design-layer `Identicon` from `@/ui/design/primitives` (no plugin
+  exception).
 - `src/runtime/agui/actionBoardDetailComments.test.tsx`: the real mounted
   consumer (the Action Board detail importing through `host.ts`, the door not
   mocked): the selected task's threads, switching tasks, the editor's draft
-  through comment refreshes, nothing sent, a failing port.
+  through comment refreshes, nothing sent, a failing port. Sending end to end
+  in the renderer: the detail, the host hook, the REAL Nexus project binding
+  over a real `NexusUi` with only its backend invoke faked: an unassigned
+  task sent to its PM, the assignee's agent preselected by exact id,
+  the `nexus.dm_agent` arguments (agent id,
+  name, the link's Gateway, the key, the message's first line, comment and
+  reply command), the receipt, then the agent's door reply in the thread; an
+  assignee that only names the agent not preselected, and a Nexus refusal
+  shown with its words.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
-  aliases, relay authorship and receipts; typed errors; subject keys; only
-  comment verbs called.
+  aliases, relay authorship and receipts; the four provenance cases (door
+  replies with their label, malformed door evidence, unknown sources and
+  relays without evidence as unrecognised); the stored author id only on
+  recognised agent rows (none on the user's rows, none without a stored id,
+  never a capability or message id) and no stored label or id on
+  unrecognised rows; typed errors, `store_unavailable`
+  first whatever its reason says, a missing bridge still `unavailable`;
+  subject keys; only comment verbs called.
 - `src/runtime/agui/commentThreadsChangedDelivery.test.tsx`: real frame →
   decoder → bridge → port path, beside the three existing change events;
   `subject_deleted`; idempotent unsubscribe.
@@ -168,6 +568,23 @@ It must behave as follows; each line is tested.
 
 ## Hosts
 
+- The shared panel's `discussion` presentation uses the host's task heading
+  and description. Each thread initially shows a “Discuss · N” disclosure,
+  last speaker and a single-line preview. Expanding it shows the thread's
+  entries, provenance, receipts, paging and lifecycle controls in place.
+  One composer is available even while history is folded. It replies to the
+  selected open thread, initially the newest open thread, or starts a thread
+  when all are closed. Reply and New thread select a different composer,
+  each with its own draft. The send button names the recipient or says
+  “Save comment”. Change recipient opens the existing picker. Both presentations
+  use the same target resolution, delivery, refusal and receipt handling.
+- Task cards use the batched summaries above. The mark shows the count,
+  last speaker's avatar and a plain-text preview on hover. An incoming
+  reply has the waiting-on-you accent. Reply-door authors retain their muted
+  avatar and provenance label. The reader's local profile remembers
+  entry IDs shown in a focused, visible detail. A later entry gets the new
+  accent until seen. If storage is unavailable, the current window keeps
+  read state in memory.
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
   `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
   (not the unsaved draft), panel label "Task comments". Selecting another
@@ -176,7 +593,7 @@ It must behave as follows; each line is tested.
   comments port leaves the editor working.
 - The door: bundled extensions reach the panel only through the extension
   host boundary module `src/ui/extensions/host.ts`, which re-exports by name
-  `CommentThreads` and its public types `CommentThreadsProps`,
+  `CommentThreads`, `TaskDiscussionSummaries`, `TaskDiscussionMark` and the public types `CommentThreadsProps`,
   `CommentSubjectInput` and `CommentRange` from the core comments public entry
   `@/ui/features/comments` (no `export *`). The Action Board imports only that
   door; `check:ui-architecture` still refuses `@/ui/features` imports from
@@ -185,8 +602,28 @@ It must behave as follows; each line is tested.
   manifest plugins get nothing new. Core comments code depends on no host.
   `commentsBoundary.test.ts` guards the door's exact names and both
   directions.
+- The delivery door: `host.ts` also re-exports by name exactly one hook,
+  `useProjectCommentDelivery`, from the extension host's
+  `@/stores/extensions/commentDelivery` (bundled extensions only; not a
+  plugin grant). The Action Board passes its result to `CommentThreads` as
+  `delivery`. Core comments code imports no extension host, project
+  integration or plugin module (also guarded in `commentsBoundary.test.ts`,
+  which now also lists the send-side wire names among those only the
+  adapter may name).
 
 ## Known limits
 
-- Verified by TypeScript tests through a fake Electron backend; not in the
-  running app or over Tauri.
+- Verified by TypeScript tests through a fake Electron backend in jsdom;
+  not in the running app or over Tauri. Sending is not verified against a
+  running Lens, Gateway or agent: the message an agent receives, the reply
+  command run by a real agent, and Nexus's handling of an offline agent's DM
+  are covered by tests of each side only (C39 Python, C35 provider and
+  plugin backend). Visual review (the rows at 117,
+  216 and 314 px panels, the rings on the info button and the heading),
+  real keyboard and mouse use (Send's focus loss on disable, the second
+  Escape reaching the host) and real screen-reader output (one name per
+  button, the announcer with focus moving at the same moment) remain
+  acceptance gates, not test claims.
+- The copy is the owner's except one new short string, provisional:
+  `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
+  `commentFormat.ts`.

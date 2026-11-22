@@ -49,6 +49,7 @@ def test_existing_auth_invalidation_also_revokes_runtime_readers():
     value._runtime_watches.invalidate_all.assert_called_once()
 
 
+@pytest.mark.loopback
 def test_actual_command_registry_and_portable_socket_preserve_canonical_report(tmp_path):
     """Real command -> registry/thread -> SDK -> loopback WS -> typed bridge event.
 

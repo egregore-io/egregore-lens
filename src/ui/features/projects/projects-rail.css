@@ -540,9 +540,28 @@
     min-width: 0;
     align-items: center;
     gap: var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: 0;
+    font: inherit;
     font-size: var(--lens-text-sm);
     font-weight: 650;
     color: var(--lens-text-primary);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-rail-project-scope-chip:hover {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
+  .lens-rail-project-scope-chip:focus-visible,
+  .lens-rail-project-expander:focus-visible,
+  .lens-rail-project-open:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+    outline-offset: 1px;
   }
 
   .lens-rail-project-scope-actions {
@@ -595,6 +614,28 @@
 
   .lens-rail-project-toggle:hover {
     background: transparent;
+  }
+
+  /* The row's two controls: the triangle (expand/collapse) in the first
+     column, the project (opens its dashboard) across dot · name · count. */
+  .lens-rail-project-expander,
+  .lens-rail-project-open {
+    min-width: 0;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-rail-project-open {
+    grid-column: 2 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    text-align: left;
   }
 
   .lens-rail-caret {

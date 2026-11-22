@@ -31,7 +31,11 @@ import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { parseHarnessNotice } from "./harnessNoticeParser";
 import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
+import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
+import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
@@ -280,6 +284,7 @@ export function buildNexusChatContract(options: {
   target: string;
   operatorName: string;
   rows: readonly NexusConversationRow[];
+  interactive?: NexusInteractiveProjection;
   membersCount?: number;
   inFlight: boolean;
   identity?: NexusConversationIdentity;
@@ -311,6 +316,25 @@ export function buildNexusChatContract(options: {
   const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
   for (const row of options.rows) {
+    const interactive = options.mode === "session" ? options.interactive?.rowRoles.get(row.key) : undefined;
+    if (interactive) {
+      openGroup = null;
+      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole);
+      const isElement = interactive.kind === "element";
+      const projected = {
+        ...message,
+        content: isElement ? interactive.fallbackText : row.body || interactive.label,
+        renderKind: isElement ? NEXUS_INTERACTIVE_ELEMENT_KIND : NEXUS_INTERACTIVE_REFERENCE_KIND,
+        metadata: {
+          ...message.metadata,
+          [INTERACTIVE_ELEMENT_ID_KEY]: interactive.elementId,
+          ...(!isElement && { [INTERACTIVE_REFERENCE_LABEL_KEY]: interactive.label }),
+        },
+      };
+      messages.push(projected);
+      rows.push({ ...projected, kind: "message" });
+      continue;
+    }
     if (row.tool && !row.evidence) {
       const chip = toToolChip(row, row.tool, options.resolveMessage);
       if (openGroup) {
@@ -334,7 +358,9 @@ export function buildNexusChatContract(options: {
     );
     messages.push(message);
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
-    // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
+    // only the turns that carry <nexus …> bus blocks to the D5 signal tile
+    // (checked first), and input rows that are wholly one supported harness
+    // notice to the notice tile (presentation only, never authority).
     const renderKind =
       row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
         ? "provider_reasoning"
@@ -342,7 +368,9 @@ export function buildNexusChatContract(options: {
         ? NEXUS_CHANNEL_MESSAGE_KIND
         : hasNexusTag(row.body)
           ? NEXUS_SIGNAL_KIND
-          : null;
+          : row.mine && parseHarnessNotice(row.body)
+            ? NEXUS_HARNESS_NOTICE_KIND
+            : null;
     rows.push({
       ...message,
       kind: "message" as const,

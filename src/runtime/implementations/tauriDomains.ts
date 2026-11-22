@@ -263,8 +263,8 @@ export interface ProjectManagerExpected {
    * The trusted host's per-call PM-eligibility assertion: 1-16 unique link
    * kinds, order without meaning. Required by initialise, set and promotion;
    * never sent by clear or reset. It is not a verified registry version and
-   * is never persisted. It must come from a reviewed host/provider PM
-   * eligibility declaration (not `fleet.kinds`); this slice has none yet.
+   * is never persisted. For an explicit selection the host captures the
+   * integration's manifest-declared `projectManagerKind`.
    */
   eligible_kinds?: readonly string[];
 }
@@ -596,14 +596,147 @@ export interface ActionTrackUpdateInput {
   state?: ActionTrackState;
 }
 
+// ----- Action Board decisions (C43) ---------------------------------------
+//
+// A question with frozen options, a state and an append-only answer history.
+// The host assigns every id, alias (`D-<n>`), option key, state, revision and
+// the asker; the bindings below send only their verbs' own fields. Times are
+// epoch milliseconds.
+
+export type ActionDecisionState = "open" | "decided" | "withdrawn";
+/** `import` and `agent_door` are reserved names; only `local_user` is written. */
+export type ActionDecisionOrigin = "local_user" | "import" | "agent_door";
+export type ActionDecisionEventAction = "approve" | "change" | "reopen" | "withdraw" | "imported";
+
+/** `key` is `a`..`h` by position, assigned by the host. */
+export interface ActionDecisionOption {
+  key: string;
+  label: string;
+  description: string;
+}
+
+/** Who asked or answered, stamped by the host. */
+export interface ActionDecisionActor {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+}
+
+/** One immutable history row (an answer, a reopen or a withdrawal). */
+export interface ActionDecisionEvent {
+  id: string;
+  decision_id: string;
+  /** 1-based position in the decision's history. */
+  number: number;
+  action: ActionDecisionEventAction;
+  option_key: string | null;
+  /** A copy of the option's label at answer time. */
+  option_label: string | null;
+  text: string | null;
+  note: string;
+  by: ActionDecisionActor;
+  source: ActionDecisionOrigin;
+  /** The revision the decision reached with this row. */
+  decision_revision: number;
+  created_at: number;
+}
+
+export interface ActionDecision {
+  id: string;
+  /** Display alias `D-<n>`; unique within this Lens data root only, never reused. */
+  ref: string;
+  project_id: string | null;
+  track_id: string | null;
+  title: string;
+  context: string;
+  area: string;
+  options: ActionDecisionOption[];
+  recommended_key: string | null;
+  recommendation: string;
+  state: ActionDecisionState;
+  origin: ActionDecisionOrigin;
+  asked_by: ActionDecisionActor;
+  /** The current answer while `decided`, else `null`. */
+  answer: ActionDecisionEvent | null;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+  decided_at: number | null;
+}
+
+/** True totals per state for the list's project scope (never page sizes). */
+export interface ActionDecisionCounts {
+  open: number;
+  decided: number;
+  withdrawn: number;
+}
+
+/** `project_id` scopes the list; `state` filters the rows, never the counts. */
+export interface ActionDecisionsListInput {
+  project_id?: string;
+  state?: ActionDecisionState;
+  /** 1..100, default 50. */
+  limit?: number;
+  /** A previous page's `next_cursor`, passed back verbatim. */
+  cursor?: string;
+}
+
+/** One page in `D-<n>` order; `next_cursor` is `null` exactly on the last page. */
+export interface ActionDecisionsListResult {
+  decisions: ActionDecision[];
+  counts: ActionDecisionCounts;
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+/** A new open decision, asked by the local user. Option keys are assigned by position. */
+export interface ActionDecisionCreateInput {
+  project_id?: string;
+  track_id?: string;
+  title: string;
+  context?: string;
+  area?: string;
+  options?: Array<{ label: string; description?: string }>;
+  recommended_key?: string;
+  recommendation?: string;
+}
+
+/**
+ * `approve` selects the STORED recommended option and takes no option or
+ * text; `change` takes exactly one stored option key or written text.
+ */
+export type ActionDecisionAnswerInput =
+  | { via: "approve"; note?: string }
+  | { via: "change"; option_key: string; note?: string }
+  | { via: "change"; text: string; note?: string };
+
+/**
+ * `ok`: committed. `conflict`: `expected_revision` was stale; nothing was
+ * written and `decision` is the current row.
+ */
+export interface ActionDecisionWriteResult {
+  status: "ok" | "conflict";
+  decision: ActionDecision;
+}
+
+/** One page of a decision's history in `number` order; `total` is the true count. */
+export interface ActionDecisionEventsListResult {
+  decision_id: string;
+  events: ActionDecisionEvent[];
+  total: number;
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
 /** What a display alias names in this Lens data root. */
 export interface RefLookupResult {
   ref: string;
-  kind: "task" | "track" | "comment_thread" | "comment";
+  kind: "task" | "track" | "comment_thread" | "comment" | "decision";
   task: PersistedActionItem | null;
   track: ActionTrack | null;
   thread: CommentThread | null;
   comment: CommentEntry | null;
+  decision: ActionDecision | null;
 }
 
 // ----- Comment threads (core `comments` domain) ---------------------------
@@ -688,10 +821,45 @@ export interface CommentReceipt {
   recorded_at: number;
 }
 
+/** A mention in comment metadata v1. The label is display-only, never identity. */
+export interface CommentMention {
+  recipient: CommentRecipientIdentity;
+  label: string;
+}
+
+/**
+ * Closed, versioned comment metadata (v1), immutable with its comment. At most
+ * 32 mentions; legacy comments read as `{ v: 1, mentions: [] }`.
+ */
+export interface CommentMetadata {
+  v: 1;
+  mentions: CommentMention[];
+}
+
+/**
+ * Authorship provenance. `local_reply_door` is a reply accepted for a valid
+ * local reply capability from a same-user peer under this data home; its
+ * author is the capability's captured recipient. It is not broker-authenticated
+ * proof of authorship.
+ */
+export type CommentEntrySource = "local_user" | "relay" | "local_reply_door";
+
+/** `thread`: a thread recipient; `mention`: named by that comment only. */
+export type CommentSnapshotOrigin = "thread" | "mention";
+
 /** A recipient frozen into one comment's delivery snapshot. */
 export interface CommentEntryRecipient {
   id: string;
-  thread_recipient_id: string;
+  /** Schema v2; rows admitted before v2 read as `thread`. */
+  origin?: CommentSnapshotOrigin;
+  /** Set for `origin: "thread"`, null for a mention. */
+  thread_recipient_id: string | null;
+  /** The mention's 1-based position in the comment's metadata. */
+  mention_ordinal?: number | null;
+  /** The project runtime link a mention matched at admission (membership only). */
+  link_id?: string | null;
+  /** Frozen display label; null on rows admitted before v2. */
+  label?: string | null;
   recipient: CommentRecipientIdentity;
   agent_id: string | null;
   session_id: string | null;
@@ -717,11 +885,17 @@ export interface CommentEntry {
   number: number;
   kind: CommentKind;
   author: CommentAuthor;
-  /** Authorship provenance: typed in this Lens, or carried in by a relay. */
-  source: "local_user" | "relay";
+  /** Authorship provenance (see `CommentEntrySource`). */
+  source: CommentEntrySource;
   relay: { provider_id: string; message_id: string } | null;
   body: string;
   created_at: number;
+  /** Immutable metadata v1; schema v2 always sends it. */
+  metadata?: CommentMetadata;
+  /** For a `local_reply_door` reply: the comment it answers. */
+  reply_to_entry_id?: string | null;
+  /** For a `local_reply_door` reply: the capability it consumed. */
+  reply_capability_id?: string | null;
   /** The frozen delivery snapshot; empty until the comment is admitted. */
   recipients: CommentEntryRecipient[];
 }
@@ -754,6 +928,14 @@ export interface CommentThreadsListResult {
   threads_before: number | null;
 }
 
+export type CommentEntryPreview = Pick<CommentEntry,
+  "id" | "created_at" | "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
+> & { preview: string };
+
+export interface CommentTaskSummariesResult {
+  summaries: { task_id: string; count: number; latest: CommentEntryPreview | null }[];
+}
+
 export interface CommentEntriesListResult {
   thread_id: string;
   entries: CommentEntry[];
@@ -769,6 +951,8 @@ export interface CommentAppendInput {
   kind: CommentLocalKind;
   body: string;
   author?: { id: string; label: string };
+  /** Mentions are allowed on `note` and `ask` only, naming the thread's project. */
+  metadata?: CommentMetadata;
 }
 
 /** Payload of the `comment_threads_changed` change event. */
@@ -785,6 +969,7 @@ export interface CommentThreadsChangedPayload {
     | "recipient_removed"
     | "admitted"
     | "receipt"
+    | "reply"
     | "subject_deleted";
   entryId?: string;
   recipientId?: string;
@@ -1173,8 +1358,9 @@ export async function deleteActionItem(
 }
 
 /**
- * Resolve an exact display alias (`T-<n>`, `TR-<n>`); case-sensitive and not
- * trimmed. Rejects with "reference not found" or "invalid reference".
+ * Resolve an exact display alias (`T-<n>`, `TR-<n>`, `TH-<n>`, `TH-<n>#<m>`,
+ * `D-<n>`); case-sensitive and not trimmed. Rejects with "reference not
+ * found" or "invalid reference".
  */
 export async function lookupRef(ref: string): Promise<RefLookupResult> {
   return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
@@ -1235,6 +1421,229 @@ export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteRe
   return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
 }
 
+const ACTION_DECISION_STATES: ReadonlySet<string> = new Set(["open", "decided", "withdrawn"]);
+const ACTION_DECISION_EVENT_ACTIONS: ReadonlySet<string> = new Set([
+  "approve",
+  "change",
+  "reopen",
+  "withdraw",
+  "imported",
+]);
+const ACTION_DECISION_REF = /^D-[1-9][0-9]*$/;
+
+function decisionRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+/** The key fields a consumer acts on; the record itself is returned as given. */
+function isActionDecision(value: unknown): value is ActionDecision {
+  const record = decisionRecord(value);
+  return (
+    record !== null &&
+    typeof record.id === "string" &&
+    record.id !== "" &&
+    typeof record.ref === "string" &&
+    ACTION_DECISION_REF.test(record.ref) &&
+    typeof record.state === "string" &&
+    ACTION_DECISION_STATES.has(record.state) &&
+    isPositiveInteger(record.revision) &&
+    Array.isArray(record.options)
+  );
+}
+
+function isActionDecisionEvent(value: unknown): value is ActionDecisionEvent {
+  const record = decisionRecord(value);
+  return (
+    record !== null &&
+    typeof record.id === "string" &&
+    record.id !== "" &&
+    isPositiveInteger(record.number) &&
+    typeof record.action === "string" &&
+    ACTION_DECISION_EVENT_ACTIONS.has(record.action)
+  );
+}
+
+/** `has_more` and `next_cursor` agree: a cursor exactly when more rows follow. */
+function isPageEnd(record: Record<string, unknown>): boolean {
+  return record.has_more === true
+    ? typeof record.next_cursor === "string" && record.next_cursor !== ""
+    : record.has_more === false && record.next_cursor === null;
+}
+
+function actionDecisionsPage(raw: unknown): ActionDecisionsListResult {
+  const record = decisionRecord(raw);
+  const counts = decisionRecord(record?.counts);
+  if (
+    record === null ||
+    !Array.isArray(record.decisions) ||
+    !record.decisions.every(isActionDecision) ||
+    counts === null ||
+    !isCount(counts.open) ||
+    !isCount(counts.decided) ||
+    !isCount(counts.withdrawn) ||
+    !isPageEnd(record)
+  ) {
+    throw new Error("invalid action decisions page");
+  }
+  return {
+    decisions: record.decisions,
+    counts: { open: counts.open, decided: counts.decided, withdrawn: counts.withdrawn },
+    has_more: record.has_more as boolean,
+    next_cursor: record.next_cursor as string | null,
+  };
+}
+
+function actionDecisionWriteResult(raw: unknown): ActionDecisionWriteResult {
+  const record = decisionRecord(raw);
+  if (
+    record === null ||
+    (record.status !== "ok" && record.status !== "conflict") ||
+    !isActionDecision(record.decision)
+  ) {
+    throw new Error("invalid action decision result");
+  }
+  return { status: record.status, decision: record.decision };
+}
+
+function actionDecisionEventsPage(raw: unknown): ActionDecisionEventsListResult {
+  const record = decisionRecord(raw);
+  if (
+    record === null ||
+    typeof record.decision_id !== "string" ||
+    !Array.isArray(record.events) ||
+    !record.events.every(isActionDecisionEvent) ||
+    !isCount(record.total) ||
+    !isPageEnd(record)
+  ) {
+    throw new Error("invalid action decision events page");
+  }
+  return {
+    decision_id: record.decision_id,
+    events: record.events,
+    total: record.total,
+    has_more: record.has_more as boolean,
+    next_cursor: record.next_cursor as string | null,
+  };
+}
+
+/** One page of decisions in `D-<n>` order with true per-state totals (C43). */
+export async function listActionDecisions(
+  input: ActionDecisionsListInput = {},
+): Promise<ActionDecisionsListResult> {
+  return actionDecisionsPage(
+    await invokeBackend<unknown>(
+      "projects.action_decisions_list",
+      definedArgs({
+        project_id: input.project_id,
+        state: input.state,
+        limit: input.limit,
+        cursor: input.cursor,
+      }),
+    ),
+  );
+}
+
+/**
+ * Insert one open decision asked by the local user. Insert-only: the host
+ * assigns the id, alias, option keys, state, revision and asker.
+ */
+export async function createActionDecision(input: ActionDecisionCreateInput): Promise<ActionDecision> {
+  const created = await invokeBackend<unknown>(
+    "projects.action_decision_create",
+    definedArgs({
+      project_id: input.project_id,
+      track_id: input.track_id,
+      title: input.title,
+      context: input.context,
+      area: input.area,
+      options: input.options?.map((option) =>
+        definedArgs({ label: option.label, description: option.description }),
+      ),
+      recommended_key: input.recommended_key,
+      recommendation: input.recommendation,
+    }),
+  );
+  if (!isActionDecision(created)) throw new Error("invalid action decision result");
+  return created;
+}
+
+/**
+ * Answer an open decision at `expected_revision`. A stale revision resolves
+ * with `conflict` and the current row; refusals reject with the backend's
+ * words (a decided decision must be reopened first).
+ */
+export async function answerActionDecision(
+  id: string,
+  expected_revision: number,
+  answer: ActionDecisionAnswerInput,
+): Promise<ActionDecisionWriteResult> {
+  const given = answer as { via: string; option_key?: string; text?: string; note?: string };
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_answer",
+      definedArgs({
+        id,
+        expected_revision,
+        via: given.via,
+        option_key: given.option_key,
+        text: given.text,
+        note: given.note,
+      }),
+    ),
+  );
+}
+
+/** Reopen a decided or withdrawn decision; its current answer is cleared, history kept. */
+export async function reopenActionDecision(
+  id: string,
+  expected_revision: number,
+  note?: string,
+): Promise<ActionDecisionWriteResult> {
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_reopen",
+      definedArgs({ id, expected_revision, note }),
+    ),
+  );
+}
+
+/** Withdraw an open decision. */
+export async function withdrawActionDecision(
+  id: string,
+  expected_revision: number,
+  note?: string,
+): Promise<ActionDecisionWriteResult> {
+  return actionDecisionWriteResult(
+    await invokeBackend<unknown>(
+      "projects.action_decision_withdraw",
+      definedArgs({ id, expected_revision, note }),
+    ),
+  );
+}
+
+/** One page of a decision's history in `number` order, with its true total. */
+export async function listActionDecisionEvents(
+  id: string,
+  options: { limit?: number; cursor?: string } = {},
+): Promise<ActionDecisionEventsListResult> {
+  return actionDecisionEventsPage(
+    await invokeBackend<unknown>(
+      "projects.action_decision_events_list",
+      definedArgs({ id, limit: options.limit, cursor: options.cursor }),
+    ),
+  );
+}
+
 function definedArgs(values: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(values).filter((entry) => entry[1] !== undefined));
 }
@@ -1252,6 +1661,11 @@ export async function listCommentThreads(
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
   };
+}
+
+/** Counts and bounded latest previews across all threads of the requested tasks. */
+export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<CommentTaskSummariesResult> {
+  return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
 }
 
 /** Older comments of a thread: the newest `limit` numbered below `before`. */
@@ -1290,8 +1704,22 @@ export async function appendComment(
     thread_id,
     kind: input.kind,
     body: input.body,
-    ...definedArgs({ author: input.author }),
+    ...definedArgs({ author: input.author, metadata: input.metadata }),
   });
+}
+
+/**
+ * Prefix of the error every comments call fails with while this process's
+ * comment store is unavailable (a refused schema; other Lens features keep
+ * working). The backend code is `comment_store_unavailable`.
+ */
+export const COMMENT_STORE_UNAVAILABLE = "comment store unavailable";
+
+/** True when a comments call failed because the comment store is unavailable. */
+export function isCommentStoreUnavailableError(error: unknown): boolean {
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.includes(COMMENT_STORE_UNAVAILABLE);
 }
 
 export async function closeCommentThread(thread_id: string): Promise<CommentThread> {
@@ -1334,6 +1762,81 @@ export async function removeCommentRecipient(
   });
 }
 
+/** One active thread recipient to admit a comment for, with its frozen label. */
+export interface CommentAdmitRecipient {
+  thread_recipient_id: string;
+  label: string;
+}
+
+/**
+ * One admitted recipient (`comments.entry_admit`): its reply capability state
+ * and the exact plain message to send it. Never the secret, its digest or its
+ * credential path. Send `message` only while `reply_ready`.
+ */
+export interface CommentDeliveryRecipient {
+  snapshot_id: string;
+  recipient: CommentRecipientIdentity;
+  label: string;
+  request_id: string;
+  capability_state: string;
+  expires_at_ms: number;
+  credential: "present" | "unavailable" | string;
+  /** Issued, not expired and its credential present. */
+  reply_ready: boolean;
+  /** The recipient's latest receipt state, or `null` when none was recorded. */
+  delivery_state: CommentReceiptState | string | null;
+  message: string;
+}
+
+export interface CommentEntryAdmitResult {
+  entry_id: string;
+  /** `TH-<n>#<m>`. */
+  entry_ref: string;
+  /** True when an identical earlier admission was returned unchanged. */
+  replayed: boolean;
+  recipients: CommentDeliveryRecipient[];
+}
+
+/** The provider's returned evidence for one snapshot recipient. */
+export type CommentReceiptInput =
+  | { state: "accepted_by_bus"; provider_id: string; message_id: string; detail?: string }
+  | { state: "not_sent" | "failed" | "unknown"; detail?: string; provider_id?: string };
+
+/**
+ * Admit a saved local comment for delivery to explicit thread recipients
+ * (`comments.entry_admit`, the user's Send). The backend builds the authority
+ * itself and sends nothing; it refuses while the reply door is not listening.
+ */
+export async function admitComment(
+  entry_id: string,
+  recipients: CommentAdmitRecipient[],
+): Promise<CommentEntryAdmitResult> {
+  const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
+    entry_id,
+    recipients: recipients.map((recipient) => ({
+      thread_recipient_id: recipient.thread_recipient_id,
+      label: recipient.label,
+    })),
+  })) as Partial<CommentEntryAdmitResult> | null;
+  return {
+    entry_id: result?.entry_id ?? entry_id,
+    entry_ref: typeof result?.entry_ref === "string" ? result.entry_ref : "",
+    replayed: result?.replayed === true,
+    recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+  };
+}
+
+/** Record one provider answer for one snapshot recipient (`comments.receipt_record`). */
+export async function recordCommentReceipt(
+  entry_recipient_id: string,
+  receipt: CommentReceiptInput,
+): Promise<CommentReceipt> {
+  return invokeBackend<CommentReceipt>("comments.receipt_record", {
+    entry_recipient_id,
+    ...definedArgs(receipt as Record<string, unknown>),
+  });
+}
+
 export async function updateProject(
   project_id: string,
   patch: Partial<
@@ -1361,6 +1864,211 @@ export async function addProjectResource(
   input: Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">,
 ): Promise<ProjectResource> {
   return invokeBackend<ProjectResource>("projects.add_project_resource", { project_id, ...input });
+}
+
+/**
+ * `linked`: a new row. `already_linked`: the same directory (by real path)
+ * was linked to this project already; `resource` is that row (C44).
+ */
+export interface ProjectFolderLinkResult {
+  status: "linked" | "already_linked";
+  resource: ProjectResource;
+  detail: ProjectDetail;
+}
+
+function projectFolderLinkResult(raw: unknown): ProjectFolderLinkResult {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  const resource =
+    record?.resource && typeof record.resource === "object"
+      ? (record.resource as Record<string, unknown>)
+      : null;
+  if (
+    !record ||
+    (record.status !== "linked" && record.status !== "already_linked") ||
+    !resource ||
+    typeof resource.id !== "string" ||
+    resource.id === "" ||
+    (resource.kind !== "repo" && resource.kind !== "folder") ||
+    !record.detail ||
+    typeof record.detail !== "object"
+  ) {
+    throw new Error("invalid project folder link result");
+  }
+  return {
+    status: record.status,
+    resource: record.resource as ProjectResource,
+    detail: record.detail as ProjectDetail,
+  };
+}
+
+/**
+ * Link a local directory to a project (C44). The host validates the path
+ * (absolute, existing, a directory) and records a directory with a `.git`
+ * entry as a repo; this sends only the project and the path.
+ */
+export async function linkProjectFolder(
+  project_id: string,
+  path: string,
+): Promise<ProjectFolderLinkResult> {
+  return projectFolderLinkResult(
+    await invokeBackend<unknown>("projects.link_project_folder", { project_id, path }),
+  );
+}
+
+/**
+ * An agent the user assigned to a linked repo or folder (C44): a user
+ * statement, not detection. `link_kind`/`source`/`target_id` are the stable
+ * identity copied from the project's runtime link; `link_id` is the
+ * project's CURRENT link with that identity, or null when the agent is no
+ * longer linked (stale).
+ */
+export interface ProjectWorkspaceOwner {
+  link_kind: string;
+  source: string;
+  target_id: string;
+  name: string;
+  assigned_at: number;
+  link_id: string | null;
+}
+
+export interface ProjectRepoBranch {
+  name: string;
+  commit: string;
+  /** Epoch ms of the head commit's committer date. */
+  committed_at: number;
+  /** The head commit's author name (never the email). */
+  author_name: string;
+  /** Checked out in the linked directory itself. */
+  is_head: boolean;
+  /** Relative to the default branch; null when not computed. */
+  ahead: number | null;
+  behind: number | null;
+}
+
+/** One `git worktree list --porcelain` entry of the repo. */
+export interface ProjectRepoWorktree {
+  path: string;
+  name: string;
+  branch: string | null;
+  commit: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  prunable: boolean;
+  missing: boolean;
+  is_main: boolean;
+  is_self: boolean;
+  /** The project's linked resource at this directory, if linked. */
+  resource_id: string | null;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+/** Another linked directory of the project that is a separate clone of this repo. */
+export interface ProjectRepoClone {
+  path: string;
+  name: string;
+  resource_id: string;
+  branch: string | null;
+  commit: string | null;
+  detached: boolean;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+export interface ProjectRepoBranchesResult {
+  project_id: string;
+  resource_id: string;
+  path: string;
+  default_branch: string | null;
+  head_branch: string | null;
+  head_commit: string | null;
+  branches: ProjectRepoBranch[];
+  truncated: boolean;
+  branch_limit: number;
+  ahead_behind_partial: boolean;
+  worktrees: ProjectRepoWorktree[];
+  clones: ProjectRepoClone[];
+  /** Set when this directory is a worktree of another linked repo of the project. */
+  worktree_of: { resource_id: string; label: string } | null;
+  assigned: ProjectWorkspaceOwner | null;
+  read_at: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function projectRepoBranchesResult(raw: unknown, resourceId: string): ProjectRepoBranchesResult {
+  if (
+    !isRecord(raw) ||
+    raw.resource_id !== resourceId ||
+    typeof raw.path !== "string" ||
+    !Array.isArray(raw.branches) ||
+    !Array.isArray(raw.worktrees) ||
+    !Array.isArray(raw.clones) ||
+    typeof raw.truncated !== "boolean" ||
+    typeof raw.branch_limit !== "number" ||
+    !raw.branches.every((row) => isRecord(row) && typeof row.name === "string") ||
+    !raw.worktrees.every((row) => isRecord(row) && typeof row.path === "string") ||
+    !raw.clones.every((row) => isRecord(row) && typeof row.path === "string" && typeof row.resource_id === "string")
+  ) {
+    throw new Error("invalid repo branches result");
+  }
+  return raw as unknown as ProjectRepoBranchesResult;
+}
+
+/**
+ * A linked repo's local branches, its worktrees, the project's linked clones
+ * of it and their assigned agents (C44). Read-only on the host: it runs
+ * fixed read-only git commands in the stored directory and writes nothing.
+ */
+export async function projectRepoBranches(
+  project_id: string,
+  resource_id: string,
+): Promise<ProjectRepoBranchesResult> {
+  return projectRepoBranchesResult(
+    await invokeBackend<unknown>("projects.repo_branches", { project_id, resource_id }),
+    resource_id,
+  );
+}
+
+export interface ProjectWorkspaceOwnerResult {
+  status: "assigned" | "cleared" | "unchanged";
+  resource: ProjectResource;
+  assigned: ProjectWorkspaceOwner | null;
+}
+
+/**
+ * Assign one of the project's linked agents (by runtime link id) to a
+ * linked repo or folder, with the display name to store, or clear it with
+ * `null` (C44). Sends exactly `{project_id, resource_id, link_id, name?}`.
+ */
+export async function setProjectWorkspaceOwner(
+  project_id: string,
+  resource_id: string,
+  agent: Readonly<{ linkId: string; name: string }> | null,
+): Promise<ProjectWorkspaceOwnerResult> {
+  const raw = await invokeBackend<unknown>(
+    "projects.set_workspace_owner",
+    agent
+      ? { project_id, resource_id, link_id: agent.linkId, name: agent.name }
+      : { project_id, resource_id, link_id: null },
+  );
+  if (
+    !isRecord(raw) ||
+    (raw.status !== "assigned" && raw.status !== "cleared" && raw.status !== "unchanged") ||
+    !isRecord(raw.resource) ||
+    raw.resource.id !== resource_id ||
+    (raw.assigned !== null && raw.assigned !== undefined && !isRecord(raw.assigned)) ||
+    (raw.status === "assigned" && !isRecord(raw.assigned)) ||
+    (raw.status === "cleared" && raw.assigned)
+  ) {
+    throw new Error("invalid workspace owner result");
+  }
+  return {
+    status: raw.status,
+    resource: raw.resource as unknown as ProjectResource,
+    assigned: (raw.assigned ?? null) as ProjectWorkspaceOwner | null,
+  };
 }
 
 export async function updateProjectResource(

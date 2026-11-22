@@ -24,6 +24,7 @@ import {
   shouldVirtualizeTurns,
 } from "./messageViewLogic";
 import { surfaceUserActionError } from "@/stores/userActions";
+import { useChatRowReveal } from "../revealChatRow";
 
 export type LensMessageViewProps = {
   viewModel: LensChatViewModel;
@@ -46,6 +47,7 @@ export function LensMessageView({
   viewModel,
 }: LensMessageViewProps) {
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const rowReveal = useChatRowReveal();
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
     emptyToolLayoutState(),
   );
@@ -297,6 +299,30 @@ export function LensMessageView({
     pinnedRef.current = true;
     scrollToBottom();
   }, [localTailMessageKey, scrollToBottom]);
+
+  // "Jump to message": scroll the turn holding the row into view and stop
+  // following the tail, so the jump is not undone by the next growth.
+  useEffect(() => {
+    if (!scrollEl) return;
+    return rowReveal.subscribe((rowId) => {
+      const index = turns.findIndex(
+        (turn) =>
+          turn.kind === "turn" &&
+          turn.items.some(
+            (item) =>
+              item.kind !== "thinking" &&
+              item.item.id === rowId,
+          ),
+      );
+      if (index < 0) return;
+      pinnedRef.current = false;
+      if (virtualize) {
+        virtualizerRef.current.scrollToIndex(index, { align: "center" });
+      } else {
+        contentRef.current?.children[index]?.scrollIntoView?.({ block: "center" });
+      }
+    });
+  }, [rowReveal, scrollEl, turns, virtualize]);
 
   // Stick to the bottom on ANY content-height growth — new turns AND streaming
   // tokens that grow the last row WITHOUT changing its key (a [lastKey, inFlight]

@@ -28,6 +28,7 @@ ext_mod = "lens.ext_mod"
 
 [project.scripts]
 lens-mcp = "lens.mcp.server:main"
+lens-ask-mcp = "lens.mcp.ask_server:main"
 
 [build-system]
 requires = ["setuptools >= 80"]

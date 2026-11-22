@@ -89,6 +89,11 @@ def _apply_missing(conn: Any, steps: tuple[Step, ...]) -> None:
                 raise
 
 
+def apply_missing_in_transaction(conn: Any, steps: Iterable[Step]) -> None:
+    """Apply every missing step inside a transaction the caller already holds."""
+    _apply_missing(conn, tuple(steps))
+
+
 def ensure_steps(conn: Any, steps: Iterable[Step]) -> None:
     """Apply every missing step in one transaction; a no-op read when current."""
     steps = tuple(steps)

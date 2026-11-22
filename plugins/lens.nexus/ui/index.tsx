@@ -3,6 +3,10 @@
 // BEHAVIOR).
 import "./nexus.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
+import { ASK_USER_ELEMENT_TYPE, askUserElementType } from "@/ui/features/chat/askUser/AskUserElement";
+import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/features/chat/interactive/InteractiveElementFrame";
+import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
+import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND } from "./interactiveElements";
 import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
 import type { LensPlugin } from "./plugin-api";
 import {
@@ -12,6 +16,7 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { provideSessionBrief } from "@/ui/features/sessionBrief";
 import { AgentBrief } from "./agentBrief";
 import {
@@ -39,7 +44,9 @@ let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
+let unregisterHarnessNotice: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
+let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
@@ -51,6 +58,12 @@ const plugin: LensPlugin = {
         '[plugin-gate] lens.nexus: ctx.chatPlane unavailable. Declare capability "kernel:chat-plane".',
       );
     }
+    for (const dispose of interactiveDisposers) dispose();
+    interactiveDisposers = [
+      registerInteractiveElementType(ASK_USER_ELEMENT_TYPE, askUserElementType),
+      registerChatRowRenderer(NEXUS_INTERACTIVE_ELEMENT_KIND, InteractiveElementTurn),
+      registerChatRowRenderer(NEXUS_INTERACTIVE_REFERENCE_KIND, InteractiveElementReferenceTurn),
+    ];
     unregisterChannelMessage?.();
     unregisterRecordingEvidence?.();
     unregisterRecordingEvidence = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
@@ -122,6 +135,11 @@ const plugin: LensPlugin = {
     unregisterChannelIntro = registerChatRowRenderer(
       NEXUS_CHANNEL_INTRO_KIND,
       makeChannelIntroTurn(ui),
+    );
+    unregisterHarnessNotice?.();
+    unregisterHarnessNotice = registerChatRowRenderer(
+      NEXUS_HARNESS_NOTICE_KIND,
+      HarnessNoticeTurn,
     );
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
@@ -241,6 +259,7 @@ const plugin: LensPlugin = {
     return bindNexusChat(ctx);
   },
   deactivate() {
+    for (const dispose of interactiveDisposers.splice(0)) dispose();
     unregisterRecordingEvidence?.();
     unregisterRecordingEvidence = null;
     activeUi?.dispose();
@@ -253,6 +272,8 @@ const plugin: LensPlugin = {
     unregisterChannelIntro = null;
     unregisterSignalTile?.();
     unregisterSignalTile = null;
+    unregisterHarnessNotice?.();
+    unregisterHarnessNotice = null;
     unregisterConversationResolver?.();
     unregisterConversationResolver = null;
     unlistenOpenLane?.();

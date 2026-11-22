@@ -1,0 +1,196 @@
+// An agent's chat or a thread's conversation opened from a project, as its
+// own right-panel tab (C35 side targets, C13 exact Nexus side chats).
+//
+// Agent: identity is the EXACT Gateway + agent + runtime session, never the
+// name: the binding target carries only those three and the mode, so a
+// rename never changes the tab's identity, dedupe or restore. The name lives
+// in the title, the `bindingRef` label and the `target` display param only.
+//
+// Thread: identity is the EXACT Gateway + thread name. The name is the only
+// identifier the Gateway exposes for a thread, so it IS the identity here: a
+// renamed thread is another identity (the old tab's reads fail by name), and
+// a thread deleted and re-created under the same name is not told apart.
+//
+// The conversation surface reads its authority from params, so params and
+// binding must name the same identity. The plugin builds both from one value
+// on open, and the side chat refuses to render a mismatch on restore.
+import type {
+  ChatPaneBinding,
+  Params,
+  ProjectIntegrationOpenTarget,
+} from "./plugin-api";
+import { conversationTitle } from "./runtime";
+
+export const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
+export const NEXUS_SIDE_CHAT_SURFACE_ID = "nexus-side-chat";
+const NEXUS_PLUGIN_ID = "lens.nexus";
+const NEXUS_AGENT_BINDING_KIND = "lens.plugins.nexus.agent";
+const NEXUS_THREAD_BINDING_KIND = "lens.plugins.nexus.thread";
+const EXACT_TARGET_KEYS = ["agentId", "gatewayUrl", "mode", "sessionId"];
+const EXACT_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target"];
+
+export type ExactAgentIdentity = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+}>;
+
+export type ExactThreadIdentity = Readonly<{
+  gatewayUrl: string;
+  thread: string;
+}>;
+
+/** The name-free binding of one exact agent session. */
+export function exactAgentSideChatBinding(
+  identity: ExactAgentIdentity,
+  name: string,
+): ChatPaneBinding {
+  return {
+    resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+    target: {
+      mode: "session",
+      gatewayUrl: identity.gatewayUrl,
+      agentId: identity.agentId,
+      sessionId: identity.sessionId,
+    },
+    bindingRef: {
+      subject: { kind: NEXUS_AGENT_BINDING_KIND, id: identity.agentId, label: name },
+      title: name,
+    },
+  };
+}
+
+/**
+ * The side target of a project open: binding and params from the same
+ * identity; `projectId` is provenance only (a restorable, non-identity param).
+ */
+export function exactAgentSideChatTarget(
+  identity: ExactAgentIdentity,
+  name: string,
+  projectId: string,
+): ProjectIntegrationOpenTarget {
+  return {
+    extensionId: NEXUS_PLUGIN_ID,
+    surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
+    params: {
+      mode: "session",
+      target: name,
+      agentId: identity.agentId,
+      sessionId: identity.sessionId,
+      gatewayUrl: identity.gatewayUrl,
+      projectId,
+    },
+    title: conversationTitle("session", name),
+    chatBinding: exactAgentSideChatBinding(identity, name),
+  };
+}
+
+/** The binding of one exact thread on one Gateway. */
+export function exactThreadSideChatBinding(identity: ExactThreadIdentity): ChatPaneBinding {
+  return {
+    resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+    target: { mode: "thread", gatewayUrl: identity.gatewayUrl, target: identity.thread },
+    bindingRef: {
+      subject: { kind: NEXUS_THREAD_BINDING_KIND, id: identity.thread, label: `#${identity.thread}` },
+      title: conversationTitle("thread", identity.thread),
+    },
+  };
+}
+
+/** The side target of a project thread open: binding and params from the
+ * same pair; `projectId` is provenance only. */
+export function exactThreadSideChatTarget(
+  identity: ExactThreadIdentity,
+  projectId: string,
+): ProjectIntegrationOpenTarget {
+  return {
+    extensionId: NEXUS_PLUGIN_ID,
+    surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
+    params: {
+      mode: "thread",
+      target: identity.thread,
+      gatewayUrl: identity.gatewayUrl,
+      projectId,
+    },
+    title: conversationTitle("thread", identity.thread),
+    chatBinding: exactThreadSideChatBinding(identity),
+  };
+}
+
+export type SideChatBindingKind =
+  | { kind: "exact"; identity: ExactAgentIdentity }
+  | { kind: "exact-thread"; identity: ExactThreadIdentity }
+  | { kind: "other" }
+  | { kind: "malformed" };
+
+/**
+ * `exact`: the name-free agent binding above. `exact-thread`: a thread
+ * binding that names its Gateway (only the project open makes one). `other`:
+ * no binding, another resolver, or the older name-bearing Nexus bindings,
+ * including the older thread side chat with no Gateway (unchanged). A Nexus
+ * conversation binding that is none of these is `malformed`.
+ */
+export function classifySideChatBinding(binding: ChatPaneBinding | undefined): SideChatBindingKind {
+  if (!binding || binding.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID) return { kind: "other" };
+  const target = binding.target;
+  if (target.mode === "thread" && Object.prototype.hasOwnProperty.call(target, "gatewayUrl")) {
+    const keys = Object.keys(target).sort();
+    const { gatewayUrl, target: thread } = target;
+    if (
+      keys.length !== EXACT_THREAD_TARGET_KEYS.length ||
+      keys.some((key, index) => key !== EXACT_THREAD_TARGET_KEYS[index]) ||
+      typeof gatewayUrl !== "string" || !gatewayUrl ||
+      typeof thread !== "string" || !thread
+    ) {
+      return { kind: "malformed" };
+    }
+    return { kind: "exact-thread", identity: { gatewayUrl, thread } };
+  }
+  if (typeof target.target === "string" && target.target) return { kind: "other" };
+  const keys = Object.keys(target).sort();
+  const { gatewayUrl, agentId, sessionId } = target;
+  if (
+    keys.length !== EXACT_TARGET_KEYS.length ||
+    keys.some((key, index) => key !== EXACT_TARGET_KEYS[index]) ||
+    target.mode !== "session" ||
+    typeof gatewayUrl !== "string" || !gatewayUrl ||
+    typeof agentId !== "string" || !agentId ||
+    typeof sessionId !== "string" || !sessionId
+  ) {
+    return { kind: "malformed" };
+  }
+  return { kind: "exact", identity: { gatewayUrl, agentId, sessionId } };
+}
+
+/**
+ * Exact tuple agreement between an exact binding and the surface params the
+ * conversation reads its authority from: the same mode, Gateway, agent and
+ * session, and no agent-viewpoint (`me`) lane. Display and provenance params
+ * (`target`, `view`, `projectId`) are not identity.
+ */
+export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Params): boolean {
+  return (
+    params.mode === "session" &&
+    params.gatewayUrl === identity.gatewayUrl &&
+    params.agentId === identity.agentId &&
+    params.sessionId === identity.sessionId &&
+    (params.me === undefined || params.me === "")
+  );
+}
+
+/**
+ * Exact pair agreement between an exact thread binding and the surface
+ * params: thread mode, the same Gateway and the same name, and no agent
+ * session or agent-viewpoint lane. `projectId` is provenance, not identity.
+ */
+export function exactThreadParamsAgree(identity: ExactThreadIdentity, params: Params): boolean {
+  const empty = (value: unknown) => value === undefined || value === "";
+  return (
+    params.mode === "thread" &&
+    params.gatewayUrl === identity.gatewayUrl &&
+    params.target === identity.thread &&
+    empty(params.me) &&
+    empty(params.agentId) &&
+    empty(params.sessionId)
+  );
+}

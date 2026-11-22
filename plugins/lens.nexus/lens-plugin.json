@@ -83,7 +83,8 @@
           "view",
           "agentId",
           "sessionId",
-          "gatewayUrl"
+          "gatewayUrl",
+          "projectId"
         ]
       },
       {
@@ -141,6 +142,7 @@
         "version": 1,
         "title": "Agents and threads",
         "goToLabel": "Open",
+        "projectManagerKind": "nexus-agent",
         "runtimeLinks": {
           "write": [
             "nexus-agent",

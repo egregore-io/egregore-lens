@@ -772,7 +772,17 @@ def _delete_runtime_link(
     only the trusted path may pass it; the scoped path always unsets. Returns
     the removed link and the designation change for the caller's one
     after-commit event (``None`` when the designation did not change).
+
+    Reply capabilities (C39) are revoked here too, once, for both paths. The
+    order inside the one transaction: find and authorise the row (the scoped
+    not-found stays indistinguishable), prove the capabilities table (absent
+    or exact; anything else refuses before any write), the project manager
+    step, revoke the link's issued capabilities (``target_deleted``), delete,
+    timestamp, commit. After commit the revoked credential files are tidied,
+    best effort: a failure there is logged and never changes the committed
+    remove or suppresses its one event.
     """
+    from lens.domains.comments import capabilities as reply_capabilities
     from lens.domains.projects.project_manager import (
         apply_runtime_link_removal,
         validated_promotion,
@@ -808,12 +818,42 @@ def _delete_runtime_link(
             ).fetchone()
         if row is None:
             raise RuntimeError(f"project runtime link not found: {link_id}")
+        link = _project_runtime_link_from_row(row)
+        capabilities_present = reply_capabilities.runtime_link_revocation_proof(conn)
         project_manager = apply_runtime_link_removal(
             conn, project_id, link_id, checked_promotion, now
         )
+        revoked: list[str] = []
+        if capabilities_present:
+            revoked = reply_capabilities.revoke_capabilities_for_runtime_link(
+                conn,
+                link_id=link.id,
+                project_id=link.project_id,
+                kind=link.kind,
+                source=link.source,
+                target_id=link.target_id,
+            )
         conn.execute("DELETE FROM project_runtime_links WHERE id = ?", (link_id,))
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
-    return _project_runtime_link_from_row(row), project_manager
+    _tidy_revoked_credentials(reply_capabilities, revoked)
+    return link, project_manager
+
+
+def _tidy_revoked_credentials(reply_capabilities: Any, request_ids: list[str]) -> None:
+    """After commit: unlink revoked credential files, best effort. Tidying
+    only (reconciliation removes what is left); logged with a count and the
+    error class, never a request id, path or credential."""
+    if not request_ids:
+        return
+    try:
+        reply_capabilities.tidy_credentials(request_ids)
+    except Exception as exc:  # noqa: BLE001 - a committed remove stays committed
+        logger.warning(
+            "[projects] could not tidy %d revoked reply credential file(s) after removing a"
+            " runtime link (%s)",
+            len(request_ids),
+            type(exc).__name__,
+        )
 
 
 def _runtime_link_removed_payload(

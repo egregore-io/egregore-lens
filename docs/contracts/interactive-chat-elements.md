@@ -1,0 +1,44 @@
+# C44 · Interactive chat elements
+
+An element belongs to one transcript row in one resolver-owned chat. Its
+identity is the pair of chat ID and element ID. The source row, posted
+answers and tagged discussion rows are transcript facts. Lens stores local
+drafts and presentation preferences under that identity.
+
+A registered type supplies a body and description. The frame owns pinning,
+placement above the composer, navigation to the source row in the same pane,
+collapse, dismiss and the mode control. Each element has one editable body.
+The composer stays available while the user works on an element.
+
+The agent declares interactive or sterile mode. A user override takes
+precedence. Sterile bodies receive no send callback. Elements without an
+outbound action have a disabled mode control. Selecting an answer, changing
+mode, pinning, collapsing and dismissing are local actions.
+
+The ask type accepts one to four questions. Each has a unique ID, a header,
+a prompt, two to four options and a free-text alternative. A user posts the
+set through the owning chat's ordinary submit callback. An accepted post
+locks the answers and folds the element to an inline summary. A rejected
+submission keeps the draft editable.
+
+A discussion belongs to one question in one set. Sending a discussion
+message carries those two IDs. An agent reply must identify the same pair
+to appear in the thread. Neither comment changes an answer.
+
+Nexus session lanes project completed ask tool calls or a validated question
+set in an agent transcript row through the chat row-renderer registry.
+Unrecognised or malformed rows retain their ordinary transcript rendering.
+
+## Agent messages
+
+The dedicated `lens-ask-mcp` stdio server exposes `lens_ask_user` and
+`lens_reply_to_question`. An ask returns its set ID and question IDs
+immediately. An agent can also post the ask arguments as a JSON message
+in its session transcript, with an optional `set_id`. Lens derives a stable
+ID from the source message when that field is absent.
+
+A submitted answer message begins with `[lens_ask_user <set_id> · answers]`
+and carries an `answers` JSON block keyed by question ID. A question comment
+begins with `[lens_ask_user <set_id> · question <question_id>]`. A reply
+tool call names the same IDs. Restoring the transcript reconstructs the
+answers and discussions from those records.

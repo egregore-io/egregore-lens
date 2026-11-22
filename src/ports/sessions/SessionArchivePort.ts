@@ -31,6 +31,8 @@ export type ProjectPatch = Partial<
 export type { ProjectMeta, SessionMeta };
 
 export type SessionArchivePort = {
+  /** The one folder link (C44): the host validates the path and decides repo or folder. */
+  linkProjectFolder(projectId: string, path: string): Promise<unknown>;
   addProjectResource(
     projectId: string,
     input: ProjectResourceInput,

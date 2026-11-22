@@ -1,21 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import { createExtensionStorage, listProjects, type ProjectMeta } from "@/ui/extensions/host";
+import {
+  createExtensionStorage,
+  useProjectsListReader,
+  type ProjectMeta,
+  type ProjectsListReader,
+} from "@/ui/extensions/host";
 
 // --- Projects, for the Projects view ----------------------------------------
 //
 // The app's projects come through the bundled-extension host door
-// (`listProjects`, the runtime `projects.list` binding) and are re-read on the
-// bridged `projects_changed` event (`LENS_PROJECTS_REFRESH_EVENT`, C35), the
-// same bridge map that carries the Action Board's own change event (C38).
-// One read at a time: events during a read fold into one trailing read, so
-// reads resolve in the order they started and an older answer can never
-// replace a newer one. Nothing is read or listened to after unmount.
+// (`useProjectsListReader`: the runtime `projects.list` of the runtime this
+// view rendered under) and are re-read on the bridged `projects_changed` event
+// (`LENS_PROJECTS_REFRESH_EVENT`, C35), the same bridge map that carries the
+// Action Board's own change event (C38). One read at a time: events during a
+// read fold into one trailing read, so reads resolve in the order they started
+// and an older answer can never replace a newer one. Nothing is read or
+// listened to after unmount.
+//
+// Reads belong to a source generation: the reader captured when they started.
+// Every read calls exactly that reader, never the global runtime, so another
+// provider's or a later-installed runtime's projects never answer it. When the
+// reader is replaced, the old generation retires (a late answer from it,
+// success or failure, is dropped, and so is its queued trailing read), what it
+// had published is no longer shown, and the new reader reads at once. With no
+// reader (no runtime) nothing is read and the status is `unavailable`.
+
+type ProjectsSource = ProjectsListReader | null;
 
 export type ActionBoardProjectsStatus =
   | { state: "loading" }
   | { state: "current" }
-  | { state: "stale"; error: string };
+  | { state: "stale"; error: string }
+  | { state: "unavailable" };
 
 export type ActionBoardProjects = {
   projects: readonly ProjectMeta[];
@@ -23,6 +40,7 @@ export type ActionBoardProjects = {
 };
 
 const INITIAL: ActionBoardProjects = { projects: [], status: { state: "loading" } };
+const UNAVAILABLE: ActionBoardProjects = { projects: [], status: { state: "unavailable" } };
 
 function failureText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -30,12 +48,29 @@ function failureText(error: unknown): string {
 }
 
 export function useActionBoardProjects(): ActionBoardProjects {
-  const [state, setState] = useState<ActionBoardProjects>(INITIAL);
+  const source: ProjectsSource = useProjectsListReader();
+  // What was published, and for which source; another source's values are
+  // never returned.
+  const [state, setState] = useState<{ source: ProjectsSource; value: ActionBoardProjects }>(() => ({
+    source,
+    value: INITIAL,
+  }));
 
   useEffect(() => {
-    let disposed = false;
+    // No runtime: no read, no listener (never the global runtime).
+    if (!source) return;
+    const reader = source;
+    // This generation's fence: set when the source is replaced or on unmount.
+    let retired = false;
     let reading = false;
     let again = false;
+
+    const publish = (change: (current: ActionBoardProjects) => ActionBoardProjects) =>
+      setState((current) => {
+        const base = current.source === source ? current.value : INITIAL;
+        const value = change(base);
+        return current.source === source && value === current.value ? current : { source, value };
+      });
 
     const read = async () => {
       if (reading) {
@@ -47,24 +82,24 @@ export function useActionBoardProjects(): ActionBoardProjects {
         do {
           again = false;
           try {
-            const result = await listProjects();
-            if (disposed) return;
+            const result = await reader();
+            if (retired) return;
             const next = Array.isArray(result?.projects) ? result.projects : [];
-            setState((current) =>
+            publish((current) =>
               // Same rows keep the same array, so the outline is not regrouped.
               JSON.stringify(current.projects) === JSON.stringify(next) && current.status.state === "current"
                 ? current
                 : { projects: next, status: { state: "current" } },
             );
           } catch (error) {
-            if (disposed) return;
+            if (retired) return;
             console.warn("Action Board could not read the projects.", error);
-            setState((current) => ({
+            publish((current) => ({
               projects: current.projects,
               status: { state: "stale", error: failureText(error) },
             }));
           }
-        } while (again && !disposed);
+        } while (again && !retired);
       } finally {
         reading = false;
       }
@@ -74,12 +109,13 @@ export function useActionBoardProjects(): ActionBoardProjects {
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
     void read();
     return () => {
-      disposed = true;
+      retired = true;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
     };
-  }, []);
+  }, [source]);
 
-  return state;
+  if (!source) return UNAVAILABLE;
+  return state.source === source ? state.value : INITIAL;
 }
 
 // --- View state ---------------------------------------------------------------

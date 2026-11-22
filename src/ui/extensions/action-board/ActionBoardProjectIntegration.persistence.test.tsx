@@ -30,11 +30,38 @@ vi.mock("./actionBoardStore", () => ({
     storeMocks.listeners.add(listener);
     return () => storeMocks.listeners.delete(listener);
   },
+  // The panel's own open task (nothing opens here).
+  projectPanelSelection: () => ({
+    read: () => null,
+    write: () => undefined,
+    clear: () => undefined,
+    subscribe: () => () => undefined,
+  }),
+  // The panel's own stored view (Board here; nothing switches).
+  overviewPanelView: (value: unknown) => (value === "list" ? "list" : "kanban"),
+  readOverviewPanelView: () => "kanban",
+  writeOverviewPanelView: () => undefined,
+  subscribeOverviewPanelView: () => () => undefined,
+  // The contribution also carries the dashboard decisions source (C35).
+  subscribeDashboardDecisions: vi.fn(() => () => undefined),
+  readDashboardDecisions: vi.fn(() => null),
+  refreshDashboardDecisions: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   surfaceUserActionError: hostMocks.surfaceUserActionError,
   updateActionItem: hostMocks.updateActionItem,
+  // The contribution also carries the full board (ProjectView), whose
+  // modules create their storage on import; nothing here renders it.
+  createExtensionStorage: () => ({
+    readJson: (_key: string, fallback: unknown) => fallback,
+    readText: () => null,
+    remove: () => undefined,
+    subscribe: () => () => undefined,
+    writeJson: () => undefined,
+    writeText: () => undefined,
+  }),
 }));
 
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";

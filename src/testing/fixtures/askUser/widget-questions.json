@@ -1,0 +1,36 @@
+{
+  "questions": [
+    {
+      "id": "widgets",
+      "header": "Widgets",
+      "question": "Which widgets are on by default?",
+      "options": [
+        { "label": "All of them (Recommended)", "description": "Start with every widget." },
+        { "label": "Core four", "description": "Start with four essentials." },
+        { "label": "Let me pick", "description": "Choose at setup." }
+      ]
+    },
+    {
+      "id": "edit",
+      "header": "Edit mode",
+      "question": "How do you add and remove widgets?",
+      "options": [
+        { "label": "Edit mode with a tray (Recommended)", "description": "Drag widgets from a tray." },
+        { "label": "Show/hide list", "description": "Toggle widgets in a list." }
+      ]
+    },
+    {
+      "id": "tabs",
+      "header": "Tabs",
+      "question": "What happens to the page tabs?",
+      "options": [{ "label": "Keep the tabs (Recommended)" }, { "label": "Replace with widgets" }]
+    },
+    {
+      "id": "layouts",
+      "header": "Layouts",
+      "question": "Which layouts should the prototypes explore?",
+      "multiSelect": true,
+      "options": [{ "label": "No cards" }, { "label": "Bento grid" }, { "label": "Focus + rail" }]
+    }
+  ]
+}

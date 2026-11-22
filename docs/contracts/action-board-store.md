@@ -36,6 +36,10 @@ shared step engine `lens.stores.additive_schema`).
   and writes nothing.
 - The connector does not enable foreign keys. Membership is validated in code
   inside each write transaction, never by FK declarations.
+- The one exception to "additive only" in this store is the ratified one-time
+  C39 v1 → v2 reconstruction of `comment_entries` and
+  `comment_entry_recipients` ([comment-threads.md](./comment-threads.md)); no
+  other table is ever rebuilt.
 
 ## Tracks
 
@@ -60,7 +64,9 @@ milliseconds.
 | `projects.action_track_delete` | `{id}` | `{id, project_id, cleared_task_count}` |
 
 Reorder is atomic: any other list (missing, extra, duplicate or foreign id) is
-refused and nothing is written. Delete never deletes tasks.
+refused and nothing is written. Delete never deletes tasks. Delete is refused
+while any decision ([C43](./action-board-decisions.md)), in any state, names
+the track (below); archiving is always available.
 
 ## The task's track
 
@@ -82,12 +88,19 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   items as patches, so an echoed old track never pins a moved item to the old
   project.
 - An unknown or deleted track id, or a track of another project, is refused
-  and nothing is written. Archived tracks may still be assigned.
+  and nothing is written. Archived tracks may still be assigned, to a task
+  and to a new decision (C43) alike.
 - `projects.action_item_create` (an upsert by id) validates the given track
   against the given project.
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
   stay in their project. Rows of other tracks keep their exact bytes.
+- A track that any decision names (C43, any state) is not deleted: the
+  delete transaction checks this first, before any task is detached,
+  anything is written or any event is sent, and refuses with "action track
+  TR-<n> cannot be deleted: <k> decision refers / decisions refer to it;
+  archive the track instead". Nothing detaches the decision and no history
+  is invented for it; archiving the track stays available.
 
 ## Comment threads on tasks
 
@@ -101,7 +114,9 @@ deletes those threads with the task in one transaction.
 
 Every record keeps its immutable opaque primary `id`. Tasks and tracks also
 get a readable display alias, `T-<n>` and `TR-<n>` (`ref` on the wire), for a
-person or agent to type. Aliases are unique within this Lens data root only.
+person or agent to type; decisions get `D-<n>` from their own `decision`
+counter (C43; no backfill, the column is NOT NULL from the start). Aliases
+are unique within this Lens data root only.
 
 - `n` comes from a dedicated counter row (`ref_counters`, one per kind),
   allocated inside the write transaction that inserts the record. It is never
@@ -115,8 +130,10 @@ person or agent to type. Aliases are unique within this Lens data root only.
   `ref_number`; `item_json` and every other column keep their bytes.
 - `projects.ref_lookup {ref}` resolves an exact alias (case-sensitive, no
   trimming, at most 64 characters) to `{ref, kind: "task" | "track", task? ,
-  track?}`. A malformed alias is refused as invalid; an unknown or deleted
-  one is "reference not found".
+  track?}`, and a `D-<n>` alias to `{ref, kind: "decision", decision}`
+  (C43). A malformed alias is refused as invalid ("invalid reference:
+  expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>"); an unknown or
+  deleted one is "reference not found".
 
 ## Runtime contract
 
@@ -188,7 +205,14 @@ edit came after it, else the summary keeps the user's text over the saved
 value. An earlier visit's or an older submit's answer, accepted or refused,
 neither closes, clears, re-bases nor reports into the editor. A board with no project selected reads no tracks, except in the Projects view (below).
 
-Task detail: a Track field offers only the tracks of the draft's project
+Task detail opens in reading mode on the global board, project tab and
+Overview panel. It shows the copyable task ref, title, editable status chip,
+plain-text description and [discussion](./comment-threads-ui.md). Commenting
+and changing status are independent of Edit. Edit opens Details, Planning,
+Links and More tabs. Save applies field changes, Cancel discards them, and
+More contains Delete with its existing thread confirmation.
+
+In Planning, a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is
 disabled with no project; choosing another project clears the track, as the
 backend does; a refused save shows the backend's message. The `T-<n>` alias
@@ -201,6 +225,61 @@ task without a project id, including one that carries only a project name.
 Such a task used to appear in neither the inbox (which excludes any project
 name) nor a project board; stored data is not rewritten.
 
+Project match: with a project id in the route, the id decides. A task of that
+project is listed and counted whatever display name it still carries (a
+task keeps its old `project` label after the project is renamed); a task
+without a project id is not (No project keeps it). Only a route without an
+id matches by the stored name, as before.
+
+## Board instances (the global surface and project tabs)
+
+The board can be mounted more than once: the global surface (main region)
+and a project page's Action Board tab ([C35](./project-runtime-link-port.md)
+"Project view"). Both are the same components (`ActionBoard`,
+`ActionBoardControls`, `ActionBoardDetailPanel` in `ActionBoardSurface.tsx`);
+an instance differs only in where its UI state lives.
+
+- **Global surface.** Unchanged and byte-compatible: its route is the pane's
+  restorable params, its selection is the `selected` key
+  (`globalActionBoardSelection`), its detail is the
+  `action-board-detail` companion in the right region, and it still closes
+  the right slot on open unless a detail was requested.
+- **Project tab.** Locked to its project: the route always carries that
+  project (a lock mark named "Scoped to <project>" replaces the list glyph;
+  the Projects view, which spans every project, is not offered; the track
+  tabs, Overview and every track tool work as on the surface). Its UI state
+  (route: view, search, filter, track; the selected task) is one in-memory
+  scope per project (`projectTabBoardScope`): nothing is stored, the
+  `selected` key and the pane params are never read or written, the global
+  board never moves it nor it the global board, and the tab gets its state
+  back when it returns within the session. Its task detail is the same
+  detail panel opened inline beside the board, bound to the tab's
+  selection; it never opens the companion, never navigates and never
+  changes the right slot (the right panel stays the user's, side chats
+  included). Escape inside it closes it unless a picker or popover already
+  consumed the key; the close button does the same. A task created on a
+  locked board belongs to its project.
+- **Overview panel.** A card in the project page's Overview Action Board
+  panel expands its task in place with the same `ActionBoardDetailPanel`
+  (C35 "Cards expand in place"), bound to the panel's own in-memory
+  selection per project (`projectPanelSelection`): nothing is stored, and
+  it never reads or writes the tab's scope or the `selected` key, nor do
+  they move it. The panel's List or Board view (C35 "Panel views") is its
+  own stored choice, one for every project's panel: the text key
+  `overview-panel:view:v1` (`readOverviewPanelView`,
+  `writeOverviewPanelView`), read validated (`list` or `kanban`; any other
+  value, or a storage that cannot be read, is Board) and written only by
+  the panel's switch; a write the storage refuses keeps the choice for the
+  session and is logged. Its subscribers are notified in memory (no window
+  listener). It is never the surface's pane params nor a tab's scope, and
+  neither moves it. The panel's Calendar link (C35 "Panel views") is the
+  one write from the panel to the tab: it sets the tab's in-memory route to
+  `view: calendar` (`projectTabBoardScope(projectId).writeParams`, nothing
+  stored) and asks the host to select the tab; the panel's own view is
+  unchanged.
+- **Data** is shared: every instance reads the one item and track cache
+  under the store's one window listener (C38).
+
 ## Projects view
 
 The fourth view (`view=projects`, a restorable route value like `list`,
@@ -208,11 +287,22 @@ The fourth view (`view=projects`, a restorable route value like `list`,
 (`ActionBoardProjectsView.tsx`; grouping in `actionBoardProjectsOutline.ts`).
 
 - Projects, in the app's project order, come through the bundled-extension
-  host door: `listProjects` in `src/ui/extensions/host.ts`, the runtime
-  `projects.list`. They are re-read on the bridged `projects_changed` event
-  (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)), one
-  read at a time with one trailing read for a burst, so an older answer never
-  replaces a newer one; a failed read keeps the last projects and says so.
+  host door: `useProjectsListReader()` in `src/ui/extensions/host.ts`
+  (defined in `src/stores/extensions/extensionRuntime.ts`), which returns
+  the runtime `projects.list` of the runtime the view rendered under (the
+  nearest `LensRuntimeProvider`'s), or `null` with no runtime. Calling it
+  never re-resolves the global runtime: a sibling provider's runtime, or one
+  installed later, never answers the view. The legacy `listProjects` door,
+  which resolves the installed runtime on every call, is unchanged for its
+  existing callers. Projects are re-read on the bridged `projects_changed`
+  event (`LENS_PROJECTS_REFRESH_EVENT`, [C35](./project-runtime-link-port.md)),
+  one read at a time with one trailing read for a burst, so an older answer
+  never replaces a newer one; a failed read keeps the last projects and says
+  so. Reads belong to the reader captured when they started: when it is
+  replaced, the old generation's late answer and queued trailing read are
+  dropped, its projects are no longer shown, and the new reader reads at
+  once. With no reader nothing is read and the view says "Projects are not
+  available in this window."
   The Action Board imports no Projects code and Projects imports no Action
   Board code (guard: `actionBoardProjectsSeam.test.ts`). A task whose project
   id is not in the list keeps a group, named from the task, after them.
@@ -237,7 +327,9 @@ The fourth view (`view=projects`, a restorable route value like `list`,
   except while a filter or search is active; "Hide empty projects" sets the
   user's choice either way.
 - "Open project" navigates to the project's track tabs with exactly the
-  route its rail entry uses; the per-project view is unchanged.
+  route its rail entry uses (current name, stable id); the board then shows
+  every task the outline showed under that project, by id (Project match,
+  above).
 - Tracks of every project come from the store's one `listTracks()` read (no
   project id) with its fences and read status. Choosing Projects clears the
   route's project; a project left in a restored route does not scope it.
@@ -249,4 +341,8 @@ Track writes emit `action_items_changed` after commit with
 projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
 their existing `{id, created | updated | deleted}` payloads; a create with a
 track adds `trackId`, and an update that changes the track adds
-`{trackChanged: true, trackId, previousTrackId}`. Failed writes emit nothing.
+`{trackChanged: true, trackId, previousTrackId}`. Decision writes (C43) emit
+`{kind: "decision", change: "created" | "answered" | "reopened" |
+"withdrawn", decisionId, projectId, revision}` on the same channel after
+commit. Failed writes, refused track deletes and decision conflicts emit
+nothing.

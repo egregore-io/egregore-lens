@@ -156,6 +156,25 @@ function readLinkId(raw: unknown): Checked<string> {
   return { ok: true, value: id };
 }
 
+// lens/domains/comments/capabilities.py RUNTIME_LINK_PROOF_REFUSAL: the delete
+// core refuses with exactly this sentence before it writes anything, when the
+// reply capabilities of the link cannot be proven (C35/C39).
+const COMMENTS_PROOF_REFUSAL =
+  "comment store unavailable: reply capabilities cannot be proven, so the runtime link was not removed";
+
+/**
+ * The backend's own words when the error is a bridge-carried Error, without
+ * the prefixes Electron and the bridge add ("Error invoking remote method
+ * '…': ", "Error: ", "<domain>.<verb>: "), or `null` for anything else.
+ */
+function bridgeRefusalText(error: unknown): string | null {
+  if (!(error instanceof Error) || !error.message) return null;
+  return error.message
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
+}
+
 /**
  * The bridge carries errors as messages only, so storage refusals are
  * recognised by their stable text. Anything unrecognised after dispatch is
@@ -171,6 +190,11 @@ function storageRefusal(error: unknown, op: "add" | "remove"): RuntimeLinkRefusa
   }
   if (op === "remove" && message.includes("project runtime link not found")) {
     return refused("not_found", "No link with this id belongs to this integration and project.");
+  }
+  // Definitely not committed: the exact pre-write refusal, nothing else (no
+  // substring, no other comments text, no transport failure).
+  if (op === "remove" && bridgeRefusalText(error) === COMMENTS_PROOF_REFUSAL) {
+    return refused("unavailable", "Comments are unavailable here, so the link was not removed.");
   }
   if (op === "add" && message.includes("project not found")) return retired(false);
   if (

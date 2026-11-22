@@ -15,6 +15,7 @@
           "version": 1,
           "title": "Project threads",
           "goToLabel": "Go to thread",
+          "projectManagerKind": "nexus-agent",
           "fleet": {
             "kinds": [
               "nexus-agent",

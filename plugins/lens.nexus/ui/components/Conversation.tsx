@@ -13,10 +13,20 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features/chat/askUser/AskUserElement";
+import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
+import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
+import { projectNexusInteractive } from "../interactiveElements";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
+import { conversationTitle } from "../runtime";
+import {
+  classifySideChatBinding,
+  exactAgentParamsAgree,
+  exactThreadParamsAgree,
+} from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
@@ -101,12 +111,13 @@ export function makeConversation(
       capturedBriefGateway.current.gatewayUrl = typeof params.gatewayUrl === "string" && params.gatewayUrl
         ? params.gatewayUrl : status?.gatewayUrl ?? undefined;
     }
-    // A session pane whose params carry a Gateway is bound to that CAPTURED
-    // source: every request carries it, and the pane is usable only while
-    // the store is connected to exactly that Gateway. Without the param the
-    // pane follows the connected Gateway as before.
+    // A session or thread pane whose params carry a Gateway is bound to that
+    // CAPTURED source: every request carries it, and the pane is usable only
+    // while the store is connected to exactly that Gateway. Without the param
+    // the pane follows the connected Gateway as before (only a project open
+    // gives a thread pane a Gateway).
     const linkedGatewayUrl =
-      mode === "session" &&
+      (mode === "session" || mode === "thread") &&
       typeof params.gatewayUrl === "string" &&
       params.gatewayUrl.trim()
         ? params.gatewayUrl
@@ -128,7 +139,7 @@ export function makeConversation(
     // no controls, and nothing from the connected Gateway is shown.
     const linkedSourceBlocked =
       linkedGatewayUrl !== null &&
-      (!explicitSessionAuthority ||
+      ((mode === "session" && !explicitSessionAuthority) ||
         status?.connected !== true ||
         status.gatewayUrl !== linkedGatewayUrl);
     const sessionAuthority = useMemo<
@@ -233,11 +244,14 @@ export function makeConversation(
     // restored surfaces claim it on mount (openConversation never ran for
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
+    // A linked thread claims no lane: the lane's thread brief and members
+    // scope read by name on whatever Gateway is connected.
+    const linkedThread = mode === "thread" && linkedGatewayUrl !== null;
     useEffect(() => {
-      if (!active || !target || linkedSourceBlocked) return;
+      if (!active || !target || linkedSourceBlocked || linkedThread) return;
       ui.claimLane(mode, target, sessionAuthority);
       return () => ui.releaseLane(mode, target, sessionAuthority);
-    }, [active, linkedSourceBlocked, mode, sessionAuthority, target, ui]);
+    }, [active, linkedSourceBlocked, linkedThread, mode, sessionAuthority, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -390,9 +404,19 @@ export function makeConversation(
 
     const load = useCallback(async () => {
       if (!target) return;
+      // A linked thread reads only while its captured Gateway is connected,
+      // and a read that settles after the connection moved is dropped.
+      const linkedThreadGateway = mode === "thread" ? linkedGatewayUrl : null;
+      if (linkedThreadGateway !== null && linkedSourceBlocked) return;
+      const linkedThreadCurrent = () => {
+        if (linkedThreadGateway === null) return true;
+        const current = ui.store.getSnapshot().status;
+        return current?.connected === true && current.gatewayUrl === linkedThreadGateway;
+      };
       const request = ++historyLoadRequest.current;
       const isCurrent = () =>
         historyLoadRequest.current === request &&
+        linkedThreadCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
@@ -408,7 +432,12 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        const nextRows = await ui.conversationRows(mode, target, viewAs);
+        const nextRows = await ui.conversationRows(
+          mode,
+          target,
+          viewAs,
+          linkedThreadGateway ?? undefined,
+        );
         if (!isCurrent()) return;
         setRows(nextRows);
         setLoadError(null);
@@ -428,6 +457,8 @@ export function makeConversation(
         if (mode !== "session") setRows([]);
       }
     }, [
+      linkedGatewayUrl,
+      linkedSourceBlocked,
       mode,
       runtimeSessionId,
       sessionAuthority,
@@ -550,6 +581,10 @@ export function makeConversation(
       withheldQueueMessageIds,
     ]);
 
+    const interactive = useMemo(
+      () => mode === "session" ? projectNexusInteractive(transcriptRows) : undefined,
+      [mode, transcriptRows],
+    );
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -559,6 +594,7 @@ export function makeConversation(
           ...(conversationIdentity ? { identity: conversationIdentity } : {}),
           operatorName: operator,
           rows: transcriptRows,
+          interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
           // not ordinary Send delivery. Local prompt acceptance must not
@@ -753,7 +789,10 @@ export function makeConversation(
                     // catalog and authority, never the name.
                     sessionAuthority
                     ? { sessionAuthority }
-                    : undefined,
+                    : // A linked thread posts only to its captured Gateway.
+                      mode === "thread" && linkedGatewayUrl
+                      ? { gatewayUrl: linkedGatewayUrl }
+                      : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
@@ -780,6 +819,7 @@ export function makeConversation(
         target,
         operator,
         transcriptRows,
+        interactive,
         thread,
         queueProjection,
         sessionAuthority,
@@ -792,8 +832,29 @@ export function makeConversation(
         load,
         ui,
         requireSendReady,
+        linkedGatewayUrl,
       ],
     );
+
+    const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
+      if (!conversationIdentity || !interactive || !contract) return [];
+      const host = {
+        ownerLabel: displayTarget,
+        ...(status?.connected && writeAuthenticated && sessionAuthority && !contract.core.composer.readonly
+          ? { sendPrompt: async (text: string) => { await contract.core.composer.submit({ text }); } }
+          : {}),
+      };
+      return interactive.elements.map(({ id, rowKey, set, resolution, threads }) => ({
+        id,
+        type: ASK_USER_ELEMENT_TYPE,
+        ownerKey: conversationIdentity.chatId,
+        rowId: rowKey,
+        mode: set.mode,
+        host,
+        payload: { set, agentName: displayTarget, resolution, threads },
+        announcement: `${displayTarget} asked ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}.`,
+      }));
+    }, [contract, conversationIdentity, displayTarget, interactive, sessionAuthority, status?.connected, writeAuthenticated]);
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
@@ -803,7 +864,7 @@ export function makeConversation(
             role="status"
             data-testid="nexus-linked-source-unavailable"
           >
-            {!explicitSessionAuthority
+            {mode === "session" && !explicitSessionAuthority
               ? "This linked conversation has no exact agent session. Reopen it from its project."
               : !status
                 ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
@@ -938,17 +999,24 @@ export function makeConversation(
             </button>
           </div>
         ) : null}
-        <ChatPanel
+        <InteractiveElementsProvider
           key={conversationIdentity.chatId}
-          contract={contract}
-          surfaceId={conversationIdentity.surfaceId}
-          className="nx-chat-plane"
-          // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
-          // view — a composer there would impersonate (Owner, 2026-07-05).
-          // The authenticated human DM lane keeps the shared composer: it
-          // submits through the dm verb as the signed-in human principal.
-          composer={mode === "dm" && viewAs ? undefined : <Composer />}
-        />
+          ownerKey={conversationIdentity.chatId}
+          elements={elements}
+        >
+          <ChatPanel
+            contract={contract}
+            surfaceId={conversationIdentity.surfaceId}
+            className="nx-chat-plane"
+            // A synthetic agent-viewpoint DM has no authenticated human composer.
+            composer={mode === "dm" && viewAs ? undefined : (
+              <>
+                {mode === "session" && <InteractiveElementDock />}
+                <Composer />
+              </>
+            )}
+          />
+        </InteractiveElementsProvider>
       </div>
     );
   };
@@ -1087,6 +1155,31 @@ export function makeSideChat(ui: NexusUi) {
         ? params.mode
         : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    // An exact agent or thread tab (opened from a project): the conversation
+    // reads its authority from params, so they must name exactly the
+    // binding's Gateway and agent session, or Gateway and thread name, on
+    // open and on restore.
+    const bindingKind = classifySideChatBinding(props.chatBinding);
+    const exact = bindingKind.kind === "exact" ? bindingKind.identity : null;
+    const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
+    const mismatched =
+      bindingKind.kind === "malformed" ||
+      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
+      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
+    // The tab follows the agent's CURRENT name (found by the exact ids on
+    // the same Gateway); identity never changes.
+    const snapshot = useNexusSnapshot(ui.store);
+    const currentName =
+      exact && !mismatched &&
+      snapshot.status?.connected === true && snapshot.status.gatewayUrl === exact.gatewayUrl
+        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
+        : "";
+    const { updateParams } = props;
+    useEffect(() => {
+      if (currentName && currentName !== target) {
+        updateParams({ target: currentName }, { title: conversationTitle("session", currentName) });
+      }
+    }, [currentName, target, updateParams]);
     // view:"brief" in the surface params opens straight onto the agent brief
     // (the header ⓘ path) — works for a fresh mount and a live retarget.
     const [brief, setBrief] = useState<string | null>(() =>
@@ -1124,11 +1217,15 @@ export function makeSideChat(ui: NexusUi) {
         ) {
           return;
         }
+        // The exact ids too: two agents can share a display name.
         if (
           detail.params &&
           (detail.params.mode !== params.mode ||
             detail.params.target !== params.target ||
-            detail.params.me !== params.me)
+            detail.params.me !== params.me ||
+            detail.params.agentId !== params.agentId ||
+            detail.params.sessionId !== params.sessionId ||
+            detail.params.gatewayUrl !== params.gatewayUrl)
         ) {
           return;
         }
@@ -1147,8 +1244,11 @@ export function makeSideChat(ui: NexusUi) {
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
     }, [
       mode,
+      params.agentId,
+      params.gatewayUrl,
       params.me,
       params.mode,
+      params.sessionId,
       params.target,
       props.chatBinding,
       target,
@@ -1170,6 +1270,18 @@ export function makeSideChat(ui: NexusUi) {
       return () =>
         window.removeEventListener("lens:session-inspect", onSessionInspect);
     }, [mode, target]);
+    if (mismatched) {
+      // Nothing loads: no history read, observer, composer or controls.
+      return (
+        <div className="nx-main" data-testid="nexus-side-chat-unavailable">
+          <div className="nx-banner" role="status">
+            {exactThread || mode === "thread"
+              ? "Unavailable. Reopen this thread from its project."
+              : "Unavailable. Reopen this agent from its project."}
+          </div>
+        </div>
+      );
+    }
     if (brief) {
       return (
         <div className="nx-side" data-testid="nexus-side-chat-brief">

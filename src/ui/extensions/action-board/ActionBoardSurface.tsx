@@ -1,14 +1,16 @@
 import "./action-board.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Columns3, CalendarDays, List, ListTree, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
+  ProjectIntegrationProjectViewProps,
 } from "@/ports";
 import {
+  TaskDiscussionSummaries,
   getMessages,
   listProjects,
   useLayoutMax,
@@ -35,19 +37,20 @@ import {
 } from "./actionBoardModel";
 import {
   backendRefusalText,
-  clearSelectedActionId,
   commentThreadsBlockingDelete,
   deleteActionBoardItem,
+  globalActionBoardSelection,
   hideActionBoardDetail,
-  listenSelectedActionIdChange,
+  projectTabBoardScope,
   readActionBoardAssistantSessionId,
-  readSelectedActionId,
   saveActionBoardItem,
+  updateActionBoardItem,
   usePersistentActionItems,
   useActionBoardTracks,
   useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
-  writeSelectedActionId,
+  type ActionBoardInstanceScope,
+  type ActionBoardSelection,
 } from "./actionBoardStore";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
@@ -59,7 +62,7 @@ import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
 import {
   draftConflicts,
-  draftEditorFor,
+  markDraftSaved,
   editDraft,
   beginDraftSave,
   isDraftDirty,
@@ -67,6 +70,7 @@ import {
   settleDraftSave,
   takeOtherDraftValue,
 } from "./actionBoardDraft";
+import { useActionBoardDraft } from "./useActionBoardDraft";
 import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
 import {
   CalendarProjection,
@@ -75,7 +79,8 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 
-const backendText = backendRefusalText;
+// Read at call time, so importing this module touches no store export.
+const backendText = (error: unknown) => backendRefusalText(error);
 
 /** The tab to show: a track that no longer exists falls back to All tasks. */
 function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
@@ -83,28 +88,50 @@ function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): A
   return tracks.some((track) => track.id === tab) ? tab : "all";
 }
 
+/**
+ * One board instance's host: where its route lives and how it is written,
+ * its own selection, how it shows the detail, and an optional locked project
+ * (the project tab). The global surface passes its pane params, the global
+ * selection and its companion opener, exactly as before.
+ */
+type ActionBoardInstance = {
+  params: Record<string, unknown>;
+  setParams(patch: Record<string, unknown>): void;
+  selection: ActionBoardSelection;
+  openDetail(): void;
+  lockedProject: LockedProject | null;
+};
+
+type LockedProject = Readonly<{ id: string; name: string }>;
+
+/**
+ * The route a board instance shows. A locked board always shows its project
+ * and never the Projects view (which spans every project).
+ */
+function boardRoute(params: Record<string, unknown>, lockedProject: LockedProject | null) {
+  const route = getActionBoardRouteState(params);
+  if (lockedProject) {
+    return {
+      ...route,
+      view: route.view === "projects" ? ("list" as ActionView) : route.view,
+      routeProjectId: lockedProject.id,
+      routeProject: lockedProject.name,
+    };
+  }
+  // The Projects view spans every project: a project left in the route does
+  // not scope it.
+  return route.view === "projects" ? { ...route, routeProjectId: "", routeProject: "" } : route;
+}
+
+/** The global Action Board surface (main region): its pane params, the global selection and its detail companion. */
 export function ActionBoardSurface({
   contract,
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
-  const [items, setItems] = usePersistentActionItems();
   const revealActionBoardDetail = useRevealActionBoardDetail();
   const { setSlotOpen } = useLayoutMax();
   const initialSidePolicyAppliedRef = useRef(false);
-  const [selectedId, setSelectedId] = useState<string | null>(() =>
-    readSelectedActionId(),
-  );
-  const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
-  const [assistantError, setAssistantError] = useState<string | null>(null);
-  const [assistantRunning, setAssistantRunning] = useState(false);
-  const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
-    () => readActionBoardAssistantSessionId(),
-  );
-  const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>(
-    [],
-  );
-  const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const updateSurfaceParams = useCallback(
     (params: Record<string, unknown>) => {
@@ -116,13 +143,53 @@ export function ActionBoardSurface({
     },
     [contract, updateParams],
   );
-  const route = getActionBoardRouteState(surfaceParams);
-  const { filter, routeTrack, search, view } = route;
-  // The Projects view spans every project: a project left in the route does
-  // not scope it. It reads every project's tracks (the store's one read).
+  const detailRequested = surfaceParams.detail === "1";
+
+  useEffect(() => {
+    if (initialSidePolicyAppliedRef.current) return;
+    initialSidePolicyAppliedRef.current = true;
+    if (!detailRequested) setSlotOpen("right", false);
+  }, [detailRequested, setSlotOpen]);
+
+  // Deep links (e.g. the dashboard Actions widget) open the board with
+  // detail=1: the board mounts first, then reveals its companion — the
+  // detail can never appear without the board.
+  useEffect(() => {
+    if (!detailRequested) return;
+    revealActionBoardDetail();
+    updateSurfaceParams({ detail: "" });
+  }, [detailRequested, revealActionBoardDetail, updateSurfaceParams]);
+
+  return (
+    <ActionBoard
+      params={surfaceParams}
+      setParams={updateSurfaceParams}
+      selection={globalActionBoardSelection}
+      openDetail={revealActionBoardDetail}
+      lockedProject={null}
+    />
+  );
+}
+
+function ActionBoard({ params, setParams, selection, openDetail, lockedProject }: ActionBoardInstance) {
+  const [items, setItems] = usePersistentActionItems();
+  const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
+
+  const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
+  const [assistantError, setAssistantError] = useState<string | null>(null);
+  const [assistantRunning, setAssistantRunning] = useState(false);
+  const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
+    () => readActionBoardAssistantSessionId(),
+  );
+  const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>(
+    [],
+  );
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const updateSurfaceParams = setParams;
+  const route = boardRoute(params, lockedProject);
+  const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
+  // The Projects view reads every project's tracks (the store's one read).
   const projectsView = view === "projects";
-  const routeProjectId = projectsView ? "" : route.routeProjectId;
-  const routeProject = projectsView ? "" : route.routeProject;
   const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
   const tracksOfProject = useMemo(
     () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
@@ -168,14 +235,6 @@ export function ActionBoardSurface({
     };
   }, [routeProjectId, selectTrackTab]);
 
-  const detailRequested = surfaceParams.detail === "1";
-
-  useEffect(() => {
-    if (initialSidePolicyAppliedRef.current) return;
-    initialSidePolicyAppliedRef.current = true;
-    if (!detailRequested) setSlotOpen("right", false);
-  }, [detailRequested, setSlotOpen]);
-
   useEffect(() => {
     let cancelled = false;
     listProjects()
@@ -194,9 +253,10 @@ export function ActionBoardSurface({
   }, []);
 
   useEffect(() => {
-    const refresh = () => setSelectedId(readSelectedActionId());
-    return listenSelectedActionIdChange(refresh);
-  }, []);
+    const refresh = () => setSelectedId(selection.read());
+    refresh();
+    return selection.subscribe(refresh);
+  }, [selection]);
 
   const refreshAssistantHistory = useCallback(
     async (sessionId = assistantSessionId) => {
@@ -228,28 +288,30 @@ export function ActionBoardSurface({
     [filter, items, routeProject, routeProjectId, search, trackTab],
   );
 
-  const selectAction = useCallback((id: string) => {
-    setSelectedId(id);
-    writeSelectedActionId(id);
-  }, []);
+  const selectAction = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      selection.write(id);
+    },
+    [selection],
+  );
 
   const openActionDetail = useCallback(
     (id: string) => {
       setSelectedId(id);
-      writeSelectedActionId(id);
-      revealActionBoardDetail();
+      selection.write(id);
+      openDetail();
     },
-    [revealActionBoardDetail],
+    [openDetail, selection],
   );
 
-  // Deep links (e.g. the dashboard Actions widget) open the board with
-  // detail=1: the board mounts first, then reveals its companion — the
-  // detail can never appear without the board.
-  useEffect(() => {
-    if (!detailRequested) return;
-    revealActionBoardDetail();
-    updateSurfaceParams({ detail: "" });
-  }, [detailRequested, revealActionBoardDetail, updateSurfaceParams]);
+  // A locked board's new tasks belong to its project (otherwise they would
+  // vanish from the board they were created on).
+  const projectDefaults = useMemo<Partial<DraftAction>>(
+    () => (lockedProject ? { egregoreProjectId: lockedProject.id, project: lockedProject.name } : {}),
+    [lockedProject],
+  );
+
 
   const createAction = useCallback(
     (source: ActionSource = "lens", patch: Partial<DraftAction> = {}) => {
@@ -257,6 +319,7 @@ export function ActionBoardSurface({
       const action: ActionItem = {
         ...EMPTY_DRAFT,
         ...patch,
+        ...projectDefaults,
         id: `action-${now}`,
         title:
           patch.title?.trim() || "",
@@ -268,7 +331,7 @@ export function ActionBoardSurface({
       openActionDetail(action.id);
       setCaptureMode("idle");
     },
-    [openActionDetail, setItems],
+    [openActionDetail, projectDefaults, setItems],
   );
 
   const createActionsFromAssistant = useCallback(
@@ -298,6 +361,7 @@ export function ActionBoardSurface({
             return {
               ...EMPTY_DRAFT,
               ...patch,
+              ...projectDefaults,
               id,
               title: patch.title?.trim() || "",
               source,
@@ -325,6 +389,7 @@ export function ActionBoardSurface({
       assistantSessionId,
       filter,
       openActionDetail,
+      projectDefaults,
       projects,
       setItems,
     ],
@@ -349,6 +414,8 @@ export function ActionBoardSurface({
     },
     [setItems],
   );
+
+  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : projectsView ? items : filteredItems;
 
   return (
     <div
@@ -403,51 +470,53 @@ export function ActionBoardSurface({
                   }}
                 />
               ) : null}
-              {routeProjectId && trackTab === "overview" ? null : projectsView ? (
-                <ActionBoardProjectsView
-                  items={items}
-                  tracks={tracksApi.tracks}
-                  tracksStatus={tracksApi.status}
-                  filter={filter}
-                  search={search}
-                  selectedId={selectedId}
-                  onMove={moveAction}
-                  onSelect={openActionDetail}
-                />
-              ) : filteredItems.length === 0 &&
-                routeProjectId &&
-                trackTab !== "all" ? (
-                <p className="lens-board-track-note lens-board-track-empty">
-                  {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
-                </p>
-              ) : filteredItems.length === 0 ? (
-                <EmptyActionBoard
-                  onCreate={() => createAction()}
-                  onCreateLinear={() => createAction("linear")}
-                />
-              ) : view === "list" ? (
-                <TickTickActionList
-                  items={filteredItems}
-                  projects={projects}
-                  selectedId={selectedId}
-                  onSelect={openActionDetail}
-                  onMove={moveAction}
-                />
-              ) : view === "kanban" ? (
-                <KanbanBoard
-                  items={filteredItems}
-                  selectedId={selectedId}
-                  onOpenDetail={openActionDetail}
-                  onSelect={selectAction}
-                  onMove={moveAction}
-                />
-              ) : (
-                <CalendarProjection
-                  items={filteredItems}
-                  selectedId={selectedId}
-                  onSelect={openActionDetail}
-                />
-              )}
+              <TaskDiscussionSummaries tasks={summaryTasks}>
+                {routeProjectId && trackTab === "overview" ? null : projectsView ? (
+                  <ActionBoardProjectsView
+                    items={items}
+                    tracks={tracksApi.tracks}
+                    tracksStatus={tracksApi.status}
+                    filter={filter}
+                    search={search}
+                    selectedId={selectedId}
+                    onMove={moveAction}
+                    onSelect={openActionDetail}
+                  />
+                ) : filteredItems.length === 0 &&
+                  routeProjectId &&
+                  trackTab !== "all" ? (
+                  <p className="lens-board-track-note lens-board-track-empty">
+                    {trackTab === "none" ? "Every task in this project has a track." : "No tasks in this track yet."}
+                  </p>
+                ) : filteredItems.length === 0 ? (
+                  <EmptyActionBoard
+                    onCreate={() => createAction()}
+                    onCreateLinear={() => createAction("linear")}
+                  />
+                ) : view === "list" ? (
+                  <TickTickActionList
+                    items={filteredItems}
+                    projects={projects}
+                    selectedId={selectedId}
+                    onSelect={openActionDetail}
+                    onMove={moveAction}
+                  />
+                ) : view === "kanban" ? (
+                  <KanbanBoard
+                    items={filteredItems}
+                    selectedId={selectedId}
+                    onOpenDetail={openActionDetail}
+                    onSelect={selectAction}
+                    onMove={moveAction}
+                  />
+                ) : (
+                  <CalendarProjection
+                    items={filteredItems}
+                    selectedId={selectedId}
+                    onSelect={openActionDetail}
+                  />
+                )}
+              </TaskDiscussionSummaries>
             </div>
             <ActionBoardAssistantBar
               assistantMessages={assistantMessages}
@@ -469,30 +538,88 @@ export function ActionBoardSurface({
   );
 }
 
-const VIEW_TOGGLES: Array<{
+export type ActionBoardViewToggle = Readonly<{
   id: ActionView;
   Icon: typeof List;
   label: string;
-}> = [
+}>;
+
+export const VIEW_TOGGLES: readonly ActionBoardViewToggle[] = [
   { id: "list", Icon: List, label: "List" },
   { id: "kanban", Icon: Columns3, label: "Board" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
   { id: "projects", Icon: ListTree, label: "Projects" },
 ];
 
+/**
+ * The board's view switch (the pane header, the project tab's toolbar and,
+ * `compact`, the Overview panel's header: icons only, named "<label> view").
+ */
+export function ActionBoardViewToggles({
+  toggles,
+  view,
+  onChoose,
+  compact = false,
+  className,
+}: {
+  toggles: readonly ActionBoardViewToggle[];
+  view: ActionView;
+  onChoose(id: ActionView): void;
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={cn("lens-board-view-toggle-group u-row u-shrink-0", className)}>
+      {toggles.map(({ id, Icon, label }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={view === id}
+          {...(compact ? { "aria-label": `${label} view`, title: `${label} view` } : {})}
+          className="lens-board-view-btn"
+          data-active={view === id ? "true" : "false"}
+          onClick={() => onChoose(id)}
+        >
+          <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
+          {compact ? null : label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function ActionBoardHeaderControls({
   contract,
   pane,
   updateParams,
 }: ExtensionHeaderControlsProps) {
-  const [items] = usePersistentActionItems();
   const surfaceParams = contract?.params ?? pane.params ?? {};
-  const route = getActionBoardRouteState(surfaceParams);
-  const { filter, routeTrack, search, view } = route;
-  // As on the surface: the Projects view is not scoped to a project.
-  const projectsView = view === "projects";
-  const routeProjectId = projectsView ? "" : route.routeProjectId;
-  const routeProject = projectsView ? "" : route.routeProject;
+  const writeParams = useCallback(
+    (nextParams: Record<string, unknown>) => {
+      if (contract?.capabilities.layout.available) {
+        contract.actions.updateParams(nextParams);
+      } else {
+        updateParams(nextParams);
+      }
+    },
+    [contract, updateParams],
+  );
+  return <ActionBoardControls params={surfaceParams} writeParams={writeParams} lockedProject={null} />;
+}
+
+/** Title, count, search and view switcher of one board instance (the pane header, or the project tab's toolbar). */
+function ActionBoardControls({
+  params,
+  writeParams,
+  lockedProject,
+}: {
+  params: Record<string, unknown>;
+  writeParams(nextParams: Record<string, unknown>): void;
+  lockedProject: LockedProject | null;
+}) {
+  const [items] = usePersistentActionItems();
+  const route = boardRoute(params, lockedProject);
+  const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
   const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
   const trackTab = resolveTrackTab(
     routeTrack,
@@ -520,38 +647,40 @@ export function ActionBoardHeaderControls({
         view: ActionView;
       }>,
     ) => {
-      const nextParams = {
-        filter,
-        project: routeProject,
-        projectId: routeProjectId,
-        q: search,
-        view,
-        ...patch,
-      };
-      if (contract?.capabilities.layout.available) {
-        contract.actions.updateParams(nextParams);
-      } else {
-        updateParams(nextParams);
-      }
+      // A locked board's route never carries its project: the lock does.
+      const nextParams = lockedProject
+        ? { filter, q: search, view, ...patch }
+        : {
+            filter,
+            project: routeProject,
+            projectId: routeProjectId,
+            q: search,
+            view,
+            ...patch,
+          };
+      writeParams(nextParams);
     },
-    [
-      contract,
-      filter,
-      routeProject,
-      routeProjectId,
-      search,
-      updateParams,
-      view,
-    ],
+    [filter, lockedProject, routeProject, routeProjectId, search, view, writeParams],
   );
+  const toggles = lockedProject ? VIEW_TOGGLES.filter((toggle) => toggle.id !== "projects") : VIEW_TOGGLES;
 
   return (
     <SectionHeaderCount
       className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
       style={{ height: "100%" }}
-      leading={<List className="lens-board-rail-heading-glyph u-shrink-0" />}
+      leading={
+        lockedProject ? (
+          <Lock
+            role="img"
+            aria-label={`Scoped to ${lockedProject.name}`}
+            className="lens-board-rail-heading-glyph u-shrink-0"
+          />
+        ) : (
+          <List className="lens-board-rail-heading-glyph u-shrink-0" />
+        )
+      }
       title={routeProject || filterTitle(filter)}
-      titleAs="h1"
+      titleAs={lockedProject ? "h2" : "h1"}
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
       count={filteredItems.length}
       countClassName="lens-board-header-count"
@@ -565,43 +694,45 @@ export function ActionBoardHeaderControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      <div className="lens-board-view-toggle-group u-row u-shrink-0">
-        {VIEW_TOGGLES.map(({ id, Icon, label }) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={view === id}
-            className="lens-board-view-btn"
-            data-active={view === id ? "true" : "false"}
-            onClick={() =>
-              // Projects spans every project, so choosing it leaves the project.
-              setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
-            }
-          >
-            <Icon className="lens-board-rail-heading-glyph" />
-            {label}
-          </button>
-        ))}
-      </div>
+      <ActionBoardViewToggles
+        toggles={toggles}
+        view={view}
+        onChoose={(id) =>
+          // Projects spans every project, so choosing it leaves the project.
+          setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
+        }
+      />
     </SectionHeaderCount>
   );
 }
 
 
+/** The global detail companion: the global selection; closing closes its pane. */
 export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderProps) {
+  const close = useCallback(() => hideActionBoardDetail(contract.actions.close), [contract.actions.close]);
+  return <ActionBoardDetailPanel selection={globalActionBoardSelection} onClose={close} />;
+}
+
+/**
+ * The task detail editor of one board instance, bound to that instance's
+ * selection: the global companion, the project tab's inline detail and the
+ * Overview panel's expanded task.
+ */
+export function ActionBoardDetailPanel({
+  selection,
+  onClose,
+}: {
+  selection: ActionBoardSelection;
+  onClose(): void;
+}) {
   const [items] = usePersistentActionItems();
-  const [selectedId, setSelectedId] = useState<string | null>(() =>
-    readSelectedActionId(),
-  );
-  // The draft is owned per field by the user's edits (see actionBoardDraft):
-  // store refreshes, including the echo of this editor's own save, only
-  // update fields the user has not changed since the value last sent or seen.
-  const [editor, setEditor] = useState(() => draftEditorFor(null));
-  const draft = editor.draft;
-  const dirty = isDraftDirty(editor);
-  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
+  const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [changingStatus, setChangingStatus] = useState(false);
+  const editRevision = useRef(0);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const { tracks, status: tracksStatus } = useActionBoardTracks();
+  const editing = editingId !== null && editingId === selectedId;
+  const { tracks, status: tracksStatus } = useActionBoardTracks(editing);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
@@ -609,42 +740,41 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     () => items.find((item) => item.id === selectedId) ?? null,
     [items, selectedId],
   );
+  const { editor, session } = useActionBoardDraft(selection, selected);
+  const draft = editor.draft;
+  const dirty = isDraftDirty(editor);
+  const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const projectNameById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects],
   );
 
   useEffect(() => {
-    const refresh = () => setSelectedId(readSelectedActionId());
-    return listenSelectedActionIdChange(refresh);
-  }, []);
+    const refresh = () => setSelectedId(selection.read());
+    refresh();
+    return selection.subscribe(refresh);
+  }, [selection]);
 
-  const closeDetail = useCallback(
-    () => hideActionBoardDetail(contract.actions.close),
-    [contract.actions.close],
-  );
+  const closeDetail = onClose;
 
   useEffect(() => {
     if (selectedId === null) closeDetail();
   }, [closeDetail, selectedId]);
 
-  useEffect(() => {
-    setEditor((current) => reconcileDraftEditor(current, selected));
-  }, [selected]);
-
-  // A visit is one stay on one selected task. Every async answer below is
-  // applied only within the visit, and a save's only while it is the newest
-  // save request, so nothing settles an editor or shows an error for a task
-  // or a draft the user has moved on from.
+  // A save can settle its own retained draft after navigation. Only the
+  // originating visit may display its error or close the visible editor.
   const visitRef = useRef(0);
   const saveRequestRef = useRef(0);
   useEffect(() => {
-    visitRef.current += 1;
+    setEditingId(null);
+    setChangingStatus(false);
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
+    return () => { visitRef.current += 1; };
   }, [selectedId]);
 
   useEffect(() => {
+    if (!editing) return;
     let cancelled = false;
     listProjects()
       .then((result) => {
@@ -656,7 +786,7 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [editing]);
 
   // Save goes through the store writer: it resolves with the backend's item
   // (which replaces the row in the one cache) or rejects with the backend's
@@ -669,37 +799,52 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       title: draft.title.trim() || "Untitled action",
     };
     const visit = visitRef.current;
-    saveRequestRef.current += 1;
-    const request = saveRequestRef.current;
+    const submittedEdit = editRevision.current;
+    const request = session.nextRevision();
+    saveRequestRef.current = request;
     const itemId = selected.id;
-    setEditor((current) => beginDraftSave(current, saved, request));
+    session.update((current) => beginDraftSave(current, saved, request));
     setSaveError(null);
-    const inVisit = () => visitRef.current === visit && readSelectedActionId() === itemId;
+    const inVisit = () => visitRef.current === visit && selection.read() === itemId;
     // Settle exactly this request's revision. An accepted save settles from
     // its own result: the item cache may be stale (a cache write can fail
     // after the backend accepted), so it is never read here; later cache
     // changes reach the editor through the store as usual.
-    const settle = (outcome: "accepted" | "refused", accepted: ActionItem | null) =>
-      setEditor((current) =>
-        current.itemId === itemId ? settleDraftSave(current, request, outcome, accepted) : current,
-      );
     saveActionBoardItem({ ...selected, ...saved, updatedAt: now }).then(
       (result) => {
-        if (inVisit()) settle("accepted", normalizeActionItem(result));
+        session.update((current) => settleDraftSave(current, request, "accepted", normalizeActionItem(result)));
+        if (inVisit() && saveRequestRef.current === request && submittedEdit === editRevision.current) {
+          setEditingId(null);
+        }
       },
       (error: unknown) => {
-        if (!inVisit()) return;
-        settle("refused", null);
-        if (saveRequestRef.current === request) setSaveError(`Not saved: ${backendText(error)}`);
+        session.update((current) => settleDraftSave(current, request, "refused"));
+        if (inVisit() && saveRequestRef.current === request) setSaveError("Not saved: " + backendText(error));
       },
     );
-  }, [draft, selected]);
+  }, [draft, selected, selection, session]);
+
+  const changeStatus = async (status: ActionStatus) => {
+    if (!selected || changingStatus || status === editor.base.status) return;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && selection.read() === selected.id;
+    setSaveError(null);
+    setChangingStatus(true);
+    try {
+      const saved = normalizeActionItem(await updateActionBoardItem(selected.id, { status }));
+      if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+    } catch (error) {
+      if (inVisit()) setSaveError("Not saved: " + backendText(error));
+    } finally {
+      if (inVisit()) setChangingStatus(false);
+    }
+  };
 
   const finishDelete = useCallback(() => {
-    clearSelectedActionId();
+    selection.clear();
     setSelectedId(null);
     closeDetail();
-  }, [closeDetail]);
+  }, [closeDetail, selection]);
 
   // A task with comment threads is refused unless delete_threads is passed.
   // The task is captured at the click; every answer is applied only while
@@ -711,7 +856,7 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
     const taskId = selected.id;
     const alias = selected.ref ?? null;
     const visit = visitRef.current;
-    const inVisit = () => visitRef.current === visit && readSelectedActionId() === taskId;
+    const inVisit = () => visitRef.current === visit && selection.read() === taskId;
     setDeleteState({ phase: "busy", taskId });
     deleteActionBoardItem(taskId).then(
       () => {
@@ -727,13 +872,13 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
         );
       },
     );
-  }, [finishDelete, selected]);
+  }, [finishDelete, selected, selection]);
 
   const deleteSelectedWithThreads = useCallback(() => {
     if (deleteState.phase !== "confirm-threads" || deleteState.busy) return;
     const confirmed = deleteState;
     const visit = visitRef.current;
-    const inVisit = () => visitRef.current === visit && readSelectedActionId() === confirmed.taskId;
+    const inVisit = () => visitRef.current === visit && selection.read() === confirmed.taskId;
     if (!inVisit()) {
       setDeleteState({ phase: "idle", error: null });
       return;
@@ -748,10 +893,25 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
         setDeleteState({ ...confirmed, busy: false, error: backendText(error) });
       },
     );
-  }, [deleteState, finishDelete]);
+  }, [deleteState, finishDelete, selection]);
 
   return (
     <ActionDetail
+      editing={editing}
+      pendingSave={editor.saves.length > 0}
+      changingStatus={changingStatus}
+      stored={editor.saves.length && selected ? selected : editor.base}
+      onEdit={() => {
+        editRevision.current += 1;
+        setEditingId(selectedId);
+      }}
+      onCancel={() => {
+        editRevision.current += 1;
+        session.update((current) => markDraftSaved(current, current.base));
+        setSaveError(null);
+        setEditingId(null);
+      }}
+      onStatusChange={changeStatus}
       conflicts={conflicts}
       deleteState={deleteState}
       dirty={dirty}
@@ -762,15 +922,98 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
       selected={selected}
       tracks={tracks}
       tracksUnavailable={tracksStatus.state === "unavailable"}
-      onChange={(patch) => setEditor((current) => editDraft(current, patch))}
-      onUseOtherVersion={(field) =>
-        setEditor((current) => takeOtherDraftValue(current, field))
-      }
+      onChange={(patch) => {
+        editRevision.current += 1;
+        session.update((current) => editDraft(current, patch));
+      }}
+      onUseOtherVersion={(field) => {
+        editRevision.current += 1;
+        session.update((current) => takeOtherDraftValue(current, field));
+      }}
       onDelete={deleteSelected}
       onCancelDelete={() => setDeleteState({ phase: "idle", error: null })}
       onConfirmDeleteThreads={deleteSelectedWithThreads}
       onClose={closeDetail}
       onSave={saveSelected}
     />
+  );
+}
+
+/**
+ * The Action Board in a project page's tab (C35 "Project view"): the SAME
+ * board, controls and detail as the surface, locked to `projectId`, with its
+ * own in-memory scope per project (route and selection; see
+ * `projectTabBoardScope`). It never touches the global selection or params,
+ * never opens the detail companion, never navigates and never changes the
+ * right slot: its detail opens inline beside the board.
+ */
+export function ActionBoardProjectView({ projectId, projectName, openItemId = null }: ProjectIntegrationProjectViewProps) {
+  const scope = useMemo(() => projectTabBoardScope(projectId), [projectId]);
+  // A project switch is another tab: its detail starts closed.
+  return (
+    <ProjectTabBoard
+      key={projectId}
+      scope={scope}
+      projectId={projectId}
+      projectName={projectName}
+      openItemId={openItemId}
+    />
+  );
+}
+
+function ProjectTabBoard({
+  scope,
+  projectId,
+  projectName,
+  openItemId,
+}: {
+  scope: ActionBoardInstanceScope;
+  projectId: string;
+  projectName: string;
+  openItemId: string | null;
+}) {
+  const params = useSyncExternalStore(scope.subscribeParams, scope.readParams, scope.readParams);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName }), [projectId, projectName]);
+  const openDetail = useCallback(() => setDetailOpen(true), []);
+  const closeDetail = useCallback(() => setDetailOpen(false), []);
+
+  // The Overview panel's selection, handed over when the tab is opened with it.
+  useEffect(() => {
+    if (!openItemId) return;
+    scope.selection.write(openItemId);
+    setDetailOpen(true);
+  }, [openItemId, scope]);
+
+  return (
+    <div className="lens-board-project-view u-stack u-min-h-0">
+      <div className="lens-board-project-view-toolbar u-row">
+        <ActionBoardControls params={params} writeParams={scope.writeParams} lockedProject={lockedProject} />
+      </div>
+      <div className="lens-board-project-view-body u-row u-min-h-0 u-flex-1">
+        <div className="lens-board-project-view-board u-min-w-0 u-min-h-0 u-flex-1">
+          <ActionBoard
+            params={params}
+            setParams={scope.writeParams}
+            selection={scope.selection}
+            openDetail={openDetail}
+            lockedProject={lockedProject}
+          />
+        </div>
+        {detailOpen ? (
+          <div
+            className="lens-board-project-view-detail u-min-h-0"
+            onKeyDown={(event) => {
+              // A picker or popover that handled Escape has consumed it.
+              if (event.key !== "Escape" || event.defaultPrevented) return;
+              event.preventDefault();
+              closeDetail();
+            }}
+          >
+            <ActionBoardDetailPanel selection={scope.selection} onClose={closeDetail} />
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }

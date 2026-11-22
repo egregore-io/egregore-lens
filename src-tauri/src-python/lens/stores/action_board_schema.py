@@ -1,7 +1,8 @@
 """Action Board product tables in the Lens store (``ui-cache.sqlite3``).
 
 NON-REBUILDABLE PRODUCT DATA. The tables and columns created here hold user
-data (tracks, the task's track, the display-alias numbers). They live in the same SQLite file as
+data (tracks, the task's track, the display-alias numbers, decisions and
+their answer history). They live in the same SQLite file as
 ``projects`` and ``action_items`` so that every write which spans them is one
 transaction, but they are not a cache projection: nothing can rebuild them.
 Never drop, rebuild, reset or move them, and never treat the file as
@@ -9,8 +10,8 @@ disposable.
 
 Migration rules:
 
-- Additive only: ``CREATE TABLE``/``CREATE INDEX IF NOT EXISTS`` and nullable
-  ``ALTER TABLE ... ADD COLUMN``. Existing rows keep their ids and bytes. The
+- Additive only: ``CREATE TABLE``/``CREATE INDEX``/``CREATE TRIGGER IF NOT
+  EXISTS`` and nullable ``ALTER TABLE ... ADD COLUMN``. Existing rows keep their ids and bytes. The
   one data step numbers rows that have no display alias yet; it writes only
   that new column and never renumbers a row.
 - Transactional: the whole step set runs inside one ``BEGIN IMMEDIATE`` (the
@@ -100,6 +101,150 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ("backfill", "action_items.ref_number", "task"),
     ("backfill", "action_tracks.ref_number", "track"),
 )
+
+# Decisions (contract C43): a question with frozen options and an
+# append-only answer history, in their own tables (never action items).
+# ``ref_number`` is the ``D-<n>`` alias from the dedicated ``decision``
+# counter, allocated in the insert's transaction; no row predates it, so it
+# is NOT NULL and there is no backfill. ``origin`` and ``source`` list the
+# reserved names ``import`` and ``agent_door``; only ``local_user`` is
+# written by any code in this tree. Project and track membership is checked
+# in code inside the write transaction (no FK). These steps run after the
+# shared counter table and never name a comment object.
+_DECISION_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "table",
+        "action_decisions",
+        """
+        CREATE TABLE IF NOT EXISTS action_decisions (
+            id TEXT PRIMARY KEY,
+            ref_number INTEGER NOT NULL CHECK (ref_number >= 1),
+            project_id TEXT,
+            track_id TEXT,
+            title TEXT NOT NULL,
+            context TEXT NOT NULL DEFAULT '',
+            area TEXT NOT NULL DEFAULT '',
+            options_json TEXT NOT NULL DEFAULT '[]',
+            recommended_key TEXT,
+            recommendation TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL CHECK (state IN ('open', 'decided', 'withdrawn')),
+            origin TEXT NOT NULL CHECK (origin IN ('local_user', 'import', 'agent_door')),
+            origin_ref TEXT,
+            asked_by_json TEXT NOT NULL,
+            current_answer_id TEXT,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            decided_at REAL,
+            CHECK (track_id IS NULL OR project_id IS NOT NULL),
+            CHECK ((state = 'decided') = (current_answer_id IS NOT NULL)),
+            CHECK ((state = 'decided') = (decided_at IS NOT NULL))
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decisions_ref_number",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_decisions_ref_number
+        ON action_decisions (ref_number)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decisions_origin_ref",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_decisions_origin_ref
+        ON action_decisions (origin_ref) WHERE origin_ref IS NOT NULL
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decisions_project",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_decisions_project
+        ON action_decisions (project_id, ref_number)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decisions_state",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_decisions_state
+        ON action_decisions (state, ref_number)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decisions_track",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_decisions_track
+        ON action_decisions (track_id)
+        """,
+    ),
+    # One row per answer, reopen or withdrawal. ``option_label`` is a copy of
+    # the option's label at answer time. ``decision_revision`` is the revision
+    # the decision reached with this row.
+    (
+        "table",
+        "action_decision_events",
+        """
+        CREATE TABLE IF NOT EXISTS action_decision_events (
+            id TEXT PRIMARY KEY,
+            decision_id TEXT NOT NULL,
+            number INTEGER NOT NULL CHECK (number >= 1),
+            action TEXT NOT NULL
+                CHECK (action IN ('approve', 'change', 'reopen', 'withdraw', 'imported')),
+            option_key TEXT,
+            option_label TEXT,
+            text TEXT,
+            note TEXT NOT NULL DEFAULT '',
+            by_json TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('local_user', 'import', 'agent_door')),
+            decision_revision INTEGER NOT NULL CHECK (decision_revision >= 1),
+            created_at REAL NOT NULL,
+            CHECK ((option_key IS NULL) = (option_label IS NULL)),
+            CHECK (action <> 'approve' OR (option_key IS NOT NULL AND text IS NULL)),
+            CHECK (action <> 'change' OR ((option_key IS NULL) <> (text IS NULL))),
+            CHECK (action NOT IN ('reopen', 'withdraw') OR (option_key IS NULL AND text IS NULL)),
+            CHECK (action <> 'imported' OR text IS NOT NULL)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_decision_events_number",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_decision_events_number
+        ON action_decision_events (decision_id, number)
+        """,
+    ),
+    # Append-only history: no row is ever changed or removed.
+    (
+        "trigger",
+        "trg_action_decision_events_no_update",
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_action_decision_events_no_update
+        BEFORE UPDATE ON action_decision_events
+        BEGIN
+            SELECT RAISE(ABORT, 'action decision history is append-only');
+        END
+        """,
+    ),
+    (
+        "trigger",
+        "trg_action_decision_events_no_delete",
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_action_decision_events_no_delete
+        BEFORE DELETE ON action_decision_events
+        BEGIN
+            SELECT RAISE(ABORT, 'action decision history is append-only');
+        END
+        """,
+    ),
+)
+
+_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_DECISION_OBJECTS)
 
 
 def ensure_action_board_schema(conn: Any) -> None:

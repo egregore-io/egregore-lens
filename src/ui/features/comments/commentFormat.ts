@@ -4,8 +4,91 @@ import type {
   CommentSubjectInput,
 } from "@/ports/comments/CommentsPort";
 
+// Every visible, accessible or tooltip string of the panel's provenance and
+// read-only states, one constant each, so wording is a one-line change.
+
 /** The quiet marker for a user comment with no recorded receipt. */
 export const NOT_SENT_MARKER = "Saved here. Not sent to an agent yet.";
+
+/** Accessible name and tooltip of the verified relay icon. */
+export const RELAY_PROVENANCE_LABEL = "Sent by the agent over Nexus";
+
+/** Tooltip and popover title of the local reply command icon. */
+export const REPLY_DOOR_TOOLTIP = "Answered with the Lens reply command";
+
+/**
+ * The popover note of a reply accepted by the local reply command: honest
+ * about possession of the reply key and local-user access, never claiming
+ * which process or agent wrote it. Shown only when its icon is activated.
+ */
+export const REPLY_DOOR_PROVENANCE_NOTE =
+  "Accepted from a local reply command that held this comment's reply key, run under your user account in this Lens profile. Lens cannot verify which process or agent wrote it.";
+
+/** Accessible name, tooltip and popover title of the unrecognised-source icon. */
+export const UNRECOGNISED_SOURCE_TEXT = "Unrecognised source";
+
+/** The name shown for an unrecognised row (its stored label never is). */
+export const UNKNOWN_AUTHOR_NAME = "Unknown";
+
+/** The compact banner while this profile's comment store is refused. */
+export const STORE_READ_ONLY_TEXT = "Comments are read-only";
+
+/**
+ * PROVISIONAL copy (a new short string; the product owner may reword it).
+ * Accessible name and tooltip of the banner's info button.
+ */
+export const STORE_DETAILS_LABEL = "Why comments are read-only";
+
+/**
+ * The full explanation of a refused comment store, announced with the
+ * banner and shown in its info popover with the backend's reason. It does
+ * not say "nothing was changed": a write already out may have committed.
+ */
+export const STORE_UNAVAILABLE_TEXT =
+  "Comments are unavailable in this Lens profile right now. The comment store could not be opened safely, so comments are read-only. Other features keep working.";
+
+/** Accessible name and tooltip of the lock on a draft kept, not sendable, while the store is refused. */
+export const KEPT_DRAFT_LABEL = "Unsent text, kept while comments are unavailable";
+
+/** The target picker's accessible name; its first option saves without sending. */
+export const SEND_TO_LABEL = "Send to";
+export const SAVE_ONLY_OPTION = "Save only";
+
+/** A presence word beside a target that is not online (as the Fleet shows it). */
+export function targetStateWord(state: "online" | "offline" | "unavailable" | "unresolved"): string | null {
+  switch (state) {
+    case "online":
+      return null;
+    case "offline":
+      return "offline";
+    case "unresolved":
+      return "unresolved";
+    default:
+      return "status unknown";
+  }
+}
+
+/** While the provider has the message and has not answered. */
+export function sendingWords(label: string): string {
+  return `Sending to ${label}…`;
+}
+
+/**
+ * One delivery record, in words: the recipient, the receipt's own words, then
+ * the receipt (the bus message id) or the reason it was not sent.
+ */
+export function deliveryLine(recipient: CommentDeliveryView): string {
+  const words = `${recipient.recipientLabel}: ${deliveryWords(recipient.state)}`;
+  if (recipient.state === "accepted_by_bus") {
+    return recipient.messageId ? `${words} · ${recipient.messageId}` : words;
+  }
+  return recipient.detail ? `${words} · ${recipient.detail}` : words;
+}
+
+/** Accessible name of the local reply command icon: the full phrase. */
+export function replyDoorAuthorText(label: string): string {
+  return `Reply for ${label} via Lens reply command`;
+}
 
 /** Lines only: 1-based and inclusive, as the editor shows them. */
 export function lineRangeLabel(range: CommentRange): string {

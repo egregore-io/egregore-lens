@@ -88,6 +88,24 @@ const nexusAgentBinding: ChatPaneBinding = {
 - Registering a duplicate resolver id fails loud.
 - Unknown resolver ids and registered resolvers that cannot resolve a binding leave the pane mounted but unresolved; neither falls back to the active global session.
 
+### Ownership and lifetime (enforced at registration)
+
+- **Host stamp.** A plugin registers resolvers only through `ctx.chatPlane.registerResolver(resolver)`. The plugin host builds that plane with the activation's resolver lifetime (`createChatPaneBindingResolverLifetime(pluginId, activation)`, issued by the registry; a lifetime the registry did not create is refused) and stamps every registration with `{pluginId, activation}`. The caller supplies only the resolver: extra arguments and any owner-like fields on the resolver are ignored, and the plane gives the plugin no handle on the lifetime. The stamp is read from the registry (`getChatPaneBindingResolverRegistration(id)` returns `{id, owner, ready}`), never by calling `resolve`.
+- **Read once, then check.** The host reads the resolver's `id` and `resolve` exactly once each. Only then does it check admission, so a getter that retires the activation is refused. Later resolutions call the captured function and never re-read the plugin's properties.
+- **Lifetime: register versus use.** The lifetime is the host's, one per activation, and is kept apart from the host's activation generation, so revoking it never suppresses the host's own error publication. While the activation is activating the plugin may register, but its resolvers serve no backing (`ready: false`, resolution returns `null` without calling them). The host marks the lifetime ready immediately before it publishes the activation as ready; only then do they resolve. The host revokes the lifetime synchronously, before awaiting any plugin code, when the activation ends in any way: deactivation or disable (before the plugin's cleanup, which may be missing, throw or never settle), a retry or re-activation that replaces it (a retry never runs the old cleanup), an activation failure (first step of the failure path, including a failure after registration), and supersession. Revocation closes admission (a retained plane throws "cannot be registered by a retired activation") and removes exactly that lifetime's entries, so a retired owner is never returned, never resolves, and never blocks a same-id successor, which registers without the HMR swap.
+- **Retry order.** A retry revokes the outgoing lifetime before it publishes `idle`, so an activation subscriber (they run inline) never sees ready backing from the old activation, and a subscriber that throws cannot prevent the revocation. Each activation reads the module's default export once and publishes that same object as ready.
+- **Activation order.** When a new activation loads the SAME plugin object as earlier activations (a reload that returns the same module), it calls `activate()` only after that object's outstanding host-driven work has finished: an `activate()` still running together with the host cleanup that follows it, and any cleanup in progress (after supersession, failure or deactivation; each cleanup records itself when it starts). A shared `deactivate()` (one module object that keeps its current disposer in a module variable, as `lens.nexus` does) therefore cannot run after the successor registered and dispose the successor, and the cleanup is not skipped. A different plugin object (a new module instance) does not wait: its module state is its own, and the late old cleanup still runs and touches only the old entries (pinned by `interopRegistration.test.tsx`). A ready activation replaced by a retry is not cleaned up by the host (unchanged), so its successor does not wait. This is an object-identity guarantee for the same plugin id and the same plugin object; it is not a guarantee that different JavaScript objects cannot share external state.
+- **Wait bound.** A same-object successor waits at most 10 s, measured from when it actually starts waiting (after its own load). This is a UI wait bound: it does not cancel the predecessor, it is not a timeout on ordinary activation (an activation with no outstanding predecessor work is never bounded), and it never lets the successor start anyway. On expiry only the still-current waiter publishes one visible error, "The previous plugin instance hasn't finished. Retry after it finishes, or restart Lens."; a waiter superseded while waiting publishes nothing. The timed-out run never activated, so the host calls no cleanup for it; the predecessor's late completion does not resume or activate it and does not overwrite the error or any newer status (the predecessor's own host cleanup still runs). An explicit retry after the predecessor settles activates normally; a retry before then waits again under the same bound. Revocation stays immediate throughout.
+- **Resolution.** A plugin resolver's result is used only when the lifetime is still ready after the call returns and the entry was not replaced or disposed during the call; otherwise the result is dropped and resolution is `null`. Built-in resolution is unchanged.
+- **Namespace.** A plugin resolver id must be `<pluginId>.<name>`, where `name` is non-empty and contains no dot. The owner is therefore the id without its last segment, and nested plugin ids (`lens.a` and `lens.a.b`) never share a namespace. An id in another plugin's namespace, a nested name, the bare plugin id, a prefix-only match (`lens.ab.x` for `lens.a`) or a built-in id is refused. Both the stamp and the namespace apply; the prefix alone is not ownership.
+- **Refusal.** Every refusal throws a `[plugin-gate] <pluginId>: chat pane binding resolver …` error before anything is written. A plugin that does not contain it fails its activation loudly (gate-error panel).
+- **Duplicates.** A duplicate id fails loud, including an id a built-in registration already holds; the first registration stays. Under the dev HMR swap a plugin may replace only its own earlier registration.
+- **Disposal.** Each registration is its own registry entry, and its disposer removes only that entry, at most once. A disposer from a previous activation, one called again, or a revoked lifetime revoked again never removes a successor, even a successor that registered the same resolver object.
+- **Built-in registration** (`registerChatPaneBindingResolver`, or a chat plane created without a lifetime) is unchanged: unowned (`owner: null`, always `ready`), no namespace fence, fail-loud duplicates, HMR replacement, resolution as before. Its disposer follows the same one-entry, at-most-once rule.
+- **Restore is unchanged.** Registration-time admission does not change restore policy. A restored binding is checked by shape (I6) as before, and an unknown resolver id (unregistered, revoked, in an unloaded plugin's namespace, or not namespaced at all) stays mounted unresolved (I7).
+- **Not covered.** A plugin that imports the core registry directly bypasses the ctx door; the UI import-boundary audit owns that. No production surface reads `resolveChatPaneBinding` yet, so the readiness gate changes no shipped path today.
+- **Enforcement.** `src/ui/workbench/protocol/chatPaneBinding.ts` (`createChatPaneBindingResolverLifetime`, `registerOwnedChatPaneBindingResolver`, `getChatPaneBindingResolverRegistration`, `resolveChatPaneBinding`), `src/plugin/chat-plane.ts` (`createChatPlaneContract(lifetime?)`), `src/plugin/registerManifestPlugins.tsx` (`resolverLifetimes`, `revokeResolverLifetime` from `ensureActivated`, its failure path and `deactivateManifestPlugin`; `markReady` before the ready publication); tests `chatPaneBinding.test.ts`, `chat-plane.test.ts`, `registerManifestPlugins.test.tsx` (real host: failed activation with a retained plane, a held unload, retirement and replacement during resolve, an unassisted retry, registering while activating, the idle subscriber during a retry (including one that throws), a single default-export read, overlapping activations of one shared module object whose deactivate calls its module-level current disposer, and held predecessor cleanups; the real `lens.nexus` test shows registration only, since its jsdom activation ends at the interop step).
+
 ## 2. Surface and pane carrier law
 
 `chatBinding` is structural identity and may be carried by:
@@ -140,6 +158,64 @@ only a name: exact briefs do not read that name-bound endpoint or inherit its
 cache until an exact-source artifact API exists. This limitation does not
 hide tool outputs in the transcript or change recorded history.
 
+### Exact agent side chats (opened from a project)
+
+An agent's chat opened from a project (C35 side targets) is a
+`nexus-side-chat` tab with a name-free binding:
+`{resolverId: "lens.nexus.conversation", target: {mode: "session",
+gatewayUrl, agentId, sessionId}, bindingRef: {subject: {kind:
+"lens.plugins.nexus.agent", id: agentId, label: <name>}, title: <name>}}`.
+
+- **Identity.** Exactly those four target keys; the name is never in the
+  target. A rename therefore never changes the tab's id, dedupe or restore;
+  a new runtime session of the same agent is another identity and another
+  tab, and the old tab stays on its session.
+- **Tuple agreement.** The conversation reads its authority from params, so
+  the plugin builds binding and params from one value, and the side chat
+  renders nothing (no history read, observer, composer or controls; one
+  short "Unavailable" status) when the params' `mode`, `gatewayUrl`,
+  `agentId` or `sessionId` differ from the binding's, when params carry an
+  agent-viewpoint `me`, or when a `lens.nexus.conversation` binding is
+  neither this form nor the older name-bearing form. The check runs on every
+  render, so it covers a restored tab. `target`, `view` and `projectId` are
+  display or provenance params, not identity.
+- **Name.** The tab follows the agent's current name, read by the exact ids
+  from a roster of the captured Gateway only; it updates the `target`
+  display param and the title, never the binding.
+- **Inspect.** The tab-inspect gesture compares the exact params too, so two
+  tabs of agents sharing a display name never both react.
+- **Restore.** Unchanged (I6, I7): the binding is checked by shape; the
+  resolver is not consulted by the side chat, so a restored tab whose
+  resolver is unknown or retired stays mounted and renders from its agreeing
+  params, captured Gateway rules included (C35 receiver).
+- **Older bindings.** Name-bearing side chats (`openSideChat`) are
+  unchanged.
+
+### Exact thread side chats (opened from a project)
+
+A linked thread opened from a project is a `nexus-side-chat` tab bound to
+its Gateway and exact name: `{resolverId: "lens.nexus.conversation", target:
+{mode: "thread", gatewayUrl, target: <name>}, bindingRef: {subject: {kind:
+"lens.plugins.nexus.thread", id: <name>, label: "#<name>"}, title: "#
+<name>"}}`.
+
+- **Identity.** Exactly those three target keys. The name IS the identity:
+  the Gateway exposes no other thread identifier, so a renamed thread is
+  another identity (the old tab's reads fail by name) and a thread deleted
+  and re-created under the same name is not told apart. The same name on
+  another Gateway is another tab.
+- **Classification.** A `lens.nexus.conversation` binding with mode
+  `thread` that carries a `gatewayUrl` key is this form or `malformed`; the
+  older name-only thread binding (no `gatewayUrl`) is unchanged.
+- **Pair agreement.** The side chat renders nothing (one short
+  "Unavailable" status, no history read or composer) when params' `mode`,
+  `gatewayUrl` or `target` differ from the binding's, or params carry `me`,
+  `agentId` or `sessionId`. `projectId` is provenance. The check runs on
+  every render, so it covers a restored tab.
+- **Name.** Never retitled: the name is the identity.
+- **Restore.** Unchanged (I6, I7), and the conversation applies the C35
+  receiver rule for threads (captured Gateway only).
+
 ## 6. Out of scope
 
-This contract does not define Nexus thread target fields, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.
+This contract does not define Nexus thread target fields beyond the exact project form in §5, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.

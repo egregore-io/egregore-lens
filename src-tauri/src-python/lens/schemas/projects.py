@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
 
 from lens.schemas.comments import CommentEntry, CommentThread
 from lens.schemas.common import SessionMeta
@@ -515,6 +515,195 @@ class ActionTrackDeleteResult(BaseModel):
     cleared_task_count: int = 0
 
 
+# ---------------------------------------------------------------------------
+# Action Board decisions (contract C43). Non-rebuildable product data with a
+# ``D-<n>`` alias. Every argument model refuses unknown fields: a caller can
+# never supply an id, alias, state, revision, origin, asker or answer
+# evidence; the host stamps them.
+# ---------------------------------------------------------------------------
+
+
+class ActionDecisionOptionInput(BaseModel):
+    """An option as the caller writes it. Its key is assigned by position."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: StrictStr
+    description: StrictStr = ""
+
+
+class ActionDecisionOption(BaseModel):
+    """``key`` is ``a``..``h`` by position, assigned by the host."""
+
+    key: str
+    label: str
+    description: str = ""
+
+
+class ActionDecisionActor(BaseModel):
+    """Who asked or answered, stamped by the host (never by the caller)."""
+
+    type: Literal["user", "agent"]
+    id: str
+    label: str
+
+
+class ActionDecisionEvent(BaseModel):
+    """One immutable history row: an answer, a reopen or a withdrawal.
+
+    ``option_label`` is a copy of the option's label at answer time.
+    ``decision_revision`` is the revision the decision reached with it.
+    Times are epoch milliseconds.
+    """
+
+    id: str
+    decision_id: str
+    number: int
+    action: Literal["approve", "change", "reopen", "withdraw", "imported"]
+    option_key: str | None = None
+    option_label: str | None = None
+    text: str | None = None
+    note: str = ""
+    by: ActionDecisionActor
+    source: Literal["local_user", "import", "agent_door"]
+    decision_revision: int
+    created_at: int
+
+
+class ActionDecision(BaseModel):
+    """A decision with its frozen question and its current answer.
+
+    ``ref`` is the display alias ``D-<n>``, unique within this Lens data root
+    only and never changed or reused. ``answer`` is the current answer while
+    ``state`` is ``decided`` and ``None`` otherwise. Times are epoch
+    milliseconds.
+    """
+
+    id: str
+    ref: str
+    project_id: str | None = None
+    track_id: str | None = None
+    title: str
+    context: str = ""
+    area: str = ""
+    options: list[ActionDecisionOption] = []
+    recommended_key: str | None = None
+    recommendation: str = ""
+    state: Literal["open", "decided", "withdrawn"]
+    origin: Literal["local_user", "import", "agent_door"]
+    asked_by: ActionDecisionActor
+    answer: ActionDecisionEvent | None = None
+    revision: int
+    created_at: int
+    updated_at: int
+    decided_at: int | None = None
+
+
+class ActionDecisionCounts(BaseModel):
+    """True totals per state for the list's project scope, counted in SQL."""
+
+    open: int = 0
+    decided: int = 0
+    withdrawn: int = 0
+
+
+class ActionDecisionsListArgs(BaseModel):
+    """``project_id`` scopes the list (omitted: every decision); ``state``
+    filters the rows (never the counts). ``cursor`` is a previous page's
+    ``next_cursor``, passed back verbatim."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr | None = None
+    state: StrictStr | None = None
+    limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
+class ActionDecisionsListResult(BaseModel):
+    """One page in ``D-<n>`` order. ``has_more``/``next_cursor`` say whether
+    another page follows; ``counts`` are true totals, never page sizes."""
+
+    decisions: list[ActionDecision] = []
+    counts: ActionDecisionCounts = ActionDecisionCounts()
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
+class ActionDecisionCreateArgs(BaseModel):
+    """Insert a new open decision asked by the local user. Insert-only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr | None = None
+    track_id: StrictStr | None = None
+    title: StrictStr
+    context: StrictStr = ""
+    area: StrictStr = ""
+    options: list[ActionDecisionOptionInput] = []
+    recommended_key: StrictStr | None = None
+    recommendation: StrictStr = ""
+
+
+class ActionDecisionAnswerArgs(BaseModel):
+    """``via: approve`` takes no option or text (it selects the stored
+    recommendation); ``via: change`` takes exactly one of ``option_key`` or
+    ``text``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    expected_revision: StrictInt
+    via: StrictStr
+    option_key: StrictStr | None = None
+    text: StrictStr | None = None
+    note: StrictStr = ""
+
+
+class ActionDecisionReopenArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    expected_revision: StrictInt
+    note: StrictStr = ""
+
+
+class ActionDecisionWithdrawArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    expected_revision: StrictInt
+    note: StrictStr = ""
+
+
+class ActionDecisionWriteResult(BaseModel):
+    """``ok``: committed (one revision, one history row, one event).
+    ``conflict``: ``expected_revision`` was not the stored revision; nothing
+    was written and ``decision`` is the current row."""
+
+    status: Literal["ok", "conflict"]
+    decision: ActionDecision
+
+
+class ActionDecisionEventsListArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr
+    limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
+class ActionDecisionEventsListResult(BaseModel):
+    """One page of a decision's history in ``number`` order; ``total`` is the
+    true count of its history rows."""
+
+    decision_id: str
+    events: list[ActionDecisionEvent] = []
+    total: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
 class UpdateProjectArgs(BaseModel):
     project_id: str
     name: str | None = None
@@ -558,6 +747,153 @@ class UpdateProjectResourceArgs(BaseModel):
 
 class RemoveProjectResourceArgs(BaseModel):
     resource_id: str
+
+
+class LinkProjectFolderArgs(BaseModel):
+    """Link a local directory to a project (C44). The host validates the path
+    and decides repo or folder; the caller sends nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    path: StrictStr
+
+
+class LinkProjectFolderResult(BaseModel):
+    """`linked`: a new row. `already_linked`: the same directory was linked to
+    this project already; `resource` is that row and nothing was written."""
+
+    status: Literal["linked", "already_linked"]
+    resource: ProjectResource
+    detail: ProjectDetail
+
+
+# --- Repo branches and workspace owners (C44) ------------------------------
+
+
+class ProjectRepoBranchesArgs(BaseModel):
+    """Read a linked repo's local branches and worktrees (C44). Read-only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    resource_id: StrictStr
+
+
+class ProjectWorkspaceOwner(BaseModel):
+    """An agent the user assigned to a linked repo or folder (C44).
+
+    A user statement, not detection. ``link_kind``/``source``/``target_id``
+    are copied from the project's runtime link when it was assigned (the
+    stable identity); ``name`` is the display name then. ``link_id`` is the
+    project's CURRENT runtime link with that identity at read time, or
+    ``None`` when the agent is no longer linked to the project (stale).
+    """
+
+    link_kind: str
+    source: str
+    target_id: str
+    name: str
+    assigned_at: int
+    link_id: str | None = None
+
+
+class ProjectRepoBranch(BaseModel):
+    name: str
+    commit: str
+    #: Epoch milliseconds of the head commit's committer date.
+    committed_at: int
+    #: The head commit's author name (never the email).
+    author_name: str
+    #: Checked out in the linked directory itself.
+    is_head: bool = False
+    #: Relative to the default branch; ``None`` when not computed.
+    ahead: int | None = None
+    behind: int | None = None
+
+
+class ProjectRepoWorktree(BaseModel):
+    """One ``git worktree list --porcelain`` entry of the repo."""
+
+    path: str
+    name: str
+    branch: str | None = None
+    commit: str | None = None
+    detached: bool = False
+    bare: bool = False
+    locked: bool = False
+    prunable: bool = False
+    #: The directory no longer exists.
+    missing: bool = False
+    #: The repo's main worktree (the first entry).
+    is_main: bool = False
+    #: The linked directory this read was made for.
+    is_self: bool = False
+    #: The project's linked resource at this directory, if it is linked.
+    resource_id: str | None = None
+    assigned: ProjectWorkspaceOwner | None = None
+
+
+class ProjectRepoClone(BaseModel):
+    """Another linked directory of the project that is a separate clone of
+    this repo (its origin is this repo, this repo's origin is it, or both
+    have the same origin URL)."""
+
+    path: str
+    name: str
+    resource_id: str
+    branch: str | None = None
+    commit: str | None = None
+    detached: bool = False
+    assigned: ProjectWorkspaceOwner | None = None
+
+
+class ProjectRepoRef(BaseModel):
+    resource_id: str
+    label: str
+
+
+class ProjectRepoBranchesResult(BaseModel):
+    project_id: str
+    resource_id: str
+    path: str
+    default_branch: str | None = None
+    head_branch: str | None = None
+    head_commit: str | None = None
+    #: Most recent commit first; at most ``branch_limit`` rows.
+    branches: list[ProjectRepoBranch] = []
+    #: More local branches exist than ``branch_limit``.
+    truncated: bool = False
+    branch_limit: int
+    #: Some branches have no ahead/behind counts (bounded work).
+    ahead_behind_partial: bool = False
+    worktrees: list[ProjectRepoWorktree] = []
+    clones: list[ProjectRepoClone] = []
+    #: Set when this linked directory is a worktree of another linked repo
+    #: of the project; its branches are listed under that one.
+    worktree_of: ProjectRepoRef | None = None
+    #: The assignment on this linked resource itself.
+    assigned: ProjectWorkspaceOwner | None = None
+    read_at: int
+
+
+class ProjectWorkspaceOwnerSetArgs(BaseModel):
+    """Assign an agent (one of the project's runtime links) to a linked repo
+    or folder, or clear it with ``link_id: null`` (C44)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr
+    resource_id: StrictStr
+    link_id: StrictStr | None
+    #: Display name to store with the assignment; defaults to the link's label.
+    name: StrictStr | None = None
+
+
+class ProjectWorkspaceOwnerResult(BaseModel):
+    status: Literal["assigned", "cleared", "unchanged"]
+    resource: ProjectResource
+    assigned: ProjectWorkspaceOwner | None = None
 
 
 class AddProjectRuntimeLinkArgs(BaseModel):
@@ -775,7 +1111,7 @@ RemoveProjectRuntimeLinkArgs.model_rebuild()
 
 class RefLookupArgs(BaseModel):
     """``ref`` is a display alias, matched exactly: ``T-<n>``, ``TR-<n>``,
-    ``TH-<n>`` or ``TH-<n>#<m>``."""
+    ``TH-<n>``, ``TH-<n>#<m>`` or ``D-<n>``."""
 
     ref: str
 
@@ -783,8 +1119,8 @@ class RefLookupArgs(BaseModel):
 class RefLookupResult(BaseModel):
     """The record a display alias names in this Lens data root.
 
-    ``kind`` is ``task``, ``track``, ``comment_thread`` or ``comment``. A
-    comment also carries its thread.
+    ``kind`` is ``task``, ``track``, ``comment_thread``, ``comment`` or
+    ``decision``. A comment also carries its thread.
     """
 
     ref: str
@@ -793,3 +1129,4 @@ class RefLookupResult(BaseModel):
     track: ActionTrack | None = None
     thread: CommentThread | None = None
     comment: CommentEntry | None = None
+    decision: ActionDecision | None = None

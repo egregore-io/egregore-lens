@@ -380,6 +380,79 @@ def test_delete_removes_only_that_track(tmp_path, events):
         _update(a.id, name="back")
 
 
+def _decision(project_id: str, track_id: str | None, title: str = "Decide") -> Any:
+    from lens.domains.projects.action_decisions import action_decision_create_impl
+    from lens.schemas import ActionDecisionCreateArgs
+
+    body = ActionDecisionCreateArgs(project_id=project_id, track_id=track_id, title=title)
+    return _run(action_decision_create_impl(body, _FakeHandle()))
+
+
+def _task_in(project_id: str, track_id: str) -> Any:
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+
+    item = ActionItem(id="", title="Task", egregoreProjectId=project_id, trackId=track_id, createdAt=1, updatedAt=1)
+    return _run(action_item_create_impl(ActionItemCreateArgs(item=item), _FakeHandle()))
+
+
+def _all_rows(tmp_path: Path) -> dict[str, list[tuple[Any, ...]]]:
+    conn = _db(tmp_path)
+    try:
+        return {
+            table: conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            for table in ("action_tracks", "action_items", "action_decisions", "action_decision_events")
+        }
+    finally:
+        conn.close()
+
+
+def test_delete_refuses_a_track_used_by_any_decision_before_any_write(tmp_path, events, monkeypatch):
+    import lens.domains.projects.action_tracks as tracks_mod
+
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    project = _project("Decided")
+    used, free = _create(project.id, "used"), _create(project.id, "free")
+    task = _task_in(project.id, used.id)
+    decision = _decision(project.id, used.id)
+    _decision(project.id, None)
+    detached: list[str] = []
+    real_clear = tracks_mod._clear_track_from_items
+
+    def clear_spy(conn: Any, track_id: str, now_ms: int) -> int:
+        detached.append(track_id)
+        return real_clear(conn, track_id, now_ms)
+
+    monkeypatch.setattr(tracks_mod, "_clear_track_from_items", clear_spy)
+    before = _all_rows(tmp_path)
+    emitted = len(events)
+
+    with pytest.raises(RuntimeError) as refused:
+        _delete(used.id)
+    assert str(refused.value) == (
+        f"action track {used.ref} cannot be deleted: 1 decision refers to it; archive the track instead"
+    )
+    # Refused before task detachment, any write or any event.
+    assert detached == []
+    assert _all_rows(tmp_path) == before
+    assert len(events) == emitted
+    assert task.trackId == used.id
+
+    # The refusal counts decisions in any state, and says so in the plural.
+    from lens.domains.projects.action_decisions import action_decision_withdraw_impl
+    from lens.schemas import ActionDecisionWithdrawArgs
+
+    _run(action_decision_withdraw_impl(ActionDecisionWithdrawArgs(id=decision.id, expected_revision=1), _FakeHandle()))
+    _decision(project.id, used.id, "Another")
+    with pytest.raises(RuntimeError, match="^action track TR-1 cannot be deleted: 2 decisions refer to it; archive the track instead$"):
+        _delete(used.id)
+
+    # Archiving remains available, and a track no decision names still deletes.
+    assert _update(used.id, state="archived").state == "archived"
+    assert _delete(free.id).cleared_task_count == 0
+    assert detached == [free.id]
+
+
 def test_tracks_persist_across_store_reopen(tmp_path, events):
     from lens.stores.scaffold_cache import _connect_ui_cache_db
 

@@ -1,0 +1,232 @@
+import type { ProjectDecisionsOwner } from "@/ports";
+
+/**
+ * Rows per read for the Needs you panel (product default: five cards, then
+ * "+N more"; C43 allows 1..100). Change it here only.
+ */
+export const NEEDS_YOU_PAGE_SIZE = 5;
+
+const DECISION_REF = /^D-[1-9][0-9]*$/;
+const MAX_OPTIONS = 8;
+
+export type AdmittedDecisionOption = Readonly<{
+  key: string;
+  label: string;
+  description: string;
+  recommended: boolean;
+}>;
+
+/** One open decision as the host admitted it: plain frozen values only. */
+export type AdmittedDecision = Readonly<{
+  id: string;
+  ref: string;
+  projectId: string | null;
+  title: string;
+  /** Plain text, shown verbatim (never markdown). */
+  context: string;
+  options: readonly AdmittedDecisionOption[];
+  recommendation: string;
+  /** Kept for later slices; S1 always records the local user. */
+  askedBy: Readonly<{ type: "user" | "agent"; id: string; label: string }>;
+  createdAt: number;
+}>;
+
+/**
+ * What the panel shows. `unavailable`: no source, no reader, a provider that
+ * is not ready, or a provider fault. `loading`, `failed` and `unavailable`
+ * are an UNKNOWN count; `stale` is the last known one, marked.
+ */
+export type NeedsYouView =
+  | Readonly<{ state: "unavailable" }>
+  | Readonly<{ state: "loading" }>
+  | Readonly<{ state: "failed"; error: string }>
+  | Readonly<{
+      state: "current" | "stale";
+      decisions: readonly AdmittedDecision[];
+      openTotal: number;
+      readAt: number;
+      error?: string;
+    }>;
+
+export type DecisionsAdmission =
+  | Readonly<{ ok: true; view: NeedsYouView }>
+  | Readonly<{ ok: false; reason: string }>;
+
+class Refused extends Error {}
+
+function refuse(reason: string): never {
+  throw new Refused(reason);
+}
+
+function record(value: unknown, reason: string): Record<string, unknown> {
+  if (!value || typeof value !== "object") refuse(reason);
+  return value as Record<string, unknown>;
+}
+
+function text(value: unknown, reason: string): string {
+  if (typeof value !== "string") refuse(reason);
+  return value;
+}
+
+function admitOption(raw: unknown, recommendedKey: string | null): AdmittedDecisionOption {
+  const option = record(raw, "returned a malformed option");
+  const key = text(option.key, "returned a malformed option");
+  const label = text(option.label, "returned a malformed option");
+  const description = text(option.description, "returned a malformed option");
+  if (!key) refuse("returned a malformed option");
+  return Object.freeze({ key, label, description, recommended: recommendedKey !== null && key === recommendedKey });
+}
+
+function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDecision {
+  const row = record(raw, "returned a malformed row");
+  const id = text(row.id, "returned a malformed row");
+  const ref = text(row.ref, "returned a malformed row");
+  const state = row.state;
+  const projectId = row.project_id;
+  const title = text(row.title, "returned a malformed row");
+  const context = text(row.context, "returned a malformed row");
+  const options = row.options;
+  const recommendedKey = row.recommended_key;
+  const recommendation = text(row.recommendation, "returned a malformed row");
+  const askedBy = record(row.asked_by, "returned a malformed row");
+  const createdAt = row.created_at;
+  if (!id) refuse("returned a row without an id");
+  if (!DECISION_REF.test(ref)) refuse("returned a row with a malformed alias");
+  if (state !== "open") refuse("returned a row that is not open");
+  if (projectId !== null && typeof projectId !== "string") refuse("returned a malformed row");
+  if (owner.scope.kind === "project" && projectId !== owner.scope.projectId) {
+    refuse("returned a row of another project");
+  }
+  if (recommendedKey !== null && typeof recommendedKey !== "string") refuse("returned a malformed row");
+  if (!Array.isArray(options)) refuse("returned a malformed row");
+  const optionCount = options.length;
+  if (optionCount > MAX_OPTIONS) refuse("returned more than eight options");
+  const admittedOptions: AdmittedDecisionOption[] = [];
+  for (let index = 0; index < optionCount; index += 1) {
+    admittedOptions.push(admitOption(options[index], recommendedKey));
+  }
+  const askerType = askedBy.type;
+  if (askerType !== "user" && askerType !== "agent") refuse("returned a malformed row");
+  const asker = Object.freeze({
+    type: askerType,
+    id: text(askedBy.id, "returned a malformed row"),
+    label: text(askedBy.label, "returned a malformed row"),
+  });
+  if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) refuse("returned a malformed row");
+  return Object.freeze({
+    id,
+    ref,
+    projectId,
+    title,
+    context,
+    options: Object.freeze(admittedOptions),
+    recommendation,
+    askedBy: asker,
+    createdAt,
+  });
+}
+
+function admit(raw: unknown, owner: ProjectDecisionsOwner): NeedsYouView {
+  const snapshot = record(raw, "returned no snapshot");
+  if (snapshot.owner !== owner) refuse("returned another owner's snapshot");
+  const state = snapshot.state;
+  if (state === "loading") return Object.freeze({ state: "loading" as const });
+  if (state === "failed") {
+    return Object.freeze({ state: "failed" as const, error: text(snapshot.error, "returned a failure without words") });
+  }
+  if (state !== "current" && state !== "stale") refuse("returned an unknown state");
+  const rows = snapshot.decisions;
+  const openTotal = snapshot.openTotal;
+  const readAt = snapshot.readAt;
+  const error = state === "stale" ? text(snapshot.error, "returned a stale snapshot without words") : undefined;
+  if (!Array.isArray(rows)) refuse("returned a malformed page");
+  const count = rows.length;
+  if (count > owner.limit) refuse("returned more rows than its page");
+  const decisions: AdmittedDecision[] = [];
+  for (let index = 0; index < count; index += 1) decisions.push(admitDecision(rows[index], owner));
+  if (typeof openTotal !== "number" || !Number.isInteger(openTotal) || openTotal < count) {
+    refuse("returned a malformed total");
+  }
+  if (typeof readAt !== "number" || !Number.isFinite(readAt)) refuse("returned a malformed read time");
+  return Object.freeze({
+    state,
+    decisions: Object.freeze(decisions),
+    openTotal,
+    readAt,
+    ...(error === undefined ? {} : { error }),
+  });
+}
+
+/**
+ * Admit a provider snapshot for `owner` (C35 "Decisions source"). Every
+ * provider field is read ONCE into plain frozen values; anything that is not
+ * the current owner's open first page is refused with a fixed host reason
+ * (never provider text). A throwing getter is contained as a refusal.
+ */
+export function admitProjectDecisionsSnapshot(raw: unknown, owner: ProjectDecisionsOwner): DecisionsAdmission {
+  try {
+    return Object.freeze({ ok: true as const, view: admit(raw, owner) });
+  } catch (error) {
+    return Object.freeze({
+      ok: false as const,
+      reason: error instanceof Refused ? error.message : "returned an unreadable snapshot",
+    });
+  }
+}
+
+type CountLabel = Readonly<{ text: string | null; name: string }>;
+
+function openWords(count: number): string {
+  return `${count} open ${count === 1 ? "decision" : "decisions"}`;
+}
+
+/** The panel header's count chip. `text: null` hides it (confirmed zero only). */
+export function needsYouCount(view: NeedsYouView): CountLabel {
+  if (view.state === "current") {
+    return view.openTotal === 0
+      ? { text: null, name: "No open decisions" }
+      : { text: `${view.openTotal} open`, name: openWords(view.openTotal) };
+  }
+  if (view.state === "stale") {
+    return { text: `${view.openTotal} open`, name: `${openWords(view.openTotal)}, not current` };
+  }
+  return { text: "?", name: "Open decisions unknown" };
+}
+
+/** The Decisions tab's chip: a number only for a confirmed count above zero. */
+export function decisionsTabCount(view: NeedsYouView): CountLabel {
+  if (view.state === "current") {
+    return view.openTotal === 0
+      ? { text: null, name: "Decisions, none open" }
+      : { text: String(view.openTotal), name: `Decisions, ${view.openTotal} open` };
+  }
+  if (view.state === "stale") return { text: "?", name: "Decisions, open count not current" };
+  return { text: "?", name: "Decisions, open count unknown" };
+}
+
+/** Open decisions the panel does not show: the backend's total minus the rows read with it. */
+export function needsYouMore(view: NeedsYouView): number {
+  if (view.state !== "current" && view.state !== "stale") return 0;
+  return Math.max(0, view.openTotal - view.decisions.length);
+}
+
+export function decisionOptionName(option: AdmittedDecisionOption): string {
+  return `(${option.key}) ${option.label}${option.recommended ? ", recommended" : ""}`;
+}
+
+export function isoTime(ms: number): string | undefined {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+export function fullTime(ms: number): string {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+export function clockTime(ms: number): string {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}

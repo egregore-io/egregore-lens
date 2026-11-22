@@ -3,13 +3,13 @@
 // backend behind `window.lensElectron`: the exact wire arguments each port
 // call produces, and how stored rows map into the UI's types.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { CommentEntry, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
   createFakeActionItemsBackend,
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentsPortError, type CommentSubjectInput } from "./CommentsPort";
-import { backendMessage, createRuntimeCommentsPort } from "./runtimeCommentsPort";
+import { backendMessage, createRuntimeCommentsPort, toPortError } from "./runtimeCommentsPort";
 
 /** A stored task row (only what the comments backend reads: id, ref, project). */
 function storedTask(fields: { id: string; ref: string; title: string; egregoreProjectId: string }) {
@@ -52,6 +52,31 @@ afterEach(() => {
 });
 
 describe("comments port: wire arguments", () => {
+  it("batches unique task IDs, never paging threads, and maps the newest author with C40 provenance", async () => {
+    const thread = await port.openThread(taskSubject);
+    const entry = await port.appendComment(thread.id, "Question");
+    const parallel = await port.openThread(taskSubject);
+    await port.appendComment(parallel.id, "Separate discussion");
+    await port.closeThread(parallel.id);
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "Review complete",
+      author: { type: "agent", id: "prism", label: "Prism" },
+      replyTo: entry.id,
+      capabilityId: "private-provenance-ref",
+    });
+    const taskIds = ["a1", ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
+    const summaries = await port.listTaskSummaries([...taskIds, "a1"]);
+    expect(summaries).toEqual([{
+      taskId: "a1", count: 3,
+      latest: { id: expect.any(String), createdAt: expect.any(Number), preview: "Review complete",
+        author: { kind: "reply_door", id: "prism", label: "Prism" } },
+    }]);
+    expect(wire("comments.task_summaries")).toEqual([
+      { task_ids: taskIds.slice(0, 200) }, { task_ids: taskIds.slice(200) },
+    ]);
+    expect(wire("comments.threads_list")).toHaveLength(0);
+  });
+
   it("lists a task's threads by its key fields only, with bounded limits", async () => {
     await port.listThreads(taskSubject);
     await port.listThreads(taskSubject, { entryLimit: 500, threadLimit: 0, olderThan: 9 });
@@ -107,7 +132,13 @@ describe("comments port: wire arguments", () => {
       source: "http://127.0.0.1:8765",
       targetId: "prism",
     });
-    await port.listRecipients(thread.id);
+    expect(await port.listRecipients(thread.id)).toMatchObject([{
+      id: added.id,
+      projectId: "p1",
+      kind: "nexus-agent",
+      source: "http://127.0.0.1:8765",
+      targetId: "prism",
+    }]);
     await port.removeRecipient(thread.id, added.id);
     expect(wire("comments.entries_list")).toEqual([{ thread_id: thread.id, before: 4, limit: 200 }]);
     expect(wire("comments.thread_close")).toEqual([{ thread_id: thread.id }]);
@@ -187,6 +218,183 @@ describe("comments port: mapping stored rows", () => {
     ]);
   });
 
+  it("maps a local reply door reply to its own kind for the captured recipient, never the user or an agent", async () => {
+    const thread = await port.openThread(taskSubject);
+    const asked = await port.appendComment(thread.id, "Can you check the totals?");
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "Checked",
+      author: { type: "agent", id: "prism", label: "Prism" },
+      replyTo: asked.id,
+      capabilityId: "capability-secret-1",
+    });
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "No label captured",
+      author: { type: "agent", id: "bravo", label: "" },
+      replyTo: asked.id,
+      capabilityId: "capability-secret-2",
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    expect(page.entries.map((entry) => [entry.body, entry.author, entry.provenance])).toEqual([
+      ["Can you check the totals?", { kind: "user", label: "User" }, "local"],
+      ["Checked", { kind: "reply_door", label: "Prism", id: "prism" }, "reply_door"],
+      ["No label captured", { kind: "reply_door", label: "bravo", id: "bravo" }, "reply_door"],
+    ]);
+    // The capability id is a provenance reference, never view data.
+    expect(JSON.stringify(page)).not.toContain("capability-secret");
+  });
+
+  it("carries the stored author id as display seed material only on recognised agent rows", async () => {
+    const thread = await port.openThread(taskSubject);
+    const asked = await port.appendComment(thread.id, "Question");
+    backend.comments.relayEntry(thread.id, {
+      body: "relayed",
+      author: { type: "agent", id: "prism", label: "Prism" },
+      messageId: "message-relay-1",
+    });
+    backend.comments.relayEntry(thread.id, {
+      body: "relayed, no id",
+      author: { type: "agent", id: "", label: "Alpha" },
+    });
+    backend.comments.replyDoorEntry(thread.id, {
+      body: "door",
+      author: { type: "agent", id: "bravo", label: "Bravo" },
+      replyTo: asked.id,
+      capabilityId: "capability-secret-3",
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "imported",
+      source: "imported" as unknown as CommentEntry["source"],
+      author: { type: "agent", id: "mallory-id", label: "Mallory" },
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "relay without ids",
+      source: "relay",
+      author: { type: "agent", id: "eve-id", label: "Eve" },
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "door without its key",
+      kind: "reply",
+      source: "local_reply_door",
+      author: { type: "agent", id: "trent-id", label: "Trent" },
+      reply_to_entry_id: asked.id,
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    const authors = Object.fromEntries(page.entries.map((entry) => [entry.body, entry.author]));
+    // The user's own row needs no seed: no id.
+    expect(authors.Question).toStrictEqual({ kind: "user", label: "User" });
+    // Recognised agent rows: the stored author id, never a capability or message id.
+    expect(authors.relayed).toStrictEqual({ kind: "agent", label: "Prism", id: "prism" });
+    expect(authors["relayed, no id"]).toStrictEqual({ kind: "agent", label: "Alpha" });
+    expect(authors.door).toStrictEqual({ kind: "reply_door", label: "Bravo", id: "bravo" });
+    // Unrecognised rows expose neither a stored id nor a stored label.
+    for (const body of ["imported", "relay without ids", "door without its key"]) {
+      expect(authors[body]).toStrictEqual({ kind: "unrecognised", label: "" });
+    }
+    const json = JSON.stringify(page);
+    for (const hidden of ["mallory-id", "Mallory", "eve-id", "Eve", "trent-id", "Trent", "capability-secret", "message-relay-1"]) {
+      expect(json).not.toContain(hidden);
+    }
+  });
+
+  it("maps malformed or incomplete door evidence to unrecognised, never the user or an agent", async () => {
+    const thread = await port.openThread(taskSubject);
+    const asked = await port.appendComment(thread.id, "Question");
+    const researcher = { type: "agent" as const, id: "prism", label: "Prism" };
+    const door = { kind: "reply" as const, source: "local_reply_door" as const, author: researcher };
+    const malformed: Array<Partial<CommentEntry> & Pick<CommentEntry, "body">> = [
+      { ...door, body: "no capability", reply_to_entry_id: asked.id },
+      { ...door, body: "null capability", reply_to_entry_id: asked.id, reply_capability_id: null },
+      { ...door, body: "empty capability", reply_to_entry_id: asked.id, reply_capability_id: "" },
+      {
+        ...door,
+        body: "numeric capability",
+        reply_to_entry_id: asked.id,
+        reply_capability_id: 7 as unknown as string,
+      },
+      { ...door, body: "no answered comment", reply_capability_id: "cap" },
+      {
+        ...door,
+        body: "relay ids too",
+        reply_to_entry_id: asked.id,
+        reply_capability_id: "cap",
+        relay: { provider_id: "bus", message_id: "m1" },
+      },
+      {
+        ...door,
+        body: "user author",
+        author: { type: "user", id: "user", label: "User" },
+        reply_to_entry_id: asked.id,
+        reply_capability_id: "cap",
+      },
+      {
+        ...door,
+        body: "not a reply",
+        kind: "note",
+        reply_to_entry_id: asked.id,
+        reply_capability_id: "cap",
+      },
+      {
+        ...door,
+        body: "nobody named",
+        author: { type: "agent", id: "", label: "" },
+        reply_to_entry_id: asked.id,
+        reply_capability_id: "cap",
+      },
+    ];
+    for (const row of malformed) backend.comments.storeEntry(thread.id, row);
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    const rows = page.entries.slice(1);
+    expect(rows.map((entry) => entry.body)).toEqual(malformed.map((row) => row.body));
+    for (const entry of rows) {
+      expect([entry.body, entry.author.kind, entry.provenance]).toEqual([
+        entry.body,
+        "unrecognised",
+        "unrecognised",
+      ]);
+    }
+  });
+
+  it("never maps an unknown source, or a relay without its evidence, to the user or an agent", async () => {
+    const thread = await port.openThread(taskSubject);
+    const user = { type: "user" as const, id: "user", label: "User" };
+    const agent = { type: "agent" as const, id: "prism", label: "Prism" };
+    backend.comments.storeEntry(thread.id, {
+      body: "imported",
+      source: "imported" as unknown as CommentEntry["source"],
+      author: user,
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "no source",
+      source: undefined as unknown as CommentEntry["source"],
+      author: user,
+    });
+    backend.comments.storeEntry(thread.id, { body: "relay without ids", source: "relay", author: agent });
+    backend.comments.storeEntry(thread.id, {
+      body: "relay by a user",
+      source: "relay",
+      relay: { provider_id: "bus", message_id: "m9" },
+      author: user,
+    });
+    backend.comments.storeEntry(thread.id, {
+      body: "relay with empty ids",
+      source: "relay",
+      relay: { provider_id: "", message_id: "" },
+      author: agent,
+    });
+    backend.comments.relayEntry(thread.id, { body: "verified", author: agent });
+    backend.comments.storeEntry(thread.id, { body: "typed here", source: "local_user", author: user });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    expect(page.entries.map((entry) => [entry.body, entry.author.kind, entry.provenance])).toEqual([
+      ["imported", "unrecognised", "unrecognised"],
+      ["no source", "unrecognised", "unrecognised"],
+      ["relay without ids", "unrecognised", "unrecognised"],
+      ["relay by a user", "unrecognised", "unrecognised"],
+      ["relay with empty ids", "unrecognised", "unrecognised"],
+      ["verified", "agent", "relay"],
+      ["typed here", "user", "local"],
+    ]);
+  });
+
   it("keeps receipts as recorded and never upgrades an unknown state", async () => {
     const thread = await port.openThread(taskSubject);
     const entry = await port.appendComment(thread.id, "Ping");
@@ -196,11 +404,135 @@ describe("comments port: mapping stored rows", () => {
       { target: "atlas", state: null },
     ]);
     const [page] = (await port.listThreads(taskSubject)).threads;
-    expect(page.entries[0].delivery).toEqual([
+    expect(page.entries[0].delivery.map(({ recipientLabel, state, detail }) => ({ recipientLabel, state, detail }))).toEqual([
       { recipientLabel: "prism", state: "accepted_by_bus", detail: "" },
       { recipientLabel: "bravo", state: "unknown", detail: "" },
       { recipientLabel: "atlas", state: null, detail: "" },
     ]);
+  });
+
+  it("maps a delivery's frozen label, its snapshot, thread recipient and receipt message id", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, coordinator);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+    const admitted = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "triage" },
+    ]);
+    await port.recordReceipt(admitted.recipients[0].snapshotId, {
+      state: "accepted_by_bus",
+      providerId: "lens.nexus",
+      messageId: "m_42",
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    expect(page.entries[0].delivery).toEqual([
+      {
+        snapshotId: admitted.recipients[0].snapshotId,
+        threadRecipientId: added.id,
+        recipientLabel: "triage",
+        targetId: "a_triage",
+        state: "accepted_by_bus",
+        detail: "",
+        messageId: "m_42",
+      },
+    ]);
+  });
+});
+
+const coordinator = {
+  projectId: "p1",
+  kind: "nexus-agent",
+  source: "http://127.0.0.1:4100",
+  targetId: "a_triage",
+};
+
+describe("comments port: the send side", () => {
+  it("admits a comment for explicit recipients and maps the message, readiness and receipt state", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, coordinator);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+
+    const admitted = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "triage" },
+    ]);
+
+    expect(wire("comments.entry_admit")).toEqual([
+      { entry_id: entry.id, recipients: [{ thread_recipient_id: added.id, label: "triage" }] },
+    ]);
+    expect(admitted.entryId).toBe(entry.id);
+    expect(admitted.entryAlias).toBe("TH-1#1");
+    expect(admitted.replayed).toBe(false);
+    const [recipient] = admitted.recipients;
+    expect(recipient).toMatchObject({
+      label: "triage",
+      recipient: coordinator,
+      replyReady: true,
+      replyProblem: null,
+      deliveryState: null,
+    });
+    expect(recipient.message).toContain("Check the redirect");
+    expect(recipient.message).toContain("lens_reply.py");
+    // No wire field and no capability id or secret crosses the port.
+    expect(Object.keys(recipient).sort()).toEqual(
+      ["deliveryState", "label", "message", "recipient", "replyProblem", "replyReady", "snapshotId"].sort(),
+    );
+  });
+
+  it("says why a frozen admission cannot be answered, and never calls it ready", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, coordinator);
+    const entry = await port.appendComment(thread.id, "Check the redirect");
+    const first = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
+    backend.comments.revokeCapabilities(entry.id);
+
+    const again = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
+
+    expect(again.replayed).toBe(true);
+    expect(again.recipients[0].snapshotId).toBe(first.recipients[0].snapshotId);
+    expect(again.recipients[0].replyReady).toBe(false);
+    expect(again.recipients[0].replyProblem).toMatch(/withdrawn/);
+  });
+
+  it("records receipts with only the fields of their state", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, coordinator);
+    const entry = await port.appendComment(thread.id, "Ping");
+    const { recipients } = await port.admitForDelivery(entry.id, [
+      { threadRecipientId: added.id, label: "triage" },
+    ]);
+    const snapshotId = recipients[0].snapshotId;
+
+    await port.recordReceipt(snapshotId, { state: "failed", detail: "Nexus is not connected" });
+    await port.recordReceipt(snapshotId, { state: "unknown", detail: "No answer" });
+    await port.recordReceipt(snapshotId, { state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_1" });
+
+    expect(wire("comments.receipt_record")).toEqual([
+      { entry_recipient_id: snapshotId, state: "failed", detail: "Nexus is not connected" },
+      { entry_recipient_id: snapshotId, state: "unknown", detail: "No answer" },
+      { entry_recipient_id: snapshotId, state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_1" },
+    ]);
+  });
+
+  it("keeps the backend's words when admission is refused", async () => {
+    const thread = await port.openThread(taskSubject);
+    const added = await port.addRecipient(thread.id, coordinator);
+    const entry = await port.appendComment(thread.id, "Ping");
+    backend.comments.stopReplyDoor();
+
+    const refused = await port
+      .admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }])
+      .catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(CommentsPortError);
+    expect((refused as CommentsPortError).message).toMatch(/reply door is not running/);
+    expect((refused as CommentsPortError).code).toBe("failed");
+  });
+});
+
+describe("comments port: mapping stored rows (continued)", () => {
+  it("keeps the user's comment unsent until a receipt exists", async () => {
+    const thread = await port.openThread(taskSubject);
+    const entry = await port.appendComment(thread.id, "Ping");
+    expect(entry.delivery).toEqual([]);
   });
 
   it("rejects with a typed error carrying the backend's words", async () => {
@@ -222,6 +554,48 @@ describe("comments port: mapping stored rows", () => {
         "Error invoking remote method 'lens:invoke': Error: comments.entry_append: comment body cannot be empty",
       ),
     ).toBe("comment body cannot be empty");
+  });
+
+  it("classifies a refused comment store first, even when its reason says must, cannot or not found", async () => {
+    const thread = await port.openThread(taskSubject);
+    backend.comments.refuse("PRAGMA foreign_keys must be off; the schema cannot be proven");
+    const reason =
+      "comment store unavailable: PRAGMA foreign_keys must be off; the schema cannot be proven";
+    await expect(port.listThreads(taskSubject)).rejects.toMatchObject({
+      code: "store_unavailable",
+      message: reason,
+    });
+    await expect(port.appendComment(thread.id, "Late")).rejects.toMatchObject({
+      code: "store_unavailable",
+      message: reason,
+    });
+    await expect(port.openThread(taskSubject)).rejects.toMatchObject({ code: "store_unavailable" });
+    await expect(port.listRecipients(thread.id)).rejects.toMatchObject({ code: "store_unavailable" });
+    // Over Electron, and with reasons that would otherwise read as another code.
+    for (const tail of ["comment thread is closed", "table not found", "body exceeds the bound"]) {
+      const error = toPortError(
+        new Error(
+          `Error invoking remote method 'lens:invoke': Error: comments.thread_open: comment store unavailable: ${tail}`,
+        ),
+      );
+      expect([error.code, error.message]).toEqual([
+        "store_unavailable",
+        `comment store unavailable: ${tail}`,
+      ]);
+    }
+    // Only the store refusal: the same words without the prefix are not it.
+    expect(toPortError(new Error("comments.entry_append: comment body cannot be empty")).code).toBe(
+      "invalid",
+    );
+  });
+
+  it("keeps a missing bridge as unavailable, distinct from a refused store", async () => {
+    delete window.lensElectron;
+    await expect(port.listThreads(taskSubject)).rejects.toMatchObject({
+      code: "unavailable",
+      message: "Lens backend bridge is not available for comments.threads_list.",
+    });
+    expect(toPortError(new Error("comments.threads_list: bridge exited")).code).toBe("unavailable");
   });
 
   it("files subjects under the backend's keys", () => {

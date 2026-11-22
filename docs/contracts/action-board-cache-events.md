@@ -57,6 +57,46 @@ keeps the user's typing, and which callers still go around the store.
 - `subscribeActionBoardTracks(source, listener)` shares that one listener.
   Each event re-reads the items while items are subscribed and the tracks
   while tracks are subscribed; the payload is still not read.
+- `subscribeDashboardDecisions(owner, listener)` (the Projects dashboard's
+  `decisions` source, [C35](./project-runtime-link-port.md) "Decisions
+  source") shares it too. Each event also asks every subscribed decision
+  owner for one coalesced re-read of its first page; the payload is still
+  not read, so a task edit re-reads open decisions as well (one bounded
+  page per owner per event).
+
+- A project page's Action Board tab is another board instance (C37 "Board
+  instances"). It subscribes the items and tracks exactly as the surface
+  does, so with both mounted the store still holds one window listener and
+  one coalesced refresh per event; its per-instance UI state is in memory and
+  writes no cache key.
+
+- The project page's Overview Action Board panel reads the same item cache
+  under the same listener, and a task it expands is the same detail panel
+  (its own reads only, as anywhere it opens). Its List or Board view is a
+  view-state key (`overview-panel:view:v1`, C37 "Board instances"), not a
+  cache key: only the panel's switch writes it and its subscribers are
+  notified in memory, so the panel adds no window listener.
+
+## Dashboard decision owners
+
+- One state per host-made owner OBJECT (identity is the generation),
+  created at `loading` by its first subscription and deleted by its last
+  unsubscribe. It lives in memory only: no localStorage key, no cursor, no
+  page beyond the first, no resume across windows or reloads.
+- Reads are single-flight per owner with one trailing read (a burst costs
+  at most two reads, applied in start order) and start only from
+  subscribe, `refresh(owner)` and the one listener; nothing polls. After the
+  last unsubscribe nothing is read for that owner, and `refresh` of an owner
+  that is not subscribed does nothing.
+- An answer is applied only while the owner is still registered with the
+  same state object. A released owner's late answer, success or failure, is
+  dropped and notifies nobody, so a replaced runtime or scope can never
+  publish into its successor.
+- Success: `current` with the page as returned and `openTotal =
+  counts.open` of the same response. Failure (the backend's words, transport
+  prefixes removed by `backendRefusalText`): `stale` with the last rows,
+  total and read time when a read had succeeded, otherwise `failed` with no
+  rows and no total. The next success is `current` again.
 
 ## Refresh
 
@@ -171,18 +211,25 @@ explicit and never inferred from equal values.
   A superseded refusal therefore never takes back typing made after a newer
   save, never changes a base a newer accepted save set, and never clears
   "Unsaved".
-- Every async answer is fenced by the visit (one stay on one selected task)
-  that sent it: a save's or delete's answer after the selection moved
-  settles nothing and shows no error on the task now shown. A save's refusal
-  is shown only while it is the newest save request.
+- A save settles only the originating task's draft and revision. Only the
+  originating visit (one stay on one selected task) can show its error or
+  close its editor. A delete response is also fenced by its originating
+  visit. Only the newest save request in a visit may show its refusal.
 - When another writer changes a field the user owns, the user's text stays,
   the base takes the other value, and the editor shows "Changed elsewhere"
   with that value and a "Use other version" button. Save writes the user's
   text over it; "Use other version" takes the other value; typing the same
   value as the other writer clears it.
 - "Unsaved" means a field the user owns differs from its base.
-- A selection change starts from the store. An item deleted elsewhere empties
-  the editor (unchanged).
+- Opening a task starts in read-only mode. Edit exposes the per-field draft.
+  A successful Save returns to read-only mode if the user has made no further
+  edit. Cancel discards the local edits and returns to read-only mode.
+  Changing status from the read-only chip writes only the status patch.
+- Leaving a task or unmounting its detail retains unsaved edits and in-flight
+  saves in memory for that board instance and task. Reopening the task shows
+  the stored title and description. The Unsaved indicator identifies a draft
+  that Edit resumes. A retained draft reconciles with the latest stored values
+  using the same per-field rules. An item deleted elsewhere empties the panel.
 
 ## Integration source and remaining direct callers
 
@@ -270,6 +317,16 @@ explicit and never inferred from equal values.
   after the selection moved, and the track editors (ported from the owner's
   review probes, plus rename and Add track).
 - `src/runtime/agui/runtimeEvents.test.ts`: decoding.
+- `src/runtime/agui/actionBoardProjectTab.test.tsx`: the board in a project
+  tab beside the global board (isolated selection, inline detail, one
+  listener, burst coalescing).
+- `src/runtime/agui/actionBoardOverviewPanel.test.tsx`: the Overview panel
+  beside the global board and the tab (a task expanded in place, its own
+  selection and view, one listener, no window listener for the view).
+- `src/runtime/agui/dashboardDecisionsSource.test.ts`: dashboard decision
+  owners on the real store (first page and true total, the shared listener,
+  burst coalescing, released and replaced owners, failed and stale reads,
+  nothing read after the last unsubscribe, nothing stored).
 - `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectCodingPanelsSurface.test.tsx`, `ActionBoardDashboardWidget.test.tsx`,
   `ActionBoardProjectIntegration.persistence.test.tsx`: consumers and

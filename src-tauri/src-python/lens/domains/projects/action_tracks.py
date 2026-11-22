@@ -252,15 +252,34 @@ async def action_tracks_reorder_impl(
     return ActionTracksListResult(tracks=tracks)
 
 
+def _refuse_if_decisions_name(conn: Any, track: ActionTrack) -> None:
+    """Refuse deleting a track any decision names (C43), in any state.
+
+    Checked first in the delete transaction, before any task is detached or
+    anything is written: a decision's ``track_id`` never dangles, and no
+    history is invented for it. Archiving stays available.
+    """
+    (count,) = conn.execute(
+        "SELECT COUNT(*) FROM action_decisions WHERE track_id = ?", (track.id,)
+    ).fetchone()
+    if count:
+        noun = "decision refers" if count == 1 else "decisions refer"
+        raise RuntimeError(
+            f"action track {track.ref} cannot be deleted: {count} {noun} to it; archive the track instead"
+        )
+
+
 async def action_track_delete_impl(
     body: ActionTrackDeleteArgs,
     app_handle: "AppHandle",
 ) -> ActionTrackDeleteResult:
     """Delete one track. Never deletes tasks: in the same transaction its
-    tasks become track-less and stay in their project."""
+    tasks become track-less and stay in their project. Refused, before any
+    write, while a decision names the track."""
     track_id = entity_id(body.id, "track id")
     with _write_transaction() as conn:
         track = _require_track(conn, track_id)
+        _refuse_if_decisions_name(conn, track)
         cleared = _clear_track_from_items(conn, track_id, int(time.time() * 1000))
         conn.execute("DELETE FROM action_tracks WHERE id = ?", (track_id,))
     emit_change(

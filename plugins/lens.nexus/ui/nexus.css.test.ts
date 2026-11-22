@@ -19,6 +19,39 @@ describe("nexus pane scroll contract", () => {
   });
 });
 
+describe("Agents and threads widget", () => {
+  it("stacks its sections until the widget itself has room for two columns", () => {
+    expect(cssRule(".nx-project")).toMatch(/container:\s*nexus-project\s*\/\s*inline-size/);
+    expect(cssRule(".nx-project-columns")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/);
+    expect(css).toMatch(
+      /@container nexus-project \(min-width: 32rem\)\s*\{\s*\.nx-project-columns\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(0, 1fr\)/,
+    );
+  });
+});
+
+describe("signal tile disclosure caret", () => {
+  it("is an atomic inline box so its collapsed rotation draws inside the toggle button", () => {
+    expect(cssRule(".nx-signal-caret")).toMatch(/display:\s*inline-block/);
+    expect(cssRule('.nx-signal-caret[data-open="false"]')).toMatch(
+      /transform:\s*rotate\(-90deg\)/,
+    );
+  });
+});
+
+describe("harness notice tile envelope", () => {
+  it("keeps notice labels on one line and wraps values, scoped away from bus tiles", () => {
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"]')).toMatch(
+      /grid-template-columns:\s*max-content minmax\(0, 1fr\)/,
+    );
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"] dt')).toMatch(
+      /white-space:\s*nowrap/,
+    );
+    expect(cssRule('.nx-signal-body .lens-tool-envelope[data-variant="notice"] dd')).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+  });
+});
+
 describe("threads rail and header chrome styles", () => {
   it("renders context menus fixed so rail overflow cannot clip them", () => {
     const rule = cssRule(".nx-menu");

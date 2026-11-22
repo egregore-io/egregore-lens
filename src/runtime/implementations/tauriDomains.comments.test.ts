@@ -22,17 +22,24 @@ import { invokeBackend } from "../transports/nativeBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
   addCommentRecipient,
+  admitComment,
   appendComment,
+  recordCommentReceipt,
   closeCommentThread,
+  COMMENT_STORE_UNAVAILABLE,
   deleteActionItem,
+  isCommentStoreUnavailableError,
   listCommentEntries,
   listCommentRecipients,
   listCommentThreads,
   openCommentThread,
   removeCommentRecipient,
   reopenCommentThread,
+  type CommentEntry,
   type CommentFileRangeSubject,
+  type CommentMetadata,
   type CommentRecipientIdentity,
+  type CommentThreadsChangedPayload,
 } from "./tauriDomains";
 
 const fileSubject: CommentFileRangeSubject = {
@@ -105,6 +112,77 @@ describe("comments runtime domain", () => {
     ]);
   });
 
+  it("sends mention metadata only when given", async () => {
+    const metadata: CommentMetadata = { v: 1, mentions: [{ recipient, label: "Prism" }] };
+    await appendComment("thread-1", { kind: "ask", body: "@Prism check?", metadata });
+    await appendComment("thread-1", { kind: "note", body: "plain", metadata: undefined });
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["comments.entry_append", { thread_id: "thread-1", kind: "ask", body: "@Prism check?", metadata }],
+      ["comments.entry_append", { thread_id: "thread-1", kind: "note", body: "plain" }],
+    ]);
+  });
+
+  it("types v2 comments: door replies, metadata and labelled snapshots", () => {
+    const reply: CommentEntry = {
+      id: "e2",
+      ref: "TH-1#2",
+      thread_id: "thread-1",
+      number: 2,
+      kind: "reply",
+      author: { type: "agent", id: "prism", label: "Prism" },
+      source: "local_reply_door",
+      relay: null,
+      body: "Checked.",
+      created_at: 1,
+      metadata: { v: 1, mentions: [] },
+      reply_to_entry_id: "e1",
+      reply_capability_id: "cap-1",
+      recipients: [],
+    };
+    const asked: CommentEntry = {
+      ...reply,
+      id: "e1",
+      kind: "ask",
+      author: { type: "user", id: "user", label: "User" },
+      source: "local_user",
+      reply_to_entry_id: null,
+      reply_capability_id: null,
+      recipients: [
+        {
+          id: "s1",
+          origin: "mention",
+          thread_recipient_id: null,
+          mention_ordinal: 1,
+          link_id: "link-1",
+          label: "Prism",
+          recipient,
+          agent_id: null,
+          session_id: null,
+          admitted_at: 1,
+          delivery: null,
+        },
+      ],
+    };
+    const change: CommentThreadsChangedPayload["change"] = "reply";
+    expect([reply.source, asked.recipients[0].origin, change]).toEqual([
+      "local_reply_door",
+      "mention",
+      "reply",
+    ]);
+  });
+
+  it("recognises the comment-store-unavailable failure", () => {
+    expect(COMMENT_STORE_UNAVAILABLE).toBe("comment store unavailable");
+    expect(
+      isCommentStoreUnavailableError(
+        new Error("comments.entries_list: comment store unavailable: unknown comment schema"),
+      ),
+    ).toBe(true);
+    expect(isCommentStoreUnavailableError("comment store unavailable: x")).toBe(true);
+    expect(isCommentStoreUnavailableError(new Error("comment thread not found: x"))).toBe(false);
+    expect(isCommentStoreUnavailableError(undefined)).toBe(false);
+  });
+
   it("normalises list results", async () => {
     vi.mocked(invokeBackend).mockResolvedValueOnce({});
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
@@ -138,9 +216,40 @@ describe("comments runtime domain", () => {
     ]);
   });
 
+  it("sends the send-side verbs with exact arguments and no caller authority", async () => {
+    await admitComment("entry-1", [{ thread_recipient_id: "tr-1", label: "triage" }]);
+    await recordCommentReceipt("snap-1", {
+      state: "accepted_by_bus",
+      provider_id: "lens.nexus",
+      message_id: "m_42",
+    });
+    await recordCommentReceipt("snap-1", { state: "failed", detail: "Nexus is not connected" });
+
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      [
+        "comments.entry_admit",
+        { entry_id: "entry-1", recipients: [{ thread_recipient_id: "tr-1", label: "triage" }] },
+      ],
+      [
+        "comments.receipt_record",
+        {
+          entry_recipient_id: "snap-1",
+          state: "accepted_by_bus",
+          provider_id: "lens.nexus",
+          message_id: "m_42",
+        },
+      ],
+      [
+        "comments.receipt_record",
+        { entry_recipient_id: "snap-1", state: "failed", detail: "Nexus is not connected" },
+      ],
+    ]);
+  });
+
   it("routes the comments runtime namespace to the comments wires", async () => {
     const comments = createTauriPythonRuntime().comments;
 
+    await comments.listTaskSummaries(["a", "b"]);
     await comments.listThreads({ project_id: "p" });
     await comments.listEntries("thread-1");
     await comments.openThread({ kind: "task", v: 1, taskId: "item-1" });
@@ -150,8 +259,11 @@ describe("comments runtime domain", () => {
     await comments.listRecipients("thread-1");
     await comments.addRecipient("thread-1", recipient);
     await comments.removeRecipient("thread-1", "recipient-1");
+    await comments.admit("entry-1", [{ thread_recipient_id: "tr-1", label: "triage" }]);
+    await comments.recordReceipt("snap-1", { state: "unknown", detail: "No answer" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "comments.task_summaries",
       "comments.threads_list",
       "comments.entries_list",
       "comments.thread_open",
@@ -161,6 +273,8 @@ describe("comments runtime domain", () => {
       "comments.recipients_list",
       "comments.recipient_add",
       "comments.recipient_remove",
+      "comments.entry_admit",
+      "comments.receipt_record",
     ]);
   });
 });

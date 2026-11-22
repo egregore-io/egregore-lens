@@ -48,6 +48,17 @@ remove has no such field, so removing the project manager's link through
 the provider door always leaves it unset (recorded as vacated). Owner and not-found rules
 and refusal texts are unchanged.
 
+The same delete core revokes the removed link's unused reply capabilities
+([C39](./comment-threads.md), `target_deleted`) in the same transaction. The
+order is: find and authorise the row; a read-only proof of the reply
+capabilities table; the project manager step; the revocation; the row delete
+and the project timestamp; commit; best-effort credential-file cleanup; the
+one `projects_changed`. The proof, not the revocation, comes before the
+project manager step: when the reply capabilities table cannot be proven, the
+remove is refused with `comment store unavailable: reply capabilities cannot
+be proven, so the runtime link was not removed` before any write. The result
+shapes are unchanged.
+
 A scoped add that collides on identity with another owner's row or an
 unstamped row writes nothing and is refused. A duplicate of the provider's own
 row keeps `id` and `created_at`, refreshes `updated_at`, and replaces `role` or
@@ -168,14 +179,23 @@ type RuntimeLinkRefusal =
 | `owner_conflict` | Identity held by another owner or an unstamped row | no |
 | `not_found` | Remove matched no row of this project and owner (another provider's row, a legacy row, another project's row or an unknown id) | no |
 | `retired` | Project view or activation no longer current | `committed` field |
-| `unavailable` | The host could not send (no backend bridge) | no, nothing sent |
+| `unavailable` | The host could not send (no backend bridge), or storage refused a remove before writing anything because the link's reply capabilities could not be proven ([C39](./comment-threads.md)) | no |
 | `unknown` | Timeout or transport loss after dispatch | unknown |
 
 A committed add or remove returns exactly the seven receipt fields. A removal
 returns the receipt of the removed link. The bridge carries errors as messages,
 so the host recognises the stable storage refusal texts, for example the
-`runtime_link_owner_conflict` message. It maps any other failure after
-dispatch to `unknown`. `unknown` is never reported as committed or as not
+`runtime_link_owner_conflict` message. On remove only, the exact
+sentence `comment store unavailable: reply capabilities cannot be proven, so
+the runtime link was not removed`, after the bridge's envelope prefixes are
+stripped from a bridge-carried error, maps to `unavailable` with its own
+message, checked before the generic invalid texts; a partial or embedded
+match, any other comments text, a transport failure and a failed readback
+after a commit do not qualify for this `unavailable` mapping. The other
+existing stable classifiers are unchanged and still apply to such texts (for
+example, a text the generic classifier already reads as invalid stays
+invalid). It maps any other failure
+after dispatch to `unknown`. `unknown` is never reported as committed or as not
 committed, and the host never retries it.
 
 After a commit, while the project view is still current, the host reads the
@@ -236,7 +256,13 @@ compile unchanged.
 
 - **Runtime link selection (the Nexus slot).** `selectedId` is a link id. The
   host calls `open` only when that id belongs to a link of the rendered
-  project. Otherwise Go-to is disabled and nothing opens.
+  project. Otherwise Go-to is disabled and nothing opens. Selecting a row
+  (the provider's `onSelect`, a click or Enter/Space on its button) also
+  calls `open` once for that link at once. From a row only a side
+  acknowledgement counts: a main target is not navigated, so a row never
+  moves the dashboard out of the centre; `null` was already reported. The
+  Go-to button keeps its behaviour. Item selection is unchanged and opens
+  nothing on select.
 - **Item selection (the Action Board slot).** This is unchanged: `selectedId`
   is an item id and Action Board's `open` behaves as before.
 - **Provider not ready.** The adapter opens the provider's first declared
@@ -245,6 +271,106 @@ compile unchanged.
 
 The dashboard also passes only links whose `project_id` matches the rendered
 project. This applies to both `Render` and `open`.
+
+## Open admission
+
+The kernel adapter (`makeLazyProjectIntegration`) admits a ready provider's
+`open` result before any caller sees it. The provider's own `open`
+(`ProjectIntegrationBinding.open`) still always returns a target. The host's
+seat (`ProjectIntegrationContribution.open`) returns the admitted main
+target, the host's acknowledgement of a side open (see "Side targets"), or
+`null`. The plugin's port copy gains only the optional `chatBinding`.
+
+- **Read once into plain values.** The host reads `extensionId`, `surfaceId`,
+  `params` and `title` exactly once each, enumerates `params` keys once and
+  reads each key once. It builds a new plain target and does not keep the
+  provider's object. A getter that throws, or a throwing key enumeration, is
+  contained. A getter that changes between reads cannot change the result,
+  because there is no second read.
+- **Currency at every step.** From host state only, the exact activation and
+  binding the call started with are checked four times: (1) before the
+  provider is touched at all (during a held unload the activation is still
+  published as ready although its generation is gone, so the provider is
+  neither read nor called), (2) after the `open` method is acquired and
+  before it is invoked, (3) after the call returns and before its result is
+  inspected, and (4) after every field of the target has been read. A
+  provider that unloads, retries or re-activates its plugin, or rebinds its
+  integration through a retained ctx, at any of those points is refused.
+- **Shape.** `extensionId` must be the provider's own plugin id. `surfaceId`
+  must be one of its declared surfaces. Without a `chatBinding` it must be a
+  main surface: such a target feeds canonical navigation. With a
+  `chatBinding` it is a side target, admitted only as described under "Side
+  targets" below. `params` is an object of at most 32 own
+  enumerable entries, each with a name of 1 to 64 and a string value of at
+  most 4096 JavaScript string-length units (UTF-16 code units, not code
+  points). These are open-time params for this navigation request; they are
+  not the surface's persistence allowlist (`restorableParams`), which this
+  seat neither checks nor changes. The title follows the existing title rule
+  below; an unusable title (not a string, or blank) is display-only and is
+  dropped, not refused.
+- **Refusal.** A ready provider that is retired at any check, whose binding
+  or `open` cannot be read or is missing, whose `open` throws or returns
+  nothing (null, undefined, a non-object), or whose target cannot be read or
+  fails any rule above gets exactly one host-owned visible failure through
+  the failure-surfacing path (`surfaceUserActionError`, area `plugins`,
+  action `<pluginId>:projectIntegrations.open`), and the seat returns `null`.
+  The report is a host-created `Error` with a fixed reason and the manifest's
+  own ids only: a thrown value is never passed on, formatted, logged or kept
+  (so a revoked Proxy, a Symbol or an object whose `message` or `toString`
+  throws cannot break reporting), and nothing the provider supplied (an
+  extension or surface id, a param name or value) is echoed into the report
+  or the log. Both callers, the dashboard Bento and the Fleet, then
+  open nothing, record no history and report nothing more. A ready
+  provider's output never falls back to the provider's home.
+- **Unchanged.** The not-ready fallback (the provider's first declared surface
+  with `{projectId}` only) is exactly as before. A valid main target produces
+  the same canonical navigation request as before.
+
+## Side targets (the side-chat unit)
+
+A ready provider may answer `open` with a side target: one of its OWN
+declared `right`-slot surfaces plus a `chatBinding` (C13). The host opens
+it in the right panel itself and acknowledges; nothing else is admitted.
+
+- **Extraction.** `chatBinding` is read exactly once with the other fields,
+  before check (4), and copied into new frozen plain values: each own key
+  enumerated once and read once; only plain objects, arrays, strings,
+  finite numbers, booleans and null; at most 4 nesting levels counting the
+  binding itself, at most 64 values, and at most 2048 bytes of UTF-8 for the
+  complete serialized binding. The walk stops as soon as a bound is passed
+  (string and key lengths are counted while walking; a UTF-16 unit is never
+  more than one UTF-8 byte smaller), so oversized input costs bounded work.
+  The copy must then pass the C13 shape rule (`isChatPaneBinding`). This cap
+  applies to this new ingress only; restored C13 bindings are not re-checked
+  against it.
+- **Admission.** The surface's declared slot must be `right`; a binding on a
+  main or bottom surface is refused. Every param name must be in that
+  surface's `restorableParams`, so a restored tab has exactly the params it
+  was opened with. The binding's resolver must be registered, ready, and
+  host-stamped with this plugin and its CURRENT activation (C13 §1), read
+  from the registry and never by calling the resolver. A right-slot surface
+  without a binding is still refused.
+- **Open.** After admission the adapter calls the host door
+  (`openProjectIntegrationSide`, `src/plugin/projectIntegrationSideOpen.ts`),
+  bound by the mounted `PluginNavBridge` to the layout. The door opens the
+  surface with its binding in the right panel as its own tab (identity and
+  dedupe are the binding's, C13 I5), or refocuses the existing right-panel
+  tab of the same binding, which takes the new title, params and
+  `bindingRef`. Side opens are never recorded in navigation and leave the
+  main region as it was.
+- **Acknowledgement.** The seat returns `{status: "opened" | "refocused",
+  surfaceId}` (`ProjectIntegrationSideOpenAck`), created only by the host.
+  Opened versus refocused is read from the last rendered layout. Refusal
+  stays `null` with the one host-owned report, for a fixed reason: no
+  workbench mounted, a surface the workbench cannot place in the right
+  panel, a tab of the same binding that the user moved out of the right
+  panel (floated or elsewhere: refused rather than duplicated, since
+  cross-region reopen is not designed), or a layout that did not open it.
+- **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
+  an acknowledgement as done and navigate nothing; a main target still
+  navigates exactly as before; `null` still opens and reports nothing more.
+- **Not covered.** Moving a side tab to the centre and back is a separate,
+  not yet designed host seam.
 
 ## Open target title
 
@@ -255,14 +381,21 @@ open consumers, the dashboard panel and the Fleet click, turn an `open`
 result into the canonical navigation request through
 `projectIntegrationViewRef`. The host bounds the title to plain text:
 control characters become spaces, whitespace collapses, and it is capped at
-120 code points. A blank or absent title adds nothing, so the surface keeps
+120 code points. The rule lives in the neutral module
+`src/ports/extensions/projectIntegrationTitle.ts`, shared by the plugin host
+and the dashboard (`projectIntegrationNavigation.ts` re-exports it); the host
+does not depend on the dashboard. The adapter applies the rule when it admits
+the target, and applying it again in `projectIntegrationViewRef` changes
+nothing. A blank or absent title adds nothing, so the surface keeps
 its own label exactly as before. Action Board supplies none. Canonical
 navigation keeps the title out of `viewRefKey`. Like any opened pane title
 it is kept in the pane's layout state, and nothing new stores it. The
 not-ready fallback and every unavailable `open` carry no title. The Nexus
 provider returns `conversationTitle("session", <current name>)`, the same
-formatter as its own open. A mounted pane is not retitled when the agent is
-renamed later, the same as for the plugin's own opens.
+formatter as its own open. A mounted centre pane is not retitled when the
+agent is renamed later, the same as for the plugin's own opens. The Nexus
+side-chat tab opened from a project follows the agent's current name (C13
+§5); its identity does not change.
 
 ## Legacy links
 
@@ -298,13 +431,25 @@ types in this note.
   retried.
 - **Open.** `selectedId` is a link id, resolved from the `runtimeLinks` of the
   open input. It must belong to `projectId` and be a Nexus kind. An agent link
-  captures the member's current `sessionId` and returns
-  `nexus-conversation` with `{mode: "session", target: <current name>,
-  agentId, sessionId, gatewayUrl, projectId}`. In any other case, including
-  every thread link, `open` returns `nexus` with `{projectId}` only. A pane
-  that is already open keeps its session. Opening never launches, revives,
-  attaches a terminal or sends. The first-thread fallback for unmatched
-  selections is removed.
+  captures the member's current `sessionId` and returns a side target:
+  `nexus-side-chat` (slot `right`) with `{mode: "session", target: <current
+  name>, agentId, sessionId, gatewayUrl, projectId}`, the title
+  `conversationTitle("session", <current name>)`, and the exact binding
+  `{resolverId: "lens.nexus.conversation", target: {mode: "session",
+  gatewayUrl, agentId, sessionId}, bindingRef: {subject: {kind:
+  "lens.plugins.nexus.agent", id: agentId, label: <name>}, title: <name>}}`
+  (C13 §5). The host opens it as the agent's own right-panel tab and the
+  dashboard stays in the centre; opening the same exact agent session again
+  refocuses that tab. A link made outside this panel (unstamped) opens the
+  same way; it only lacks Unlink. A thread link that resolves (see Threads
+  below) returns the same side surface with the thread's exact pair. In any
+  other case `open` returns `nexus` with `{projectId}` only. A tab that is
+  already open keeps its session (a new session of the agent is another
+  identity and another tab). Opening never launches, revives, attaches a
+  terminal or sends. The first-thread fallback for unmatched selections is
+  removed.
+  `nexus-side-chat` declares `projectId` as a restorable param
+  (provenance, not identity).
 - **Receiver (requirement, implemented).** A session conversation whose
   surface params carry a non-empty `gatewayUrl` is bound to the CAPTURED
   `{gatewayUrl, agentId, sessionId}`, for the pane, its history, composer and
@@ -363,15 +508,76 @@ types in this note.
     does not replay user input. Until a current catalog arrives, existing
     slash-text passthrough behaviour remains. The composer passes the same
     captured authority for both prompt and structured-command routing.
-- **Threads.** Thread links can be stored and listed. Opening or previewing
-  them from a project is refused until thread routes have a source fence.
-  Thread history, posts and the thread conversation currently read by name
-  against whatever Gateway is connected. A stored thread link with a source
-  reads "Linked thread — opening is unavailable until this Gateway check is
-  supported". It has no open or selection, no history is read, and `open`
-  returns the Nexus home. A thread link with a null source stays unresolved.
-  The plugin's own thread experience outside projects is unchanged. There is
-  no Link thread control.
+- **Threads.** A thread's only Gateway identifier is its NAME (the Gateway
+  keeps names unique and does not expose its internal thread id), so a
+  thread link is `{kind: "nexus-thread", source, targetId: <exact name>,
+  metadata: {label: <name>}}`.
+  - **Link control.** "Choose a thread" lists the store's current threads
+    by name (the existing store read; no new poller), sorted, leaving out
+    threads already linked to this project on the connected Gateway; a
+    filter appears above eight. "Link thread" re-reads the store at the
+    click, applies the same raw source checks as agents, refuses a thread no
+    longer listed, and makes one `add` call that is never retried. Unlink
+    follows the agent rules (stamped rows only). The Gateway-level reasons
+    (checking, not connected, unusable source) are shown once by the agent
+    control and only disable the thread control.
+  - **Resolution.** On the same source only, to the one listed thread whose
+    name equals `target_id` exactly (never a near or case-folded name).
+    Otherwise unavailable: "Linked on another Gateway", "Not on this
+    Gateway" (also a renamed thread: relink it), "Nexus is not connected".
+    A null source stays unresolved. The resolved row is a keyboard-reachable
+    button that opens the link by ID from either its name or its member count.
+    The name uses the available width and has a full-name tooltip. Unlink is
+    a separate named icon button. An unresolved or unavailable row shows the
+    reason on hover and offers no open action.
+  - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
+    gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
+    and the binding `{resolverId: "lens.nexus.conversation", target: {mode:
+    "thread", gatewayUrl, target: <name>}, bindingRef: {subject: {kind:
+    "lens.plugins.nexus.thread", id: <name>, label: "#<name>"}, title:
+    <title>}}` (C13 §5). All four params were already restorable. One tab
+    per Gateway + name; opening it again refocuses that tab.
+  - **Receiver.** A thread pane whose params carry a non-empty `gatewayUrl`
+    (only this open makes one) is bound to that Gateway like a session pane:
+    history and posts send `expectedGatewayUrl`, nothing is read while
+    another Gateway (or none) is connected (the same linked-elsewhere
+    banner, no composer), a read that settles after the connection moved is
+    dropped, and reconnecting to the captured Gateway reloads. It claims no
+    lane, so the name-only thread brief and members scope are not reachable
+    from it. The side chat refuses params that disagree with an exact thread
+    binding (`mode`, `gatewayUrl`, `target`, or any `me`, `agentId`,
+    `sessionId`).
+  - **Backend fences.** `thread_history`, `thread_metadata`, `threads`,
+    `post`, `create_thread`, `rename_thread`, `delete_thread`,
+    `add_thread_member`, `remove_thread_member` and `set_thread_description`
+    accept `expectedGatewayUrl` (`NexusThreadHistoryArgs` for history, so
+    `dm_history` takes no selector it would ignore). Omission keeps the
+    legacy ambient path; explicit null, blank and non-string selectors are
+    rejected; trailing slashes compare as in the session routes. With a
+    selector the route resolves once, compares, and then runs on a sibling
+    client over a CAPTURED transport: every request carries the captured
+    Gateway and auth into the existing outgoing-request check (a later
+    resolution to another URL or credential refuses before sending, as a
+    scope change), and every read re-checks after its body is read that the
+    source and credentials are unchanged, discarding the result otherwise.
+    The description update reads and patches through that one client, so a
+    metadata bag read on one source is never written to another. A lost
+    post response is reported once, never retried. A fenced history read
+    checks the selector before touching its push topic, records the topic
+    for that Gateway only and starts the topic reader on the captured URL
+    and auth with no second resolution; an ambient members refresh never
+    replays it on another Gateway, and the reader is reused only for the
+    same URL, topics and credentials.
+  - **Limits.** The fence proves the same Gateway URL, not the same thread:
+    a thread deleted and re-created under the same name on the same Gateway
+    is not told apart. Push events carry no Gateway (the topic is a name),
+    so they only trigger a fenced re-read. The picker's list is the store's
+    last read, which is not source-stamped; a link to a name that is not on
+    its Gateway only ever reads through the fenced routes. A very long name
+    can exceed the 2 KiB side-binding cap (names to about 300 ASCII
+    characters fit with the longest Gateway); the host then refuses the
+    open with its one visible failure. The plugin's own thread experience
+    outside projects (no `gatewayUrl` param) is unchanged.
 
 ## Fleet source
 
@@ -477,11 +683,352 @@ links that providers declare as Fleet members (for example linked agents).
   unknown", tooltip "Online" | "Offline" | "Status unknown", muted unless
   online or busy); a row that does not resolve, or whose roster was not read
   from the link's source, has no mark.
+- **Agent working directories ([C44](./project-workspace-links.md)).** The
+  source may also supply `workdirs(links): Promise<{linkId, path}[] |
+  null>`, a binding field like the rest of `fleet` (a provider must be able
+  to supply it), read only by the host and only on demand: the project
+  page's branch list calls it when it opens and on Refresh, with the
+  project's links of the declared kinds; no poller, no cache, no event.
+  The adapter's lazy source forwards it to the CURRENT activation's source
+  after activating the plugin, returns `null` when the binding has no such
+  method, and returns `null` for a read that resolves after its activation
+  was replaced. The host admits only rows whose `linkId` is one of the
+  links it passed (the first per link), with an absolute path of at most
+  4096 units and no control characters; a provider that rejects or throws
+  is isolated. A path is evidence of where the target's current session was
+  started, not proof it still works there, and the host never matches by
+  name. **Nexus** implements it for exactly resolved `nexus-agent` links
+  (same Gateway, one member with that `agentId` and a session; at most 32
+  per call): it reads the agent's runtime rows through its existing
+  `agent_runtimes` command (Gateway `GET /api/v1/runtimes`, field `cwd`),
+  uses the member's current session row, else the Gateway's `active` row,
+  reports only an absolute `cwd`, and drops rows when the store moved to
+  another Gateway during the read. It returns `null` when it has no backend
+  door.
+
+## Comment delivery (operator send to a linked agent)
+
+The send half of comment threads ([C39](./comment-threads.md),
+[C40](./comment-threads-ui.md)): a provider that links agents also delivers
+a Lens comment to one of them, as the operator, and answers with a receipt.
+It is a provider port on the existing project integration seam; nothing new
+is declared in the manifest.
+
+- **Binding.** `ProjectIntegrationBinding.commentDelivery?: {send(input)}`
+  with `input = {link, message, idempotencyKey}` (frozen plain data) and a
+  `ProjectCommentDeliveryResult`: `{status: "accepted", messageId}` (the
+  bus's receipt), `{status: "refused", reason}` (nothing was sent) or
+  `{status: "unknown", reason}` (it may have been sent; a retry with the same
+  key is safe).
+- **Host adapter** (`makeLazyCommentDelivery` in `registerManifestPlugins.tsx`).
+  Offered on the contribution only for an integration with a manifest Fleet
+  declaration, and only for its Fleet kinds (the linked agents; a binding
+  cannot widen it). Before the provider is touched it refuses a link of
+  another kind, a blank or over-long message (20,000 characters) and a key
+  outside `^[A-Za-z0-9._:-]{1,128}$`. Sending activates the plugin (as a
+  Fleet refresh does), then calls the current activation's bound send with a
+  frozen copy of the request. Not ready, no bound delivery, or replaced before
+  the call: refused with a fixed host reason naming the plugin ("<name> is
+  not connected.", "<name> cannot send comments.", "<name> was restarted;
+  nothing was sent."). A throw or rejection after the call is `unknown` with a
+  fixed reason (no provider value kept). The answer is read once: only
+  `accepted` with a message id (≤ 256, no control characters) is a receipt;
+  any other shape is `unknown`; a provider's reason is folded to one line and
+  bounded to 300 characters.
+- **Nexus provider** (`sendProjectNexusComment`, `ProjectNexusIntegration.tsx`).
+  A `nexus-agent` link resolves by its exact `agentId` in the roster of the
+  link's own connected Gateway (names never match; any presence: the bus
+  holds a DM for an offline agent, and presence stays a display state). It
+  refuses in the Fleet's words: "Only linked agents receive comments",
+  "Unresolved source — relink required", "Nexus is not connected", "Linked
+  on another Gateway", "Not on this Gateway" (the store is refreshed once
+  before a refusal). Then `NexusUi.sendAgentDm` invokes the plugin backend's
+  `nexus.dm_agent {agentId, name, message, idempotencyKey,
+  expectedGatewayUrl: link.source}`: the existing operator send path
+  (portable client, `_IntegrationTransport`, `_post_json`, the plugin's
+  operator auth) as `POST /api/v1/messages {to: {verb: "dm", agentId, name},
+  body, idempotencyKey}`, sent only while connected to exactly that Gateway.
+  The Gateway's `messageId` is the receipt. 4xx or a refused connection is
+  `refused` (the Gateway's error words kept); a lost answer, a timeout, a
+  5xx or an acknowledgement without a message id is `unknown`. No Nexus
+  daemon or Gateway change: the route, `agentId` addressing and idempotency
+  keys are the Gateway's documented REST write path.
+
+## Decisions source (Needs you)
+
+The Projects dashboard shows the user's OPEN decisions
+([C43](./action-board-decisions.md)) without importing Action Board code.
+The Action Board provides a read-only `decisions` source on its existing
+project integration; Projects never resolves a runtime for it and never
+listens to the change event itself.
+
+- **Types** (`ProjectIntegrationPort.ts`). `ProjectDecisionsScope` is
+  `{kind: "all"}` or `{kind: "project", projectId}`.
+  `ProjectDecisionsOwner` is a frozen `{scope, limit, readFirstPage()}`
+  built by the HOST: `readFirstPage` takes no argument and reads the first
+  page of OPEN decisions in that scope with that page size, so a provider
+  cannot widen the scope, the state or the page. `ProjectDecisionsSnapshot`
+  is `loading`, `failed` (no read has succeeded: the count is unknown, with
+  the backend's words), or `current`/`stale` with the page's
+  `decisions` as the backend returned them, `openTotal` (that SAME
+  response's `counts.open`, the backend's true total for the scope),
+  `readAt` and, when `stale`, the error. `ProjectDecisionsSource` is
+  `{subscribe(owner, listener), getSnapshot(owner), refresh(owner)}`:
+  `getSnapshot` is `null` for an owner that is not subscribed and never
+  another owner's data; `refresh` asks for one more coalesced read.
+- **Host-only.** `decisions?` is a field of the contribution and is
+  omitted from `ProjectIntegrationBinding`, so `bind()` cannot declare it;
+  the adapter builds each contribution field by field, so a value smuggled
+  into a binding never reaches the registry (pinned by
+  `registerManifestPlugins.test.tsx`, "project integration decisions source
+  is host-only"). Only the bundled Action Board supplies it
+  (`createActionBoardProjectIntegration`). A wave-2 manifest migration of
+  the Action Board would lose the field until a reviewed door forwards it;
+  the dashboard then shows decisions as unavailable.
+- **Ownership.** The owner object IS the generation: a new runtime binding,
+  scope or registry capture is a new object, never matched by value, so a
+  scope 1 -> 2 -> 1 never revives 1. A new owner starts at `loading` and
+  never inherits a predecessor's rows or total.
+- **Read door.** `useOpenDecisionsReader()` (`src/stores/extensions/extensionRuntime.ts`,
+  re-exported by `src/ui/extensions/host.ts`) returns a reader bound to the
+  runtime the hook resolved, like `useProjectsListReader`: it never
+  re-resolves the installed runtime, its identity is stable per binding, it
+  is `null` with no runtime or no `actionItems.listDecisions`, and it sends
+  `{project_id?, state: "open", limit}` only (never a cursor). The host puts
+  it in the owner; the Action Board never calls `getLensRuntime()`.
+- **Provider side** ([C38](./action-board-cache-events.md)). The store keeps
+  one in-memory state per owner object; reads are single-flight per owner
+  with one trailing read and are triggered only by subscribe, refresh and
+  the store's one change listener; a released owner's late answer is
+  dropped; a failed re-read keeps the last rows, total and read time as
+  `stale`.
+- **Host: the Decisions tab.** A project page's tab strip is `Overview |
+  Metrics | Decisions` (`projectDashboardTabs.ts`; same roles, roving
+  tabindex, arrow, Home and End keys; selection is view state, not
+  persisted or restored, so a project switch or remount starts at
+  Overview). The all-projects view has no tab strip and shows no
+  decisions in this slice. `useProjectOpenDecisions` runs once per project
+  visit at the surface, so the tab's count chip is read while the tab is
+  not selected through the SAME owner the panel uses, which also feeds the
+  Overview's Needs you rail widget (no second read path): a number only for a confirmed count above zero, nothing for a
+  confirmed zero, `?` when unknown or not current, and the tab is named
+  "Decisions, 3 open", "Decisions, none open", "Decisions, open count
+  unknown" or "Decisions, open count not current".
+- **Host hook** (`useProjectOpenDecisions.ts`). It captures the official
+  Action Board contribution (`officialProjectIntegration`, owner id
+  `lens.action-board`; no other contribution's `decisions` is read) per
+  registry revision, reading `decisions` and `activation` once each; it
+  gets the reader from the host door and builds the frozen owner (page
+  size `NEEDS_YOU_PAGE_SIZE`, 5). No source, no reader, no scope or an
+  activation that is present but not `ready` is `unavailable` without a
+  subscription. Currency (the registry still holds the captured
+  contribution and it is ready, host state only) is checked before
+  `subscribe`, on every notification and before Retry; notifications after
+  cleanup are ignored.
+- **Admission** (`projectDecisions.ts`). The host reads each snapshot field
+  once into plain frozen values and refuses: another owner's snapshot, an
+  unknown state, more rows than the page, a row that is not `open`, of
+  another project or with no project in project scope, an empty id, an
+  alias that is not `D-<n>`, more than eight options, a total that is not
+  an integer at least the row count, a non-finite read time, a failure or
+  stale snapshot without words, and any throwing getter.
+- **Faults.** A throw from `subscribe`, `getSnapshot` or `refresh`, or a
+  refused snapshot, makes the panel `unavailable` and is reported ONCE per
+  owner: `surfaceUserActionError(new Error("[projects] Action Board
+  decisions source <fixed reason>."), {area: "projects.decisions", action:
+  "lens.action-board:decisions.read", message: "Could not show decisions",
+  details: {reason}, toast: false})`, no provider value. A backend refusal
+  is a `failed` or `stale` snapshot, shown and never reported.
+- **Panel** (`ProjectNeedsYouPanel.tsx`, in the dashboard's console-panel
+  family `projectsConsolePanel.tsx`). Header "Needs you", meta "decisions ·
+  oldest first", a count chip (`StatusBadge`, named "7 open decisions",
+  "7 open decisions, not current" or "Open decisions unknown"; hidden for a
+  confirmed zero) and, when stale, a history-icon button ("Not current,
+  last read 14:02. Retry", described by the backend's words). Cards on the
+  Needs attention row grid: the `D-<n>` alias, the title (`h3`, one line,
+  ellipsis), the age (`time`), the options as chips named "(a) Ship now,
+  recommended" (star icon and colour, never colour alone) and a closed
+  `Disclosure` "Details · N options" holding the asker, the full time, the
+  plain-text context, every option with its description and the
+  recommendation (scrollable above 20rem). The card's `actions` grid area
+  is empty: no write affordance of any kind. States: loading (status),
+  confirmed zero (one quiet line "Nothing needs you" and an info button
+  saying decisions cannot arrive yet), failed (alert "Couldn't read
+  decisions." with Retry), stale (rows and the last total kept, dimmed),
+  unavailable (alert "Decisions are not available in this window.").
+  "+N more" is `openTotal` minus the rows of the same snapshot, plain text
+  with its explanation (the full Decisions list is not built).
+
+## Project view (the Action Board tab)
+
+A project page's strip is `Overview | Metrics | Decisions | Action Board`.
+The Action Board tab shows the REAL Action Board of that project, provided
+through the port; Projects still imports no Action Board code.
+
+- **Port.** `ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>`
+  on the contribution, with props `{projectId, projectName, openItemId?}`
+  (`projectName` is display only; `openItemId` is an item to show when the
+  tab opens). It is host-only: omitted from `ProjectIntegrationBinding`, and
+  the adapter builds contributions field by field, so a manifest binding's
+  value never reaches the registry (pinned in `registerManifestPlugins.test.tsx`).
+  Only the bundled Action Board supplies it (`ActionBoardProjectView`).
+- **Host.** The tab reads the official Action Board contribution through
+  the same `useProjectDependency` readiness as its Overview panel and
+  mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
+  without a ready contribution or a `ProjectView` it says "The Action Board
+  is not available in this window." The tab is one bounded box (the board
+  scrolls inside it, as on the surface; the page scrolls around it).
+- **Go to.** When the contribution has a `ProjectView`, the Overview
+  panel's "Go to Action Board" selects the tab and hands it the panel's
+  selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
+  and navigates nowhere. Choosing the tab directly hands it nothing. Without
+  a `ProjectView`, Go to opens the provider's surface as before.
+- **Cards expand in place.** In the Overview panel, in each of its forms,
+  a card's title is a real disclosure button ("Open <title>" / "Close
+  <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
+  the task INSIDE the panel: the same detail panel as the tab (details and
+  comment threads over the same comments port), below the cards, in one
+  bounded box (`lens-project-action-panel-open`: the cards and the detail
+  scroll inside it) that returns to its size on close. One task at a time;
+  a second click, the detail's Close or Escape closes it (an Escape a
+  control already consumed is left alone, by the panel and by the bento);
+  focus moves into the detail and back to the card. The card's status
+  select moves the task without opening it. The open task is the panel's
+  own in-memory state per project ([C37](./action-board-store.md) "Board
+  instances"); while open it is also the panel's selection, so Go to opens
+  the same task in the tab. Nothing here changes the tab or navigates;
+  this is provider content, so the port is unchanged.
+- **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
+  (`{projectId, mode}`) on the contribution is drawn by the bento in its
+  header between its title (or the expand control, for a host that keeps
+  expand and collapse) and Go to, inside a
+  `RegionErrorBoundary`. It is host-only like `ProjectView` (omitted from
+  the binding; the adapter builds contributions field by field; pinned).
+  The bundled Action Board supplies its views there, right after the
+  title: the board's own `ActionBoardViewToggles`, compact (icon buttons
+  "List view" / "Board view", pressed state), shown while the panel is
+  expanded, and, when the host passes the host-only hint
+  `openProjectView` (the page has the provider's tab; the bento passes
+  it only with `onGoTo`), a Calendar link: an icon button "Open Calendar
+  on the Action Board tab" (no pressed state) that sets the tab's
+  in-memory route to its Calendar view ([C37](./action-board-store.md))
+  and calls `openProjectView()`, which selects the tab with no selection.
+  The calendar itself stays on the tab: it is a month grid at least 928px
+  wide with six rows of cells at least 128px high and an Unscheduled
+  column, and its items are not disclosure buttons. Board is four columns
+  (Staged, Doing, Blocked, Done), each with a stage dot (grey; red only for
+  Blocked) and its count hard right, kept apart by column rules and each
+  scrolling on its own inside a bounded box; a card is the assignee's
+  avatar (the kernel identicon of the assignee, else a neutral person
+  glyph with no word on screen), the title (a red dot before it on a
+  Blocked card), the age with a small clock, a tracker key only when there
+  is one, and the quiet status select. List is the same anatomy in rows,
+  grouped by stage in the board's order (a group label with its dot and
+  count, no stage word per row), the age hard right, for every task of the
+  panel, scrolling inside it; the collapsed form keeps a stage word per
+  row. A card's or row's description is its stage, assignee and age. Tasks
+  with threads show the shared discussion mark from the batched comments
+  summary (C40), with count, last speaker and unread state. Cards and rows
+  expand in place to the same read-only task detail in every view. The view is the panel's own
+  stored choice, one for every project's panel ([C37](./action-board-store.md)
+  "Board instances": the Action Board's `overview-panel:view:v1` key, read
+  validated, Board on any other value or an unreadable storage, kept for
+  the session when a write is refused). On the Overview the form is fixed
+  by the layout (see "Overview widgets"); a host that keeps expand and
+  collapse holds it as view state (not stored). The view never changes the tab's or
+  the surface's view, nor they it.
+- **Provider** ([C37](./action-board-store.md) "Board instances"). The same
+  board, controls and detail components as the surface, locked to the
+  project, with a per-project in-memory scope; it never opens the detail
+  companion, never navigates and never changes the right slot.
+
+## Overview widgets (the project page's Overview)
+
+The Overview is a widget dashboard (the owner's chosen prototype C, "focus
++ rail"). The Projects dashboard owns the layout, the widget frames and
+their order; a contributed widget draws only its inside through this port,
+and Projects still imports no Action Board or Nexus code.
+
+- **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
+  reading and focus order by slot: `top` the stat strip; `main` the Action
+  Board; `rail` Needs you, Agents and threads, Repos and Metrics; `below`
+  Trackers and Activity. The header, the tab strip and the Nerve center
+  footer are not widgets.
+- **Edit mode.** An "Edit widgets" button at the end of the tab row (the
+  Overview tab only) toggles it ("Done editing" while on); it is view state,
+  and choosing another tab or project ends it. In edit mode every widget
+  shows a Remove control at the end of its header ("Remove <title>
+  widget"; for a contributed widget the bento's `headerEnd`), and an "Add
+  widget" tray below the widgets lists the removed ones in page order
+  ("Add <title> widget", its glyph and a plus), or "All shown". Removing
+  moves focus to the widget's Add button; adding it back moves focus to its
+  Remove button. Leaving edit mode hides the controls and keeps the layout.
+  Removing a widget unmounts its contents. When only one column remains,
+  it takes the available width.
+- **Saved layout.** Projects stores the hidden widget IDs under
+  `overview:hidden:v1:<projectId>` in its `projects-dashboard` local storage
+  namespace. A new project starts with all eight widgets. Missing or
+  unreadable preferences restore the defaults. Unknown and duplicate IDs
+  are ignored. An unsuccessful write leaves the current Overview editable.
+  Adding a widget restores its original position. Projects stores the preferred
+  rail width under `overview:rail-width:v1` in the same namespace, shared by
+  all projects in the browser profile.
+- **Layout** (`ProjectOverview.tsx`, `projects-dashboard.css`). A container
+  query on the Overview places the rail beside the main column, with Trackers
+  and Activity underneath the main column. Drag the separator or use its
+  left and right arrow keys to resize the rail between 256 and 560px.
+  Double-click restores the 416px default. At 56rem of Overview width or
+  less the rail drops below the main area and the separator disappears.
+  The compact widgets sit side by side where they fit, without horizontal
+  scrolling. Agents stack above Threads when their widget is narrower than
+  32rem. Each widget places its heading and count on the left and its controls
+  on the right. Thin rules separate adjacent rail widgets.
+- **Contributed widgets.** The bento without `onToggle` is a fixed form:
+  the integration's title is the section's `h2` heading (the section is
+  named by it), there is no expand control and Escape is left to the
+  content. The Action Board renders `expanded` in the main slot (its view
+  switch and Go to in the header); Agents and threads renders `summary` in
+  the rail. Selection, Go to, runtime link writers and the open seat are
+  unchanged. A host that passes `onToggle` keeps the expand control and
+  the Escape collapse.
+- **Stat strip.** One row: Running sessions, Open actions, Draft plans,
+  Actions total, each label hard left and number hard right, zero and
+  unknown (a dash) muted. Running is the project detail's running sessions
+  (the active session's in-flight state included, concierge excluded);
+  open and total come from the official `actionItems` source (not done
+  and not cancelled; not cancelled), so they match the board's columns;
+  draft plans from the status digest. It replaces the header's digest
+  sentence and the NOW block, which printed the same sentence twice; the
+  project's purpose is the name's hover and the Edit form.
+- **Trackers.** The project's plans as the status digest already reads them
+  (kind `plans`, at most eight; slug, title, status, open comment count),
+  one row each (document glyph, title, a comment glyph and count only when
+  above zero, the status as a chip); a row opens the Project Wiki at that
+  plan (`{projectId, kind: "plans", slug}`). None: one quiet line "No
+  trackers". On a project switch, the Overview shows plans only when the
+  digest belongs to that project. The same project-ID check applies to
+  detail data, including Activity sessions and links passed to providers.
+- **Activity.** Who is working now: the project's sessions that are
+  running or waiting on their model (never idle ones), as the Fleet
+  projects them (`buildProjectFleetSummary`), each an avatar (the kernel
+  identicon of the agent label), the agent, what it works on (the session
+  title, else its repo and profile), a subagent glyph for a child or worker
+  session, and since when; a row opens its session. None: one quiet line
+  "No agents working". The surface re-reads the project detail (its one
+  sequenced reader) on the window event `lens:sessions-refresh`, which the
+  global AG-UI bridge raises for `sessions.changed`.
+- **Needs you** in the rail reuses the Decisions tab's pieces
+  (`NeedsYouAdornment`, `NeedsYouBody`) from the same owner; in the rail
+  the alias sits beside a title of up to two lines with the options under
+  it, the age stays on the tab.
+- **Metrics** lists Tokens (24h), Tool calls and Context budget, each a
+  muted dash: none is reported for a project yet, and nothing is drawn as
+  a chart without data.
 
 ## Not covered
 
-- Thread linking, and opening or previewing linked threads, until thread
-  history and posts are source-fenced end to end (needs the Python backend).
+- Previewing a linked thread inside the project panel (it opens in the
+  right panel instead), and stable thread identity beyond the name.
 - Linking from the chat surface (a project picker on a conversation) and the
   embedded full chat inside a project.
 - Storage enforcement of declared kinds.
@@ -495,8 +1042,24 @@ links that providers declare as Fleet members (for example linked agents).
   validators, and shared fixtures `src/plugin/schema/fixtures/*runtime-links*`.
   A Python test pins the kind pattern to the storage rule.
 - Adapter: `src/plugin/registerManifestPlugins.tsx` (`fenceRuntimeLinkActions`,
-  `isCurrentActivation`, `makeLazyProjectIntegration`), tested in
-  `src/plugin/__tests__/registerManifestPlugins.test.tsx`.
+  `isCurrentActivation`, `makeLazyProjectIntegration`, open admission in
+  `readProviderOpenTarget` and `openReadyProvider`; side targets through
+  `resolverOwnedByCurrentActivation` and the door in
+  `src/plugin/projectIntegrationSideOpen.ts`: `copyBoundedChatBinding`,
+  `openProjectIntegrationSide`, `openDeclaredSideSurface`, bound by
+  `PluginNavBridge`), tested in
+  `src/plugin/__tests__/registerManifestPlugins.test.tsx` (including both
+  callers through the real adapter and real navigation: no navigation, no
+  history call, one report and no uncaught click error on refusal; today's
+  request for a valid main open; a side target opened, refocused and
+  retitled without a duplicate, another identity in its own tab, the binding
+  read once, the 2048/2049-byte boundary and UTF-8 counting, the depth
+  bound, every side refusal with no tab and no navigation, an unowned
+  built-in resolver never called, retirement during the open, no mounted
+  workbench, a floated tab refused rather than duplicated, and both callers
+  navigating nowhere on an acknowledgement). The callers' `null` and
+  acknowledgement handling is in `ProjectIntegrationBento.tsx` and
+  `useProjectLinkedFleet.ts` (+ tests).
 - Host: `src/ui/extensions/projects-dashboard/projectRuntimeLinkActions.ts`
   (+ test), `ProjectIntegrationBento.tsx` (+ test) and
   `ProjectsDashboardSurface.tsx` (`ProjectVisitFence`,
@@ -504,6 +1067,44 @@ links that providers declare as Fleet members (for example linked agents).
   covers descendant layout cleanup and setup, unmount, ABA, an uncommitted
   render, and late hydration).
 - Types: `src/ports/extensions/ProjectIntegrationPort.ts`.
+- Decisions source: provider `subscribeDashboardDecisions`,
+  `readDashboardDecisions`, `refreshDashboardDecisions` in
+  `src/ui/extensions/action-board/actionBoardStore.ts`, supplied by
+  `ActionBoardProjectIntegration.tsx`; door `useOpenDecisionsReader`
+  (`src/stores/extensions/extensionRuntime.ts`, `host.ts`). Tests:
+  `src/runtime/agui/dashboardDecisionsSource.test.ts`,
+  `src/stores/extensions/openDecisionsReader.test.tsx`, the adapter pin in
+  `registerManifestPlugins.test.tsx`.
+- Project view: port `ProjectIntegrationProjectViewProps`/`ProjectView`;
+  provider `ActionBoardProjectView` (`ActionBoardSurface.tsx`); host
+  `ProjectActionBoardTab` (`ProjectsDashboardSurface.tsx`) and
+  `ProjectIntegrationBento.tsx` `onGoTo` (tests:
+  `src/runtime/agui/actionBoardProjectTab.test.tsx`,
+  `ProjectsDashboardSurface.navigation.test.tsx`,
+  `ProjectIntegrationBento.test.tsx`, `projectDashboardTabs.test.ts`, the
+  adapter pin). Cards expanding in place: `ActionBoardProjectIntegration.tsx`
+  (`usePanelTask`), `ActionBoardDetailPanel` (`ActionBoardSurface.tsx`),
+  the bento's Escape (tests: `src/runtime/agui/actionBoardOverviewPanel.test.tsx`,
+  `ProjectIntegrationBento.test.tsx`, `ProjectsDashboardSurface.navigation.test.tsx`).
+  Panel views: port `ProjectIntegrationHeaderControlsProps`/`HeaderControls`;
+  `ActionBoardPanelHeaderControls` (`ActionBoardProjectIntegration.tsx`),
+  `readOverviewPanelView`/`writeOverviewPanelView` (`actionBoardStore.ts`),
+  `ActionBoardViewToggles` (`ActionBoardSurface.tsx`), the bento header (tests:
+  `ProjectIntegrationBento.test.tsx`, `actionBoardOverviewPanel.test.tsx`,
+  the adapter pin in `registerManifestPlugins.test.tsx`).
+- Overview widgets: `projectOverviewWidgets.ts`, `ProjectOverview.tsx`,
+  `useProjectDependency.ts`, `ProjectIntegrationBento.tsx` (fixed form) and
+  `projects-dashboard.css` (tests: `ProjectsDashboardSurface.navigation.test.tsx`
+  "the Overview's widgets", `ProjectIntegrationBento.test.tsx` "in an Overview
+  slot", `projects-dashboard.responsive.test.ts`).
+- Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
+  `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
+  `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:
+  `useProjectOpenDecisions.test.tsx`, `projectDecisions.test.ts`,
+  `ProjectNeedsYouPanel.test.tsx`, `projectDashboardTabs.test.ts`,
+  `ProjectsDashboardSurface.navigation.test.tsx`,
+  `projects-dashboard.responsive.test.ts` and the real path
+  `src/runtime/agui/dashboardNeedsYou.test.tsx`).
 - Fleet: manifest `fleet` (schema `projectIntegrationFleet`, both generated
   gates, fixtures `*project-integration-fleet*`), adapter
   `makeLazyProjectFleet`, host `projectFleet.ts`
@@ -512,6 +1113,39 @@ links that providers declare as Fleet members (for example linked agents).
   `ProjectsRailSections.tsx` (tests: `projectFleet.test.ts`,
   `useProjectLinkedFleet.test.tsx`, `ProjectDashboardWidgets.fleet.test.tsx`,
   `rail/projectFleetRail.test.tsx`, `registerManifestPlugins.test.tsx`).
-- Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx`
+  Agent working directories: `workdirs` on the port and the adapter's lazy
+  source, host admission `admitWorkdirs` (`repoBranchesModel.ts`) and the
+  reader `readAgentWorkdirs` (`repoBranches.tsx`), Nexus
+  `projectNexusAgentWorkdirs` (tests: `registerManifestPlugins.test.tsx`
+  "working-directory reads", `ProjectNexusIntegration.test.tsx`,
+  `repoBranchesModel.test.ts`, `repoBranches.test.tsx`).
+- Nexus provider: `plugins/lens.nexus/ui/ProjectNexusIntegration.tsx` and
+  `plugins/lens.nexus/ui/exactAgentSideChat.ts`
   (`ProjectNexusIntegration.test.tsx`; `projectNexusOpen.test.tsx` renders the
-  opened target through the real conversation surface).
+  opened target through the real side chat and conversation surface;
+  `exactAgentSideChat.test.tsx` pins the identity, the 2 KiB fit, manifest
+  parity, tuple agreement on restore, retitle and the inspect scope;
+  `exactThreadSideChat.test.tsx` pins the thread pair, its fit and manifest
+  parity, pair agreement on restore, and the side conversation's fenced
+  reads and posts, linked-elsewhere state, reload and absent lane;
+  `projectFleetSideChat.manifest.test.tsx` opens and refocuses a linked
+  thread through the real manifest, activation and adapter). Thread route
+  fences: `plugins/lens.nexus/lens_nexus_plugin/backend.py`
+  (`_source_client`, `_captured_source`, `_check_captured_source`, the
+  captured `_IntegrationTransport`, `_topics_for`, `_ensure_captured_topic`)
+  and `bridge_models.py`, tested in `test_backend_routes.py` (bearer and
+  cookie, real HTTP transport mocked only: foreign and changed sources with
+  zero requests, post-read discard, one client for the description update,
+  no retry, topic carry-over and reader authority).
+- Comment delivery: adapter `makeLazyCommentDelivery` and
+  `readCommentDeliveryResult` (`registerManifestPlugins.test.tsx`, "project
+  integration comment delivery": activation and a frozen receipt, offered
+  only with a Fleet declaration and only for its kinds, malformed requests
+  refused before the provider, a missing bound delivery, a throw, a
+  rejection and unreadable answers as `unknown`, bounded reasons); Nexus
+  provider `sendProjectNexusComment` and `NexusUi.sendAgentDm`
+  (`plugins/lens.nexus/ui/projectNexusCommentDelivery.test.ts`, through the
+  real `NexusUi` with only `ctx.backend.invoke` faked); backend verb
+  `nexus.dm_agent` (`lens_nexus_plugin/tests/test_comment_dm.py`, through
+  the real `_IntegrationTransport` and `_post_json` with only the HTTP client
+  faked) and SDK `messages.dm_agent` (`tests/test_resources.py`).

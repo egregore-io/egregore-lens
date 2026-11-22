@@ -145,6 +145,12 @@ export interface LensProjectsRuntime {
   replyComment: typeof Domain.replyProjectPlanComment;
   resolveComment: typeof Domain.resolveProjectPlanComment;
   addResource: typeof Domain.addProjectResource;
+  /** Link a local directory (C44): host-validated, repo or folder decided by the host. */
+  linkFolder: typeof Domain.linkProjectFolder;
+  /** A linked repo's branches and worktrees (C44): read-only git on the host. */
+  repoBranches: typeof Domain.projectRepoBranches;
+  /** Assign or clear a linked agent on a linked repo or folder (C44). */
+  setWorkspaceOwner: typeof Domain.setProjectWorkspaceOwner;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
   addRuntimeLink: typeof Domain.addProjectRuntimeLink;
@@ -171,10 +177,18 @@ export interface LensActionItemsRuntime {
   updateTrack: typeof Domain.updateActionTrack;
   reorderTracks: typeof Domain.reorderActionTracks;
   deleteTrack: typeof Domain.deleteActionTrack;
+  /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
+  listDecisions: typeof Domain.listActionDecisions;
+  createDecision: typeof Domain.createActionDecision;
+  answerDecision: typeof Domain.answerActionDecision;
+  reopenDecision: typeof Domain.reopenActionDecision;
+  withdrawDecision: typeof Domain.withdrawActionDecision;
+  listDecisionEvents: typeof Domain.listActionDecisionEvents;
 }
 
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
+  listTaskSummaries: typeof Domain.listCommentTaskSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
   openThread: typeof Domain.openCommentThread;
@@ -184,6 +198,10 @@ export interface LensCommentsRuntime {
   listRecipients: typeof Domain.listCommentRecipients;
   addRecipient: typeof Domain.addCommentRecipient;
   removeRecipient: typeof Domain.removeCommentRecipient;
+  /** The user's Send: admit a saved comment for explicit thread recipients. */
+  admit: typeof Domain.admitComment;
+  /** Record a provider's returned evidence for one snapshot recipient. */
+  recordReceipt: typeof Domain.recordCommentReceipt;
 }
 
 export interface LensProfilesRuntime {

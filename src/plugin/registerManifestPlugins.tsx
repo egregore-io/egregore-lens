@@ -30,6 +30,17 @@ import { useSettings } from "@/stores/workbench/appChrome";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
+  createChatPaneBindingResolverLifetime,
+  getChatPaneBindingResolverRegistration,
+  type ChatPaneBindingResolverLifetime,
+} from "@/ui/workbench/protocol/chatPaneBinding";
+import {
+  bindProjectIntegrationSideOpener,
+  copyBoundedChatBinding,
+  openDeclaredSideSurface,
+  openProjectIntegrationSide,
+} from "./projectIntegrationSideOpen";
+import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
   type TerminalProvider,
@@ -56,9 +67,15 @@ import type {
   ProjectIntegrationBinding,
   ProjectActionItemsReadStatus,
   ProjectActionItemsSource,
+  ProjectCommentDeliveryInput,
+  ProjectCommentDeliveryResult,
+  ProjectCommentDeliverySource,
   ProjectFleetSource,
   ProjectIntegrationContribution,
+  ProjectIntegrationOpenInput,
+  ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
+  ProjectIntegrationSideOpenAck,
   ProjectRuntimeLinkActions,
   ProjectRuntimeLinkAddInput,
   ProjectRuntimeLinkRemoveInput,
@@ -73,6 +90,7 @@ import {
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { projectIntegrationTitle } from "@/ports/extensions/projectIntegrationTitle";
 import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
@@ -185,7 +203,74 @@ const activations = new Map<string, Activation>();
 const interopHandles = new Map<string, PluginInteropHandle>();
 const activationGenerations = new Map<string, object>();
 const activationCleanups = new Map<string, () => Promise<void>>();
+// C13 §1: each activation's chat resolver lifetime, kept apart from the
+// generation map so revoking it never suppresses the host's own error
+// publication. Revoked synchronously on every retirement path, before any
+// plugin cleanup is awaited; a missing or held deactivate cannot keep it.
+const resolverLifetimes = new Map<string, ChatPaneBindingResolverLifetime>();
 const listeners = new Set<() => void>();
+
+function revokeResolverLifetime(
+  pluginId: string,
+  lifetime: ChatPaneBindingResolverLifetime | undefined = resolverLifetimes.get(pluginId),
+): void {
+  lifetime?.revoke();
+  if (lifetime && resolverLifetimes.get(pluginId) === lifetime) {
+    resolverLifetimes.delete(pluginId);
+  }
+}
+
+// Host-driven plugin code still outstanding from earlier activations, per
+// plugin OBJECT: an activate() still running (with the host cleanup that
+// follows it) or a cleanup in progress. An activation of the SAME plugin
+// object (a reload that returns the same module) calls activate() only after
+// that object's earlier work settles, so its shared deactivate() (module-level
+// "current" disposer, the lens.nexus pattern) can never run after the
+// successor registered. A different plugin object does not wait. Work that
+// never settles keeps the same-object successor loading.
+type PluginWorkRecord = { readonly plugin: LensPlugin; readonly done: Promise<void> };
+const pluginLifecycleWork = new Map<string, Set<PluginWorkRecord>>();
+
+function trackPluginWork(pluginId: string, plugin: LensPlugin, work: Promise<unknown>): void {
+  const records = pluginLifecycleWork.get(pluginId) ?? new Set<PluginWorkRecord>();
+  pluginLifecycleWork.set(pluginId, records);
+  const record: PluginWorkRecord = {
+    plugin,
+    done: work.then(() => undefined, () => undefined),
+  };
+  records.add(record);
+  void record.done.then(() => {
+    records.delete(record);
+    if (records.size === 0 && pluginLifecycleWork.get(pluginId) === records) {
+      pluginLifecycleWork.delete(pluginId);
+    }
+  });
+}
+
+// A UI wait bound for a same-object successor, measured from when it starts
+// waiting. It does not cancel the predecessor, time out ordinary activation,
+// or let the successor start anyway: on expiry the still-current waiter
+// shows one error, and only an explicit retry tries again.
+const PREDECESSOR_WAIT_MS = 10_000;
+const PREDECESSOR_BUSY_MESSAGE =
+  "The previous plugin instance hasn't finished. Retry after it finishes, or restart Lens.";
+
+function waitForPredecessor(work: Promise<void>): Promise<"settled" | "expired"> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("expired"), PREDECESSOR_WAIT_MS);
+    void work.then(() => {
+      clearTimeout(timer);
+      resolve("settled");
+    });
+  });
+}
+
+function pendingWorkOfPlugin(pluginId: string, plugin: LensPlugin): Promise<void> | null {
+  const pending = [...(pluginLifecycleWork.get(pluginId) ?? [])]
+    .filter((record) => record.plugin === plugin)
+    .map((record) => record.done);
+  return pending.length > 0 ? Promise.all(pending).then(() => undefined) : null;
+}
 
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
 // SAME object until state changes (fresh objects loop the render).
@@ -313,6 +398,19 @@ export function PluginNavBridge() {
   useLayoutEffect(() => {
     reviewTarget.current = { navigation, openPluginAccessReview };
   }, [navigation, openPluginAccessReview]);
+  // C35 side-chat unit: the adapter's admitted side targets open here, in
+  // the right panel, and never reach navigation.
+  const sideLayout = useRef(layout);
+  useLayoutEffect(() => {
+    sideLayout.current = layout;
+  }, [layout]);
+  useEffect(
+    () =>
+      bindProjectIntegrationSideOpener((request) =>
+        openDeclaredSideSurface(sideLayout.current, request),
+      ),
+    [],
+  );
   // Binding identity belongs to this mounted shell, not its reactive nav value.
   useEffect(() => bindPluginAccessReviewNavigation((pair) => {
     reviewTarget.current.openPluginAccessReview(pair);
@@ -475,7 +573,12 @@ function wrapInvokeForDevProof(
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
 // events, chatPlane, sessions) behind the SAME PluginContext type — plugins
 // don't change.
-function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInteropHandle): PluginContext {
+function buildCtx(
+  manifest: PluginManifest,
+  binds: Binds,
+  interop: PluginInteropHandle,
+  resolverLifetime: ChatPaneBindingResolverLifetime,
+): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
     surfaceUserActionError(error, {
@@ -621,8 +724,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInterop
       ? createPluginStorage(manifest.id)
       : undefined,
     events: createPluginEvents(manifest.capabilities ?? []),
+    // C13 §1: every resolver is stamped with this plugin and THIS activation,
+    // fenced to the plugin's namespace, and lives only as long as the
+    // activation's resolver lifetime.
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
-      ? createChatPlaneContract()
+      ? createChatPlaneContract(resolverLifetime)
       : undefined,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
@@ -678,6 +784,12 @@ async function ensureActivated(
   const generation = {};
   activationGenerations.set(manifest.id, generation);
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  // A replaced activation (a retry never runs its cleanup) stops serving and
+  // admitting resolvers now; this activation gets its own lifetime.
+  revokeResolverLifetime(manifest.id);
+  const resolverLifetime = createChatPaneBindingResolverLifetime(manifest.id, generation);
+  resolverLifetimes.set(manifest.id, resolverLifetime);
+  const retireResolvers = () => revokeResolverLifetime(manifest.id, resolverLifetime);
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
   let plugin: LensPlugin | undefined;
@@ -687,11 +799,21 @@ async function ensureActivated(
   const cleanup = (): Promise<void> => {
     cleanupRequested = true;
     if (!moduleSettled || !plugin) return Promise.resolve();
-    return cleanupPromise ??= Promise.resolve().then(() => plugin!.deactivate?.()).catch(error => {
+    if (cleanupPromise) return cleanupPromise;
+    const owner = plugin;
+    cleanupPromise = Promise.resolve().then(() => owner.deactivate?.()).catch(error => {
       surfaceUserActionError(error, { area: "plugins", action: `${manifest.id}:deactivate`, message: "Plugin cleanup failed", toast: false });
     });
+    // A same-object successor waits for this cleanup, whichever path ran it.
+    trackPluginWork(manifest.id, owner, cleanupPromise);
+    return cleanupPromise;
   };
   activationCleanups.set(manifest.id, cleanup);
+  // This run's activation phase (activate + any host cleanup after it).
+  let finishRun: () => void = () => undefined;
+  const runFinished = new Promise<void>((resolve) => {
+    finishRun = resolve;
+  });
   setActivation(manifest.id, { status: "loading" });
   const binds: Binds = {
     surfaces: new Map(),
@@ -708,16 +830,36 @@ async function ensureActivated(
       );
     }
     const module = await loader();
-    if (!isCurrent()) return;
-    plugin = module.default;
-    const ctx = buildCtx(manifest, binds, interop);
+    if (!isCurrent()) { retireResolvers(); return; }
+    // Read once; the same object is activated and published as ready.
+    const activePlugin = module.default;
+    // Earlier work of this SAME plugin object finishes before activate().
+    const earlier = pendingWorkOfPlugin(manifest.id, activePlugin);
+    trackPluginWork(manifest.id, activePlugin, runFinished);
+    if (earlier) {
+      const outcome = await waitForPredecessor(earlier);
+      // A superseded waiter publishes nothing.
+      if (!isCurrent()) { retireResolvers(); return; }
+      if (outcome === "expired") {
+        // This run never activated: nothing of it is cleaned up and the
+        // predecessor is not cancelled. Its late completion cannot resume
+        // this run, and it is no longer current, so it publishes nothing.
+        retireResolvers();
+        void interop.retire({ failed: true }).catch(() => undefined);
+        console.error(`[plugin-gate] ${manifest.id}: ${PREDECESSOR_BUSY_MESSAGE}`);
+        setActivation(manifest.id, { status: "error", error: PREDECESSOR_BUSY_MESSAGE });
+        return;
+      }
+    }
+    plugin = activePlugin;
+    const ctx = buildCtx(manifest, binds, interop, resolverLifetime);
     try {
-      await plugin.activate(ctx);
+      await activePlugin.activate(ctx);
     } finally {
       moduleSettled = true;
       if (cleanupRequested) await cleanup();
     }
-    if (!isCurrent()) { await cleanup(); return; }
+    if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -777,9 +919,13 @@ async function ensureActivated(
     if (manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
       await interop.activate();
     }
-    if (!isCurrent()) { await cleanup(); return; }
-    setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
+    if (!isCurrent()) { retireResolvers(); await cleanup(); return; }
+    // Registration was admitted while activating; backing is served from here.
+    resolverLifetime.markReady();
+    setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
   } catch (error) {
+    // Close resolver admission and use before any plugin cleanup is awaited.
+    retireResolvers();
     const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
     await retirement;
@@ -787,11 +933,15 @@ async function ensureActivated(
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
+  } finally {
+    finishRun();
   }
 }
 
 async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   activationGenerations.delete(pluginId);
+  // Synchronously, before the plugin's (possibly held) cleanup is awaited.
+  revokeResolverLifetime(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -1286,6 +1436,90 @@ function snapshotAddInput(raw: unknown): ProjectRuntimeLinkAddInput {
   }) as unknown as ProjectRuntimeLinkAddInput;
 }
 
+// C35 open seat: bounds on a provider's open target params.
+const MAX_OPEN_TARGET_PARAMS = 32;
+const MAX_OPEN_TARGET_PARAM_KEY_LENGTH = 64;
+const MAX_OPEN_TARGET_PARAM_VALUE_LENGTH = 4096;
+
+type ProviderOpenRead =
+  | { ok: true; target: ProjectIntegrationOpenTarget }
+  | { ok: false; reason: string };
+
+/**
+ * Reads a provider's open result into host-owned plain values: each field
+ * exactly once, params by one key enumeration and one read per key. The
+ * provider's object is not kept. Throws propagate to the caller's containment.
+ */
+function readProviderOpenTarget(raw: unknown): ProviderOpenRead {
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, reason: "returned no target" };
+  }
+  const source = raw as Record<string, unknown>;
+  const extensionId = source.extensionId;
+  const surfaceId = source.surfaceId;
+  const params = source.params;
+  const title = source.title;
+  const chatBinding = source.chatBinding;
+  if (typeof extensionId !== "string" || typeof surfaceId !== "string") {
+    return { ok: false, reason: "returned a target without string extensionId and surfaceId" };
+  }
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    return { ok: false, reason: "returned a target whose params are not an object" };
+  }
+  const keys = Object.keys(params);
+  if (keys.length > MAX_OPEN_TARGET_PARAMS) {
+    return { ok: false, reason: `returned more than ${MAX_OPEN_TARGET_PARAMS} params` };
+  }
+  const entries: Array<[string, string]> = [];
+  for (const key of keys) {
+    if (!key || key.length > MAX_OPEN_TARGET_PARAM_KEY_LENGTH) {
+      return { ok: false, reason: "returned a param with an empty or over-long name" };
+    }
+    const value = (params as Record<string, unknown>)[key];
+    if (typeof value !== "string") {
+      return { ok: false, reason: "returned a non-string param" };
+    }
+    if (value.length > MAX_OPEN_TARGET_PARAM_VALUE_LENGTH) {
+      return { ok: false, reason: "returned an over-long param value" };
+    }
+    entries.push([key, value]);
+  }
+  // The existing title rule (plain, bounded text; unusable means none).
+  const boundedTitle = projectIntegrationTitle(title);
+  // Side target: copied once into bounded plain values (C35 side-chat unit).
+  let boundedBinding: ProjectIntegrationOpenTarget["chatBinding"];
+  if (chatBinding !== undefined) {
+    const copied = copyBoundedChatBinding(chatBinding);
+    if (!copied.ok) return { ok: false, reason: copied.reason };
+    boundedBinding = copied.binding;
+  }
+  return {
+    ok: true,
+    target: {
+      extensionId,
+      surfaceId,
+      params: Object.fromEntries(entries),
+      ...(boundedTitle ? { title: boundedTitle } : {}),
+      ...(boundedBinding ? { chatBinding: boundedBinding } : {}),
+    },
+  };
+}
+
+/**
+ * The binding's resolver must be registered, ready and stamped by the host
+ * with THIS plugin and its current activation (C13 §1); read from the
+ * registry only, never by calling the resolver.
+ */
+function resolverOwnedByCurrentActivation(pluginId: string, resolverId: string): boolean {
+  const registration = getChatPaneBindingResolverRegistration(resolverId);
+  return (
+    registration !== null &&
+    registration.ready &&
+    registration.owner?.pluginId === pluginId &&
+    registration.owner.activation === activationGenerations.get(pluginId)
+  );
+}
+
 function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
   if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkRemoveInput;
   return Object.freeze({ id: (raw as Record<string, unknown>).id }) as ProjectRuntimeLinkRemoveInput;
@@ -1297,6 +1531,99 @@ function makeLazyProjectIntegration(
   entries: PluginEntries,
 ): ProjectIntegrationContribution {
   const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+  const declaredSurfaces = manifest.contributes?.surfaces ?? [];
+  const declaredSurfaceIds = new Set(declaredSurfaces.map((surface) => surface.id));
+  const declaredMainSurfaceIds = new Set(
+    declaredSurfaces.filter((surface) => surface.slot === "main").map((surface) => surface.id),
+  );
+  // C35 side-chat unit: the provider's OWN declared right-slot surfaces and
+  // the params each one restores; nothing else is admitted as a side target.
+  const declaredRightSurfaceParams = new Map(
+    declaredSurfaces
+      .filter((surface) => surface.slot === "right")
+      .map((surface) => [surface.id, new Set(surface.restorableParams ?? [])] as const),
+  );
+  // C35: ONE host-owned, visible report per refused open; the caller gets
+  // null and opens, records and reports nothing.
+  // The report carries only host-owned, bounded text: a fixed reason and the
+  // manifest's own ids. No provider value (a thrown value, an id it named) is
+  // passed to the reporter, formatted, logged or kept.
+  const refuseOpen = (reason: string): null => {
+    surfaceUserActionError(
+      new Error(`[plugin-gate] ${manifest.id}: project integration "${integration.id}" open ${reason}.`),
+      {
+        area: "plugins",
+        action: `${manifest.id}:projectIntegrations.open`,
+        message: `${manifest.name}: could not open ${integration.title}`,
+        details: { integrationId: integration.id, reason },
+      },
+    );
+    return null;
+  };
+  const RETIRED = "was retired or replaced";
+  const openReadyProvider = (
+    activation: Activation & { status: "ready" },
+    input: ProjectIntegrationOpenInput,
+  ): ProjectIntegrationOpenTarget | ProjectIntegrationSideOpenAck | null => {
+    const bindings = activation.binds.projectIntegrations;
+    // A host Map read; no provider code runs.
+    const binding = bindings.get(integration.id);
+    // The exact activation and binding, from host state only.
+    const live = () =>
+      isCurrentActivation(manifest.id, activation) && bindings.get(integration.id) === binding;
+    // (1) Before touching the provider at all (a held unload keeps the
+    // activation published as ready after its generation is gone).
+    if (!live()) return refuseOpen(RETIRED);
+    if (!binding) return refuseOpen("has no bound integration");
+    let open: unknown;
+    try {
+      open = binding.open;
+    } catch {
+      return refuseOpen("could not be read");
+    }
+    // (2) After acquiring the method, before invoking it.
+    if (!live()) return refuseOpen(RETIRED);
+    if (typeof open !== "function") return refuseOpen("has no bound open");
+    let raw: unknown;
+    try {
+      raw = Reflect.apply(open, binding, [input]);
+    } catch {
+      return refuseOpen("threw");
+    }
+    // (3) After the call, before its result is inspected.
+    if (!live()) return refuseOpen(RETIRED);
+    let read: ProviderOpenRead;
+    try {
+      read = readProviderOpenTarget(raw);
+    } catch {
+      return refuseOpen("returned a target that could not be read");
+    }
+    // (4) After every read of the target.
+    if (!live()) return refuseOpen(RETIRED);
+    if (!read.ok) return refuseOpen(read.reason);
+    const target = read.target;
+    if (target.extensionId !== manifest.id) return refuseOpen("named another extension");
+    if (!declaredSurfaceIds.has(target.surfaceId)) return refuseOpen("named an undeclared surface");
+    const { chatBinding, ...openTarget } = target;
+    if (chatBinding) {
+      // Side target: the host opens it in the right panel and acknowledges.
+      const restorable = declaredRightSurfaceParams.get(target.surfaceId);
+      if (!restorable) return refuseOpen("named a chat binding for a surface outside the right panel");
+      if (Object.keys(target.params).some((key) => !restorable.has(key))) {
+        return refuseOpen("named a param its side surface does not restore");
+      }
+      if (!resolverOwnedByCurrentActivation(manifest.id, chatBinding.resolverId)) {
+        return refuseOpen("named a chat resolver its activation does not own");
+      }
+      const outcome = openProjectIntegrationSide({ ...openTarget, chatBinding });
+      if (outcome.status === "refused") return refuseOpen(outcome.reason);
+      return outcome;
+    }
+    if (!declaredMainSurfaceIds.has(target.surfaceId)) {
+      return refuseOpen("named a surface that is not a main surface");
+    }
+    return openTarget;
+  };
   // The write capability comes from the validated manifest closure only; a
   // binding cannot add or widen it.
   const declaredWriteKinds = integration.runtimeLinks?.write;
@@ -1310,6 +1637,20 @@ function makeLazyProjectIntegration(
     ? Object.freeze({
         kinds: Object.freeze([...integration.fleet.kinds]),
         label: integration.fleet.label,
+      })
+    : undefined;
+  const projectManagerDeclaration = integration.projectManagerKind
+    ? Object.freeze({
+        kinds: Object.freeze([integration.projectManagerKind]),
+        capture() {
+          const activation = getActivation(manifest.id);
+          if (activation.status !== "ready" || !isCurrentActivation(manifest.id, activation)) return null;
+          const bindings = activation.binds.projectIntegrations;
+          const binding = bindings.get(integration.id);
+          return binding
+            ? () => isCurrentActivation(manifest.id, activation) && bindings.get(integration.id) === binding
+            : null;
+        },
       })
     : undefined;
 
@@ -1349,11 +1690,15 @@ function makeLazyProjectIntegration(
     title: integration.title,
     goToLabel: integration.goToLabel,
     ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
+    ...(projectManagerDeclaration ? { projectManagerDeclaration } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
       activate: () => void ensureActivated(manifest, entries),
       retry: () => {
+        // C13 §1: the outgoing activation's resolvers stop BEFORE anyone hears
+        // "idle" (listeners run inline and may throw).
+        revokeResolverLifetime(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -1361,17 +1706,19 @@ function makeLazyProjectIntegration(
     },
     actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
     ...(fleetDeclaration
-      ? { fleetDeclaration, fleet: makeLazyProjectFleet(manifest, integration.id, entries) }
+      ? {
+          fleetDeclaration,
+          fleet: makeLazyProjectFleet(manifest, integration.id, entries),
+          // Comment delivery goes only to the declared Fleet kinds.
+          commentDelivery: makeLazyCommentDelivery(manifest, integration.id, entries, fleetDeclaration.kinds),
+        }
       : {}),
     Render: ManifestProjectIntegration,
     open: (input) => {
       const activation = getActivation(manifest.id);
-      if (activation.status === "ready") {
-        const target = activation.binds.projectIntegrations
-          .get(integration.id)
-          ?.open(input);
-        if (target) return target;
-      }
+      // A ready provider's output is admitted or refused; it never falls
+      // back to the provider's home.
+      if (activation.status === "ready") return openReadyProvider(activation, input);
       // Not ready: open the provider's own home. The opaque selectedId is
       // never forwarded as a target, so nothing substitutes for the provider.
       return {
@@ -1494,6 +1841,133 @@ function makeLazyProjectActionItems(
   };
 }
 
+// C35/C40 comment delivery: bounds of the host's request and of a provider answer.
+const COMMENT_MESSAGE_MAX = 20_000;
+const COMMENT_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const DELIVERY_REASON_MAX = 300;
+const DELIVERY_MESSAGE_ID_MAX = 256;
+// Unicode category Cc.
+const DELIVERY_CONTROL = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function deliveryOutcome(
+  status: "refused" | "unknown",
+  reason: string,
+): ProjectCommentDeliveryResult {
+  return Object.freeze({ status, reason });
+}
+
+/**
+ * The provider's answer, read once into plain values. Only `accepted` with a
+ * bounded message id is a receipt; `refused` and `unknown` keep the
+ * provider's words, single-line and bounded (else a host-owned reason). Anything
+ * else may have been sent, so it is `unknown`; nothing is ever fabricated.
+ */
+function readCommentDeliveryResult(raw: unknown, name: string): ProjectCommentDeliveryResult {
+  const lost = deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+  if (!raw || typeof raw !== "object") return lost;
+  const status: unknown = (raw as { status?: unknown }).status;
+  if (status === "accepted") {
+    const messageId: unknown = (raw as { messageId?: unknown }).messageId;
+    if (
+      typeof messageId === "string" &&
+      messageId.trim() &&
+      messageId.length <= DELIVERY_MESSAGE_ID_MAX &&
+      !messageId.match(DELIVERY_CONTROL)
+    ) {
+      return Object.freeze({ status: "accepted", messageId });
+    }
+    return lost;
+  }
+  if (status === "refused" || status === "unknown") {
+    const reason: unknown = (raw as { reason?: unknown }).reason;
+    const words =
+      typeof reason === "string" ? reason.replace(DELIVERY_CONTROL, " ").replace(/\s+/g, " ").trim() : "";
+    if (!words) {
+      return status === "refused" ? deliveryOutcome("refused", `${name} did not send the message.`) : lost;
+    }
+    return deliveryOutcome(
+      status,
+      words.length > DELIVERY_REASON_MAX ? `${words.slice(0, DELIVERY_REASON_MAX - 1)}…` : words,
+    );
+  }
+  return lost;
+}
+
+/**
+ * The provider's comment delivery, reachable before activation (C35, C40).
+ * Host checks run before the provider is touched: the link kind must be one
+ * of the manifest's Fleet kinds, the message non-blank and bounded, the key
+ * bounded. Sending activates the plugin (as a Fleet refresh does), then calls
+ * the CURRENT activation's bound `commentDelivery.send` with a frozen copy of
+ * the request. A provider that is not ready, binds no delivery, or is
+ * replaced before the call is refused with a host-owned reason (nothing was
+ * sent). A throw or rejection after the call may have sent: `unknown`, with
+ * no provider value kept. The answer is read once (`readCommentDeliveryResult`).
+ */
+function makeLazyCommentDelivery(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+  kinds: readonly string[],
+): ProjectCommentDeliverySource {
+  const declared = new Set(kinds);
+  const name = manifest.name || manifest.id;
+  return Object.freeze({
+    send: async (input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult> => {
+      let request: ProjectCommentDeliveryInput;
+      try {
+        const link = input?.link;
+        const message = input?.message;
+        const idempotencyKey = input?.idempotencyKey;
+        if (!link || typeof link !== "object" || typeof link.kind !== "string" || !declared.has(link.kind)) {
+          return deliveryOutcome("refused", `${name} does not deliver comments to this link.`);
+        }
+        if (typeof message !== "string" || !message.trim() || message.length > COMMENT_MESSAGE_MAX) {
+          return deliveryOutcome("refused", "The message is empty or too long.");
+        }
+        if (typeof idempotencyKey !== "string" || !COMMENT_KEY.test(idempotencyKey)) {
+          return deliveryOutcome("refused", "The delivery key is not valid.");
+        }
+        request = Object.freeze({ link: Object.freeze({ ...link }), message, idempotencyKey });
+      } catch {
+        return deliveryOutcome("refused", "The delivery request could not be read.");
+      }
+      try {
+        await ensureActivated(manifest, entries);
+      } catch {
+        return deliveryOutcome("refused", `${name} is not connected.`);
+      }
+      const activation = getActivation(manifest.id);
+      if (activation.status !== "ready") return deliveryOutcome("refused", `${name} is not connected.`);
+      const bindings = activation.binds.projectIntegrations;
+      const binding = bindings.get(integrationId);
+      const live = () =>
+        isCurrentActivation(manifest.id, activation) && bindings.get(integrationId) === binding;
+      let source: unknown;
+      let send: unknown;
+      try {
+        source = binding?.commentDelivery;
+        send = source && typeof source === "object" ? (source as { send?: unknown }).send : undefined;
+      } catch {
+        return deliveryOutcome("refused", `${name} cannot send comments.`);
+      }
+      if (typeof send !== "function") return deliveryOutcome("refused", `${name} cannot send comments.`);
+      if (!live()) return deliveryOutcome("refused", `${name} was restarted; nothing was sent.`);
+      let raw: unknown;
+      try {
+        raw = await Reflect.apply(send, source, [request]);
+      } catch {
+        return deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+      }
+      try {
+        return readCommentDeliveryResult(raw, name);
+      } catch {
+        return deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+      }
+    },
+  });
+}
+
 function boundProjectFleet(
   pluginId: string,
   integrationId: string,
@@ -1542,6 +2016,18 @@ function makeLazyProjectFleet(
       const rows = await source.refresh(links);
       if (isCurrentActivation(manifest.id, activation)) return rows;
       return safeSnapshot(usable(), links);
+    },
+    // Optional read (C35 agent working directories): forwarded only to the
+    // CURRENT activation's source; a read that outlived it returns null, so
+    // a retired provider's paths never reach the host.
+    workdirs: async (links) => {
+      await ensureActivated(manifest, entries);
+      const activation = getActivation(manifest.id);
+      const source = usable();
+      const read = source?.workdirs;
+      if (typeof read !== "function") return null;
+      const rows = await read.call(source, links);
+      return isCurrentActivation(manifest.id, activation) ? rows : null;
     },
     subscribe: (listener) => {
       let source: ProjectFleetSource | undefined;
@@ -1787,6 +2273,9 @@ export function registerManifestPlugins(options?: {
 
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
+  for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
+  resolverLifetimes.clear();
+  pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();
   for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);

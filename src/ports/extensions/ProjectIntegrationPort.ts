@@ -1,9 +1,12 @@
 import type { ComponentType } from "react";
 import type {
+  ActionDecision,
+  ActionDecisionsListResult,
   PersistedActionItem,
   ProjectRuntimeLink,
   ProjectRuntimeLinkMetadataValue,
 } from "@/runtime/types/projects";
+import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
 export type ProjectIntegrationId = "action-board" | "nexus";
@@ -33,6 +36,62 @@ export type ProjectActionItemsSource = {
    * it is never read as `current`.
    */
   readStatus?(): ProjectActionItemsReadStatus | undefined;
+};
+
+/** Scope of the dashboard's "Needs you" panel. `all`: every open decision, with or without a project. */
+export type ProjectDecisionsScope =
+  | Readonly<{ kind: "all" }>
+  | Readonly<{ kind: "project"; projectId: string }>;
+
+/**
+ * Ownership token AND the only read capability (C35 "Decisions source").
+ * The HOST builds it per capture: the runtime-bound reader from the host
+ * door, the scope, the page size and the provider contribution it was built
+ * for. Object identity is the generation. A new runtime binding, scope or
+ * registry capture gets a new object, never matched by value, so project
+ * 1 -> 2 -> 1 never revives 1. `readFirstPage` reads the FIRST page of OPEN
+ * decisions in `scope` with `limit` rows. It takes no argument, so a
+ * provider cannot widen the scope, the state or the page.
+ */
+export type ProjectDecisionsOwner = Readonly<{
+  scope: ProjectDecisionsScope;
+  /** Host constant; C43 allows 1..100. */
+  limit: number;
+  readFirstPage(): Promise<ActionDecisionsListResult>;
+}>;
+
+export type ProjectDecisionsSnapshot =
+  | Readonly<{ owner: ProjectDecisionsOwner; state: "loading" }>
+  /** No read has succeeded for this owner. The count is UNKNOWN. */
+  | Readonly<{ owner: ProjectDecisionsOwner; state: "failed"; error: string }>
+  | Readonly<{
+      owner: ProjectDecisionsOwner;
+      /** `stale`: the latest re-read failed. These are the last rows and total read. */
+      state: "current" | "stale";
+      /** The first page as the backend returned it: `D-<n>` ascending, at most `owner.limit` rows, all `open`. */
+      decisions: readonly ActionDecision[];
+      /** `counts.open` of the SAME response: the backend's true total for the scope. */
+      openTotal: number;
+      /** Epoch ms of the read that produced `decisions` and `openTotal`. */
+      readAt: number;
+      /** Present only when `state` is `stale`: the backend's words. */
+      error?: string;
+    }>;
+
+/**
+ * Open decisions for the Projects dashboard (C43 data, C38 listener).
+ * Read-only. Host-only: not part of ProjectIntegrationBinding.
+ */
+export type ProjectDecisionsSource = {
+  /**
+   * Retains the store's one change listener. Reads `owner` now and on every
+   * change while subscribed. The returned unsubscribe is idempotent.
+   */
+  subscribe(owner: ProjectDecisionsOwner, listener: () => void): () => void;
+  /** `null` when `owner` is not subscribed. Never another owner's data. */
+  getSnapshot(owner: ProjectDecisionsOwner): ProjectDecisionsSnapshot | null;
+  /** One more coalesced read for a subscribed owner (Retry). The outcome arrives through `subscribe`. */
+  refresh(owner: ProjectDecisionsOwner): void;
 };
 
 /**
@@ -167,7 +226,27 @@ export type ProjectFleetSource = {
   refresh(
     links: readonly ProjectIntegrationRuntimeLink[],
   ): Promise<readonly ProjectFleetLinkRow[] | null>;
+  /**
+   * Optional (C35 "Agent working directories", C44 repo branches): the
+   * working directory the provider REPORTS for each linked target's current
+   * session, read once per call on demand (the project page's branch list
+   * when it is opened or refreshed). Same links as `refresh`; the host admits
+   * only rows whose `linkId` is one of them, with an absolute path. No
+   * poller and no cache. `null`: the provider cannot say now.
+   */
+  workdirs?(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectAgentWorkdir[] | null>;
 };
+
+/**
+ * A linked target's reported working directory. Evidence of where its
+ * current session was started, not proof that it is still working there.
+ */
+export type ProjectAgentWorkdir = Readonly<{
+  linkId: string;
+  path: string;
+}>;
 
 /**
  * Which runtime link kinds are Fleet members and how to label them, e.g.
@@ -180,6 +259,35 @@ export type ProjectFleetDeclaration = Readonly<{
   label: string;
 }>;
 
+/**
+ * One comment delivery (C40) to one linked agent: `link` is one of the
+ * captured project's current runtime links of the integration's declared
+ * Fleet kinds; `message` is the exact plain text the comments backend
+ * composed (C39); `idempotencyKey` is stable per admitted recipient, so a
+ * retry never sends twice. Frozen plain data.
+ */
+export type ProjectCommentDeliveryInput = Readonly<{
+  link: ProjectIntegrationRuntimeLink;
+  message: string;
+  idempotencyKey: string;
+}>;
+
+/**
+ * - `accepted`: the provider's bus acknowledged it; `messageId` is the receipt.
+ * - `refused`: nothing was sent; `reason` says why, in plain words.
+ * - `unknown`: it may have been sent; a retry with the same key is safe.
+ * The host reads the provider's answer once into this frozen shape; anything
+ * else (a throw, a rejection, no message id) is `unknown`.
+ */
+export type ProjectCommentDeliveryResult =
+  | Readonly<{ status: "accepted"; messageId: string }>
+  | Readonly<{ status: "refused" | "unknown"; reason: string }>;
+
+/** A provider's operator send to the agents it links (comment deliveries). */
+export type ProjectCommentDeliverySource = {
+  send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
+};
+
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
@@ -188,6 +296,34 @@ export type ProjectIntegrationRenderProps = {
   onSelect(id: string): void;
   /** Present only for an integration whose manifest declares runtime link writes. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
+};
+
+/**
+ * Props of a provider's full view of ONE project, mounted by the project
+ * page in its own tab (C35 "Project view"). The view is locked to
+ * `projectId`; `projectName` is display only. `openItemId`: an item to show
+ * when the tab opens (the Overview panel's selection), or none.
+ */
+export type ProjectIntegrationProjectViewProps = {
+  projectId: string;
+  projectName: string;
+  openItemId?: string | null;
+};
+
+/**
+ * Props of a provider's controls in its Overview panel's header (C35
+ * "Panel views"), drawn by the host between the panel's title (or expand
+ * control) and Go to. `mode` is the panel's current form.
+ */
+export type ProjectIntegrationHeaderControlsProps = {
+  projectId: string;
+  mode: "summary" | "expanded";
+  /**
+   * Host-only hint, present when the project page has the provider's own
+   * tab (its `ProjectView`): selects that tab, as Go to does, with no
+   * selection. The provider sets up its own view state first.
+   */
+  openProjectView?(): void;
 };
 
 export type ProjectIntegrationOpenTarget = {
@@ -202,7 +338,25 @@ export type ProjectIntegrationOpenTarget = {
    * absent means the surface's own label, as before.
    */
   title?: string;
+  /**
+   * Side target (C35 side-chat unit): the chat binding of the provider's OWN
+   * declared right-slot surface. The host copies it as bounded plain data
+   * (at most 2 KiB UTF-8 serialized), checks its resolver is registered by
+   * the provider's current activation, opens the surface in the right panel
+   * itself and acknowledges. Never allowed on a main target.
+   */
+  chatBinding?: ChatPaneBinding;
 };
+
+/**
+ * The host's acknowledgement of a side open: the right panel now shows the
+ * target as its active tab, either newly opened or an existing tab of the
+ * same binding refocused. Only the host creates it.
+ */
+export type ProjectIntegrationSideOpenAck = Readonly<{
+  status: "opened" | "refocused";
+  surfaceId: string;
+}>;
 
 export type ProjectIntegrationOpenInput = {
   projectId: string;
@@ -235,14 +389,48 @@ export type ProjectIntegrationContribution = {
   goToLabel: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Host-only; only the bundled Action Board supplies it. */
+  decisions?: ProjectDecisionsSource;
+  /**
+   * Host-only: the provider's full view of one project for the project
+   * page's tab, with its own per-instance state. Only the bundled Action
+   * Board supplies it; with it, the page's "Go to" selects that tab.
+   */
+  ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>;
+  /**
+   * Host-only: the provider's controls in its Overview panel's header (the
+   * Action Board's view switch). Only the bundled Action Board supplies it.
+   */
+  HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
   fleetDeclaration?: ProjectFleetDeclaration;
+  /** Host-owned eligibility and currency check for an explicit project manager choice. */
+  projectManagerDeclaration?: Readonly<{
+    kinds: readonly string[];
+    capture(): (() => boolean) | null;
+  }>;
   /** Provider's Fleet projection for the declared kinds. */
   fleet?: ProjectFleetSource;
+  /**
+   * Comment delivery to the declared Fleet kinds (C35, C40). On a
+   * contribution it is host-adapted: present only with a manifest Fleet
+   * declaration, fenced by kind, request and activation, answers read once.
+   */
+  commentDelivery?: ProjectCommentDeliverySource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
-  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
+  /**
+   * The host's open seat. A target (no `status`) is a main target: the
+   * caller turns it into canonical navigation. An acknowledgement means the
+   * host itself opened or refocused a side target: the caller navigates
+   * nothing and is done. `null` means the host refused the provider's
+   * output and has already reported that failure: the caller opens and
+   * records nothing, and reports nothing more.
+   */
+  open(
+    input: ProjectIntegrationOpenInput,
+  ): ProjectIntegrationOpenTarget | ProjectIntegrationSideOpenAck | null;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 
@@ -255,7 +443,15 @@ export type ProjectIntegrationBinding = Omit<
   | "goToLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
->;
+  | "projectManagerDeclaration"
+  | "decisions"
+  | "ProjectView"
+  | "HeaderControls"
+  | "open"
+> & {
+  /** The provider's own open always returns a target; only the host refuses. */
+  open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
+};
 
 export type ProjectIntegrationRegistry =
   ExtensionCapabilityRegistry<ProjectIntegrationContribution>;

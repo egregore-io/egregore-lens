@@ -1,5 +1,5 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useId, useMemo, useRef, type ReactNode } from "react";
 import type {
   ProjectIntegrationOpenInput,
   ProjectIntegrationOpenTarget,
@@ -22,9 +22,24 @@ export type ProjectIntegrationBentoProps = {
   selection?: "item" | "runtime-link";
   /** Forwarded only when the contribution declares `runtimeLinkWrite`. */
   runtimeLinkActions?: ProjectRuntimeLinkActions;
+  headerAction?: ReactNode;
   onSelect(id: string): void;
-  onToggle(): void;
+  /**
+   * The host's expand and collapse. Absent: the host's layout fixes the
+   * form (the Overview's widget slots give the Action Board the main area
+   * and Agents and threads the rail): the title is the section's heading,
+   * there is no expand control and Escape is left to the content.
+   */
+  onToggle?(): void;
+  /** Host controls at the end of the header (the Overview's edit mode: remove). */
+  headerEnd?: ReactNode;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
+  /**
+   * The project page's own place for this integration (its tab). When given,
+   * "Go to" calls it with the selection instead of opening the provider's
+   * surface, so the page never navigates away.
+   */
+  onGoTo?(selectedId: string | null): void;
 };
 
 function projectOpenInput(
@@ -51,17 +66,30 @@ export function ProjectIntegrationBento({
   selectedId,
   selection = "item",
   runtimeLinkActions,
+  headerAction,
   onSelect,
   onToggle,
   onNavigate,
+  onGoTo,
+  headerEnd,
 }: ProjectIntegrationBentoProps) {
   const expandRef = useRef<HTMLButtonElement | null>(null);
+  const titleId = useId();
   // Only this project's links reach the provider, for display and for open.
   const projectLinks = useMemo(
     () => runtimeLinks.filter((link) => link.project_id === projectId),
     [projectId, runtimeLinks],
   );
   const openInput = projectOpenInput(selection, projectId, selectedId, projectLinks);
+  // Selecting a runtime link row opens it at once, but only as a side target
+  // the host opened or refocused: a row never moves the dashboard out of the
+  // centre. `null` means the host refused and already reported it.
+  const select = (id: string) => {
+    onSelect(id);
+    if (selection !== "runtime-link" || state.status !== "ready") return;
+    const input = projectOpenInput(selection, projectId, id, projectLinks);
+    if (input && id) state.contract.open(input);
+  };
   const writer =
     state.status === "ready" && state.contract.runtimeLinkWrite
       ? runtimeLinkActions
@@ -77,10 +105,13 @@ export function ProjectIntegrationBento({
     <section
       className="lens-project-integration-bento"
       data-expanded={expanded || undefined}
+      data-slotted={onToggle ? undefined : "true"}
       data-status={state.status}
       data-testid="project-integration-bento"
+      aria-labelledby={onToggle ? undefined : titleId}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && expanded) {
+        // An Escape the content already handled (its open task, a picker) is not ours.
+        if (onToggle && event.key === "Escape" && expanded && !event.defaultPrevented) {
           event.preventDefault();
           expandRef.current?.focus();
           onToggle();
@@ -88,31 +119,56 @@ export function ProjectIntegrationBento({
       }}
     >
       <header className="lens-project-integration-header">
-        <button
-          ref={expandRef}
-          type="button"
-          className="lens-project-integration-expand"
-          aria-expanded={expanded}
-          aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
-          onClick={onToggle}
-          disabled={state.status !== "ready"}
-        >
-          <span>{title}</span>
-          <ChevronDown aria-hidden="true" />
-        </button>
+        {onToggle ? (
+          <button
+            ref={expandRef}
+            type="button"
+            className="lens-project-integration-expand"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "Collapse" : "Expand"} ${title}`}
+            onClick={onToggle}
+            disabled={state.status !== "ready"}
+          >
+            <span>{title}</span>
+            <ChevronDown aria-hidden="true" />
+          </button>
+        ) : (
+          <h2 id={titleId} className="lens-project-integration-title">
+            {title}
+          </h2>
+        )}
+        {state.status === "ready" && state.contract.HeaderControls ? (
+          <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
+            <state.contract.HeaderControls
+              projectId={projectId}
+              mode={expanded ? "expanded" : "summary"}
+              {...(onGoTo ? { openProjectView: () => onGoTo(null) } : {})}
+            />
+          </RegionErrorBoundary>
+        ) : null}
+        {headerAction}
         {state.status === "ready" && (
           <button
             type="button"
             className="lens-project-integration-goto"
             disabled={openInput === null}
             onClick={() => {
-              if (openInput) onNavigate(state.contract.open(openInput));
+              if (onGoTo) {
+                onGoTo(selectedId);
+                return;
+              }
+              if (!openInput) return;
+              // null: the host refused and already reported it. An
+              // acknowledgement: the host opened a side target itself.
+              const result = state.contract.open(openInput);
+              if (result && !("status" in result)) onNavigate(result);
             }}
           >
             {state.contract.goToLabel}
             <ArrowUpRight aria-hidden="true" />
           </button>
         )}
+        {headerEnd}
       </header>
       <div className="lens-project-integration-body">
         {state.status === "ready" ? (
@@ -125,7 +181,7 @@ export function ProjectIntegrationBento({
               projectId={projectId}
               runtimeLinks={projectLinks}
               selectedId={selectedId}
-              onSelect={onSelect}
+              onSelect={select}
               {...(writer ? { runtimeLinkActions: writer } : {})}
             />
           </RegionErrorBoundary>

@@ -115,8 +115,8 @@ than inferring durable offline state.
 | C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/developer/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
-| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. |
-| C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Indigo | Indigo | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. |
+| C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. Plugin resolvers (`ctx.chatPlane`) are host-stamped with the plugin id and the current activation, fenced to `<pluginId>.<name>` (dot-free name) at registration, read once and refused loudly from a retired activation; each activation has a host-owned resolver lifetime (register while activating, serve backing only once ready, revoked synchronously on deactivation, retry, failure or supersession before any plugin cleanup, removing exactly its entries; results from a call that retired or replaced itself are dropped; a retry revokes before publishing idle; an activation of the same plugin object calls `activate()` only after that object's earlier activate and cleanup have finished, an object-identity guarantee, and a different module object does not wait; that wait is a 10 s UI bound from when it starts, after which only the current waiter shows one error and only an explicit retry tries again); duplicates fail loud; each disposer removes only its own entry, once; built-in registration and restore policy unchanged (`chatPaneBinding.ts`, `chat-plane.ts`, `registerManifestPlugins.tsx` + tests). |
+| C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Indigo | Indigo | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. A pick that resolves to an existing pane focuses it; a genuine refocus keeps the pane's title, a retarget (different params, session or binding) takes the entry's (I9). |
 | C15 | Settings contributions and left rail | [settings.md](./settings.md) | Indigo | Indigo | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Indigo | Indigo | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
 | C17 | ContextScopeBinding / execution context scope | [context-scope-binding.md](./context-scope-binding.md) | Indigo | Indigo | 🟩 ENFORCED | 🟩 ENFORCED — opaque fixed/scope context refs, C8 per-open + C1 persisted carrier, five fail-loud compatibility doors (materialize, rehydrate, render, morph, refresh), picker materialization, scaffold/explorer resolution with no ambient session fallback, and split/float/dock/plugin pass-through. Distinct from C16 `PaneContextBinding`; can resolve scaffold/terminal targets but never chat routing, tab identity, navigation identity, or workbench dedupe. |
@@ -137,13 +137,17 @@ than inferring durable offline state.
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Owner | Bravo | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Owner | Bravo | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
 | C34 | Plugin discovery and invocation | [plugin-interop.md](./plugin-interop.md) | Owner | Bravo | 🟠 IN BUILD | Declared operations, host grants, bounded dispatch, Uses/interface controls; explicit caller-scoped reviewAccess navigation, public forward-compatible errors, and strict linked-plugin dev roots. TypeScript/Python IPC and mounted Settings gates; live desktop verification pending. |
-| C35 | Project runtime-link write port | [project-runtime-link-port.md](./project-runtime-link-port.md) | triage | triage | 🟠 IN BUILD | Manifest-declared `runtimeLinks.write` kinds; kernel adapter strips `runtimeLinkActions` from non-declaring integrations and fences by activation; host stamps registry plugin id + integration id (ownership, not installation identity or a grant), kind fence, raw-locator checks, bounded receipt/refusal union (`retired` carries `committed`, `unknown` never retried), commit-time project-view fence (insertion effect, first child) and a sequenced detail reader; `open` gets project-scoped `runtimeLinks`, Nexus selection is a link id validated by the host, no not-ready target fallback. Nexus provider links agents by `(gatewayUrl, agentId)` and opens agent links in exact session mode, the receiving pane stays on its captured Gateway (requirement, implemented), stored thread links are listed but not opened; manifest-declared `fleet` kinds project linked agents into the project Fleet (discriminated rows, host-admitted by link id, stored-label fallback; provider `detail` or declared label, state word only when not online); optional display-only `title` on open targets; the shared delete core maintains the C41 project manager designation (trusted-only `promotion`). TS adapter/host/Bento/dashboard/provider tests; thread linking, thread source fencing and running-app verification pending. |
-| C36 | Surface header descriptor | [surface-header-descriptor.md](./surface-header-descriptor.md) | triage | triage | 🟠 IN BUILD | A surface declares `"header": "descriptor"` (manifest) or `header: "descriptor"` + `headerFactory` (bundled) and supplies an instance-bound factory; the host renders the bounded descriptor (title, glyph or identicon leading, subtitle, status) through the H0 extension fallback title seat, after explicit `HeaderControls`. Declaration, both-way gates, registration conflict gate, commit-owned per-instance handle host (retarget, StrictMode, shared pane, deactivation/retry, isolation) and the kernel identicon primitive on `@lens/plugin` implemented with TS tests; first consumer: the Nexus conversation surface (name, identicon, harness, presence from the exact captured `{gatewayUrl, agentId, sessionId}`; threads/DMs title only). Running-app verification pending. |
-| C37 | Action Board store | [action-board-store.md](./action-board-store.md) | triage | triage | 🟠 IN BUILD | Non-rebuildable product tables in the Lens store (`ui-cache.sqlite3`, same file as `projects`/`action_items`): additive transactional per-connection migration (`action_board_schema.py`), membership checked in code inside `BEGIN IMMEDIATE` writes (no FK). Tracks: per-project, bounded name/summary, active/archived, atomic reorder, delete never deletes tasks (they become track-less in the same transaction). Task `trackId` (+ `track_id` column) must be a track of the task's project; a project move clears it unless the write names a track of the new project; unknown/deleted tracks refused; loose tasks valid. Display aliases `T-<n>`/`TR-<n>` beside immutable ids: dedicated per-kind counters allocated in the insert transaction, never recycled, deterministic backfill, `projects.ref_lookup`. `action_items_changed` events after commit (`{kind: "track"}`, `trackChanged`). Runtime: `actionItems.listTracks/createTrack/updateTrack/reorderTracks/deleteTrack`, optional `trackId` on items (normalised to `null`), `ref` aliases and `projects.lookupRef`. Python + TS binding tests. Renderer: the Action Board store caches tracks and owns their writers (C38); with a project selected the board shows track tabs (Overview, tracks, No track, All tasks), progress and the track controls; a `noproject` filter lists loose tasks, a name-only task included; the task detail has a Track field (project's tracks only, cleared on a project move, refusals shown) and copyable `T-<n>` aliases (header, rows, cards). No runtime shows tracks unavailable (never current); late track-write answers are fenced to the project that started them. A fourth Projects view outlines every project, its tracks and their tasks (list rows, one all-project track read; projects through the host door's `listProjects`, re-read on `projects_changed`; collapse state is view state). |
-| C38 | Action Board cache and change events | [action-board-cache-events.md](./action-board-cache-events.md) | Owner | Owner | 🟠 IN BUILD | One renderer cache (the Action Board store) over the backend `action_items` table. `action_items_changed` (AG-UI CUSTOM on global `agui` only) → `decodeRuntimeEvent` `action_items.changed` → `useGlobalAguiBridge` → `LENS_ACTION_ITEMS_REFRESH_EVENT`; one window listener while subscribed (ref counted, idempotent unsubscribe, no polling); single-flight refresh with one trailing read; reads dropped after a local write, a pending persist or another window's cache write; structurally shared reads. `updateActionBoardItem` keeps the host `updateActionItem` result and error and writes the one cache. Detail editor owns its draft per field (no refresh, own echo included, writes over a field the user changed; external change to it is kept and shown). Read-only `actionItems` source for Projects with an optional declared `readStatus()` (`current`/`stale` + error) that the coding panel shows beside the last tickets; a pending persist ends on every exit and a cache-write failure never fails a backend write or blocks later refreshes; wiki sync and coding-panel completion stay direct callers (no writer on the port), enumerated by a shrink-only guard. TS real-path tests (fake Electron backend); running app and Tauri unverified. C36/C37 are claimed on other branches. The same store caches every project's tracks (`tracks:cache:v1`) under the same listener and fences. The detail saves through the store writer (refusal shown, user's fields kept) and deletes through `deleteActionBoardItem`, asking before `delete_threads` (anchored refusal text for the captured task only, generic refusal otherwise, selection-fenced, no retry). |
-| C39 | Comment threads (core) | [comment-threads.md](./comment-threads.md) | triage | triage | 🟠 IN BUILD | Core reusable comment threads in the Lens store (new kernel wire domain `comments`, runtime namespace `comments`): versioned typed subjects (`task` v1, `file_range` v1 captured reference with CodeMirror 1-based-line/0-based-UTF-16-column end-exclusive range), `TH-<n>`/`TH-<n>#<m>` display aliases from a dedicated counter, append-only comments with `source: local_user | relay` provenance (local append = user note/ask/system), explicit tombstoned recipients, frozen per-comment recipient snapshot + per-recipient receipts (shapes only, no wire verb, no sending), task delete refused unless `delete_threads`; `comment_threads_changed`. Separate from and not touching `plan_comments`. Runtime: `comments.*` namespace, `actionItems.delete(id, {delete_threads?})`, `projects.lookupRef` for `TH` aliases. Python + TS binding tests; no UI. |
-| C40 | Comment threads UI and port | [comment-threads-ui.md](./comment-threads-ui.md) | Owner | Owner | 🟠 IN BUILD | Core `CommentsPort` (`src/ports/comments`) over the runtime `comments` namespace only; one adapter file names every wire field (UI-owned view types, typed `CommentsPortError`, clamped limits, relay-only agent authorship, unknown receipts never upgraded, no send/admit/relay verb). `comment_threads_changed` (AG-UI CUSTOM on global `agui`) → `comment_threads.changed` → `useGlobalAguiBridge` → `LENS_COMMENT_THREADS_REFRESH_EVENT` → `subscribe`. Shared UI behaviour defined (saved is not sent, selection-only recipients, per thread+subject drafts, fenced pagination, unavailable/read-only states, isolation, read-only list for a future legacy adapter). Shared `CommentThreads` (+ `ReadOnlyCommentThreads`) implements it. First host: the Action Board task detail, through a named bundled-extension door in `host.ts` (`CommentThreads` + its prop/subject types only; not a plugin grant). TS real-path tests; running app pending. |
-| C41 | Project manager designation | [project-manager-designation.md](./project-manager-designation.md) | triage | triage | 🟠 IN BUILD | One-row-per-project `project_manager` table in the Lens store (non-rebuildable product data, Projects-owned `project_manager_schema.py`, additive transactional migration, no backfill: an absent row reads as `auto`, no reference, revision 0). Row: policy `auto`/`explicit`/`cleared`, the selected runtime-link row id + exact identity, preflight evidence, monotonic revision, promotion record, vacated record (a removal that left it unset). Trusted verbs `projects.project_manager_get/initialise/set/clear/reset_to_auto` (not on the scoped door): reads never select or write; `auto` persists only the FIRST eligible link in `(created_at, id)` order across a trusted per-call `expected.eligible_kinds` assertion (fixtures only; not `fleet.kinds`; never persisted), and only while initialisable (never initialised or reset; a vacating removal ends it, an upgraded `auto` row with unknown removal history is `reset_required`, `reset_to_auto` is a real commit that reopens it); one `BEGIN IMMEDIATE` re-checks project, exact candidate identity + source, expected revision and the full link-id set; stale captures get a `conflict` result with the current state; one `projects_changed` after commit. Both C35 removes converge on `_delete_runtime_link`: removing the PM's link promotes only with trusted `promotion` evidence for exactly R[0], the first REMAINING link of the captured eligible kinds on the stored source (earlier rows included, never across sources), else unsets and vacates (scoped path: always, and only for the stored PM link); other links and `cleared` untouched; same transaction, one extended `projects_changed`. Runtime: `projects.getManager/initialiseManager/setManager/clearManager/resetManagerToAuto`, typed `ProjectManagerWriteResult` union (conflict typed), `ProjectManagerScopedExpected` for initialise/set/promotion, state with `vacated_*` and `initialisable`, `removeRuntimeLink(projectId, linkId, {promotion?})`. Python schema + verb + removal tests and TS binding tests; no UI, no plugin door, no comment-recipient copy. C40 is claimed on another branch. |
+| C35 | Project runtime-link write port | [project-runtime-link-port.md](./project-runtime-link-port.md) | triage | triage | 🟠 IN BUILD | Manifest-declared `runtimeLinks.write` kinds; kernel adapter strips `runtimeLinkActions` from non-declaring integrations and fences by activation; host stamps registry plugin id + integration id (ownership, not installation identity or a grant), kind fence, raw-locator checks, bounded receipt/refusal union (`retired` carries `committed`, `unknown` never retried), commit-time project-view fence (insertion effect, first child) and a sequenced detail reader; `open` gets project-scoped `runtimeLinks`, Nexus selection is a link id validated by the host, no not-ready target fallback. Nexus provider links agents by `(gatewayUrl, agentId)` and opens agent links in exact session mode, the receiving pane stays on its captured Gateway (requirement, implemented); links threads by `(gatewayUrl, exact name)` from a Choose a thread picker and opens them as their own right-panel tab bound to that pair, with the thread routes source-fenced in the plugin backend (`expectedGatewayUrl`, captured transport, post-read discard, per-Gateway push topics); manifest-declared `fleet` kinds project linked agents into the project Fleet (discriminated rows, host-admitted by link id, stored-label fallback; provider `detail` or declared label, state word only when not online); optional display-only `title` on open targets; the adapter admits a ready provider's `open` result (exact activation and binding checked before the provider is touched, after `open` is acquired, after the call and after the target is read; each field read once into plain values; own extension, declared main surface, bounded string params in UTF-16 units, not `restorableParams`; existing title rule from the neutral `projectIntegrationTitle.ts`) or refuses it with one host-owned visible failure (a host `Error`, fixed reason, no provider value, id or param name) and a `null` seat result that both callers honour (no navigation, no history, no provider-home fallback; not-ready home unchanged); the shared delete core maintains the C41 project manager designation (trusted-only `promotion`) and revokes the removed link's unused C39 reply capabilities in the same transaction, refusing before any write when they cannot be proven (the host maps that exact remove refusal to `unavailable`, nothing else). TS adapter/host/Bento/dashboard/provider tests and Python thread route tests; running-app and real-Gateway verification pending. Decisions source (host-only, not in the binding; pinned by an adapter test): the bundled Action Board supplies a read-only `decisions` source; the host builds a frozen owner per capture (identity is the generation) holding the runtime-bound reader from the host door `useOpenDecisionsReader` (first page of OPEN decisions, `{project_id?, state: "open", limit}`, never a cursor). The project page has a third tab, Decisions (Overview | Metrics | Decisions; view state, not restored): one owner per project visit feeds the tab's count chip and its read-only Needs you panel; the host admits only the current owner's open page (fields read once, fixed refusal reasons) and reports a provider fault once per owner (`toast: false`); confirmed zero, unknown and not-current counts look different; no write affordance. A fourth project tab, Action Board, mounts the official Action Board contribution's host-only `ProjectView` (not in the binding; pinned) under the panel's readiness and an error boundary; with it, the Overview panel's "Go to Action Board" selects that tab with its selection and navigates nowhere. In the Overview panel a card's title is a disclosure button that expands its task in place (the same detail panel: details and comment threads; a bounded box; one task at a time; a second click, Close or Escape closes it; focus moves in and back; the status select never opens it); the open task is the panel's own and is what Go to hands the tab. A host-only `HeaderControls` (not in the binding; pinned) puts the panel's List/Board view switch in its header, with a Calendar link that opens the tab in its Calendar view through the host-only `openProjectView` hint (the calendar stays on the tab); cards are avatar, title, clock age and status select, Blocked alone in red, List rows grouped by stage. The Overview is a widget dashboard (prototype C): a stat strip, the Action Board as the main area (the bento in a fixed form: its title a heading, no expand control), Trackers (the digest's plans) and Activity (running sessions) below it, and a rail (Needs you from the same decisions owner, Agents and threads, Repos, Metrics) that drops below the main area under 56rem; the header's digest sentence and the NOW block are gone. "Edit widgets" (view state) gives every widget a Remove control and lists removed widgets in an Add widget tray. Local storage keeps each project’s hidden widget IDs. Project detail and tracker rows are scoped to the selected project while new reads are pending. The Fleet source may supply an optional on-demand `workdirs(links)` (reported working directories by link id; adapter forwards to the current activation only, host admits only passed links and absolute paths); Nexus reads it from its existing `agent_runtimes` `cwd` for exactly resolved agents (C44 branch ownership). Comment delivery (C39/C40): an optional binding `commentDelivery.send({link, message, idempotencyKey})` answering `accepted` (bus message id) / `refused` / `unknown`, host-adapted only for a manifest Fleet declaration and its kinds (request checked before the provider, activation on send, fixed host reasons, answer read once and bounded); the Nexus provider DMs the exact `agentId` on the link's own connected Gateway through the plugin's operator send path (`nexus.dm_agent`, `POST /api/v1/messages` with `agentId` and an idempotency key; no daemon or Gateway change). Overview task cards and rows show the shared C40 discussion mark. |
+| C36 | Surface header descriptor | [surface-header-descriptor.md](./surface-header-descriptor.md) | triage | triage | 🟠 IN BUILD | A surface declares `"header": "descriptor"` (manifest) or `header: "descriptor"` + `headerFactory` (bundled) and supplies an instance-bound factory; the host renders the bounded descriptor (title, glyph or identicon leading, subtitle, status) through the H0 extension fallback title seat, after explicit `HeaderControls`. Declaration, both-way gates, registration conflict gate, commit-owned per-instance handle host (retarget, StrictMode, shared pane, deactivation/retry, isolation) and the kernel identicon primitive on `@lens/plugin` (home `src/ui/design/primitives/display/Identicon.tsx`, `src/plugin/presentation/identicon.tsx` a pure compatibility re-export: same function objects and golden output through every door; its two seed-derived colours a documented algorithmic-colour exception, not a palette) implemented with TS tests; first consumer: the Nexus conversation surface (name, identicon, harness, presence from the exact captured `{gatewayUrl, agentId, sessionId}`; threads/DMs title only). Running-app verification pending. |
+| C37 | Action Board store | [action-board-store.md](./action-board-store.md) | triage | triage | 🟠 IN BUILD | Non-rebuildable product tables in the Lens store (`ui-cache.sqlite3`, same file as `projects`/`action_items`): additive transactional per-connection migration (`action_board_schema.py`), membership checked in code inside `BEGIN IMMEDIATE` writes (no FK). Tracks: per-project, bounded name/summary, active/archived, atomic reorder, delete never deletes tasks (they become track-less in the same transaction). Task `trackId` (+ `track_id` column) must be a track of the task's project; a project move clears it unless the write names a track of the new project; unknown/deleted tracks refused; loose tasks valid. Display aliases `T-<n>`/`TR-<n>` beside immutable ids: dedicated per-kind counters allocated in the insert transaction, never recycled, deterministic backfill, `projects.ref_lookup`. `action_items_changed` events after commit (`{kind: "track"}`, `trackChanged`). Runtime: `actionItems.listTracks/createTrack/updateTrack/reorderTracks/deleteTrack`, optional `trackId` on items (normalised to `null`), `ref` aliases and `projects.lookupRef`. Python + TS binding tests. Renderer: the Action Board store caches tracks and owns their writers (C38); with a project selected the board shows track tabs (Overview, tracks, No track, All tasks), progress and the track controls; a `noproject` filter lists loose tasks, a name-only task included; the task detail has a Track field (project's tracks only, cleared on a project move, refusals shown) and copyable `T-<n>` aliases (header, rows, cards). No runtime shows tracks unavailable (never current); late track-write answers are fenced to the project that started them. A fourth Projects view outlines every project, its tracks and their tasks (list rows, one all-project track read; projects through the host door's instance-bound `useProjectsListReader`, re-read on `projects_changed`; collapse state is view state). Board instances: the same board, controls and detail mount as the global surface (pane params, the `selected` key, the detail companion; unchanged) or as a project tab locked to its project with a per-project in-memory scope (route and selection; nothing stored, the global state never read or written) and its detail inline; it never opens the companion, navigates or changes the right slot. The Overview panel expands a task in place with the same detail, bound to its own in-memory selection per project (`projectPanelSelection`); its List/Board view is one stored choice for every project's panel (`overview-panel:view:v1`, read validated, Board otherwise), never the pane params or a tab's scope; its Calendar link only sets the tab's in-memory route to Calendar and selects the tab. Task detail opens read-only with an independent status chip, compact discussion and tabbed Edit. |
+| C38 | Action Board cache and change events | [action-board-cache-events.md](./action-board-cache-events.md) | Owner | Owner | 🟠 IN BUILD | One renderer cache (the Action Board store) over the backend `action_items` table. `action_items_changed` (AG-UI CUSTOM on global `agui` only) → `decodeRuntimeEvent` `action_items.changed` → `useGlobalAguiBridge` → `LENS_ACTION_ITEMS_REFRESH_EVENT`; one window listener while subscribed (ref counted, idempotent unsubscribe, no polling); single-flight refresh with one trailing read; reads dropped after a local write, a pending persist or another window's cache write; structurally shared reads. `updateActionBoardItem` keeps the host `updateActionItem` result and error and writes the one cache. Detail opens read-only, retains unsaved edits by task and board instance, and writes chip status changes as a single-field patch. Its editor owns its draft per field (no refresh, own echo included, writes over a field the user changed; external change to it is kept and shown). Read-only `actionItems` source for Projects with an optional declared `readStatus()` (`current`/`stale` + error) that the coding panel shows beside the last tickets; a pending persist ends on every exit and a cache-write failure never fails a backend write or blocks later refreshes; wiki sync and coding-panel completion stay direct callers (no writer on the port), enumerated by a shrink-only guard. TS real-path tests (fake Electron backend); running app and Tauri unverified. C36/C37 are claimed on other branches. The same store caches every project's tracks (`tracks:cache:v1`) under the same listener and fences. The detail saves through the store writer (refusal shown, user's fields kept) and deletes through `deleteActionBoardItem`, asking before `delete_threads` (anchored refusal text for the captured task only, generic refusal otherwise, selection-fenced, no retry). Dashboard decision owners share the same listener: one in-memory state per host-made owner (no storage key, no cursor), single-flight with one trailing read, a released owner's late answer dropped, a failed re-read kept as `stale` with the last rows and total, a first failure `failed` (count unknown). A project tab's board shares the one listener and coalesced refresh with the global board. So does the Overview panel; its view key notifies in memory (no window listener). |
+| C39 | Comment threads (core) | [comment-threads.md](./comment-threads.md) | triage | triage | 🟠 IN BUILD | Core reusable comment threads in the Lens store (new kernel wire domain `comments`, runtime namespace `comments`): versioned typed subjects (`task` v1, `file_range` v1 captured reference with CodeMirror 1-based-line/0-based-UTF-16-column end-exclusive range), `TH-<n>`/`TH-<n>#<m>` display aliases from a dedicated counter, append-only comments with `source: local_user | relay` provenance (local append = user note/ask/system), explicit tombstoned recipients, frozen per-comment recipient snapshot + per-recipient receipts (shapes only, no wire verb, no sending), task delete refused unless `delete_threads`; `comment_threads_changed`. Separate from and not touching `plan_comments`. Runtime: `comments.*` namespace, `actionItems.delete(id, {delete_threads?})`, `projects.lookupRef` for `TH` aliases. Python + TS binding tests; no UI. Schema v2: one ratified two-table v1 → v2 reconstruction from a snapshot-recognised exact v1 (preflight, storage-class copy verification, refusal without writes otherwise); comments-only unavailability after a confirmed rollback, per store; task deletion proves the thread invariant in its own transaction. Mentions (closed metadata v1), one labelled snapshot from defaults + mentions with a full-request replay digest (`frozen`/`historical`), every recipient of a new issuance resolved to exactly one current link of the thread's captured project (link id recorded, not in the digest; anything unresolved refuses the whole admission), single-use 24 h reply capabilities bound to the store identity and the host-derived profile binding (digest only, per-state CHECKs, transition trigger), private durable credential files with reconciliation under the writer lock, local reply admission (`local_reply_door`, consumed-receipt recovery), revocation on close/recipient removal/cancel/subject deletion and on runtime-link deletion (`target_deleted`, in the delete's transaction, project-scoped `link_id` or legacy exact identity, refused before any write when the capabilities table cannot be proven; per-table absence/exact proof across main and TEMP); trusted `AdmissionAuthority`/`ReplyPeer`, each built in one production place. Send side (`delivery.py`): `comments.entry_admit` (the OS user's Send, host-built `host_local_user` authority, no caller authority fields; refuses before minting while the reply door is not listening; returns per recipient the plain message with the exact reply command, `reply_ready` and the latest receipt state, never the secret or its path) and `comments.receipt_record` (the provider's returned evidence); the backend sends nothing. Local reply door (`reply_ingress.py`): user-only 0600 Unix socket per profile under a private `comment-reply` dir, one owner by `flock`, `SO_PEERCRED` peers, one bounded frame each way with deadlines and a connection bound, codes only; the stdlib helper `lens_reply.py` (the Lens reply command) reads the key from its 0600 file and the reply from stdin; started by the Electron bridge, optional. Linux only. Indexed, bounded batch discussion summaries for task cards via `comments.task_summaries`. |
+| C40 | Comment threads UI and port | [comment-threads-ui.md](./comment-threads-ui.md) | Owner | Owner | 🟠 IN BUILD | Core `CommentsPort` (`src/ports/comments`) over the runtime `comments` namespace only; one adapter file names every wire field (UI-owned view types, typed `CommentsPortError` with `store_unavailable` decided first, clamped limits, explicit provenance cases: local user / verified relay agent / local reply door / unrecognised, the capability id never in the view, an optional stored author id only on recognised agent rows as avatar seed material (not caller proof, not source-qualified, so avatars can collide across sources), no stored label or id on unrecognised rows, unknown receipts never upgraded, no send/admit/relay verb). `comment_threads_changed` (AG-UI CUSTOM on global `agui`) → `comment_threads.changed` → `useGlobalAguiBridge` → `LENS_COMMENT_THREADS_REFRESH_EVENT` → `subscribe`. Shared UI behaviour defined (saved is not sent, selection-only recipients, per thread+subject drafts, fenced pagination, unavailable/read-only states with a missing subject and a refused store kept distinct, a per-owner store-unavailable latch enforced in the hook (any refusal latches its captured owner, a superseded read's included; it opens with the published state only when a later fresh page is adopted for that owner), visual provenance: avatar (design-layer identicon from the stored author id else label, muted for door replies; user glyph; "Unknown" placeholder) + name + one icon per case, distinct by shape with explicit accessible names and tooltips (relay "Sent by the agent over Nexus"; door "Reply for <label> via Lens reply command", its note in a popover; "Unrecognised source"), popovers on click/Enter/Space with Escape and focus return, nothing hover-only, no inline phrase; a compact read-only banner (lock, "Comments are read-only", full copy and reason behind an info button) announced once by a stable, initially empty polite status region per panel with no competing alert (outcomes stay as non-live text), focus moved to the info button (visible ring, no tooltip) only when this panel's focused control was taken away (including a Send intent recorded at dispatch and dropped on any deliberate leave), focus to the Comments heading on same-owner recovery only when the info button or its popover vanishes with it, tooltips visual only (aria-hidden) and only on deliberate hover or focus, one accessible name per button, the door's distinct hint one stable description rendered with the button, no automatic focus in an inactive window, focus state bound to the actual owner (port instance and subject), entry heads laid out by the entry's own width (container queries at 15.5rem and 7.25rem, a longer alias kept whole), and kept drafts marked by a lock, isolation, read-only list for a future legacy adapter). Shared `CommentThreads` (+ `ReadOnlyCommentThreads`) implements it. First host: the Action Board task detail, through a named bundled-extension door in `host.ts` (`CommentThreads` + its prop/subject types only; not a plugin grant). Sending to an agent: optional `delivery` prop (`CommentDelivery`: the subject project's linked agents, current project manager, exact-id assignee, a reason when there is none, the host's `send`); a "Send to" picker beside Send ("Save only" first; default the thread's one current recipient, else the linked project manager, else the exact assignee, else save only; picker overrides and a one-click PM action for unsent comments); a saved comment is sent by the same owner: recipient add, `comments.entry_admit`, the provider send with key `lens-comment:<snapshot>`, the answer recorded as the receipt; rows say sending, `<label>: Accepted by the bus · <message id>`, failed or unknown with the reason, and offer Retry (the admission replays: same message and key); refused admissions and unsaved receipts are said, never shown as sent; the latch holds; the reply shows as a door reply. Host composition `useProjectCommentDelivery` (`src/stores/extensions/commentDelivery.ts`, door `host.ts`) over C35 `commentDelivery`. TS real-path tests (panel, host hook, mounted detail through the real Nexus binding); running app and a real agent pending. Cards read counts, previews and mapped authors with `listTaskSummaries`. Compact discussion folds history in place and keeps one composer live; task marks reflect the last speaker and locally seen entries. |
+| C41 | Project manager designation | [project-manager-designation.md](./project-manager-designation.md) | triage | triage | 🟠 IN BUILD | One-row-per-project `project_manager` table in the Lens store (non-rebuildable product data, Projects-owned `project_manager_schema.py`, additive transactional migration, no backfill: an absent row reads as `auto`, no reference, revision 0). Row: policy `auto`/`explicit`/`cleared`, the selected runtime-link row id + exact identity, preflight evidence, monotonic revision, promotion record, vacated record (a removal that left it unset). Trusted verbs `projects.project_manager_get/initialise/set/clear/reset_to_auto` (not on the scoped door): reads never select or write; `auto` persists only the FIRST eligible link in `(created_at, id)` order across a trusted per-call `expected.eligible_kinds` assertion (captured from the integration’s manifest `projectManagerKind` for explicit selection; never persisted), and only while initialisable (never initialised or reset; a vacating removal ends it, an upgraded `auto` row with unknown removal history is `reset_required`, `reset_to_auto` is a real commit that reopens it); one `BEGIN IMMEDIATE` re-checks project, exact candidate identity + source, expected revision and the full link-id set; stale captures get a `conflict` result with the current state; one `projects_changed` after commit. Both C35 removes converge on `_delete_runtime_link`: removing the PM's link promotes only with trusted `promotion` evidence for exactly R[0], the first REMAINING link of the captured eligible kinds on the stored source (earlier rows included, never across sources), else unsets and vacates (scoped path: always, and only for the stored PM link); other links and `cleared` untouched; same transaction, one extended `projects_changed`. Runtime: `projects.getManager/initialiseManager/setManager/clearManager/resetManagerToAuto`, typed `ProjectManagerWriteResult` union (conflict typed), `ProjectManagerScopedExpected` for initialise/set/promotion, state with `vacated_*` and `initialisable`, `removeRuntimeLink(projectId, linkId, {promotion?})`. Projects exposes an avatar picker over linked agents of the declared kind (Nexus: `nexus-agent`), including a clearable stale mark after unlink. Python schema/verb/removal and TS binding/UI coverage. The delete also revokes the link's C39 reply capabilities in the same transaction (proof after authorisation, before this step; one event). C40 consumes the designation for comment recipient defaults. |
+| C43 | Action Board decisions | [action-board-decisions.md](./action-board-decisions.md) | triage | Bravo (reviews, lands) | 🟠 IN BUILD | Decisions are their own non-rebuildable product records in the Lens store (`action_decisions` + append-only `action_decision_events`, never action items: no task list, count, progress, ticket or digest sees them), created inside `ensure_action_board_schema` after the shared counter table (order Action Board, project manager, comments LAST; no comment object touched, so a refused comment store still has working decisions and its refusal is examined once). `D-<n>` aliases from a dedicated `decision` counter (never reused), `projects.ref_lookup` kind `decision`. Verbs `projects.action_decisions_list/action_decision_create/action_decision_answer/action_decision_reopen/action_decision_withdraw/action_decision_events_list` (strict, `extra="forbid"` arguments): create is INSERT-ONLY with host-assigned id, alias, option keys (`a`..`h`), state, revision and the local user as asker (`origin: local_user`; `import`/`agent_door` are reserved CHECK names only, no import or agent constructor); question, options and recommendation frozen (no edit verb), no delete route, history UPDATE/DELETE refused by triggers. States open, decided, withdrawn; answer (`approve` = the STORED recommendation, never a caller option; `change` = exactly one stored option or text), withdraw from open, reopen from decided or withdrawn (clears the current answer, keeps history); a decided decision must be reopened first. One `BEGIN IMMEDIATE` checks record, expected revision, state and option against the stored row; revision bump, history row and current-answer pointer commit together; `{status: ok | conflict, decision}` (conflict = current row, no write, no event); missing records and invalid transitions have their own stable refusal texts. Bounded reads: `D-<n>`-ordered and history-ordered cursor pages (limit 1..100, default 50, 1 MiB text budget per page), true totals counted in SQL in the same snapshot. `action_items_changed` `{kind: "decision"}` after commit; answering sends nothing and writes no comment. C37: a track any decision names cannot be deleted (refused before any write; archive instead), archived tracks stay eligible. Runtime: `actionItems.listDecisions/createDecision/answerDecision/reopenDecision/withdrawDecision/listDecisionEvents` (only each verb's own fields sent; results checked, never defaulted), `RefLookupResult.decision`; the shared fake follows the backend's rules and texts. Python schema + verb + refs + track tests (sealed runner) and TS binding + fake-parity tests; no UI. Not in S1-S3: import, agent door, comments, sending. Renderer S7a: the Projects dashboard's `decisions` source reads the first page of open decisions with `counts.open` as the true total (C35, C38). The consumer is the project page's read-only Decisions tab; a dev-only seeding script fills a disposable scratch data home through the S1 create verb. |
+| C44 | Interactive chat elements | [interactive-chat-elements.md](./interactive-chat-elements.md) | Lens | Lens | Implemented | Transcript-owned elements, per-element docking and mode, explicit scoped posts and per-question discussions. |
+| C44 | Project workspace links | [project-workspace-links.md](./project-workspace-links.md) | triage | triage | 🟠 IN BUILD | One product path links a local directory to a project: `projects.link_project_folder {project_id, path}` (strict). The host trims and normalises the path and refuses empty, control-character, relative, missing and non-directory paths before any write; a `.git` directory or worktree `.git` file makes it a `repo`, else a `folder` (no process, no git, no network); the same directory (by real path) returns the existing row as `already_linked` with no write or event; nesting allowed; trust is the project's default; `projects_changed` after commit. Runtime `projects.linkFolder` sends only its fields and checks the result. The project Overview's Repos widget lists the workspace rows (one chip row each, the count beside its heading) and links by a typed absolute path (Enter, Escape, inline refusals, duplicate highlight) or Browse, which replaces the removed header strip's "+ attach folder"; the rail's "Add folder" uses the same verb. Python, binding, component and surface tests; running app unverified. The page prints no raw absolute path: chips show the folder name and the Nerve center row is one line, each with a copy-path button (named, the path in its tooltip, Copied or Copy failed). |
+| C44 | Project workspace links | [project-workspace-links.md](./project-workspace-links.md) | triage | triage | 🟠 IN BUILD | One product path links a local directory to a project: `projects.link_project_folder {project_id, path}` (strict). The host trims and normalises the path and refuses empty, control-character, relative, missing and non-directory paths before any write; a `.git` directory or worktree `.git` file makes it a `repo`, else a `folder` (no process, no git, no network); the same directory (by real path) returns the existing row as `already_linked` with no write or event; nesting allowed; trust is the project's default; `projects_changed` after commit. Runtime `projects.linkFolder` sends only its fields and checks the result. The project page's REPOS card lists the workspace rows with the header strip's own chip and links by a typed absolute path (Enter, Escape, inline refusals, duplicate highlight) or Browse; the header strip's "+ attach folder" and the rail's "Add folder" use the same verb. Python, binding, component and surface tests; running app unverified. The page prints no raw absolute path: chips show the folder name and the Nerve center row is one line, each with a copy-path button (named, the path in its tooltip, Copied or Copy failed). Each linked repo's chip carries its branch list: `projects.repo_branches` (read-only fenced git: fixed argv, no shell, `GIT_*` dropped, ceiling, no optional locks, no fsmonitor, no transport, timeouts, caps) returns local branches, worktrees, linked clones and assignments; owner = detected agent working directory (C35 `workdirs`), else the agent the user assigned (`projects.set_workspace_owner`, stored on the resource, stale when unlinked), else the worktree's name, else "last commit by"; collapsed to a count, opened to rows with Assign, Refresh and a filter. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/developer/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -157,6 +161,727 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-22 — C35 Overview edit mode (prototype C, edit slice). "Edit
+  widgets" at the end of the tab row (Overview only; view state, ended by
+  another tab or project) shows a Remove control on every widget (the
+  bento’s `headerEnd` for contributed widgets) and an Add widget tray.
+  Removing and restoring a widget moves focus to its corresponding control.
+  Restored widgets return to their original slots. Per-project local storage
+  holds the hidden widget IDs. Storage failures leave the page editable.
+  A project switch withholds the previous project’s detail and tracker rows
+  while the new reads are pending.
+
+- 2026-11-22 — C35/C37 Overview rows and cards (prototype C, visual
+  slice). The Action Board panel's card is the assignee's avatar (kernel
+  identicon, else a neutral person glyph; no "unassigned" on screen), the
+  title, the age with a clock, a tracker key only when present and the
+  quiet status select; columns carry a stage dot (red only for Blocked,
+  also on Blocked cards) and their count, each scrolling inside a bounded
+  board; List rows are grouped by stage with the same anatomy and the age
+  hard right; descriptions name stage, assignee and age; no comment count
+  (none without a new read). The port's `ProjectIntegrationHeaderControlsProps`
+  gains the host-only `openProjectView` hint: with it the panel's header
+  shows a Calendar link that sets the tab's in-memory route to Calendar
+  (C37) and selects the tab. The panel's inner styles move from
+  `projects-dashboard.css` to `action-board.css` (the dashboard keeps only
+  the frame). The Nexus project panel draws an agent as avatar, name and
+  presence dot (green online, ring offline), its words as hover and hidden
+  labels; Unlink and "linked outside this panel" are named glyphs; threads
+  are a link glyph and the name, two columns where the widget is wide
+  enough; the agent picker shows only when it can be used, the reason it
+  cannot as hover and description. No thread linking and no change to link
+  resolution.
+
+- 2026-11-22 — C35 Overview rail. The separator saves one width per browser
+  profile and supports drag, arrow keys and double-click reset. In a narrow
+  Nexus widget, Agents appear above Threads. The linked thread's name and
+  member count open its exact right-panel tab. Unlink has its own button.
+
+- 2026-11-22 — C35/C44 project Overview as a widget dashboard (the owner's
+  chosen prototype C, layout slice). New C35 section "Overview widgets":
+  the dashboard owns the layout and frames (`projectOverviewWidgets.ts`,
+  `ProjectOverview.tsx`); a stat strip (Running sessions, Open actions,
+  Draft plans, Actions total; zero and unknown muted) replaces the header's
+  digest sentence and the NOW block (the same sentence twice); the Action
+  Board is the main area and Agents and threads a rail widget, both through
+  the bento in a new fixed form (no `onToggle`: title heading, no expand
+  control, Escape left to the content); Trackers (the digest's plans, a row
+  opens the Project Wiki at it) and Activity (running or waiting sessions,
+  re-read on `lens:sessions-refresh`) sit below the board; the rail holds
+  Needs you (the Decisions tab's pieces, the same owner), Repos and Metrics
+  (muted dashes: nothing is reported yet) and drops below the main area
+  under 56rem. C44: the folder strip under the header is removed; the
+  Repos widget (count beside its heading) is the one place, its Browse
+  replaces "+ attach folder". The bento's unused expand-state helper
+  (`projectBentoState.ts` and its test) is deleted.
+
+- 2026-11-22 — C44/C35 branches and owners of linked repos. Each linked
+  repo's chip in the REPOS card gets a branch list (collapsed to a branch
+  icon and the count; open: branch, current-HEAD mark, ahead/behind, owner,
+  last-commit age, Assign, Refresh, a filter above 15 rows). New read verb
+  `projects.repo_branches` runs fenced read-only git in the stored directory
+  (re-validated; fixed argv, no shell, `GIT_*` dropped, ceiling, no optional
+  locks, no fsmonitor, no transport, 4 s per call and 8 s per read, output
+  and count caps) and returns the local branches, every worktree (shown
+  whether linked or not; a linked one is the same entry), linked separate
+  clones and assignments. Ownership: a linked agent whose reported working
+  directory is the checkout, else the agent the user assigned to that
+  directory (new verb `projects.set_workspace_owner`, stored in the linked
+  resource's metadata by the runtime link's identity, stale and clearable
+  once the agent is unlinked; assigning an unlinked worktree links it first
+  through `projects.link_project_folder`), else the directory's name, else
+  "last commit by"; never by branch name. C35: the Fleet source gains an
+  optional on-demand `workdirs(links)`, forwarded by the adapter to the
+  current activation only and admitted by link id; Nexus supplies it from
+  its existing `agent_runtimes` `cwd`. Rows C44 and C35 extended.
+
+- 2026-11-22 — C35 + C13 linked threads. The Nexus plugin's thread routes
+  (`thread_history`, `thread_metadata`, `threads`, `post`, create, rename,
+  delete, member add/remove, description) accept `expectedGatewayUrl`: one
+  comparison, then a sibling client on a captured transport (pre-dispatch
+  scope check on every request, post-read re-check on every read, one
+  client for the description read and patch, no retry of an uncertain
+  post); a fenced history read's push topic is recorded for its own Gateway
+  only and the topic reader's reuse accounts for credentials. Omitted
+  selectors keep the legacy path; `dm_history` keeps its own args. The
+  project panel's THREADS section gets Choose a thread / Link thread /
+  Unlink (agent design); a thread link stores `(source, exact name)` with
+  the name as label and resolves only on its own Gateway. A resolved row
+  opens the thread as its own right-panel tab (C13 §5 exact thread form,
+  params already restorable), and the side conversation reads and posts
+  only on that Gateway and claims no name-only lane. The name is the only
+  thread identifier the Gateway exposes: a rename needs a relink, and a
+  same-name re-create is not told apart. Running app and a real Gateway
+  not verified.
+- 2026-11-22 — C35/C37/C38 Overview Action Board panel views. The port
+  gains a host-only `HeaderControls` (`{projectId, mode}`, omitted from the
+  binding, pinned) that the bento draws in its header between expand and
+  Go to. The bundled Action Board supplies its view switch there (the
+  board's own `ActionBoardViewToggles`, shared with the surface and the
+  tab; compact icon buttons "List view" / "Board view" with pressed state,
+  while expanded): Board is the columns, List the same compact rows for
+  every task with their own scroller; cards expand in place in both.
+  Calendar stays on the tab (the month grid needs at least 928px and its
+  items are not disclosure buttons). The view is the panel's own stored
+  choice for every project's panel (`overview-panel:view:v1`, read
+  validated, Board on any other value or an unreadable storage, kept for
+  the session when a write is refused), notified in memory (no window
+  listener), never the tab's or the surface's view. Rows C35, C37 and C38
+  now also cover the cards expanding in place.
+
+- 2026-11-22 — C35/C37 Overview Action Board panel cards expand in place.
+  A card's title (each panel form) is a disclosure button ("Open/Close
+  <title>") that opens the task inside the panel with the same
+  `ActionBoardDetailPanel` (details and comment threads), below the cards
+  in a bounded box; one task at a time; second click, Close or Escape
+  closes it; focus moves in and back; the status select never opens it.
+  The open task is the panel's own in-memory selection per project
+  (`projectPanelSelection`), apart from the tab's scope and the `selected`
+  key; while open it is the panel's selection, so Go to opens it in the
+  tab. The bento leaves an already-consumed Escape alone. No port change,
+  no new read or listener; a thread-count mark on cards is not shown (no
+  count on items or the comments port).
+
+- 2026-11-22 — C44 no trust label on linked repos and folders. The chip
+  showed "trusted" or "ask first", but neither value changes any behaviour
+  (only a read-only folder does: Coding mode opens it read-only). The chip
+  now shows a "read-only" mark only when that applies, and the REPOS card
+  drops its "About trust" button. Stored trust values are unchanged.
+
+- 2026-11-22 — C44 paths on the project page. No raw absolute path is
+  printed as body text: a linked repo or folder chip shows its name and the
+  Nerve center row is one compact line (label, copy, Open folder), each path
+  behind a copy button named "Copy <name> path" with the full path in its
+  tooltip, copying through the clipboard and confirming "Copied" or "Copy
+  failed" for about 1.5 s; the nerve center's sentence moves to the label's
+  hover and the button's description.
+
+- 2026-11-22 — C44 Project workspace links defined (numbered C44, the next
+  free number on main). New contract
+  [project-workspace-links.md](./project-workspace-links.md): the host verb
+  `projects.link_project_folder` validates and normalises the path, decides
+  repo (a `.git` directory or worktree file) or folder without running git,
+  and returns an existing link of the same directory as `already_linked`;
+  the project page's REPOS card lists the linked repos and folders with the
+  header strip's chip and links by a typed path or Browse; the header
+  strip's "+ attach folder" (which used to run git status to guess the kind
+  and wrote the resource itself) and the rail's "Add folder" now link
+  through the same verb.
+- 2026-11-22 — C35/C37/C38 Action Board tab on the project page. The
+  strip is Overview | Metrics | Decisions | Action Board. The port gains a
+  host-only `ProjectView` (`{projectId, projectName, openItemId?}`,
+  omitted from the binding, pinned); the bundled Action Board supplies
+  `ActionBoardProjectView`: the SAME board, controls and detail as the
+  surface (`ActionBoardSurface.tsx` now mounts them through one instance
+  host), locked to the project (lock mark, no Projects view), with a
+  per-project in-memory scope for its route and selection, its detail inline
+  beside the board, no companion, no navigation and no right-slot change.
+  The global surface keeps its params, `selected` key and companion
+  unchanged. With a `ProjectView`, the Overview panel's "Go to Action
+  Board" selects the tab (handing it the selection) instead of opening the
+  surface. Both boards share the one listener and coalesced refresh.
+
+- 2026-11-22 — C40 sending to an agent (Action Board threads relay,
+  slice 4). The product owner asked for the project board's thread
+  capability on Action Board tasks: a note written on a task is delivered
+  to its agent over Nexus, and the reply shows on the task. `CommentThreads`
+  takes an optional `delivery` (`CommentDelivery`, a core port type the host
+  builds): each composer shows a "Send to" picker beside Send ("Save only"
+  first, then the linked agents with their presence; default the thread's
+  one current recipient, else the assignee only when it names the agent's
+  exact id, else save only). Send with a target saves, then the same owner
+  adds the recipient, admits the comment (`comments.entry_admit`), hands the
+  exact message to the provider with the key `lens-comment:<snapshot>` and
+  records the answer as the receipt. The row shows "Sending to triage…",
+  then "triage: Accepted by the bus · m_42", or "Not sent: failed" /
+  "Delivery unknown" with the reason and Retry, which replays the frozen
+  admission (same message, same key). A refused admission (the reply door
+  not running), a reply key that is not ready and a receipt that cannot be
+  saved are each said and never shown as sent; the store-unavailable latch
+  holds. The agent's reply arrives through the Lens reply command as a door
+  reply in the same thread. The Action Board detail passes
+  `useProjectCommentDelivery` (extension host composition over C35
+  `commentDelivery`, door in `host.ts`). No new look: existing tokens, the
+  `Select` and `Button` primitives, words for states. Rules 4-6 reworded for
+  the picker and the person's explicit sends.
+- 2026-11-22 — C35 comment delivery (Action Board threads relay, slice 3).
+  The project integration seam gains an optional provider port,
+  `commentDelivery.send({link, message, idempotencyKey})`, answering
+  `{status: "accepted", messageId}`, `{status: "refused", reason}` (nothing
+  was sent) or `{status: "unknown", reason}` (may have been sent; retry with
+  the same key is safe). The host offers it only for an integration with a
+  manifest Fleet declaration and only for its kinds (no new manifest field),
+  checks the request before touching the provider, activates the plugin on
+  send, refuses with fixed host reasons when not ready, unbound or replaced,
+  and reads the answer once (only `accepted` with a bounded message id is a
+  receipt; everything else is `unknown`). The Nexus provider resolves the
+  exact `agentId` in the link's own Gateway roster (names never match; an
+  offline agent still receives: the bus holds it) and sends through
+  `NexusUi.sendAgentDm` → plugin backend `nexus.dm_agent` → portable
+  `messages.dm_agent` → `POST /api/v1/messages {to: {verb: "dm", agentId,
+  name}, body, idempotencyKey}`, the existing operator send path, only while
+  connected to the link's Gateway; 4xx and a refused connection are
+  `refused`, a lost answer, 5xx or a missing message id `unknown`. No Nexus
+  daemon or Gateway change. Tests: host adapter, Nexus provider through the
+  real `NexusUi`, backend verb through the real transport with httpx faked,
+  SDK method.
+- 2026-11-22 — C39/C40 runtime and port send side (Action Board threads
+  relay, slice 2). `LensCommentsRuntime` gains `admit(entry_id,
+  [{thread_recipient_id, label}])` and `recordReceipt(entry_recipient_id,
+  receipt)`, each sending only its own fields. `CommentsPort` gains the
+  optional `admitForDelivery` and `recordReceipt` (a port without them cannot
+  deliver; the runtime adapter is a `DeliveringCommentsPort`): the admission
+  view carries the message, the backend's `replyReady`, a plain
+  `replyProblem` and the latest receipt state, never the request id,
+  capability state or a credential. Delivery views add the snapshot and
+  thread-recipient ids, the frozen label and the receipt's bus message id.
+  The shared fake backend mirrors `entry_admit` (refused while the door is
+  stopped, frozen replay) and `receipt_record`, plus a door reply. Nothing in
+  the UI calls them yet. TS binding and port tests.
+- 2026-11-22 — C39 send side and the local reply door (Action Board
+  threads relay, slice 1). Two wire verbs: `comments.entry_admit`
+  admits a saved local comment for its explicit thread recipients under the
+  `host_local_user` authority the backend builds itself (the `comments`
+  namespace is unreachable from plugin frontends, C34), refuses before
+  minting while this profile's reply door is not listening, and returns for
+  each recipient the plain message to send (task alias, title and project,
+  the comment, the exact reply command with the public request id only),
+  `reply_ready` (issued, unexpired, credential present) and the latest
+  receipt state, so a replay is never resent and a revoked or expired key is
+  never sent. `comments.receipt_record` records the provider's returned
+  evidence. The door: a user-only Unix socket per profile
+  (`<data home>/comment-reply/reply.sock`), one owner by `flock`, peers by
+  `SO_PEERCRED`, one bounded frame each way, codes only, no queue or retry;
+  the stdlib helper `lens_reply.py` is the "Lens reply command" an agent
+  runs. A reply is recorded only through `admit_local_reply` with a valid
+  capability; a claimed name grants nothing and a capability never answers
+  another thread. The backend still sends nothing. Python tests:
+  `test_comment_delivery.py`, `test_reply_ingress.py`.
+- 2026-11-22 — C40 one stable description (live run 4 on 2011e5cd). Orca
+  read the door button's distinct hint twice, about 1 ms apart: in the
+  focus announcement and again when the visual tooltip mounted and became
+  the description. The hint is now the button's one description: a
+  visually hidden element rendered with the button, a unique id per
+  trigger, referenced by `aria-describedby` from the first render and
+  unchanged as the tooltip opens and closes. Every comments tooltip is
+  visual only (`aria-hidden="true"` on its content, covering Radix's
+  `role="tooltip"` copy), and the button's own `aria-describedby`
+  overrides the one Radix sets while open. Equal-name hints have no
+  description. The visual tooltip still stays closed on automatic focus,
+  and the second Escape still reaches the detail.
+- 2026-11-22 — C40 inactive window and actual owner (review of 36daf047).
+  Ctrl+Enter, then the window blurring before the refusal, still moved
+  focus to the info button through the panel-held-focus path, although
+  the send intent was dropped. Every automatic focus move (to the info
+  button by either path, and to the heading on recovery) now requires
+  `document.hasFocus()` at the moment of transfer, and none is kept for the
+  window's return. The same subject through a second port instance
+  recovered the previous owner's heading focus: the owner is now the port
+  instance and the subject together, binding the send intent, the
+  switching snapshots and their cleanup, and recovery focus applies only to
+  the owner that switched to read-only itself. The wide row threshold moves
+  from 14rem to 15.5rem so "Unknown" fits beside a longer alias such as
+  "TH-128#12"; at 7.25rem and below an over-long alias wraps inside its own
+  line instead of being clipped.
+- 2026-11-22 — C40 send intent, quiet focus, one name, recovery focus and
+  narrow rows (a live re-check of 922fb4a8 and the owner's rulings). Send
+  is disabled while a save is out and Chromium drops its focus to the body
+  before a store refusal arrives, so the info button never got focus after
+  a mouse or keyboard Send. The panel now records at dispatch the focused
+  control of this panel and this owner, and honours it once on that
+  owner's switch to read-only; a Tab, a pointer press anywhere, focus on
+  any other element, the window losing focus, success, a non-store
+  failure, a newer Send, a task switch and unmount drop it. Automatic focus
+  shows Lens's ring (`data-focus-ring`) and opens no tooltip; a closing
+  popover's restored focus opens none either, so a second Escape is the
+  host's, while a deliberate hover or Tab shows it. A tooltip equal to the
+  name is never the button's description. On same-owner recovery, focus
+  lost with the info button or its popover goes to the `tabIndex=-1`
+  Comments heading. Entry heads lay out by the entry's own width: one line
+  from 14rem, the meta wrapping by default, the icon and meta wrapping at
+  7.25rem and below, so "Unknown" fits at a 216 px panel and nothing clips
+  at 117 px. No change to the Escape coordinator, the latch, writes or
+  drafts.
+- 2026-11-22 — C40 read-only announcement, focus and visual fixes (a live
+  check of 23565a6b). Real Orca spoke only the per-thread alert and never the
+  banner: a polite status inserted with an alert is dropped. Each panel now
+  always renders one empty, polite, atomic status region and updates its text
+  on the transition; the banner and the info button are outside it, and a
+  store refusal raises no alert: the operation's outcome (a write not saved)
+  stays as visible, non-live text, the notice keeping the typed
+  `store_unavailable` code. When the transition removed this panel's focused
+  control (focus fell to the body), focus moves to the info button; never
+  from another pane, a background refresh or a repeat, and focus requests
+  are retired while read-only so recovery never refocuses a composer. The
+  unrecognised icon and the banner lock use the defined `--lens-warning`
+  (`--lens-status-warning` is undefined at runtime; its older uses are
+  untouched). The explanation popovers get a local collision padding and
+  Lens's focus outline. An entry's head stays on one line, the name
+  truncating so the alias never wraps or overflows. Latch, writes and draft
+  settlement unchanged.
+- 2026-11-22 — L7 I2: the Escape coordinator is the fallback (a live check
+  of 23565a6b). One real Escape on an open comments popover closed the
+  popover AND the whole Action Board detail, losing kept drafts: Radix had
+  already dismissed the popover and called `preventDefault`, but the window
+  bubble listener ran its region exit anyway. The coordinator now returns
+  before the overlay lookup, the takeover exit and the region exit when the
+  Escape is already `defaultPrevented`, and does not stop propagation again.
+  An unconsumed Escape keeps the same order, including a non-dismissible top
+  modal blocking fall-through. Components that cancel locally on Escape (two
+  Nexus rename inputs, the channel intro editor, the file-save confirm, the
+  project integration bento) no longer also trigger a host exit with that
+  same key press.
+- 2026-11-22 — C40 tooltip anchoring fix (the owner's review of 2c61dc4c).
+  The design `PopoverTrigger` was a plain function, so React dropped the ref
+  a wrapping tooltip trigger handed it (a ref warning): the provenance and
+  info tooltips showed their text but were never anchored to their button.
+  `PopoverTrigger` now forwards its ref to the Radix trigger; no other
+  overlay export or caller changes (the other callers pass no ref and are
+  not wrapped by another Slot). Tests prove a wrapping Slot's ref and the
+  trigger's own ref are the actual button, no React ref warning, the
+  tooltip anchored, and click, Escape and focus return unchanged.
+- 2026-11-22 — C40 visual provenance and compact read-only states (the
+  owner's ruling: fewer words, more UI). Every comment shows an avatar and
+  a name: the user a neutral glyph, agent rows the design-layer identicon
+  seeded from the stored author id else the label (muted for a door reply,
+  so it never reads as verified authorship), an unrecognised row a
+  placeholder and "Unknown" with no stored label. Provenance is one icon
+  per case, distinct by shape, never colour alone: a relay icon "Sent by
+  the agent over Nexus", a terminal icon whose accessible name keeps "Reply
+  for <label> via Lens reply command" (tooltip "Answered with the Lens reply
+  command", the provenance note only in its popover), a warning icon
+  "Unrecognised source". Each is a native button: tooltip on hover and
+  focus, popover on click, Enter or Space, Escape closing it with focus
+  back; nothing is hover-only and no phrase is inline. A refused store is a
+  compact banner (lock, "Comments are read-only") whose status region
+  announces the full sentences and the backend's reason, also behind an
+  info button; kept drafts carry a lock named "Unsent text, kept while
+  comments are unavailable". The missing-subject words are unchanged, with
+  their own icon. Saved-not-sent and receipt states stay words. Latch,
+  dispatch guards, composer, mapping and the Nexus plugin are unchanged.
+  Copy is one constant each; only `STORE_DETAILS_LABEL` ("Why comments are
+  read-only") is new and provisional. Real keyboard, visual review and
+  screen-reader output remain acceptance gates.
+- 2026-11-22 — C40 author id for avatars (owner's ruling). The port's
+  author view gains an optional `id`: the stored author id, set only on a
+  recognised agent row (verified relay or door reply) that has one, read
+  from the stored author alone, never from a capability, relay or request
+  id. It is display seed material, not authenticated caller proof, and not
+  qualified by source, so avatars can collide across sources. An
+  unrecognised row's view now carries neither its stored label nor its
+  stored id (`label` empty). Which source maps to which kind is unchanged.
+- 2026-11-22 — C36 identicon primitive moved to the design layer (owner's
+  ruling, so core features can draw avatars without a plugin import). The
+  file moves unchanged to `src/ui/design/primitives/display/Identicon.tsx`
+  and is exported by name from `@/ui/design/primitives`;
+  `src/plugin/presentation/identicon.tsx` becomes a pure compatibility
+  re-export, so `@lens/plugin`, the host header and the Nexus wrapper keep
+  their imports and the same function objects. No algorithm, output, seed
+  policy or authority change; the golden fixture and the Nexus tests are
+  unedited. The two seed-derived colours are a documented
+  algorithmic-colour exception (a trailing `lens-style-allow` note each),
+  not a theme palette; no check script, style baseline or token registry
+  change.
+- 2026-11-22 — C35/C43 Decisions tab on the project page (slice S7a,
+  panel part; placed as a tab at the owner's request, not inside
+  Overview). The tab strip is Overview | Metrics | Decisions (same roles
+  and keys; selection is view state and is not restored). The surface
+  runs `useProjectOpenDecisions` once per project visit, so the tab's count
+  chip ("Decisions, 3 open"; nothing for a confirmed zero; "?" when
+  unknown or not current) and the panel read through the same owner. The
+  hook captures the official Action Board contribution per registry
+  revision, builds the frozen owner with the door's reader, checks
+  currency before subscribe, on every notification and before Retry, admits
+  only the current owner's open page and reports a provider fault once per
+  owner. The panel ("Needs you", in the console-panel family moved to
+  `projectsConsolePanel.tsx`) shows cards on the Needs attention row grid
+  with the alias, title, age, options (recommended named and starred) and a
+  closed Details disclosure, the backend's total and "+N more" as plain
+  text; loading, confirmed zero (one quiet line), failed, stale and
+  unavailable differ; no write affordance. The all-projects view has no
+  tab strip and shows no decisions. Dev-only
+  `scripts/dev/seed-isolated-decisions.mjs` seeds a scratch data home
+  through the S1 create verb (refuses anything else; its tests run in
+  vitest).
+
+- 2026-11-22 — C35/C38/C43 open-decisions source for the Projects
+  dashboard (slice S7a, source part). The port gains
+  `ProjectDecisionsScope`, `ProjectDecisionsOwner` (a frozen host-made
+  object whose identity is the generation; `readFirstPage()` takes no
+  argument), `ProjectDecisionsSnapshot` (`loading`, `failed`,
+  `current`/`stale` with `openTotal` = `counts.open` of the same response)
+  and `ProjectDecisionsSource`; `decisions?` is on the contribution and
+  omitted from the binding (host-only, pinned). The Action Board store
+  serves it under its one change listener: per-owner in-memory state,
+  single-flight with one trailing read, a released owner's late answer
+  dropped, `stale` keeps the last rows and total, a first failure is
+  `failed`; no storage key, no cursor. The host door
+  `useOpenDecisionsReader` is bound to the runtime it resolved and sends
+  `{project_id?, state: "open", limit}` only. No UI yet.
+
+- 2026-11-22 — C14 I9: a New pane pick that resolves to an existing pane
+  no longer renames it. In the side panel, picking Nexus again while a Nexus
+  pane already showed an agent focused that pane (the region's existing
+  instance match) and `refreshOpenedSurface` replaced its title with the
+  entry label "Nexus", so the tab read "Nexus" over an agent conversation.
+  `convertSurface` now keeps the pane's title only on a genuine refocus:
+  the entry carries no `params`, `sessionId`, `chatBinding` or
+  `terminalBinding` that differs from the pane's (params structurally,
+  bindings by their dedupe identity), as for the generic Nexus entry, and
+  the pane keeps its target inputs too. An entry that retargets the pane
+  (e.g. another declared entry with `{target: bravo}` over an Alice pane) is
+  applied as an ordinary reopen and takes its own title, so a pane never
+  shows a new subject under the old subject's title. No input is
+  discarded. The tab label source is unchanged (the instance title, as C36
+  states). Which panes count as the same pane is unchanged: a second Nexus
+  chat from New pane is still refused, pending a decision on instance
+  identity.
+- 2026-11-22 — C35 + C13 Nexus agent chat opens in the right panel from a
+  project. The Nexus provider's agent-link `open` now returns a side target:
+  `nexus-side-chat` with a name-free exact binding (Gateway + agent +
+  session) and the same tuple in params, so the dashboard stays in the
+  centre and the same agent session refocuses its tab. `nexus-side-chat`
+  declares `projectId` restorable (provenance, not identity). The side chat
+  enforces exact tuple agreement between binding and params on every render
+  (open and restore), follows the agent's current name without changing
+  identity, and scopes the tab-inspect gesture by the exact ids. C13 §5
+  documents the exact side-chat form.
+
+- 2026-11-22 — C35 runtime link row opens. Selecting a runtime link row in
+  the dashboard Bento now calls the integration's `open` for that link at
+  once; only a side acknowledgement counts there, so a row never navigates
+  the centre away from the dashboard. Go-to and item selection unchanged.
+
+- 2026-11-22 — C35 side targets and the host acknowledgement (the
+  side-chat unit). A ready provider's `open` may now name its OWN declared
+  right-slot surface with a `chatBinding`. The adapter reads the binding
+  once into bounded plain values (2 KiB UTF-8 serialized, 4 nesting levels,
+  64 values, C13 shape), requires declared restorable params and a resolver
+  host-stamped with the plugin's current activation, then opens it in the
+  right panel through a host door bound by `PluginNavBridge`. The seat
+  returns the host's `{status: "opened" | "refocused", surfaceId}`; refusal
+  stays `null` with one host-owned report. Both callers treat an
+  acknowledgement as done and navigate nothing. Main targets, the four
+  currency checks and the not-ready fallback are unchanged.
+
+- 2026-11-22 — C43 runtime bindings (slice S1, second part).
+  `LensActionItemsRuntime` gains `listDecisions`, `createDecision`,
+  `answerDecision`, `reopenDecision`, `withdrawDecision` and
+  `listDecisionEvents` (bound in `tauriDomains.ts` and
+  `tauriPythonRuntime.ts`, types re-exported from
+  `src/runtime/types/projects.ts`); each sends only its verb's own fields
+  and checks what comes back (malformed records, statuses, counts and
+  `has_more`/`next_cursor` mismatches are refused, never defaulted).
+  `RefLookupResult` carries `decision` with kind `decision`. The shared
+  fake backend implements the six commands with the backend's rules,
+  refusal texts, conflicts, pagination, history and the track-delete
+  refusal, pinned by parity tests. No UI.
+
+- 2026-11-22 — C43 Action Board decisions, slice S1 backend (Bravo's rulings
+  of 2026-11-22 on triage's design; C42 stays reserved for the editor). New
+  contract [action-board-decisions.md](./action-board-decisions.md): two
+  additive tables in the Action Board step set after `ref_counters`
+  (decisions, append-only history with UPDATE/DELETE triggers), `D-<n>`
+  from its own counter, six `projects.*` verbs with an insert-only create
+  (host-stamped id, alias, keys, state, revision, `local_user` asker), a
+  revision-checked single-transaction answer/reopen/withdraw with typed
+  `ok | conflict` results and stable refusal texts, bounded cursor reads
+  with true SQL totals and a page byte budget, `action_items_changed`
+  `{kind: "decision"}` after commit, and `projects.ref_lookup` for `D-<n>`
+  (both result shapes). C37 amended: the `D` alias, the decision change
+  event, archived tracks eligible for decisions, and a track delete refused
+  before any write while any decision names the track (archiving remains
+  available). Runtime types follow in the next S1 commit; no UI, import,
+  agent door, comments or sending.
+
+- 2026-11-22 — C3 consumer: Nexus harness notice tiles. Agent session
+  input rows that are wholly a background-task notification or an agent
+  message (alone or in a system reminder) rendered as an unfoldable text
+  wall: the projection stamped no kind for non-bus rows. The Nexus plugin
+  now owns the harness grammar (bounded, complete-parse, 262,144-character
+  and 4,194,304-step budgets; agent messages only in the two observed
+  framings, with the complete harness boilerplate and exactly one non-blank
+  `from`), stamps its own registered kind
+  `nexus_harness_notice` after the bus check, and draws each notice with
+  the bus tile's shared shell, collapsed, with the verbatim row once. Core
+  rendering is unchanged. Spec:
+  [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) §6.
+
+- 2026-11-22 — C35 fixed param reasons. The two invalid-param refusal
+  reasons (non-string value, over-long value) still interpolated the
+  provider's param key, although C35 promises fixed reasons; they no longer
+  do, so no provider-supplied param name reaches the report or the log.
+- 2026-11-22 — C13 same-object wait bound (owner's rulings: ordering
+  confirmed, held predecessor option (b)). The same-object ordering is an
+  object-identity guarantee (same plugin id, same plugin object), not a
+  guarantee that different JavaScript objects cannot share external state.
+  A successor waiting on a predecessor that never settles no longer stays
+  `loading` indefinitely: the wait is bounded at 10 s from when the
+  successor starts waiting. On expiry only the still-current waiter
+  publishes one visible error ("The previous plugin instance hasn't
+  finished. Retry after it finishes, or restart Lens."); a superseded waiter
+  publishes nothing. The bound does not cancel the predecessor, does not time
+  out ordinary activation and never starts the successor anyway. The
+  predecessor's late completion does not activate the timed-out successor,
+  calls no cleanup for it (it never activated) and does not overwrite the
+  error or a newer status; an explicit retry after the predecessor settles
+  activates normally. Revocation stays immediate.
+- 2026-11-22 — C35 open admission corrections (owner's review of Part B).
+  A provider's thrown value was handed to the failure reporter, which reads
+  `error.message` or `String(error)`, so a revoked Proxy or an object whose
+  `message` or `toString` throws broke the report itself before the toast
+  and the `null` return; and refusals echoed unbounded provider-supplied
+  extension and surface ids into the report and log. Refusals now pass only
+  a host-created `Error` with a fixed reason and the manifest's own ids.
+  Currency was checked only after the target was read, so a provider whose
+  plugin was already retired (a held unload still publishes ready) was still
+  read and called, and a result returned after a mid-call retirement was
+  still inspected; the exact activation and binding are now checked before
+  the provider is touched, after `open` is acquired, after the call and
+  after the target is read. The title rule moved unchanged to the neutral
+  `src/ports/extensions/projectIntegrationTitle.ts` (the dashboard
+  re-exports it), so the plugin host no longer imports a dashboard module.
+  C35 now states that the param limits are UTF-16 code units and that
+  open-time params are not the `restorableParams` persistence allowlist.
+  Main-slot-only ready targets, the param bounds and dropping an unusable
+  title are as ruled.
+- 2026-11-22 — C13 lifecycle order (owner's hold on the lifetime
+  correction). A retry published `idle` before it revoked the outgoing
+  resolver lifetime, so an inline activation subscriber still saw ready
+  backing, and a subscriber that threw stopped the revocation; the retry now
+  revokes first. The ready publication now uses the plugin object read once
+  from the module, not a second `module.default` read. Overlapping
+  activations could run a predecessor's shared `deactivate()` after the
+  successor had registered: with one module object that keeps its current
+  disposer in a module variable (the `lens.nexus` pattern), a superseded
+  `activate()` that finished late had its host cleanup dispose the
+  successor's resolver. An activation that loads the same plugin object now
+  calls `activate()` only after that object's outstanding host-driven work
+  (a running `activate()` with the host cleanup after it, any cleanup in
+  progress; each cleanup records itself when it starts) has finished, so
+  the cleanup still runs, first. A different module object does not wait
+  (the existing interop pin for a late old module stays green). A ready
+  activation replaced by a retry is still not cleaned up by the host, so its
+  successor does not wait. Same-object work that never settles keeps the
+  successor `loading`; revocation is unaffected.
+- 2026-11-22 — C35 open admission (core repair Part B, per the owner's
+  rulings and approved paths). The adapter passed a ready provider's `open`
+  target through unvalidated: a foreign extension, an undeclared or side
+  surface, non-string params, a throwing getter or a falsy result reached
+  navigation (a falsy result fell back to the provider's home, and a throw
+  escaped the click as an uncaught error). Now the host reads `extensionId`,
+  `surfaceId`, `params` (one key enumeration, one read per key) and `title`
+  once each into a new plain target, rechecks the exact activation and
+  binding after the provider read, and requires the provider's own
+  extension, a declared main surface, at most 32 string params (names 1 to 64
+  characters, values at most 4096) and applies the existing title rule. A
+  refusal is one host-owned visible failure (`<pluginId>:projectIntegrations.open`)
+  and a `null` seat result: `ProjectIntegrationContribution.open` may return
+  `null`, while the provider's `ProjectIntegrationBinding.open` (and the
+  plugin's port copy) stays non-null. The Bento and the Fleet skip navigation
+  on `null`, so nothing opens, no history is recorded, nothing else is
+  reported and nothing is thrown. The not-ready home fallback and valid main
+  navigation requests are unchanged. Side targets through this seat remain
+  unsupported (refused) until the side-chat unit.
+- 2026-11-22 — C13 resolver lifetime correction (owner's review of the
+  ownership repair). A host-stamped resolver kept serving backing after its
+  activation ended unless the plugin disposed it: `resolveChatPaneBinding`
+  never checked currency, disable dropped the generation before awaiting
+  plugin cleanup (so a missing or held deactivate left old code resolving),
+  a failed activation kept its generation mapped so a retained plane could
+  still register, and a retry left the old registration in place so the
+  same id failed as a duplicate. Each activation now gets a host-owned
+  resolver lifetime from the registry, separate from the generation map so
+  the host's error publication is unchanged: the plugin may register while
+  activating, its resolvers serve backing only after the host marks the
+  lifetime ready (just before the ready publication), and the host revokes
+  it synchronously, before awaiting plugin code, on deactivation, retry or
+  re-activation, failure and supersession. Revocation closes admission and
+  removes exactly that lifetime's entries, so a retired owner is never
+  returned or resolved and a same-id successor registers without HMR; a
+  result from a call that retired or replaced its own entry is dropped.
+  Stale disposers and revocations still miss successors. Built-in
+  registration and restore are unchanged. The real `lens.nexus` test is
+  renamed: it shows registration, not a completed activation.
+- 2026-11-22 — C13 resolver ownership and lifetime (core repair, per the
+  owner's rulings). `ctx.chatPlane.registerResolver` had no owner or
+  namespace fence, and a stale disposer could remove a successor that
+  re-registered the same resolver object. The plugin host now builds each
+  activation's chat plane with its own grant and stamps every registration
+  with `{pluginId, activation}`; the caller supplies only the resolver. The
+  resolver's `id` and `resolve` are read once, then the activation is
+  checked, so a retired activation (deactivating or replaced by a retry)
+  cannot register. The id must be `<pluginId>.<name>` with a dot-free name,
+  so nested plugin ids never share a namespace. Refusals throw a
+  `[plugin-gate]` error before any write; duplicates (including one held by
+  a built-in) fail loud; under the dev HMR swap a plugin replaces only its
+  own registration. Each registration is its own entry and its disposer
+  removes only that entry, at most once, for built-ins too. The stamp is
+  read with `getChatPaneBindingResolverRegistration`, never by calling
+  `resolve`. Built-in registration is otherwise unchanged, and restore
+  policy is unchanged: an unknown restored resolver stays mounted
+  unresolved. The real `lens.nexus` activation registers
+  `lens.nexus.conversation` unmodified.
+- 2026-11-22 — C40 store-unavailable latch corrections (the owner's review
+  of the Gate 2 slice). Recovery cleared the hook's dispatch latch before
+  its page was applied, so a malformed page (`{threads: null}`) left the
+  panel read-only while an append was dispatched. The replacement state is
+  now built first, and the published unavailable state and the dispatch
+  latch open together, only when that state is adopted for the same
+  current owner after a read that started after the latest refusal; a page
+  that cannot be applied leaves both closed. A superseded recipient read
+  that answered `store_unavailable` was dropped before it latched; a
+  refusal now latches its captured owner before any per-read sequence check
+  (recipients, older threads, older comments), while superseded ordinary
+  errors are still dropped, a retired owner's refusal never latches the
+  current one, and recovery needs a read started after that refusal.
+- 2026-11-22 — C40 reply provenance and the store-unavailable state (Gate 2,
+  per the owner's rulings). Every comment that was not a relay showed as the
+  user, so a reply accepted by the local reply door, or any future source,
+  read "User"; a refused comment store became `failed` (or `invalid` when its
+  reason said "must" or "cannot") and the panel offered writes. The adapter
+  now maps four explicit cases: only `local_user` is the user's; a relay is
+  an agent's only with its relay ids and an agent author; a
+  `local_reply_door` reply with its stored evidence is `reply_door`, shown
+  "Reply for <label> via Lens reply command" with an expandable provenance
+  note (a button with `aria-expanded`/`aria-controls`), never "User", never
+  "Agent, via relay", never verified; any other source or malformed evidence
+  is "Unrecognised source". The capability id never reaches the view. A new
+  port code `store_unavailable` is decided first with
+  `isCommentStoreUnavailableError`, distinct from a missing bridge
+  (`unavailable`) and a missing subject (`not_found`). A refusal of any
+  operation latches its owner in `useCommentThreads`: writes and older pages
+  are refused in the hook and hidden in the panel, a new thread's first
+  comment re-checks the latch after the open, dispatched writes keep their
+  actual result, nothing is resent, retried or polled, content and drafts
+  stay, and only a fresh successful refresh of the same owner clears it. The
+  copy is provisional, one constant each (`REPLY_DOOR_PROVENANCE_NOTE`,
+  `STORE_UNAVAILABLE_TEXT` in `commentFormat.ts`), awaiting the owner. The
+  boundary guard adds the reply and snapshot wire names.
+- 2026-11-22 — C35 wording corrections after review of pairing gate 1 (no
+  behaviour change): the delete core's order is stated exactly (authorise,
+  read-only capability proof, project manager step, revocation, delete and
+  timestamp, commit, best-effort cleanup, one event), so the proof, not the
+  revocation, precedes the project manager step; and texts that only partly
+  match the proof-refusal sentence are described as not qualifying for the
+  new `unavailable` mapping, with the other existing classifiers unchanged.
+- 2026-11-22 — C39/C41/C35 pairing gate 1: deleting a runtime link revokes
+  its reply capabilities. In `crud._delete_runtime_link`, for both remove
+  paths and in the one writer transaction: find and authorise the link (a
+  scoped not-found stays indistinguishable), prove
+  `comment_reply_capabilities` (absent proceeds, exact revokes, anything else
+  refuses with `comment store unavailable: reply capabilities cannot be
+  proven, so the runtime link was not removed` before any write, with no
+  event and no file change; database errors propagate unchanged), the C41
+  project manager step, revoke `issued` rows with `target_deleted`, delete,
+  timestamp, commit. The match is scoped to the link's project: a row
+  recorded against the link id, or a row with no recorded link and the
+  link's exact identity; a legacy link without a source matches by id only.
+  Consumed and revoked rows, admissions, snapshots, receipts and thread
+  recipients are untouched; re-adding the link reissues nothing. Credential
+  files are unlinked after commit, best effort, with a bounded warning (a
+  count and the error class) that never changes the committed remove or its
+  single `projects_changed` (no count, no new event). The per-table proof
+  now treats a table as absent only when no object of any type holds its
+  name in main or TEMP and nothing in TEMP is attached to it. New admission
+  (not replay) now requires the thread's captured project and resolves every
+  default, like every mention, to exactly one current runtime link of it by
+  exact identity in the admission transaction, recording the link row id;
+  a missing, foreign or unresolved default refuses the whole admission
+  before anything is minted. The resolved ids are not in the request digest,
+  so a replay after remove and re-add returns the original revoked snapshot.
+  The C35 host maps only that exact pre-write remove refusal, read from a
+  bridge-carried error after its envelope prefixes, to `unavailable` with its
+  own message (no new refusal code); embedded or partial matches, other
+  comments texts, transport failures and post-commit readback failures stay
+  as before.
+
+- 2026-11-22 — C39 corrections (storage slice 1, review fixes after the
+  rebase onto C41). The comment schema step runs last when the store opens,
+  after the Action Board and project manager steps, so a refused comment
+  store is decided at the open's final `schema_version` and nothing runs
+  after a refusal or a propagated failure. Migration preflight: an outside
+  object (main or TEMP) or foreign key naming `comment_entries` or
+  `comment_entry_recipients` in any form SQLite accepts as a name (bare,
+  double-quoted, backtick, bracket, or a single-quoted string, schema-
+  qualified or not, any ASCII case) refuses before any write, as does,
+  conservatively, any string literal containing either name or SQL that
+  cannot be tokenised; such a store stays byte-identical and only comments
+  become unavailable. Credential reconciliation skips only a verified busy
+  or locked store (`SQLITE_BUSY`/`SQLITE_LOCKED`, any extended code) until
+  the next start; every other failure (I/O, full disk, corruption, an unsafe
+  credential directory, an unavailable store) propagates, stops issuance or
+  reply, and is never recorded as a pass. Credential directories: the
+  configured data home itself must not be a symlink (`lstat`, `O_NOFOLLOW`,
+  `fstat`; the canonical realpath feeds only the profile binding), and the
+  subdirectories are checked and opened relative to their parent's
+  descriptor, never chmodded or adopted. Durability: every issuance fsyncs
+  each level's parent (data home for `comment-reply`, `comment-reply` for
+  `credentials`), new or pre-existing, before its files, the credential
+  directory and the commit, so an entry left by a failed parent fsync or a
+  crash is durable before a retry commits, also after a restart.
+- 2026-11-22 — C37 Projects view source correction. The view's hook captured
+  its runtime but read through `listProjects`, which resolves the installed
+  (global) runtime on each call, so with two providers, or after another
+  runtime was installed, the view showed another runtime's projects as
+  current. The host door gains `useProjectsListReader(): ProjectsListReader |
+  null` (`src/stores/extensions/extensionRuntime.ts`, re-exported by
+  `src/ui/extensions/host.ts`): the `projects.list` of the runtime the hook
+  resolved, never re-resolved; `null` with no runtime, and then the view
+  reads nothing and says projects are unavailable. The retirement fences are
+  kept; `listProjects` and its other callers are unchanged.
+
+- 2026-11-22 — C37 Projects view review fixes. "Open project" passes the
+  project's current name and stable id, and the board's filter required both
+  to match, so after a rename the opened board showed none of the tasks the
+  outline listed (they keep their old label). With an id in the route the id
+  now decides; a route without an id still matches by name, and a task
+  without an id still stays out of a project board. The view's projects
+  source ignored a runtime replacement: a held read of the old runtime was
+  published as current and the new one did not read until another event.
+  Reads now belong to the captured source's generation: a replaced source's
+  late answer and queued read are dropped and the new source reads at once.
 
 - 2026-11-21 — C37 Projects view: a fourth Action Board view
   (`view=projects`, restorable) outlines every project, its tracks and their

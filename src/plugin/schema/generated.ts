@@ -423,6 +423,7 @@ const PROJECT_INTEGRATION_FIELDS = [
   "title",
   "goToLabel",
   "runtimeLinks",
+  "projectManagerKind",
   "fleet"
 ] as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
@@ -879,6 +880,7 @@ export interface PluginProjectIntegrationContribution {
   runtimeLinks?: PluginProjectIntegrationRuntimeLinks;
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
+  projectManagerKind?: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -1516,6 +1518,10 @@ export function validateRawPluginManifest(
           }
           seenKinds.add(kind);
         }
+      }
+      const pmKind = integration.projectManagerKind;
+      if (pmKind !== undefined && (typeof pmKind !== "string" || !RUNTIME_LINK_KIND_PATTERN.test(pmKind))) {
+        return fail(folder, `${locus}.projectManagerKind`, "projectIntegrationRuntimeLinkKindInvalid");
       }
       if (integration.fleet !== undefined) {
         const fleetLocus = `${locus}.fleet`;

@@ -1,0 +1,188 @@
+/* Interactive element frame (C44). A member of the chat tile family: the
+   same glyph box, summary line, quiet border and raised surface as the tool
+   chips and the Nexus signal tiles, with the accent as the only hue. Only
+   defined tokens are used. */
+
+.lens-interactive-frame {
+  border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  border-radius: calc(var(--lens-radius-md) - 3px);
+  background: color-mix(in srgb, var(--lens-surface-raised) 35%, transparent);
+  margin-block: var(--lens-space-2);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.lens-interactive-frame[data-placement="dock"] {
+  margin-block: 0;
+  background: var(--lens-surface-panel);
+}
+
+.lens-interactive-head {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  padding: calc(var(--lens-space-1) * 1.25) var(--lens-space-2);
+}
+
+.lens-interactive-glyph {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--lens-radius-md) - 4px);
+  color: var(--lens-text-secondary);
+}
+
+.lens-interactive-glyph svg {
+  width: 13px;
+  height: 13px;
+}
+
+.lens-interactive-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: none;
+  background: none;
+  padding: 0;
+  font: 500 var(--lens-text-xs) / 1.35 var(--lens-font-ui);
+  color: var(--lens-text-primary);
+  cursor: pointer;
+  text-align: start;
+}
+
+.lens-interactive-title:hover {
+  text-decoration: underline;
+}
+
+.lens-interactive-title:focus-visible,
+.lens-interactive-frame button:focus-visible,
+.lens-interactive-frame textarea:focus-visible,
+.lens-interactive-frame input:focus-visible {
+  outline: 2px solid var(--lens-accent);
+  outline-offset: 1px;
+}
+
+.lens-interactive-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--lens-text-tiny);
+  color: var(--lens-text-muted);
+}
+
+.lens-interactive-actions {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+@container (max-width: 25rem) {
+  .lens-interactive-head {
+    flex-wrap: wrap;
+    row-gap: var(--lens-space-1);
+  }
+}
+
+.lens-interactive-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-interactive-caret {
+  transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+}
+
+.lens-interactive-caret[data-open="false"] {
+  transform: rotate(-90deg);
+}
+
+.lens-interactive-pager {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-end: var(--lens-space-1);
+}
+
+.lens-interactive-pager-count {
+  font: 500 var(--lens-text-tiny) / 1 var(--lens-font-code);
+  color: var(--lens-text-muted);
+}
+
+.lens-interactive-body {
+  border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  padding: var(--lens-space-2) calc(var(--lens-space-2) + 2px);
+}
+
+/* Docked: bounded so it never takes over the pane; it scrolls inside. */
+.lens-interactive-body[data-placement="dock"] {
+  max-height: min(60vh, 38rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.lens-interactive-dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  margin-block-end: var(--lens-space-2);
+}
+
+.lens-interactive-dock[data-empty="true"] {
+  margin: 0;
+}
+
+.lens-interactive-reference {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  min-width: 0;
+  font-size: var(--lens-text-tiny);
+  color: var(--lens-text-muted);
+}
+
+.lens-interactive-reference-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-interactive-reference-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--lens-text-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.lens-interactive-reference-link:hover {
+  color: var(--lens-text-primary);
+}
+
+.lens-interactive-fallback {
+  white-space: pre-wrap;
+  color: var(--lens-text-muted);
+}
+
+.lens-interactive-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

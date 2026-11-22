@@ -95,13 +95,25 @@ Validation (host, every read):
 ## Shared identicon primitive (kernel-owned)
 
 The deterministic identicon previously drawn only inside the Nexus plugin is
-extracted, unchanged, into `src/plugin/presentation/identicon.tsx`
-(`identiconSeed`, `identiconMark`, `IdenticonMark`, `Identicon({seed,
-className})`). It is pure presentation: no context, state, network, authority
-or grant, and it adds no class of its own. It is part of the public
-`@lens/plugin` door (`src/plugin/index.ts`), which now carries types, frozen
-constants and pure presentation primitives.
+extracted, unchanged, into the kernel (`identiconSeed`, `identiconMark`,
+`IdenticonMark`, `Identicon({seed, className})`). It is pure presentation: no
+context, state, network, authority or grant, and it adds no class of its own.
+It is part of the public `@lens/plugin` door (`src/plugin/index.ts`), which
+now carries types, frozen constants and pure presentation primitives.
 
+- Its home is the design layer:
+  `src/ui/design/primitives/display/Identicon.tsx`, also exported by name
+  from `@/ui/design/primitives`, so core features draw it without a plugin
+  import. The file imports nothing. `src/plugin/presentation/identicon.tsx`
+  is a pure compatibility re-export of it (no drawing code); `@lens/plugin`
+  and every existing importer keep that path and get the same function
+  objects. The algorithm, its output and every consumer's seed policy are
+  unchanged; the move grants nothing.
+- Its two seed-derived colours (the hue from the seed hash) are a documented
+  algorithmic-colour exception to the design-token rule, kept so the golden
+  output stays byte-identical. They are not a theme palette: each carries a
+  trailing `lens-style-allow` note in that file, and no check script, style
+  baseline or token registry entry changes for them.
 - The host header draws descriptor avatars with it directly, never by
   importing plugin code (`HeaderAvatar` in
   `src/stores/extensions/extensionPaneContributions.tsx`, the one injected
@@ -118,7 +130,11 @@ constants and pure presentation primitives.
   agent-id, non-ASCII, astral and 256-character seeds), is reproduced by the
   kernel (`src/plugin/__tests__/identicon.test.tsx`) and by the wrapper
   (`plugins/lens.nexus/ui/identicon.extraction.test.tsx`, which also pins the
-  wrapper's only import to `@lens/plugin`).
+  wrapper's only import to `@lens/plugin`). The kernel test also proves the
+  same function objects and the same golden output through `@lens/plugin`,
+  the re-export, the primitive and its barrel, that the primitive imports
+  nothing and the re-export draws nothing, and that exactly the two
+  seed-derived colour lines carry the allow note.
 
 ## Instance-bound factory
 

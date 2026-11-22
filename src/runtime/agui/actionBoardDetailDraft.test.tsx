@@ -109,6 +109,7 @@ beforeEach(async () => {
   backend.table.set("a1", action("a1"));
   writeSelectedActionId("a1");
   renderDetail();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   await waitFor(() => expect(title().value).toBe("Plan"));
   await flush();
 });
@@ -128,7 +129,8 @@ describe("Action Board detail draft ownership", () => {
     await save();
     expect(backend.table.get("a1")?.title).toBe("Plan v2");
 
-    // The user keeps typing while the read carrying the save's echo is held.
+    // Reopen the editor while the read carrying the accepted save's echo is held.
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     await type(title(), "Plan v2 and more");
     await releaseReads();
 
@@ -144,6 +146,8 @@ describe("Action Board detail draft ownership", () => {
     await type(title(), "Plan v2");
     backend.state.hold = true;
     await save();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     const input = title();
     input.focus();
     input.setSelectionRange(2, 4);
@@ -198,6 +202,7 @@ describe("Action Board detail draft ownership", () => {
     await type(title(), "Plan v2");
     backend.state.hold = true;
     await save();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     await type(title(), "Plan v2 more");
     await releaseReads();
 

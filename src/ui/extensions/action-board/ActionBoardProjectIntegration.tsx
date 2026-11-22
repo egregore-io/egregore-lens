@@ -1,16 +1,24 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type SetStateAction,
 } from "react";
+import { ArrowUpRight, CalendarDays, Clock, UserRound } from "lucide-react";
+import { Identicon } from "@/ui/design/primitives";
 import {
+  TaskDiscussionMark,
+  TaskDiscussionSummaries,
   surfaceUserActionError,
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
 } from "@/ui/extensions/host";
+import type { ProjectIntegrationHeaderControlsProps } from "@/ports";
 import {
   actionDisplayTitle,
   assigneeLabel,
@@ -18,13 +26,29 @@ import {
   type ActionStatus,
 } from "./actionBoardModel";
 import {
+  overviewPanelView,
+  projectPanelSelection,
+  projectTabBoardScope,
   readActionBoardItems,
   readActionBoardReadStatus,
+  readDashboardDecisions,
+  readOverviewPanelView,
   refreshActionBoardItems,
+  refreshDashboardDecisions,
   subscribeActionBoardItems,
+  subscribeDashboardDecisions,
+  subscribeOverviewPanelView,
   updateActionBoardItem,
+  writeOverviewPanelView,
+  type OverviewPanelView,
 } from "./actionBoardStore";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import {
+  ActionBoardDetailPanel,
+  ActionBoardProjectView,
+  ActionBoardViewToggles,
+  VIEW_TOGGLES,
+} from "./ActionBoardSurface";
 
 export type ProjectActionStage = "staged" | "doing" | "blocked" | "done";
 
@@ -68,6 +92,18 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
     },
+    // Host-only (C35): open decisions for the Projects dashboard, read
+    // through each host-made owner under the store's one listener (C38).
+    decisions: {
+      subscribe: subscribeDashboardDecisions,
+      getSnapshot: readDashboardDecisions,
+      refresh: refreshDashboardDecisions,
+    },
+    // Host-only (C35): the full board of one project for the project page's
+    // tab, with its own per-instance state (C37/C38).
+    ProjectView: ActionBoardProjectView,
+    // Host-only (C35 "Panel views"): the panel's view switch in its header.
+    HeaderControls: ActionBoardPanelHeaderControls,
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({
       extensionId: "lens.action-board",
@@ -150,13 +186,55 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
-  if (rows.length === 0) {
-    return <div className="lens-project-integration-empty">No actions in this project.</div>;
-  }
+  const task = usePanelTask(projectId, selectedId, onSelect);
+  // One code path for every card form: its title is a real disclosure
+  // button for the task's detail, expanded in place below the cards.
+  const cardToggle = (row: ProjectActionRow) => {
+    const open = task.openId === row.id;
+    const title = actionDisplayTitle(row);
+    return {
+      id: task.cardId(row.id),
+      type: "button" as const,
+      "aria-label": `${open ? "Close" : "Open"} ${title}`,
+      "aria-expanded": open,
+      ...(open ? { "aria-controls": task.detailId } : {}),
+      "data-selected": open ? ("true" as const) : undefined,
+      onClick: () => task.toggle(row.id),
+    };
+  };
 
-  if (mode === "summary") {
-    const open = rows.filter((row) => row.stage !== "done");
+  const view = usePanelView();
+  const baseId = useId();
+  const stageLabelId = (stage: ProjectActionStage) => `${baseId}-stage-${stage}`;
+  const ownerId = (row: ProjectActionRow) => `${baseId}-owner-${row.id}`;
+  const ageId = (row: ProjectActionRow) => `${baseId}-age-${row.id}`;
+  // A row or card's description: its stage (a heading or chip already on
+  // screen), its assignee (avatar: named in a visually hidden label) and age.
+  const describedBy = (row: ProjectActionRow, stageId: string) => `${stageId} ${ownerId(row)} ${ageId(row)}`;
+  const listRow = (row: ProjectActionRow, grouped: boolean) => {
+    const stageId = grouped ? stageLabelId(row.stage) : `${baseId}-row-stage-${row.id}`;
     return (
+      <button key={row.id} {...cardToggle(row)} aria-describedby={describedBy(row, stageId)}>
+        <AssigneeMark row={row} labelId={ownerId(row)} />
+        <span className="lens-project-action-title" title={actionDisplayTitle(row)}>{actionDisplayTitle(row)}</span>
+        <TaskDiscussionMark taskId={row.id} />
+        <ActionTracker row={row} />
+        <ActionAge row={row} id={ageId(row)} />
+        {grouped ? null : (
+          <span id={stageId} className="lens-project-action-stage" data-stage={row.stage}>
+            {STAGE_LABEL[row.stage]}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const visibleRows = mode === "summary" ? rows.filter((row) => row.stage !== "done").slice(0, 5) : rows;
+  let cards;
+  if (rows.length === 0) {
+    cards = <div className="lens-project-integration-empty">No actions in this project.</div>;
+  } else if (mode === "summary") {
+    cards = (
       <div className="lens-project-action-summary">
         <div className="lens-project-action-counts">
           {STAGE_ORDER.map((stage) => (
@@ -166,56 +244,167 @@ export function ActionBoardProjectIntegrationView({
           ))}
         </div>
         <div className="lens-project-action-rows">
-          {open.slice(0, 5).map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              aria-pressed={selectedId === row.id}
-              onClick={() => onSelect(row.id)}
-            >
-              <span className="lens-project-action-title">
-                {actionDisplayTitle(row)}
-              </span>
-              <span>{actionOwnerLabel(row)}</span>
-              <span>{actionTrackerLabel(row)}</span>
-              <span>{formatRelativeTime(row.updatedAt)}</span>
-              <span>{STAGE_LABEL[row.stage]}</span>
-            </button>
-          ))}
+          {visibleRows.map((row) => listRow(row, false))}
         </div>
+      </div>
+    );
+  } else if (view === "list") {
+    // Every task of the panel, grouped by stage in the board's order, the
+    // same row anatomy as the cards, scrolling inside the panel.
+    cards = (
+      <div className="lens-project-action-rows lens-project-action-list">
+        {STAGE_ORDER.map((stage) => {
+          const staged = rows.filter((row) => row.stage === stage);
+          if (staged.length === 0) return null;
+          return (
+            <div key={stage} role="group" aria-labelledby={stageLabelId(stage)} className="lens-project-action-group">
+              <div className="lens-project-action-group-head">
+                <StageDot stage={stage} />
+                <span id={stageLabelId(stage)}>{STAGE_LABEL[stage]}</span>
+                <span className="lens-project-action-count">{staged.length}</span>
+              </div>
+              {staged.map((row) => listRow(row, true))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  } else {
+    cards = (
+      <div className="lens-project-action-board">
+        {STAGE_ORDER.map((stage) => {
+          const staged = rows.filter((row) => row.stage === stage);
+          return (
+            <section key={stage} className="lens-project-action-column" data-stage={stage}>
+              <header className="lens-project-action-column-head">
+                <StageDot stage={stage} />
+                <h4 id={stageLabelId(stage)}>{STAGE_LABEL[stage]}</h4>
+                <span className="lens-project-action-count">{staged.length}</span>
+              </header>
+              <div className="lens-project-action-column-cards">
+                {staged.map((row) => (
+                  <article key={row.id} data-selected={task.openId === row.id ? "true" : undefined}>
+                    <AssigneeMark row={row} labelId={ownerId(row)} />
+                    <div className="lens-project-action-card-main">
+                      <button
+                        {...cardToggle(row)}
+                        data-selected={undefined}
+                        aria-describedby={describedBy(row, stageLabelId(stage))}
+                      >
+                        {row.stage === "blocked" ? <StageDot stage="blocked" /> : null}
+                        {actionDisplayTitle(row)}
+                      </button>
+                      <div className="lens-project-action-card-meta">
+                        <ActionAge row={row} id={ageId(row)} />
+                        <TaskDiscussionMark taskId={row.id} />
+                        <ActionTracker row={row} />
+                        <select
+                          aria-label={`Move ${actionDisplayTitle(row)}`}
+                          value={row.stage}
+                          onChange={(event) => move(row, event.target.value as ProjectActionStage)}
+                        >
+                          {STAGE_ORDER.map((target) => (
+                            <option key={target} value={target}>
+                              {STAGE_LABEL[target]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          );
+        })}
       </div>
     );
   }
 
   return (
-    <div className="lens-project-action-board">
-      {STAGE_ORDER.map((stage) => (
-        <section key={stage} className="lens-project-action-column">
-          <h4>{STAGE_LABEL[stage]}</h4>
-          {rows
-            .filter((row) => row.stage === stage)
-            .map((row) => (
-              <article key={row.id} data-selected={selectedId === row.id || undefined}>
-                <button type="button" onClick={() => onSelect(row.id)}>
-                  {actionDisplayTitle(row)}
-                </button>
-                <select
-                  aria-label={`Move ${actionDisplayTitle(row)}`}
-                  value={row.stage}
-                  onChange={(event) => move(row, event.target.value as ProjectActionStage)}
-                >
-                  {STAGE_ORDER.map((target) => (
-                    <option key={target} value={target}>
-                      {STAGE_LABEL[target]}
-                    </option>
-                  ))}
-                </select>
-              </article>
-            ))}
+    <div
+      className={
+        task.openId === null
+          ? "lens-project-action-panel"
+          : "lens-project-action-panel lens-project-action-panel-open"
+      }
+      onKeyDown={(event) => {
+        // Escape closes the open task first (unless a picker or popover in
+        // the detail consumed it); with none open it reaches the bento.
+        if (event.key !== "Escape" || event.defaultPrevented || task.openId === null) return;
+        event.preventDefault();
+        task.close();
+      }}
+    >
+      <TaskDiscussionSummaries tasks={visibleRows}>
+        <div className="lens-project-action-cards">{cards}</div>
+      </TaskDiscussionSummaries>
+      {task.openId !== null ? (
+        <section
+          ref={task.detailRef}
+          id={task.detailId}
+          aria-label="Task detail"
+          className="lens-project-action-detail"
+          tabIndex={-1}
+        >
+          <ActionBoardDetailPanel selection={task.selection} onClose={task.close} />
         </section>
-      ))}
+      ) : null}
     </div>
   );
+}
+
+/**
+ * The task expanded in the Overview panel: the panel's own in-memory
+ * selection for the project (`projectPanelSelection`), never the project
+ * tab's scope nor the global `selected` key. One task at a time. While a
+ * task is open it is also the panel's selection for the host, so "Go to
+ * Action Board" opens the same task in the tab. Focus moves into the detail
+ * when the user opens it and back to its card when they close it.
+ */
+function usePanelTask(projectId: string, selectedId: string | null, onSelect: (id: string) => void) {
+  const selection = useMemo(() => projectPanelSelection(projectId), [projectId]);
+  const openId = useSyncExternalStore(selection.subscribe, selection.read, selection.read);
+  const baseId = useId();
+  const detailId = `${baseId}-task-detail`;
+  const cardId = useCallback((id: string) => `${baseId}-card-${id}`, [baseId]);
+  const detailRef = useRef<HTMLElement | null>(null);
+  const pendingFocus = useRef<{ to: "detail" } | { to: "card"; id: string } | null>(null);
+  const reportRef = useRef(onSelect);
+  reportRef.current = onSelect;
+
+  useEffect(() => {
+    if (openId !== null && openId !== selectedId) reportRef.current(openId);
+  }, [openId, selectedId]);
+
+  useEffect(() => {
+    const focus = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!focus) return;
+    if (focus.to === "detail") detailRef.current?.focus();
+    else document.getElementById(cardId(focus.id))?.focus();
+  }, [cardId, openId]);
+
+  const close = useCallback(() => {
+    const id = selection.read();
+    if (id === null) return;
+    pendingFocus.current = { to: "card", id };
+    selection.clear();
+  }, [selection]);
+
+  const toggle = useCallback(
+    (id: string) => {
+      if (selection.read() === id) {
+        close();
+        return;
+      }
+      pendingFocus.current = { to: "detail" };
+      selection.write(id);
+    },
+    [close, selection],
+  );
+
+  return { selection, openId, detailId, detailRef, cardId, close, toggle };
 }
 
 function clearOptimisticStage(
@@ -232,12 +421,53 @@ function clearOptimisticStage(
   });
 }
 
-function actionOwnerLabel(row: ActionItem): string {
-  return assigneeLabel(row.assignee) || row.owner || "Unassigned";
+/** Who the task is assigned to, or "" when no one is (the owner field's "unassigned" default included). */
+function actionAssignee(row: ActionItem): string {
+  const assignee = assigneeLabel(row.assignee);
+  if (assignee) return assignee;
+  const owner = (row.owner || "").trim();
+  return owner && owner.toLowerCase() !== "unassigned" ? owner : "";
 }
 
-function actionTrackerLabel(row: ActionItem): string {
-  return row.linearKey || row.linkedIssue || row.externalId || "—";
+function ActionTracker({ row }: { row: ActionItem }) {
+  const key = row.linearKey || row.linkedIssue || row.externalId;
+  return key ? <span className="lens-project-action-tracker" title={key}>{key}</span> : null;
+}
+
+/**
+ * The assignee as an avatar (the kernel identicon of their name, the name in
+ * its tooltip and a visually hidden label), or a neutral person glyph when
+ * no one is assigned. Never focusable.
+ */
+function AssigneeMark({ row, labelId }: { row: ActionItem; labelId: string }) {
+  const who = actionAssignee(row);
+  return (
+    <span className="lens-project-action-avatar" data-empty={who ? undefined : "true"} title={who || undefined}>
+      {who ? (
+        <Identicon seed={who} className="lens-project-action-avatar-mark" />
+      ) : (
+        <UserRound aria-hidden="true" className="lens-project-action-avatar-glyph" />
+      )}
+      <span id={labelId} className="lens-project-action-sr">
+        {who || "Unassigned"}
+      </span>
+    </span>
+  );
+}
+
+/** How long ago the task last changed, with a small clock; hard right in a row. */
+function ActionAge({ row, id }: { row: ActionItem; id: string }) {
+  return (
+    <span className="lens-project-action-age">
+      <Clock aria-hidden="true" className="lens-project-action-glyph" />
+      <span id={id}>{formatRelativeTime(row.updatedAt)}</span>
+    </span>
+  );
+}
+
+/** A stage's status dot: only Blocked has colour. Decorative; the stage is named beside it. */
+function StageDot({ stage }: { stage: ProjectActionStage }) {
+  return <span className="lens-project-action-dot" data-stage={stage} aria-hidden="true" />;
 }
 
 function projectActionStage(status: ActionStatus): ProjectActionStage {
@@ -252,4 +482,54 @@ function statusForStage(stage: ProjectActionStage): ActionStatus {
   if (stage === "blocked") return "blocked";
   if (stage === "done") return "done";
   return "todo";
+}
+
+const PANEL_VIEW_TOGGLES = VIEW_TOGGLES.filter((toggle) => toggle.id === "list" || toggle.id === "kanban");
+
+/**
+ * The Overview panel's own view (List or Board), stored by the store for
+ * every project's panel: never the project tab's or the surface's view.
+ * Calendar stays on the Action Board tab (Go to Action Board).
+ */
+function usePanelView(): OverviewPanelView {
+  return useSyncExternalStore(subscribeOverviewPanelView, readOverviewPanelView, readOverviewPanelView);
+}
+
+const CALENDAR_LINK_NAME = "Open Calendar on the Action Board tab";
+
+/**
+ * The panel header's views (C35 "Panel views"), the expanded panel only:
+ * List and Board switch the panel; Calendar, when the page has the Action
+ * Board tab, is a link: it opens the tab in its Calendar view (the tab's
+ * own in-memory route), never the panel's stored view.
+ */
+function ActionBoardPanelHeaderControls({ mode, projectId, openProjectView }: ProjectIntegrationHeaderControlsProps) {
+  const view = usePanelView();
+  if (mode !== "expanded") return null;
+  return (
+    <div className="lens-project-action-view-switch u-row">
+      <ActionBoardViewToggles
+        compact
+        toggles={PANEL_VIEW_TOGGLES}
+        view={view}
+        onChoose={(id) => writeOverviewPanelView(overviewPanelView(id))}
+      />
+      {openProjectView ? (
+        <button
+          type="button"
+          className="lens-board-view-btn lens-project-action-calendar"
+          data-active="false"
+          aria-label={CALENDAR_LINK_NAME}
+          title={CALENDAR_LINK_NAME}
+          onClick={() => {
+            projectTabBoardScope(projectId).writeParams({ view: "calendar" });
+            openProjectView();
+          }}
+        >
+          <CalendarDays aria-hidden="true" className="lens-board-rail-heading-glyph" />
+          <ArrowUpRight aria-hidden="true" className="lens-project-action-glyph" />
+        </button>
+      ) : null}
+    </div>
+  );
 }

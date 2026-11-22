@@ -514,3 +514,93 @@ def test_task_track_writes_emit_discriminated_action_items_changed(tmp_path, eve
             "clearedTaskCount": 1,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Task deletion proves the comment invariant inside its own transaction
+# ---------------------------------------------------------------------------
+
+def _delete_item(item_id: str, **flags: Any) -> Any:
+    from lens.domains.projects.action_items import action_item_delete_impl
+    from lens.schemas import ActionItemDeleteArgs
+
+    return _run(action_item_delete_impl(ActionItemDeleteArgs(id=item_id, **flags), _FakeHandle()))
+
+
+def _open_thread(task_id: str) -> Any:
+    from lens.domains.comments.threads import comment_thread_open_impl
+    from lens.schemas import CommentThreadOpenArgs
+
+    body = CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id})
+    return _run(comment_thread_open_impl(body, _FakeHandle()))
+
+
+def _break_comment_table(tmp_path: Path, table: str) -> None:
+    """Make one comment table's schema unrecognised (an unknown index)."""
+    from lens.domains.comments import availability
+
+    conn = _db(tmp_path)
+    try:
+        conn.execute(f"CREATE INDEX idx_stranger_{table} ON {table} (id)")
+        conn.commit()
+    finally:
+        conn.close()
+    availability.reset_for_tests()
+
+
+@pytest.fixture
+def quiet_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lens.domains.comments import availability
+
+    monkeypatch.setattr("lens.domains.comments.threads.emit_change", lambda *a, **k: None)
+    availability.reset_for_tests()
+    yield
+    availability.reset_for_tests()
+
+
+def test_task_delete_while_comments_are_unavailable_counts_through_a_validated_table(
+    tmp_path, events, quiet_comments
+):
+    from lens.domains.comments.availability import CommentStoreUnavailable
+    from lens.domains.comments.threads import CommentSubjectHasThreadsError
+
+    plain, threaded = _create("Plain"), _create("Threaded")
+    _open_thread(threaded.id)
+    _break_comment_table(tmp_path, "comment_entries")
+    with pytest.raises(CommentStoreUnavailable):
+        _open_thread(plain.id)
+
+    emitted = len(events)
+    with pytest.raises(CommentSubjectHasThreadsError, match="has 1 comment thread"):
+        _delete_item(threaded.id)
+    with pytest.raises(CommentStoreUnavailable, match="comment store unavailable"):
+        _delete_item(threaded.id, delete_threads=True)
+    assert threaded.id in _rows(tmp_path)
+    assert len(events) == emitted
+
+    assert _delete_item(plain.id) is True
+    assert plain.id not in _rows(tmp_path)
+    assert events[-1] == ("action_items_changed", {"id": plain.id, "deleted": True})
+
+
+def test_task_delete_is_refused_when_comment_threads_is_unrecognised(tmp_path, events, quiet_comments):
+    from lens.domains.comments.availability import CommentStoreUnavailable
+
+    task = _create("Untouched")
+    _break_comment_table(tmp_path, "comment_threads")
+    emitted = len(events)
+    with pytest.raises(CommentStoreUnavailable, match="cannot prove"):
+        _delete_item(task.id)
+    assert task.id in _rows(tmp_path)
+    assert len(events) == emitted
+
+
+def test_task_delete_needs_no_proof_on_a_store_without_comment_tables(
+    tmp_path, events, quiet_comments, monkeypatch
+):
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setattr(sc_mod, "ensure_comment_threads_schema", lambda conn: None)
+    task = _create("No comments yet")
+    assert _delete_item(task.id) is True
+    assert task.id not in _rows(tmp_path)

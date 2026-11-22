@@ -2,7 +2,7 @@ from .agents import Agent, AgentEnvelope, Runtime, RuntimesPage
 from .common import Ok, Status, WireModel
 from .events import Event, ToolCall
 from .identity import Identity, Member, MembersPage
-from .messages import Message, SearchPage
+from .messages import Message, MessageSent, SearchPage
 from .sessions import (
     AppliedSessionModel,
     CommandCatalog,
@@ -43,6 +43,7 @@ __all__ = [
     "Member",
     "MembersPage",
     "Message",
+    "MessageSent",
     "Ok",
     "QueueCommand",
     "QueueMutationResult",

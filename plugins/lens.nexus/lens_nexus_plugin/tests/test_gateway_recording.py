@@ -363,7 +363,12 @@ assert 'lens_nexus_plugin.pact.artifact_reader' not in sys.modules
     env.pop("LENS_NEXUS_RECORDING_MODE", None)
     if retired_mode is not None:
         env["LENS_NEXUS_RECORDING_MODE"] = retired_mode
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=10)
+    # The plugin root, not the caller's cwd, puts lens_nexus_plugin on the
+    # child's sys.path, so this passes from any working directory.
+    plugin_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=10, cwd=plugin_root
+    )
     assert result.returncode == 0, result.stderr
 
 

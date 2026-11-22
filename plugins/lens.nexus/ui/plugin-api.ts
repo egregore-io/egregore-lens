@@ -179,6 +179,13 @@ export type ProjectIntegrationOpenTarget = {
    * absent means the surface's own label, as before.
    */
   title?: string;
+  /**
+   * Side target: the chat binding of this plugin's OWN declared right-slot
+   * surface. The host copies it as bounded plain data (at most 2 KiB UTF-8),
+   * checks its resolver belongs to this activation, and opens the surface in
+   * the right panel itself. Never on a main target.
+   */
+  chatBinding?: ChatPaneBinding;
 };
 
 export type ProjectIntegrationOpenInput = {
@@ -232,12 +239,38 @@ export type ProjectFleetSource = {
   refresh(
     links: readonly ProjectIntegrationRuntimeLink[],
   ): Promise<readonly ProjectFleetLinkRow[] | null>;
+  /** Optional: each linked target's reported working directory, on demand (C35). */
+  workdirs?(
+    links: readonly ProjectIntegrationRuntimeLink[],
+  ): Promise<readonly ProjectAgentWorkdir[] | null>;
 };
+
+/** A linked target's reported working directory (absolute path). */
+export type ProjectAgentWorkdir = Readonly<{
+  linkId: string;
+  path: string;
+}>;
 
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
   refresh(): Promise<readonly PersistedActionItem[]>;
+};
+
+/** Copy of the host's comment delivery request (C35/C40): frozen plain data. */
+export type ProjectCommentDeliveryInput = Readonly<{
+  link: ProjectIntegrationRuntimeLink;
+  message: string;
+  idempotencyKey: string;
+}>;
+
+/** `accepted` carries the bus receipt; `refused` sent nothing; `unknown` may have sent. */
+export type ProjectCommentDeliveryResult =
+  | Readonly<{ status: "accepted"; messageId: string }>
+  | Readonly<{ status: "refused" | "unknown"; reason: string }>;
+
+export type ProjectCommentDeliverySource = {
+  send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
 };
 
 /** What a plugin binds; identity, labels and declared capabilities come from the manifest. */
@@ -246,6 +279,8 @@ export type ProjectIntegrationBinding = {
   actionItems?: ProjectActionItemsSource;
   /** Fleet projection; its kinds and label are declared in the manifest. */
   fleet?: ProjectFleetSource;
+  /** Operator sends of Lens comments to the declared Fleet kinds. */
+  commentDelivery?: ProjectCommentDeliverySource;
   open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };

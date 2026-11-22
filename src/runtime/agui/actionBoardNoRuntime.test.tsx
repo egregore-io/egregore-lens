@@ -16,12 +16,15 @@ import {
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
 
+const listProjects = vi.fn(async () => ({ projects: [{ id: "p1", name: "Project One" }] }));
+
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useLayoutMax: () => ({ setSlotOpen: () => undefined }),
   useOpenExtensionSurface: () => () => null,
+  useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
   getMessages: async () => [],
-  listProjects: async () => ({ projects: [{ id: "p1", name: "Project One" }] }),
+  listProjects: () => listProjects(),
 }));
 
 async function flush() {
@@ -75,6 +78,32 @@ describe("Action Board with no runtime", () => {
     expect(screen.queryByRole("tab", { name: "QA" })).toBeNull();
   });
 
+  it("Projects view reads no projects without a runtime and says they are unavailable", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    listProjects.mockClear();
+    function ProjectsBoard() {
+      const [params, setParams] = useState<Record<string, unknown>>({ view: "projects" });
+      const update = (patch: Record<string, unknown>) => setParams((current) => ({ ...current, ...patch }));
+      return (
+        <ActionBoardSurface
+          {...({
+            contract: { params, capabilities: { layout: { available: true } }, actions: { updateParams: update } },
+            pane: { params },
+            updateParams: update,
+          } as unknown as Parameters<typeof ActionBoardSurface>[0])}
+        />
+      );
+    }
+    render(<ProjectsBoard />);
+    const outline = await screen.findByRole("region", { name: "Projects outline" });
+    expect(within(outline).getByText("Projects are not available in this window.")).toBeTruthy();
+    expect(within(outline).getByText("Tracks are not available in this window.")).toBeTruthy();
+    await flush();
+    // Only the surface's own one-shot read (list colours, the assistant) used
+    // the global door; the outline's projects source read nothing.
+    expect(listProjects).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the task detail with comments and tracks marked unavailable", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     window.localStorage.setItem(
@@ -94,6 +123,8 @@ describe("Action Board with no runtime", () => {
     const comments = await screen.findByRole("region", { name: "Task comments" });
     expect(within(comments).getByText("Comments are not available in this window.")).toBeTruthy();
     expect(within(comments).queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
     expect(screen.getByText("Tracks are not available in this window.")).toBeTruthy();
   });
 });

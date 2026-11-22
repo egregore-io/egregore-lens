@@ -1,24 +1,25 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useInsertionEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type MutableRefObject,
-  type ReactNode,
 } from "react";
 import {
   BookOpen,
+  Check,
   Code2,
-  FolderKanban,
   FolderOpen,
-  ListTodo,
+  LayoutGrid,
   MessageSquarePlus,
   Pencil,
 } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives";
+import { StatusBadge } from "@/ui/design/patterns";
 import {
   createExtensionStorage,
   ensureProjectConciergeSession,
@@ -29,10 +30,8 @@ import {
   listProjects,
   openProjectWorkspaceFolder,
   pickFolderPath,
-  projectGitChanges,
   projectStatusDigest,
   readProjectDashboardLayout,
-  registeredExtensionIsDisabled,
   registeredExtensionsRevision,
   requestFleetChatWindow,
   subscribeRegisteredExtensions,
@@ -41,11 +40,7 @@ import {
   type PersistedActionItem,
   type ProjectDetail,
   type ProjectDashboardWidgetContribution,
-  type ProjectDashboardWidgetRenderProps,
   type ProjectMeta,
-  type ProjectIntegrationActivationSnapshot,
-  type ProjectIntegrationId,
-  type ProjectIntegrationOpenTarget,
   type ProjectStatusDigestResult,
   type RegisteredExtension,
   updateProject,
@@ -57,31 +52,34 @@ import type {
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import { useLensRuntime } from "@/runtime";
+import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
-import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
-import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
+import type { OwnedProjectIntegration } from "./projectDependencyState";
+import { useProjectDependency } from "./useProjectDependency";
+import { ProjectOverview } from "./ProjectOverview";
 import {
-  officialProjectIntegration,
-  officialProjectPluginId,
-  resolveProjectDependency,
-  type OwnedProjectIntegration,
-  type ProjectDependencyLifecycleState,
-} from "./projectDependencyState";
-import {
-  toggleProjectBento,
-  type ExpandedProjectBento,
-} from "./projectBentoState";
-import {
+  PROJECT_DASHBOARD_TABS,
   projectDashboardTabForScopeChange,
+  projectDashboardTabLabel,
   type ProjectDashboardTab,
 } from "./projectDashboardTabs";
-import type { DashboardWidgetId } from "./dashboardLayout";
+import { HomeConsolePanel } from "./projectsConsolePanel";
+import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
+import { decisionsTabCount } from "./projectDecisions";
+import {
+  useProjectOpenDecisions,
+  type ProjectOpenDecisions,
+} from "./useProjectOpenDecisions";
+import { CopyPathButton } from "./copyPathButton";
+import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
 import "./projects-dashboard.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
@@ -135,9 +133,11 @@ export function ProjectsDashboardSurface({
   // hero straight into its purpose/instructions editor.
   const editRequested = surfaceParams.edit === "1";
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
-  const [statusDigest, setStatusDigest] =
+  const [loadedDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
+  const [loadedDigest, setStatusDigest] =
     useState<ProjectStatusDigestResult | null>(null);
+  const projectDetail = loadedDetail?.project.id === projectId ? loadedDetail : null;
+  const statusDigest = loadedDigest?.project_id === projectId ? loadedDigest : null;
   const [actions, setActions] = useState<PersistedActionItem[]>([]);
   const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
@@ -161,10 +161,24 @@ export function ProjectsDashboardSurface({
   )?.integration.actionItems;
   const [dashboardTab, setDashboardTab] =
     useState<ProjectDashboardTab>("overview");
-  const [expandedBento, setExpandedBento] =
-    useState<ExpandedProjectBento>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  // The task the Overview's Action Board panel hands to the Action Board tab
+  // ("Go to Action Board" with a selection); none when the tab is chosen.
+  const [boardOpenItemId, setBoardOpenItemId] = useState<string | null>(null);
+  // The Overview's edit mode ("Edit widgets"): view state, never stored;
+  // leaving the Overview or the project ends it.
+  const [overviewEditing, setOverviewEditing] = useState(false);
+  const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
+    setBoardOpenItemId(null);
+    setDashboardTab(tab);
+    if (tab !== "overview") setOverviewEditing(false);
+  }, []);
+  const openActionBoardTab = useCallback((selectedId: string | null) => {
+    setBoardOpenItemId(selectedId);
+    setDashboardTab("action-board");
+    setOverviewEditing(false);
+  }, []);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
   // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
@@ -179,12 +193,20 @@ export function ProjectsDashboardSurface({
     currentProjectGeneration,
     setProjectDetail,
   );
+  // One owner per project visit serves both the Decisions tab's count chip
+  // (read while the tab is not selected) and its panel: no second read path.
+  const decisionsScope = useMemo(
+    () => (projectId ? { kind: "project" as const, projectId } : null),
+    [projectId],
+  );
+  const openDecisions = useProjectOpenDecisions(decisionsScope);
 
   useEffect(() => {
     setDashboardTab(projectDashboardTabForScopeChange());
-    setExpandedBento(null);
+    setOverviewEditing(false);
     setSelectedActionId(null);
     setSelectedThreadId(null);
+    setBoardOpenItemId(null);
   }, [projectGeneration]);
 
   useEffect(() => {
@@ -237,11 +259,31 @@ export function ProjectsDashboardSurface({
       return;
     }
     const visit = currentProjectGeneration.current;
-    loadProjectDetail(scope.projectId).catch((err) => {
+    const refresh = () => loadProjectDetail(scope.projectId).catch((err) => {
       if (visit !== null && currentProjectGeneration.current === visit) {
         setError(errorMessage(err, "Could not load project."));
       }
     });
+    void refresh();
+    const changed = (event: Event) => {
+      if (projectRefreshConcerns(event, scope.projectId)) void refresh();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
+  }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  // Session changes (the global AG-UI bridge re-dispatches the backend's
+  // sessions.changed as this window event) re-read the detail through the
+  // same sequenced reader, so the Overview's running count and Activity
+  // follow who is working.
+  useEffect(() => {
+    if (scope.kind !== "project") return;
+    const projectId = scope.projectId;
+    const refresh = () => {
+      loadProjectDetail(projectId).catch(() => undefined);
+    };
+    window.addEventListener("lens:sessions-refresh", refresh);
+    return () => window.removeEventListener("lens:sessions-refresh", refresh);
   }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   useEffect(() => {
@@ -350,18 +392,22 @@ export function ProjectsDashboardSurface({
       })
       .catch((err) => setError(errorMessage(err, "Could not open concierge.")));
   }, [scope, selectedProject?.name, sessionCapability]);
-  const openProjectWiki = useCallback(() => {
-    if (scope.kind !== "project") return;
-    const projectId = scope.projectId;
-    clearClosedWikiProject(projectId);
-    autoOpenedWikiProjects.current.add(projectId);
-    openProjectWikiSurface({
-      contract,
-      extensionId: extension.id,
-      fallbackOpenSurface: openExtensionSurface,
-      projectId,
-    });
-  }, [contract, extension.id, openExtensionSurface, scope]);
+  const openProjectWiki = useCallback(
+    (slug?: string) => {
+      if (scope.kind !== "project") return;
+      const projectId = scope.projectId;
+      clearClosedWikiProject(projectId);
+      autoOpenedWikiProjects.current.add(projectId);
+      openProjectWikiSurface({
+        contract,
+        extensionId: extension.id,
+        fallbackOpenSurface: openExtensionSurface,
+        projectId,
+        ...(slug ? { slug } : {}),
+      });
+    },
+    [contract, extension.id, openExtensionSurface, scope],
+  );
   const openCodingMode = useCallback(async () => {
     if (scope.kind !== "project" || !projectDetail) return;
     const existing =
@@ -421,8 +467,24 @@ export function ProjectsDashboardSurface({
     },
     [loadProjectDetail, runtime, scope],
   );
-  const attachFolder = useCallback(async () => {
-    if (scope.kind !== "project") return;
+  // The one folder link of the page (C44): a typed path and Browse (the
+  // Repos widget's "Link repo") end here. The host validates the
+  // path and decides repo or folder (a `.git` entry); nothing here runs git.
+  const linkFolder = useCallback(
+    async (path: string): Promise<FolderLinkOutcome> => {
+      if (scope.kind !== "project") return { status: "refused", reason: "No project is shown." };
+      try {
+        const result = await runtime.projects.linkFolder(scope.projectId, path);
+        await loadProjectDetail(scope.projectId);
+        return { status: result.status, resourceId: result.resource.id };
+      } catch (err) {
+        return { status: "refused", reason: hostRefusalText(err) };
+      }
+    },
+    [loadProjectDetail, runtime, scope],
+  );
+  const browseFolder = useCallback(async (): Promise<FolderLinkOutcome | null> => {
+    if (scope.kind !== "project") return null;
     let folder: string | null = null;
     try {
       folder = await pickFolderPath(
@@ -432,34 +494,9 @@ export function ProjectsDashboardSurface({
     } catch {
       folder = null;
     }
-    const normalized = (folder ?? "").trim().replace(/\/+$/, "");
-    if (!normalized) return;
-    // Attach the folder; whether it's a git repo is DETECTED, not declared.
-    let isRepo = false;
-    try {
-      const git = await projectGitChanges({ repo_path: normalized });
-      isRepo = !git.error;
-    } catch {
-      isRepo = false;
-    }
-    try {
-      await runtime.projects.addResource(scope.projectId, {
-        kind: isRepo ? "repo" : "folder",
-        label: normalized.split("/").filter(Boolean).pop() ?? "folder",
-        uri: normalized.startsWith("/") ? `file://${normalized}` : normalized,
-        path: normalized,
-        external_source: null,
-        external_id: null,
-        role: "",
-        trust_level:
-          projectDetail?.project.trust_policy.default_resource_trust || "trusted",
-        metadata: {},
-      });
-      await loadProjectDetail(scope.projectId);
-    } catch (err) {
-      setError(errorMessage(err, "Could not attach the folder."));
-    }
-  }, [loadProjectDetail, projectDetail, runtime, scope]);
+    if (!folder?.trim()) return null;
+    return linkFolder(folder);
+  }, [linkFolder, runtime, scope]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
       if (!sessionCapability?.newChat) {
@@ -499,13 +536,12 @@ export function ProjectsDashboardSurface({
             autoEdit={editRequested}
             detail={projectDetail}
             fallbackName={selectedProject?.name ?? "Project"}
-            statusDigest={statusDigest}
             onEditConsumed={() => updateSurfaceParams({ edit: "" })}
             onHome={() => openDashboardScope(null)}
             onNewSession={startNewSession}
             onOpenCodingMode={openCodingMode}
             onOpenConcierge={openConcierge}
-            onOpenProjectWiki={openProjectWiki}
+            onOpenProjectWiki={() => openProjectWiki()}
             codingModeAvailable={codingModeAvailable}
             onProjectUpdated={(project) =>
               setProjectDetail((current) =>
@@ -529,17 +565,42 @@ export function ProjectsDashboardSurface({
           />
         ) : null}
 
-        {scope.kind === "project" && projectDetail ? (
-          <RepoStrip
-            folderInputRef={folderInputRef}
-            resources={projectDetail.resources}
-            onAttachFolder={() => void attachFolder()}
-            onDetachFolder={(resourceId) => void detachFolder(resourceId)}
+        {scope.kind === "project" ? (
+          // Fallback picker for Browse when the native folder dialog is unavailable.
+          <input
+            ref={folderInputRef}
+            type="file"
+            className="u-hidden"
+            // @ts-expect-error non-standard directory-picker attribute
+            webkitdirectory=""
+            aria-hidden="true"
+            tabIndex={-1}
           />
         ) : null}
 
         {scope.kind === "project" ? (
-          <ProjectDashboardTabs active={dashboardTab} onChange={setDashboardTab} />
+          <div className="lens-projects-tab-row">
+            <ProjectDashboardTabs
+              active={dashboardTab}
+              decisions={openDecisions}
+              onChange={chooseDashboardTab}
+            />
+            {dashboardTab === "overview" ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="lens-projects-edit-widgets"
+                onClick={() => setOverviewEditing((current) => !current)}
+              >
+                {overviewEditing ? (
+                  <Check aria-hidden="true" className="lens-projects-button-icon" />
+                ) : (
+                  <LayoutGrid aria-hidden="true" className="lens-projects-button-icon" />
+                )}
+                {overviewEditing ? "Done editing" : "Edit widgets"}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
 
         {scope.kind === "project" ? (
@@ -550,60 +611,43 @@ export function ProjectsDashboardSurface({
             role="tabpanel"
           >
             {dashboardTab === "overview" ? (
-              <>
-                <section className="lens-projects-now" aria-labelledby="project-now-title">
-                  <div>
-                    <span className="lens-projects-kicker">NOW</span>
-                    <h2 id="project-now-title">
-                      {statusDigest?.summary || "Project workspace"}
-                    </h2>
-                  </div>
-                  <span className="lens-projects-muted">
-                    {projectDetail?.sessions.length ?? 0} sessions · {scopedActions.length} actions
-                  </span>
-                </section>
-                <ProjectIntegrationArea
-                  integrations={projectIntegrations}
-                  projectId={scope.projectId}
-                  projectGeneration={projectGeneration}
-                  currentProjectGeneration={currentProjectGeneration}
-                  refreshProjectDetail={loadProjectDetail}
-                  runtimeLinks={projectDetail?.runtime_links ?? []}
-                  expanded={expandedBento}
-                  selectedActionId={selectedActionId}
-                  selectedThreadId={selectedThreadId}
-                  onSelectAction={setSelectedActionId}
-                  onSelectThread={setSelectedThreadId}
-                  onToggle={(id) =>
-                    setExpandedBento((current) => toggleProjectBento(current, id))
-                  }
-                  onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
-                />
-                <section className="lens-projects-reference-grid">
-                  <article>
-                    <span className="lens-projects-kicker">TRACKERS</span>
-                    <h3>Project signals</h3>
-                    <p>Plan, issue, and external tracker links stay scoped to this project.</p>
-                  </article>
-                  <article>
-                    <span className="lens-projects-kicker">REPOS</span>
-                    <h3>
-                      {projectDetail?.resources.filter(isWorkspaceResource).length ?? 0} linked workspaces
-                    </h3>
-                    <p>Repository and folder trust remains controlled by Projects.</p>
-                  </article>
-                </section>
-                <ProjectActivity
-                  actions={scopedActions}
-                  dashboardWidgets={dashboardWidgets}
-                  detail={projectDetail}
-                  onOpenProject={openDashboardScope}
-                  onOpenSession={openSession}
-                  projects={projects}
-                  scope={scope}
-                  session={contract.capabilities.session}
-                />
-              </>
+              <ProjectOverview
+                key={scope.projectId}
+                projectId={scope.projectId}
+                detail={projectDetail}
+                statusDigest={statusDigest}
+                actions={scopedActions}
+                actionsUnavailable={actionsUnavailable}
+                session={contract.capabilities.session}
+                decisions={openDecisions}
+                integrations={projectIntegrations}
+                visit={projectGeneration}
+                currentVisit={currentProjectGeneration}
+                refreshProjectDetail={loadProjectDetail}
+                selectedActionId={selectedActionId}
+                selectedThreadId={selectedThreadId}
+                onSelectAction={setSelectedActionId}
+                onSelectThread={setSelectedThreadId}
+                onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
+                onOpenActionBoardTab={openActionBoardTab}
+                onOpenSession={openSession}
+                onOpenPlan={(slug) => openProjectWiki(slug)}
+                onBrowseFolder={browseFolder}
+                onDetachFolder={(resourceId) => void detachFolder(resourceId)}
+                onLinkFolder={linkFolder}
+                editing={overviewEditing}
+              />
+            ) : dashboardTab === "action-board" ? (
+              <ProjectActionBoardTab
+                integrations={projectIntegrations}
+                openItemId={boardOpenItemId}
+                projectId={scope.projectId}
+                projectName={selectedProject?.name ?? "Project"}
+              />
+            ) : dashboardTab === "decisions" ? (
+              <div className="lens-projects-project-decisions">
+                <ProjectNeedsYouPanel decisions={openDecisions} />
+              </div>
             ) : (
               <ProjectMetrics detail={projectDetail} />
             )}
@@ -741,28 +785,6 @@ function HomeMetricPanel({ title, note }: { title: string; note: string }) {
   );
 }
 
-function HomeConsolePanel({
-  children,
-  title,
-  meta,
-  tone = "default",
-}: {
-  children: ReactNode;
-  title: string;
-  meta: string;
-  tone?: "default" | "warning";
-}) {
-  return (
-    <section className="lens-projects-home-panel" data-tone={tone}>
-      <header>
-        <h2>{title}</h2>
-        <span>{meta}</span>
-      </header>
-      {children}
-    </section>
-  );
-}
-
 function HomeWidgetProjection({
   entry,
   actions,
@@ -794,53 +816,17 @@ function HomeWidgetProjection({
   );
 }
 
-function ProjectActivity({
-  actions,
-  dashboardWidgets,
-  detail,
-  onOpenProject,
-  onOpenSession,
-  projects,
-  scope,
-  session,
-}: {
-  actions: PersistedActionItem[];
-  dashboardWidgets: DashboardWidgetEntry[];
-  detail: ProjectDetail | null;
-  onOpenProject(projectId: string): void;
-  onOpenSession(sessionId: string, title?: string): void;
-  projects: ProjectMeta[];
-  scope: Extract<DashboardScope, { kind: "project" }>;
-  session: DashboardSessionCapability;
-}) {
-  const entry = dashboardWidgets.find(({ widget }) => widget.id === "activity") ?? null;
-  return (
-    <div className="lens-projects-project-activity">
-      <HomeConsolePanel title="Activity" meta="project scope">
-        <WidgetBody
-          actions={actions}
-          detail={detail}
-          entry={entry}
-          fallbackWidget={fallbackWidget("activity")}
-          onOpenProject={onOpenProject}
-          onOpenSession={onOpenSession}
-          projects={projects}
-          scope={scope}
-          session={session}
-        />
-      </HomeConsolePanel>
-    </div>
-  );
-}
-
 function ProjectDashboardTabs({
   active,
+  decisions,
   onChange,
 }: {
   active: ProjectDashboardTab;
+  decisions: ProjectOpenDecisions;
   onChange(tab: ProjectDashboardTab): void;
 }) {
-  const tabs = ["overview", "metrics"] as const;
+  const tabs = PROJECT_DASHBOARD_TABS;
+  const decisionsCount = decisionsTabCount(decisions.view);
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
       {tabs.map((tab, index) => (
@@ -868,8 +854,14 @@ function ProjectDashboardTabs({
           role="tab"
           tabIndex={active === tab ? 0 : -1}
           type="button"
+          {...(tab === "decisions" ? { "aria-label": decisionsCount.name } : {})}
         >
-          {tab === "overview" ? "Overview" : "Metrics"}
+          {projectDashboardTabLabel(tab)}
+          {tab === "decisions" && decisionsCount.text !== null ? (
+            <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
+              {decisionsCount.text}
+            </StatusBadge>
+          ) : null}
         </button>
       ))}
     </div>
@@ -901,78 +893,37 @@ function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
   );
 }
 
-function ProjectIntegrationArea({
+/**
+ * The project page's Action Board tab: the official Action Board
+ * contribution's host-only ProjectView (C35 "Project view"), under the same
+ * readiness and failure isolation as its Overview panel.
+ */
+function ProjectActionBoardTab({
   integrations,
+  openItemId,
   projectId,
-  projectGeneration,
-  currentProjectGeneration,
-  refreshProjectDetail,
-  runtimeLinks,
-  expanded,
-  selectedActionId,
-  selectedThreadId,
-  onSelectAction,
-  onSelectThread,
-  onToggle,
-  onNavigate,
+  projectName,
 }: {
   integrations: readonly OwnedProjectIntegration[];
+  openItemId: string | null;
   projectId: string;
-  projectGeneration: ProjectVisit;
-  currentProjectGeneration: MutableRefObject<ProjectVisit | null>;
-  refreshProjectDetail(projectId: string): Promise<unknown>;
-  runtimeLinks: readonly ProjectDetail["runtime_links"][number][];
-  expanded: ExpandedProjectBento;
-  selectedActionId: string | null;
-  selectedThreadId: string | null;
-  onSelectAction(id: string): void;
-  onSelectThread(id: string): void;
-  onToggle(id: ProjectIntegrationId): void;
-  onNavigate(target: ProjectIntegrationOpenTarget): void;
+  projectName: string;
 }) {
-  const actionBoard = useProjectDependency(integrations, "action-board");
-  const nexus = useProjectDependency(integrations, "nexus");
-  // Built from the registry entry; undefined unless its manifest declared writes.
-  const actionBoardWriter = useProjectRuntimeLinkActions({
-    owned: officialProjectIntegration(integrations, "action-board"),
-    projectId,
-    visit: projectGeneration,
-    currentVisit: currentProjectGeneration,
-    refreshDetail: refreshProjectDetail,
-  });
-  const nexusWriter = useProjectRuntimeLinkActions({
-    owned: officialProjectIntegration(integrations, "nexus"),
-    projectId,
-    visit: projectGeneration,
-    currentVisit: currentProjectGeneration,
-    refreshDetail: refreshProjectDetail,
-  });
+  const state = useProjectDependency(integrations, "action-board");
+  const View = state.status === "ready" ? state.contract.ProjectView : undefined;
+  if (!View) {
+    return (
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
+        <span>The Action Board is not available in this window.</span>
+      </div>
+    );
+  }
   return (
-    <section className="lens-projects-integration-grid" aria-label="Project integrations">
-      <ProjectIntegrationBento
-        state={actionBoard}
-        expanded={expanded === "action-board"}
-        projectId={projectId}
-        runtimeLinks={runtimeLinks}
-        selectedId={selectedActionId}
-        runtimeLinkActions={actionBoardWriter}
-        onSelect={onSelectAction}
-        onToggle={() => onToggle("action-board")}
-        onNavigate={onNavigate}
-      />
-      <ProjectIntegrationBento
-        state={nexus}
-        expanded={expanded === "nexus"}
-        projectId={projectId}
-        runtimeLinks={runtimeLinks}
-        selectedId={selectedThreadId}
-        selection="runtime-link"
-        runtimeLinkActions={nexusWriter}
-        onSelect={onSelectThread}
-        onToggle={() => onToggle("nexus")}
-        onNavigate={onNavigate}
-      />
-    </section>
+    <div className="lens-projects-board-tab">
+      <RegionErrorBoundary label="Action Board" resetKey={projectId}>
+        <View projectId={projectId} projectName={projectName} openItemId={openItemId} />
+      </RegionErrorBoundary>
+    </div>
   );
 }
 
@@ -1044,49 +995,21 @@ function useSequencedProjectDetail(
   );
 }
 
-const READY_ACTIVATION: ProjectIntegrationActivationSnapshot = { status: "ready" };
-const subscribeNever = () => () => undefined;
-const readReadyActivation = () => READY_ACTIVATION;
-
-function useProjectDependency(
-  integrations: readonly OwnedProjectIntegration[],
-  id: ProjectIntegrationId,
-) {
-  const owned = officialProjectIntegration(integrations, id);
-  const activation = owned?.integration.activation;
-  const snapshot = useSyncExternalStore(
-    activation?.subscribe ?? subscribeNever,
-    activation?.getSnapshot ?? readReadyActivation,
-    activation?.getSnapshot ?? readReadyActivation,
-  );
-  useEffect(() => {
-    if (snapshot.status === "idle") activation?.activate();
-  }, [activation, snapshot.status]);
-  const lifecycle: ProjectDependencyLifecycleState = !owned &&
-    registeredExtensionIsDisabled(officialProjectPluginId(id))
-    ? { status: "disabled" }
-    : snapshot.status === "error"
-      ? {
-          status: "error",
-          message: snapshot.message,
-          retry: () => activation?.retry(),
-        }
-      : { status: snapshot.status };
-  return resolveProjectDependency(integrations, id, lifecycle);
-}
-
 function openProjectWikiSurface({
   contract,
   extensionId,
   fallbackOpenSurface,
   projectId,
+  slug,
 }: {
   contract: ExtensionSurfaceRenderProps["contract"];
   extensionId: string;
   fallbackOpenSurface: OpenExtensionSurface;
   projectId: string;
+  /** A plan to show (a tracker row of the Overview); none opens the plans list. */
+  slug?: string;
 }): string | null {
-  const params: PaneParams = { projectId, kind: "plans" };
+  const params: PaneParams = { projectId, kind: "plans", ...(slug ? { slug } : {}) };
   const input: SurfaceOpenInput = {
     kind: "extension",
     extensionId,
@@ -1106,6 +1029,8 @@ function openProjectWikiSurface({
   });
 }
 
+const NERVE_CENTER_NOTE = "Shared by the fleet and every session's .internal";
+
 function NerveCenterStrip({
   nerveRoot,
   onOpenFolder,
@@ -1113,12 +1038,16 @@ function NerveCenterStrip({
   nerveRoot: string;
   onOpenFolder: () => void;
 }) {
+  const noteId = useId();
+  // One compact line: the label, a copy of the path (shown in its tooltip,
+  // never printed) and Open folder; the explanation is the label's hover and
+  // the copy button's description.
   return (
     <section className="lens-projects-nerve">
-      <span>Nerve center</span>
-      <span className="lens-projects-nerve-path">{nerveRoot}</span>
-      <span className="lens-projects-muted">
-        shared by the fleet and every session's .internal
+      <span title={NERVE_CENTER_NOTE}>Nerve center</span>
+      <CopyPathButton path={nerveRoot} name="nerve center" describedBy={noteId} />
+      <span id={noteId} hidden>
+        {NERVE_CENTER_NOTE}
       </span>
       <Button size="sm" variant="ghost" onClick={onOpenFolder}>
         <FolderOpen className="lens-projects-button-icon" />
@@ -1134,15 +1063,13 @@ function nerveCenterRoot(layoutPath: string): string {
   return layoutPath.replace(/[\\/]ui[\\/]dashboard\.json$/, "");
 }
 
-// User-attached workspaces only. The backend also registers bookkeeping
-// folders (the project nerve center, every session's .internal) as resources;
-// same exclusion rule the backend uses in part_05.
-function isWorkspaceResource(resource: ProjectDetail["resources"][number]): boolean {
-  if (resource.kind !== "repo" && resource.kind !== "folder") return false;
-  if (resource.role === "internal" || resource.role === "session_internal") {
-    return false;
-  }
-  return resource.metadata?.lens_internal !== true;
+/** The host's words without the transport prefixes Electron and the bridge add. */
+function hostRefusalText(error: unknown): string {
+  const raw = error instanceof Error && error.message ? error.message : String(error || "unknown error");
+  return raw
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
 }
 
 function HomeHero({
@@ -1177,7 +1104,6 @@ function ProjectHero({
   autoEdit,
   detail,
   fallbackName,
-  statusDigest,
   codingModeAvailable,
   onEditConsumed,
   onHome,
@@ -1190,7 +1116,6 @@ function ProjectHero({
   autoEdit: boolean;
   detail: ProjectDetail | null;
   fallbackName: string;
-  statusDigest: ProjectStatusDigestResult | null;
   codingModeAvailable: boolean;
   onEditConsumed: () => void;
   onHome: () => void;
@@ -1247,7 +1172,11 @@ function ProjectHero({
         {(project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
       </span>
       <div className="u-min-w-0 u-flex-1">
-        <h1 className="lens-projects-title">{project?.name ?? fallbackName}</h1>
+        {/* No sentence under the name: the counts are the Overview's stat
+            strip, the purpose is the name's hover and the Edit form. */}
+        <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
+          {project?.name ?? fallbackName}
+        </h1>
         {editing ? (
           <div className="lens-projects-hero-edit">
             <label>
@@ -1283,14 +1212,7 @@ function ProjectHero({
               </Button>
             </div>
           </div>
-        ) : (
-          <p className="lens-projects-subtitle">
-            {statusDigest?.summary ||
-              project?.purpose ||
-              project?.description ||
-              "No project purpose recorded yet."}
-          </p>
-        )}
+        ) : null}
       </div>
       <div className="lens-projects-hero-actions">
         <Button size="sm" variant="outline" onClick={onHome}>
@@ -1331,161 +1253,6 @@ function ProjectHero({
       </div>
     </section>
   );
-}
-
-function RepoStrip({
-  folderInputRef,
-  onAttachFolder,
-  onDetachFolder,
-  resources,
-}: {
-  folderInputRef: MutableRefObject<HTMLInputElement | null>;
-  onAttachFolder: () => void;
-  onDetachFolder: (resourceId: string) => void;
-  resources: ProjectDetail["resources"];
-}) {
-  const workspaces = resources.filter(isWorkspaceResource);
-  return (
-    <section className="lens-projects-repo-strip">
-      {workspaces.length ? (
-        workspaces.map((workspace) => {
-          const readOnly = /^(read[-_ ]?only|ro)$/i.test(
-            workspace.trust_level || "",
-          );
-          return (
-            <span key={workspace.id} className="lens-projects-repo-chip">
-              <span className="lens-projects-repo-glyph">
-                {workspace.kind === "repo" ? "⌥" : "▤"}
-              </span>
-              <span className="lens-projects-repo-name">
-                {workspace.label || workspace.path || workspace.uri}
-              </span>
-              <span className="lens-projects-repo-role">
-                {workspace.role || (workspace.kind === "repo" ? "repo" : "folder")}
-              </span>
-              <span
-                className="lens-projects-trust"
-                data-trust={readOnly ? "read-only" : "trusted"}
-              >
-                {readOnly ? "read-only" : "trusted"}
-              </span>
-              <button
-                type="button"
-                className="lens-projects-repo-remove"
-                title={`Detach ${workspace.label || "folder"}`}
-                aria-label={`Detach ${workspace.label || "folder"} from the project`}
-                onClick={() => onDetachFolder(workspace.id)}
-              >
-                ×
-              </button>
-            </span>
-          );
-        })
-      ) : (
-        <span className="lens-projects-muted">No folders linked yet.</span>
-      )}
-      <button
-        type="button"
-        className="lens-projects-repo-chip lens-projects-repo-attach"
-        onClick={onAttachFolder}
-      >
-        + attach folder
-      </button>
-      {/* Fallback picker when the native folder dialog is unavailable. */}
-      <input
-        ref={folderInputRef}
-        type="file"
-        className="u-hidden"
-        // @ts-expect-error non-standard directory-picker attribute
-        webkitdirectory=""
-        aria-hidden="true"
-        tabIndex={-1}
-      />
-    </section>
-  );
-}
-
-function WidgetBody({
-  actions,
-  detail,
-  entry,
-  fallbackWidget,
-  onOpenProject,
-  onOpenSession,
-  projects,
-  scope,
-  session,
-}: {
-  actions: PersistedActionItem[];
-  detail: ProjectDetail | null;
-  entry: DashboardWidgetEntry | null;
-  fallbackWidget: ProjectDashboardWidgetContribution;
-  onOpenProject: (projectId: string) => void;
-  onOpenSession: (sessionId: string, title?: string) => void;
-  projects: ProjectMeta[];
-  scope: DashboardScope;
-  session: DashboardSessionCapability;
-}) {
-  const widget = entry?.widget ?? fallbackWidget;
-  const Render =
-    entry && entry.extension.status !== "installed" && widget.DisabledRender
-      ? widget.DisabledRender
-      : widget.Render;
-  const extension = entry?.extension ?? unavailableWidgetExtension;
-  return (
-    <Render
-      actions={actions}
-      detail={detail}
-      extension={extension}
-      onOpenProject={onOpenProject}
-      onOpenSession={onOpenSession}
-      projects={projects}
-      scope={scope}
-      session={session}
-      widget={widget}
-    />
-  );
-}
-
-const unavailableWidgetExtension: RegisteredExtension = {
-  id: "lens.unavailable-widget",
-  name: "Unavailable widget",
-  description: "Fallback extension record for unavailable dashboard widgets.",
-  status: "planned",
-  Icon: FolderKanban,
-  chips: [],
-  commands: [],
-  dashboardWidgets: [],
-  dockItems: [],
-  modals: [],
-  projectIntegrations: [],
-  rail: [],
-  surfaces: [],
-  toasts: [],
-  views: [],
-  async dispose() {},
-};
-
-function fallbackWidget(widgetId: DashboardWidgetId): ProjectDashboardWidgetContribution {
-  const title = widgetId === "actions" ? "Actions" : "Unavailable widget";
-  const Icon = widgetId === "actions" ? ListTodo : FolderKanban;
-  return {
-    id: widgetId,
-    title,
-    defaultSpan: "half",
-    Icon,
-    Render: UnavailableDashboardWidget,
-  };
-}
-
-function UnavailableDashboardWidget({
-  widget,
-}: ProjectDashboardWidgetRenderProps) {
-  const message =
-    widget.id === "actions"
-      ? "Enable the Action Board extension to show tickets in this dashboard."
-      : "This dashboard widget is not available.";
-  return <div className="lens-projects-empty">{message}</div>;
 }
 
 function errorMessage(error: unknown, fallback: string) {

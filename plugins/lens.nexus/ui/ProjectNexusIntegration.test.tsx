@@ -15,7 +15,6 @@ import {
   dedupeProjectThreadMessages,
   gatewaySourceProblem,
   projectNexusLinks,
-  THREAD_LINK_UNAVAILABLE,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import nexusManifest from "../lens-plugin.json";
@@ -26,13 +25,13 @@ const GATEWAY = "http://127.0.0.1:7777";
 const OTHER_GATEWAY = "http://localhost:7777";
 
 describe("Nexus project integration: threads", () => {
-  // Changed: thread links no longer resolve (thread routes are not source-
-  // fenced), so they list in stored order as unavailable, never "resolved".
-  it("lists stored thread links as refused and never matches a legacy link by name", () => {
+  // Changed (was "lists stored thread links as refused"): thread routes are
+  // now source-fenced, so a thread link resolves by its EXACT name on its OWN
+  // Gateway; anything else is unavailable, and a legacy row is unresolved.
+  it("resolves a thread link by its exact name on its own Gateway, never by a near name or another source", () => {
     const threads: NexusThread[] = [
       { name: "older", members: [], lastAt: 2 },
-      { name: "other", members: [], lastAt: 10 },
-      { name: "newer", members: [], lastAt: 8 },
+      { name: "newer", members: ["a", "b"], lastAt: 8 },
       { name: "legacy", members: [], lastAt: 12 },
     ];
     const listed = projectNexusLinks(
@@ -40,25 +39,54 @@ describe("Nexus project integration: threads", () => {
         runtimeLink("nexus-thread", "older"),
         runtimeLink("nexus-thread", "newer"),
         runtimeLink("session", "other"),
+        runtimeLink("nexus-thread", "Older", { id: "link-case" }),
+        runtimeLink("nexus-thread", "renamed-away"),
+        runtimeLink("nexus-thread", "newer", { id: "link-elsewhere", source: OTHER_GATEWAY }),
         runtimeLink("nexus-thread", "legacy", { source: null }),
       ],
       snapshotWith({ threads }),
       "project-7",
     );
     expect(
-      listed.threads.map((entry) => [entry.link.target_id, entry.resolution.state]),
+      listed.threads.map(({ link, resolution }) => [
+        link.id,
+        resolution.state,
+        resolution.state === "unavailable" ? resolution.reason : null,
+      ]),
     ).toEqual([
-      ["older", "unavailable"],
-      ["newer", "unavailable"],
-      ["legacy", "unresolved"],
+      ["link-older", "resolved", null],
+      ["link-newer", "resolved", null],
+      ["link-case", "unavailable", "Not on this Gateway"],
+      ["link-renamed-away", "unavailable", "Not on this Gateway"],
+      ["link-elsewhere", "unavailable", "Linked on another Gateway"],
+      ["link-legacy", "unresolved", null],
+    ]);
+  });
+
+  it("is unavailable while no Gateway is connected", () => {
+    const listed = projectNexusLinks(
+      [runtimeLink("nexus-thread", "thread-one")],
+      snapshotWith({ status: { configured: true, connected: false, gatewayUrl: GATEWAY } }),
+      "project-7",
+    );
+    expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
+  });
+
+  it("places Agents before Threads in the responsive column layout", () => {
+    render(view());
+    const sections = screen.getByRole("region", { name: "Linked threads" }).closest(".nx-project-columns");
+    expect(sections?.closest(".nx-project")).toBeTruthy();
+    expect(Array.from(sections!.children, (section) => section.getAttribute("aria-label"))).toEqual([
+      "Linked agents",
+      "Linked threads",
     ]);
   });
 
   it("omits real threads without an authoritative nexus-thread runtime link", () => {
     render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")] }));
 
-    expect(screen.getByText("thread-one")).toBeTruthy();
-    expect(screen.queryByText("unlinked-thread")).toBeNull();
+    expect(screen.getByRole("button", { name: /thread-one/ })).toBeTruthy();
+    expect(screen.queryByText(/unlinked-thread/)).toBeNull();
   });
 
   it("deduplicates message redelivery by canonical row key", () => {
@@ -71,11 +99,11 @@ describe("Nexus project integration: threads", () => {
     ).toEqual(["first", "second"]);
   });
 
-  // Changed (was "renders title-only summary and the selected link's
-  // conversation when expanded"): a source-matching linked thread is listed
-  // with the refusal text and has no button, selection or history preview.
+  // Changed (was "lists a source-matching linked thread as refused"): the row
+  // is a button that selects the link by its id (the host then opens it in
+  // the right panel); the panel itself never reads thread history.
   it.each(["summary", "expanded"] as const)(
-    "lists a source-matching linked thread as refused, with no open and no history in %s mode",
+    "lists a source-matching linked thread as a button that selects it by link id, with no history read in %s mode",
     async (mode) => {
       const ui = fakeUi();
       const onSelect = vi.fn();
@@ -86,14 +114,24 @@ describe("Nexus project integration: threads", () => {
           runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
           selectedId: "link-thread-one",
           onSelect,
+          runtimeLinkActions: fakeActions(),
         }),
       );
       await act(async () => {});
-      expect(screen.getByText(THREAD_LINK_UNAVAILABLE)).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /thread-one/ })).toBeNull();
+      const row = screen.getByRole("button", { name: "#thread-one, 1 member" });
+      expect(row.getAttribute("aria-pressed")).toBe("true");
+      expect(row.textContent).toContain("#thread-one");
+      expect(row.title).toContain("#thread-one");
+      const count = within(row).getByText("1");
+      expect(count.querySelector("svg")).toBeTruthy();
+      const unlink = screen.getByRole("button", { name: "Unlink #thread-one" });
+      expect(row.contains(unlink)).toBe(false);
+      expect(unlink.querySelector("svg")).toBeTruthy();
+      expect(unlink.textContent).toBe("");
+      fireEvent.click(row);
+      expect(onSelect).toHaveBeenCalledWith("link-thread-one");
       expect(ui.conversationRows).not.toHaveBeenCalled();
       expect(screen.queryByText("message body")).toBeNull();
-      expect(onSelect).not.toHaveBeenCalled();
     },
   );
 
@@ -110,8 +148,7 @@ describe("Nexus project integration: threads", () => {
     expect(ui.conversationRows).not.toHaveBeenCalled();
   });
 
-  // Changed (was "reloads an expanded conversation when its store revision
-  // changes"): a store revision for the thread never triggers a history read.
+  // Kept: a store revision for the thread never triggers a history read here.
   it("never reads linked thread history, even when the thread's store revision changes", async () => {
     const harness = mutableUi();
     render(
@@ -127,25 +164,175 @@ describe("Nexus project integration: threads", () => {
     expect(harness.ui.conversationRows).not.toHaveBeenCalled();
   });
 
-  it("shows a legacy thread link as unresolved, with no preview and no selection", async () => {
+  it("shows a legacy thread link as unresolved, with no button and no Unlink", async () => {
     const ui = fakeUi();
+    const onSelect = vi.fn();
     render(
       view({
         ui,
         mode: "expanded",
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one", { source: null })],
         selectedId: "link-thread-one",
+        runtimeLinkActions: fakeActions(),
+        onSelect,
       }),
     );
     expect(screen.getByText("Unresolved source — relink required")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /thread-one/ })).toBeNull();
+    const row = screen.getByTitle(/Unresolved source — relink required/);
+    expect(within(row).getByText("#thread-one")).toBeTruthy();
+    fireEvent.click(row);
+    expect(onSelect).not.toHaveBeenCalled();
     await act(async () => {});
     expect(ui.conversationRows).not.toHaveBeenCalled();
   });
 
-  it("offers no Link thread control in this slice", () => {
-    render(view({ runtimeLinkActions: fakeActions() }));
-    expect(screen.queryByRole("button", { name: /link thread/i })).toBeNull();
+  it("shows a thread linked on another Gateway by its stored name, unavailable, with Unlink but no button", () => {
+    render(
+      view({
+        runtimeLinks: [
+          runtimeLink("nexus-thread", "far-thread", { source: OTHER_GATEWAY, metadata: { label: "far-thread" } }),
+        ],
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    expect(screen.getByText("#far-thread")).toBeTruthy();
+    expect(screen.getByText("Linked on another Gateway")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^#far-thread/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Unlink #far-thread" })).toBeTruthy();
+  });
+});
+
+describe("Nexus project integration: linking threads", () => {
+  it("offers the connected Gateway's threads by name, sorted, without the ones already linked here", () => {
+    render(
+      view({
+        ui: fakeUi({
+          threads: [
+            { name: "zeta", members: [], lastAt: 1 },
+            { name: "alpha", members: [], lastAt: 2 },
+            { name: "linked", members: [], lastAt: 3 },
+          ],
+        }),
+        runtimeLinks: [
+          runtimeLink("nexus-thread", "linked"),
+          // Linked on ANOTHER Gateway: still offered here.
+          runtimeLink("nexus-thread", "zeta", { id: "link-zeta-b", source: OTHER_GATEWAY }),
+        ],
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    const picker = screen.getByRole("combobox", { name: "Thread to link" });
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((option) => [(option as HTMLOptionElement).value, option.textContent]),
+    ).toEqual([
+      ["", "Choose a thread"],
+      ["alpha", "#alpha"],
+      ["zeta", "#zeta"],
+    ]);
+  });
+
+  it("links the chosen thread by its exact name and the exact Gateway URL, with the name as its label", async () => {
+    const actions = fakeActions();
+    render(view({ runtimeLinkActions: actions }));
+    linkThread("unlinked-thread");
+    await waitFor(() => expect(actions.add).toHaveBeenCalledTimes(1));
+    expect(actions.add).toHaveBeenCalledWith({
+      kind: "nexus-thread",
+      source: GATEWAY,
+      targetId: "unlinked-thread",
+      metadata: { label: "unlinked-thread" },
+    });
+    expect(await screen.findByText("Linked #unlinked-thread.")).toBeTruthy();
+  });
+
+  it("re-reads the store at the click: a thread gone since is not linked", async () => {
+    const harness = mutableUi();
+    const actions = fakeActions();
+    render(view({ ui: harness.ui, runtimeLinkActions: actions }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Thread to link" }), {
+      target: { value: "unlinked-thread" },
+    });
+    harness.setThreadsQuietly([{ name: "thread-one", members: [], lastAt: 1 }]);
+    fireEvent.click(screen.getByRole("button", { name: "Link thread" }));
+    expect(await screen.findByText("That thread is no longer on this Gateway; nothing was saved.")).toBeTruthy();
+    expect(actions.add).not.toHaveBeenCalled();
+  });
+
+  it("shows a filter only for a long list, and filters by name", () => {
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      name: index % 2 === 0 ? `ops-${index}` : `release-${index}`,
+      members: [],
+      lastAt: index,
+    }));
+    const { rerender } = render(view({ ui: fakeUi({ threads: many.slice(0, 3) }), runtimeLinkActions: fakeActions() }));
+    expect(screen.queryByRole("searchbox", { name: "Filter threads" })).toBeNull();
+
+    rerender(view({ ui: fakeUi({ threads: many }), runtimeLinkActions: fakeActions() }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter threads" }), { target: { value: "REL" } });
+    const offered = within(screen.getByRole("combobox", { name: "Thread to link" }))
+      .getAllByRole("option")
+      .slice(1)
+      .map((option) => (option as HTMLOptionElement).value);
+    expect(offered).toEqual(["release-1", "release-11", "release-3", "release-5", "release-7", "release-9"]);
+  });
+
+  it("refuses a decorated source before calling add, with no second copy of the reason", async () => {
+    const actions = fakeActions();
+    render(
+      view({
+        ui: fakeUi({ status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:7777?token=1" } }),
+        runtimeLinkActions: actions,
+      }),
+    );
+    // The agent control above already says why; the thread control does not repeat it.
+    expect(screen.getAllByText(/can't be saved as a link source/)).toHaveLength(1);
+    const button = screen.getByRole("button", { name: "Link thread" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => {});
+    expect(actions.add).not.toHaveBeenCalled();
+  });
+
+  it("says so when every thread on this Gateway is already linked", () => {
+    render(
+      view({
+        ui: fakeUi({ threads: [{ name: "thread-one", members: [], lastAt: 1 }] }),
+        runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    expect(screen.getByText("No other threads on this Gateway.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Link thread" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each<[RuntimeLinkResult, string]>([
+    [refusal("owner_conflict"), "This thread is already linked to this project from somewhere else; nothing was changed."],
+    [refusal("kind_not_declared"), "This panel is not allowed to link threads; nothing was saved."],
+    [refusal("unknown"), "Outcome unknown, not retried."],
+  ])("words the %s refusal for threads and never retries", async (result, text) => {
+    const actions = fakeActions({ add: result });
+    render(view({ runtimeLinkActions: actions }));
+    linkThread("unlinked-thread");
+    expect(await screen.findByText(text)).toBeTruthy();
+    await act(async () => {});
+    expect(actions.add).toHaveBeenCalledTimes(1);
+  });
+
+  it("unlinks a thread by its link id", async () => {
+    const actions = fakeActions();
+    render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], runtimeLinkActions: actions }));
+    fireEvent.click(screen.getByRole("button", { name: "Unlink #thread-one" }));
+    await waitFor(() => expect(actions.remove).toHaveBeenCalledWith({ id: "link-thread-one" }));
+    expect(actions.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no thread control when the host gives no writer", () => {
+    render(view());
+    expect(screen.queryByRole("combobox", { name: "Thread to link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Link thread" })).toBeNull();
   });
 });
 
@@ -394,6 +581,76 @@ describe("Nexus project integration: linked agents", () => {
   });
 });
 
+describe("Nexus project integration: compact rows", () => {
+  /** Visible words only: visually hidden labels removed. */
+  const visibleText = (node: Element) => {
+    const copy = node.cloneNode(true) as Element;
+    copy.querySelectorAll(".nx-project-sr").forEach((hidden) => hidden.remove());
+    return copy.textContent ?? "";
+  };
+
+  it("draws a linked agent as its avatar, name and presence dot; the presence word is its hover and hidden label", () => {
+    render(
+      view({
+        ui: fakeUi({
+          members: [
+            member({ name: "prism", agentId: "a_prism", sessionId: "s_prism", presence: "online" }),
+            member({ name: "ray", agentId: "a_ray", sessionId: "s_ray", presence: "offline" }),
+          ],
+        }),
+        runtimeLinks: [agentLink("a_prism"), agentLink("a_ray")],
+      }),
+    );
+    const projectAgentButton = screen.getByRole("button", { name: "prism, online" });
+    expect(projectAgentButton.querySelector("svg.nx-identicon")).toBeTruthy();
+    expect(projectAgentButton.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
+    expect(projectAgentButton.getAttribute("title")).toBe("online");
+    expect(visibleText(projectAgentButton)).toBe("prism");
+    const ray = screen.getByRole("button", { name: "ray, offline" });
+    expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
+    expect(visibleText(ray)).toBe("ray");
+  });
+
+  it("keeps a link's reason, a link made elsewhere and Unlink as glyphs with names, not inline words", () => {
+    render(
+      view({
+        ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+        runtimeLinks: [
+          agentLink("a_alpha"),
+          agentLink("a_gone", { metadata: { label: "gone" } }),
+          agentLink("a_ext", { provider_id: null, integration_id: null, metadata: { label: "ext" } }),
+        ],
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    const unlink = screen.getByRole("button", { name: "Unlink alpha" });
+    expect(visibleText(unlink)).toBe("");
+    expect(unlink.querySelector("svg")).toBeTruthy();
+    const gone = screen.getByText("gone").closest(".nx-project-link-main")!;
+    expect(gone.getAttribute("title")).toBe("Not on this Gateway");
+    expect(visibleText(gone)).toBe("gone");
+    const note = document.querySelector(".nx-project-link-note")!;
+    expect(note.getAttribute("title")).toBe("Linked outside this panel");
+    expect(visibleText(note)).toBe("");
+  });
+
+  it("says no agent or thread is linked in one quiet line each, and keeps why linking is off behind hover", () => {
+    render(
+      view({
+        ui: fakeUi({ status: { configured: true, connected: false } as NexusStatus }),
+        runtimeLinkActions: fakeActions(),
+      }),
+    );
+    expect(screen.getByText("No agents linked")).toBeTruthy();
+    expect(screen.getByText("No threads linked")).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Link agent" });
+    const reason = document.getElementById(button.getAttribute("aria-describedby")!)!;
+    expect(reason.textContent).toBe("Connect to a Nexus Gateway to link agents.");
+    expect(reason.classList.contains("nx-project-sr")).toBe(true);
+    expect(button.closest("[title]")?.getAttribute("title")).toBe("Connect to a Nexus Gateway to link agents.");
+  });
+});
+
 describe("Nexus project integration: open", () => {
   const HOME = {
     extensionId: "lens.nexus",
@@ -401,7 +658,9 @@ describe("Nexus project integration: open", () => {
     params: { projectId: "project-7" },
   };
 
-  it("opens an agent link in session mode on the captured current session and Gateway", () => {
+  // Changed (was the centre `nexus-conversation`): an agent link opens the
+  // agent's chat as its own right-panel tab, bound to the exact identity.
+  it("opens an agent link as a side chat bound to the captured current session and Gateway", () => {
     const harness = mutableUi({
       members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha_1" })],
     });
@@ -416,7 +675,7 @@ describe("Nexus project integration: open", () => {
       }),
     ).toEqual({
       extensionId: "lens.nexus",
-      surfaceId: "nexus-conversation",
+      surfaceId: "nexus-side-chat",
       params: {
         mode: "session",
         target: "alpha-renamed",
@@ -426,7 +685,27 @@ describe("Nexus project integration: open", () => {
         projectId: "project-7",
       },
       title: "alpha-renamed",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "session", gatewayUrl: GATEWAY, agentId: "a_alpha", sessionId: "s_alpha_2" },
+        bindingRef: {
+          subject: { kind: "lens.plugins.nexus.agent", id: "a_alpha", label: "alpha-renamed" },
+          title: "alpha-renamed",
+        },
+      },
     });
+  });
+
+  it("opens a link made outside this panel the same way, by its exact agent", () => {
+    const binding = createProjectNexusIntegrationBinding(
+      fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
+    );
+    const external = agentLink("a_alpha", { provider_id: null, integration_id: null });
+    const own = agentLink("a_alpha");
+    const open = (link: typeof own) =>
+      binding.open({ projectId: "project-7", selectedId: link.id, runtimeLinks: [link] });
+    expect(open(external)).toEqual(open(own));
+    expect(open(external)).toMatchObject({ surfaceId: "nexus-side-chat" });
   });
 
   it.each<[string, Parameters<ReturnType<typeof createProjectNexusIntegrationBinding>["open"]>[0], Partial<NexusSnapshot>?]>([
@@ -476,9 +755,10 @@ describe("Nexus project integration: open", () => {
     expect(binding.open(input)).toEqual(HOME);
   });
 
-  // Changed (was "opens a source-matching thread link by its exact name"):
-  // a stored thread link opens no thread conversation, only the Nexus home.
-  it("opens no thread conversation for a stored thread link, matching or legacy", () => {
+  // Changed (was "opens no thread conversation for a stored thread link"):
+  // a source-matching thread link opens that thread as its own right-panel
+  // tab, bound to its Gateway and exact name; a legacy link still opens home.
+  it("opens a thread link as a side chat bound to its Gateway and exact name", () => {
     const binding = createProjectNexusIntegrationBinding(fakeUi());
     expect(
       binding.open({
@@ -486,13 +766,35 @@ describe("Nexus project integration: open", () => {
         selectedId: "link-thread-one",
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
       }),
-    ).toEqual(HOME);
+    ).toEqual({
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-side-chat",
+      params: { mode: "thread", target: "thread-one", gatewayUrl: GATEWAY, projectId: "project-7" },
+      title: "# thread-one",
+      chatBinding: {
+        resolverId: "lens.nexus.conversation",
+        target: { mode: "thread", gatewayUrl: GATEWAY, target: "thread-one" },
+        bindingRef: {
+          subject: { kind: "lens.plugins.nexus.thread", id: "thread-one", label: "#thread-one" },
+          title: "# thread-one",
+        },
+      },
+    });
+  });
+
+  it.each<[string, ProjectIntegrationRuntimeLink, Partial<NexusSnapshot>?]>([
+    ["a legacy thread link", runtimeLink("nexus-thread", "thread-one", { source: null })],
+    ["a thread linked on another Gateway", runtimeLink("nexus-thread", "thread-one", { source: OTHER_GATEWAY })],
+    ["a thread no longer on this Gateway", runtimeLink("nexus-thread", "renamed-away", { id: "link-thread-one" })],
+    [
+      "a disconnected Gateway",
+      runtimeLink("nexus-thread", "thread-one"),
+      { status: { configured: true, connected: false, gatewayUrl: GATEWAY } },
+    ],
+  ])("opens no thread conversation for %s", (_label, link, overrides) => {
+    const binding = createProjectNexusIntegrationBinding(fakeUi(overrides));
     expect(
-      binding.open({
-        projectId: "project-7",
-        selectedId: "link-thread-one",
-        runtimeLinks: [runtimeLink("nexus-thread", "thread-one", { source: null })],
-      }),
+      binding.open({ projectId: "project-7", selectedId: "link-thread-one", runtimeLinks: [link] }),
     ).toEqual(HOME);
   });
 
@@ -614,10 +916,71 @@ describe("Nexus project integration: fleet source", () => {
     ]);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
+
+  it("reports an exactly resolved agent's current-session working directory, on demand (C35)", async () => {
+    const invoke = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
+      if (args?.agentId === "a_alpha") {
+        return {
+          runtimes: [
+            { agentId: "a_alpha", runtimeId: "s0", active: false, presence: "offline", harness: "codex", cwd: "/old" },
+            { agentId: "a_alpha", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work/lens-alpha" },
+            { agentId: "a_other", runtimeId: "s9", presence: "online", harness: "codex", cwd: "/elsewhere" },
+          ],
+        };
+      }
+      if (args?.agentId === "a_bo") {
+        return { runtimes: [{ agentId: "a_bo", runtimeId: "s2", presence: "online", harness: "codex", cwd: "relative/dir" }] };
+      }
+      throw new Error("not found");
+    });
+    const ui = fakeUi({
+      members: [
+        member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" }),
+        member({ name: "bo", agentId: "a_bo", sessionId: "s2" }),
+        member({ name: "cy", agentId: "a_cy", sessionId: "s3" }),
+      ],
+    });
+    const binding = createProjectNexusIntegrationBinding({ ...ui, ctx: { backend: { invoke: invoke as unknown as Invoke } } });
+    await expect(
+      binding.fleet!.workdirs!([
+        agentLink("a_alpha"),
+        agentLink("a_bo"),
+        agentLink("a_cy"),
+        agentLink("a_gone"),
+        agentLink("a_elsewhere", { source: OTHER_GATEWAY }),
+        runtimeLink("nexus-thread", "thread-one"),
+      ]),
+    ).resolves.toEqual([{ linkId: "link-a_alpha", path: "/work/lens-alpha" }]);
+    // Only exactly resolved agents are read, through the existing command.
+    expect(invoke.mock.calls).toEqual([
+      ["agent_runtimes", { agentId: "a_alpha" }],
+      ["agent_runtimes", { agentId: "a_bo" }],
+      ["agent_runtimes", { agentId: "a_cy" }],
+    ]);
+  });
+
+  it("reads no working directories without the backend door, and drops rows read across a Gateway change", async () => {
+    const agentOption = member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" });
+    await expect(
+      createProjectNexusIntegrationBinding(fakeUi({ members: [agentOption] })).fleet!.workdirs!([agentLink("a_alpha")]),
+    ).resolves.toBeNull();
+
+    let snapshot = snapshotWith({ members: [agentOption] });
+    const invoke = vi.fn(async () => {
+      snapshot = { ...snapshot, status: { ...snapshot.status!, gatewayUrl: OTHER_GATEWAY } };
+      return { runtimes: [{ agentId: "a_alpha", runtimeId: "s1", active: true, presence: "online", harness: "codex", cwd: "/work" }] };
+    });
+    const binding = createProjectNexusIntegrationBinding({
+      ...fakeUi(),
+      store: { getSnapshot: () => snapshot, subscribe: () => () => undefined, refresh: async () => undefined },
+      ctx: { backend: { invoke: invoke as unknown as Invoke } },
+    });
+    await expect(binding.fleet!.workdirs!([agentLink("a_alpha")])).resolves.toEqual([]);
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {
-  it("declares the panel labels, the writable link kinds and the Fleet kinds", () => {
+  it("declares the panel labels and the write, Fleet and project manager kinds", () => {
     expect(nexusManifest.contributes.projectIntegrations).toEqual([
       {
         id: "nexus",
@@ -626,6 +989,7 @@ describe("Nexus project integration: manifest entry", () => {
         title: "Agents and threads",
         goToLabel: "Open",
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
+        projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
       },
     ]);
@@ -633,6 +997,8 @@ describe("Nexus project integration: manifest entry", () => {
 });
 
 // --- fakes --------------------------------------------------------------------
+
+type Invoke = NonNullable<ProjectNexusUi["ctx"]>["backend"]["invoke"];
 
 function member(overrides: Partial<NexusMember> & { name: string; sessionId: string }): NexusMember {
   return {
@@ -699,6 +1065,10 @@ function mutableUi(overrides: Partial<NexusSnapshot> = {}) {
     setMembers(members: NexusMember[]) {
       commit({ ...snapshot, members });
     },
+    /** Changes the store without notifying, like a refresh still in flight. */
+    setThreadsQuietly(threads: NexusThread[]) {
+      snapshot = { ...snapshot, threads };
+    },
     bumpConversation(key: string) {
       commit({
         ...snapshot,
@@ -757,6 +1127,13 @@ function linkAgent(agentId: string) {
     target: { value: agentId },
   });
   fireEvent.click(screen.getByRole("button", { name: "Link agent" }));
+}
+
+function linkThread(name: string) {
+  fireEvent.change(screen.getByRole("combobox", { name: "Thread to link" }), {
+    target: { value: name },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Link thread" }));
 }
 
 function runtimeLink(

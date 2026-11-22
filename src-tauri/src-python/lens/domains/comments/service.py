@@ -8,11 +8,17 @@ from lens.schemas import (
     CommentEntriesListArgs,
     CommentEntriesListResult,
     CommentEntry,
+    CommentEntryAdmitArgs,
+    CommentEntryAdmitResult,
     CommentEntryAppendArgs,
+    CommentReceipt,
+    CommentReceiptArgs,
     CommentRecipientAddArgs,
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentTaskSummariesArgs,
+    CommentTaskSummariesResult,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadRecipient,
@@ -26,11 +32,19 @@ if TYPE_CHECKING:
 
 
 class CommentsService(CommandService):
-    """Typed-subject comment threads. No verb edits or deletes a comment, writes
-    a relayed or agent-authored comment, admits a comment for sending, or
-    records a delivery receipt."""
+    """Typed-subject comment threads. No verb edits or deletes a comment or
+    writes a relayed or agent-authored comment. ``entry_admit`` admits a saved
+    comment for delivery under the host's own authority and ``receipt_record``
+    records returned evidence; the backend itself sends nothing. Agent replies
+    arrive only through the local reply door (``reply_ingress``)."""
 
     name = "comments"
+
+    @register_command
+    async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> CommentTaskSummariesResult:
+        """wire: comments.task_summaries"""
+        from lens.domains.comments.threads import comment_task_summaries
+        return comment_task_summaries(body)
 
     @register_command
     async def threads_list(self, body: CommentThreadsListArgs, app_handle: "AppHandle") -> CommentThreadsListResult:
@@ -85,3 +99,15 @@ class CommentsService(CommandService):
         """wire: comments.recipient_remove"""
         from lens.domains.comments.threads import comment_recipient_remove_impl
         return await comment_recipient_remove_impl(body, app_handle)
+
+    @register_command
+    async def entry_admit(self, body: CommentEntryAdmitArgs, app_handle: "AppHandle") -> CommentEntryAdmitResult:
+        """wire: comments.entry_admit (the user's explicit Send; host authority)"""
+        from lens.domains.comments.delivery import comment_entry_admit_impl
+        return await comment_entry_admit_impl(body, app_handle)
+
+    @register_command
+    async def receipt_record(self, body: CommentReceiptArgs, app_handle: "AppHandle") -> CommentReceipt:
+        """wire: comments.receipt_record (the provider's returned evidence)"""
+        from lens.domains.comments.delivery import comment_receipt_record_impl
+        return await comment_receipt_record_impl(body, app_handle)

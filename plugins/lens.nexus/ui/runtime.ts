@@ -1059,12 +1059,14 @@ export class NexusUi {
     mode: ConversationMode,
     target: string,
     viewAs?: string,
+    /** A linked thread's captured Gateway: the read is source-fenced. */
+    threadGatewayUrl?: string,
   ): Promise<readonly HistoryRow[]> {
     const me = mode === "dm" && viewAs ? viewAs : this.identityName();
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target, 200)
+          ? await this.store.threadHistory(target, 200, threadGatewayUrl)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
@@ -2897,6 +2899,28 @@ export class NexusUi {
       : false;
   }
 
+  /**
+   * The operator's DM to one agent by its stable id, sent only while this
+   * plugin is connected to `gatewayUrl` (the runtime link's captured source),
+   * with an idempotency key; the backend answers with a typed outcome
+   * (`nexus.dm_agent`). Used by Lens comment delivery (C35/C40).
+   */
+  async sendAgentDm(input: {
+    agentId: string;
+    name: string;
+    message: string;
+    idempotencyKey: string;
+    gatewayUrl: string;
+  }): Promise<unknown> {
+    return this.ctx.backend.invoke("dm_agent", {
+      agentId: input.agentId,
+      name: input.name,
+      message: input.message,
+      idempotencyKey: input.idempotencyKey,
+      expectedGatewayUrl: input.gatewayUrl,
+    });
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
@@ -2905,10 +2929,25 @@ export class NexusUi {
       clientMessageId?: string;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
+      /** A linked thread's captured Gateway: the post is source-fenced. */
+      gatewayUrl?: string;
     } = {},
   ): Promise<void> {
     if (mode === "thread") {
-      await this.ctx.backend.invoke("post", { thread: target, message: body });
+      const gatewayUrl = options.gatewayUrl;
+      if (gatewayUrl === undefined) {
+        await this.ctx.backend.invoke("post", { thread: target, message: body });
+      } else {
+        const status = this.store.getSnapshot().status;
+        if (!gatewayUrl || status?.connected !== true || status.gatewayUrl !== gatewayUrl) {
+          throw new Error("This thread is linked on another Gateway; nothing was sent.");
+        }
+        await this.ctx.backend.invoke("post", {
+          thread: target,
+          message: body,
+          expectedGatewayUrl: gatewayUrl,
+        });
+      }
     } else if (mode === "dm") {
       await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {

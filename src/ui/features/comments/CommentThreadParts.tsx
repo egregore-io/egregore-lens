@@ -1,26 +1,71 @@
 import {
   forwardRef,
   useEffect,
+  useId,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
-import { Button, Disclosure, Textarea } from "@/ui/design/primitives";
+import {
+  CircleHelp,
+  CircleSlash,
+  Info,
+  Lock,
+  RadioTower,
+  RotateCw,
+  Send,
+  SquareTerminal,
+  TriangleAlert,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  Button,
+  Disclosure,
+  Identicon,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Select,
+  Textarea,
+  TooltipContent,
+  TooltipProvider,
+  TooltipRoot,
+  TooltipTrigger,
+} from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type {
+  CommentDeliveryView,
   CommentEntryView,
   CommentRecipientView,
   CommentSubjectInput,
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import {
+  KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
-  deliveryWords,
+  RELAY_PROVENANCE_LABEL,
+  REPLY_DOOR_PROVENANCE_NOTE,
+  REPLY_DOOR_TOOLTIP,
+  STORE_DETAILS_LABEL,
+  STORE_READ_ONLY_TEXT,
+  SAVE_ONLY_OPTION,
+  SEND_TO_LABEL,
+  STORE_UNAVAILABLE_TEXT,
+  UNKNOWN_AUTHOR_NAME,
+  UNRECOGNISED_SOURCE_TEXT,
+  deliveryLine,
   fullTime,
   hasRecordedReceipt,
   isoTime,
   lineRangeLabel,
+  replyDoorAuthorText,
+  sendingWords,
+  targetStateWord,
 } from "./commentFormat";
 import type { CommentNotice } from "./useCommentThreads";
 
@@ -90,6 +135,16 @@ export function CommentNoticeLine({
   notice: CommentNotice;
   tone?: "error" | "info";
 }) {
+  // A refused store's outcome (a write not saved) stays visible as plain
+  // text: the panel's announcer already speaks for that one refusal.
+  if (notice.code === "store_unavailable") {
+    return (
+      <div className="lens-comments-notice" data-tone="read-only">
+        <span>{notice.message}</span>
+        {notice.detail ? <span className="lens-comments-notice-detail">{notice.detail}</span> : null}
+      </div>
+    );
+  }
   return (
     <div className="lens-comments-notice" data-tone={tone} role={tone === "error" ? "alert" : "status"}>
       <span>{notice.message}</span>
@@ -98,40 +153,471 @@ export function CommentNoticeLine({
   );
 }
 
-export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
-  const agent = entry.author.kind === "agent";
+/** The gap an explanation popover keeps from the window edge (the `--lens-space-2` step). */
+const EXPLAIN_EDGE_GAP_PX = 8;
+
+/**
+ * Focus an element by script with Lens's visible ring: script focus after a
+ * mouse click does not match `:focus-visible`, so `data-focus-ring` carries
+ * the ring until the element loses focus.
+ */
+export function focusWithRing(element: HTMLElement): void {
+  element.setAttribute("data-focus-ring", "auto");
+  element.addEventListener("blur", () => element.removeAttribute("data-focus-ring"), { once: true });
+  element.focus({ focusVisible: true } as FocusOptions);
+}
+
+/** What a caller may do with an explanation button it must move focus to. */
+export type ExplainButtonHandle = {
+  button: () => HTMLButtonElement | null;
+  /** Focus it as the app (not the person) did: a visible ring, no tooltip. */
+  focusAutomatically: () => void;
+};
+
+/**
+ * An icon button whose meaning is in its accessible name and in a tooltip on
+ * a deliberate hover or keyboard focus, and whose explanation opens in a
+ * popover on click, Enter or Space (a native button). Escape closes the
+ * popover and focus returns to the button without reopening the tooltip, so a
+ * second Escape is the host's. Nothing it says is hover-only, and a tooltip
+ * that repeats the name is never attached as the button's description.
+ */
+function CommentExplainButton({
+  icon: Icon,
+  name,
+  tooltip,
+  title,
+  provenance,
+  handleRef,
+  children,
+}: {
+  icon: LucideIcon;
+  /** Accessible name: states the meaning on its own. */
+  name: string;
+  /** Hover and focus text. */
+  tooltip: string;
+  /** The popover's first line, which labels it. */
+  title: string;
+  /** Which provenance case the icon stands for (entry rows only). */
+  provenance?: "relay" | "reply_door" | "unrecognised";
+  /** For a caller that must move focus to the button. */
+  handleRef?: Ref<ExplainButtonHandle>;
+  children?: ReactNode;
+}) {
+  const titleId = useId();
+  // A hint that says something the name does not (the door's) is the
+  // button's one description: a stable id, rendered with the button from its
+  // first render, never the tooltip. A hint equal to the name is visual only.
+  const hintId = useId();
+  const describes = tooltip !== name;
+  const buttonEl = useRef<HTMLButtonElement>(null);
+  const [tipOpen, setTipOpen] = useState(false);
+  // The next focus is not deliberate (restored by the closing popover, or
+  // moved here by the app): no tooltip for it. It expires after this task.
+  const quietFocus = useRef(false);
+  const quiet = () => {
+    quietFocus.current = true;
+    queueMicrotask(() => {
+      quietFocus.current = false;
+    });
+  };
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      button: () => buttonEl.current,
+      focusAutomatically: () => {
+        const element = buttonEl.current;
+        if (!element) return;
+        quiet();
+        focusWithRing(element);
+      },
+    }),
+    [],
+  );
   return (
-    <li className="lens-comments-entry" data-author={entry.author.kind} aria-label={`Comment ${entry.alias}`}>
-      <div className="lens-comments-entry-head">
-        <span className="lens-comments-author">{entry.author.label}</span>
-        {agent ? <span className="lens-comments-badge">Agent, via relay</span> : null}
-        <time
-          className="lens-comments-time"
-          dateTime={isoTime(entry.createdAt)}
-          title={fullTime(entry.createdAt)}
+    <TooltipProvider>
+      <Popover>
+        <TooltipRoot
+          open={tipOpen}
+          onOpenChange={(next) => {
+            if (next && quietFocus.current) {
+              quietFocus.current = false;
+              return;
+            }
+            setTipOpen(next);
+          }}
         >
-          {formatRelativeTime(entry.createdAt)}
-        </time>
-        <span className="lens-comments-entry-alias">{entry.alias}</span>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                ref={buttonEl}
+                variant="ghost"
+                size="icon-xs"
+                className="lens-comments-mark"
+                aria-label={name}
+                data-provenance={provenance}
+                // Set on the button itself, so it overrides the tooltip's own
+                // aria-describedby: the stable hint, or none at all.
+                aria-describedby={describes ? hintId : undefined}
+              >
+                <Icon aria-hidden="true" className="lens-comments-mark-icon" />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          {/* Visual only: aria-hidden covers the text and Radix's role="tooltip" copy. */}
+          <TooltipContent aria-hidden="true">{tooltip}</TooltipContent>
+        </TooltipRoot>
+        <PopoverContent
+          align="start"
+          collisionPadding={EXPLAIN_EDGE_GAP_PX}
+          className="lens-comments-explain"
+          aria-labelledby={titleId}
+          onCloseAutoFocus={quiet}
+        >
+          <p id={titleId} className="lens-comments-explain-title">
+            {title}
+          </p>
+          {children}
+        </PopoverContent>
+      </Popover>
+      {describes ? (
+        <span id={hintId} className="lens-comments-sr-only">
+          {tooltip}
+        </span>
+      ) : null}
+    </TooltipProvider>
+  );
+}
+
+/** A standalone icon: its meaning is its accessible name and its tooltip (hover and focus). */
+function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
+  return (
+    <TooltipProvider>
+      <TooltipRoot>
+        <TooltipTrigger asChild>
+          <span
+            role="img"
+            aria-label={label}
+            // One accessible name: the tooltip says the same, so it is not a description.
+            aria-describedby={undefined}
+            tabIndex={0}
+            className="lens-comments-hint-mark"
+          >
+            <Icon aria-hidden="true" className="lens-comments-mark-icon" />
+          </span>
+        </TooltipTrigger>
+        {/* Visual only: the label is already the accessible name. */}
+        <TooltipContent aria-hidden="true">{label}</TooltipContent>
+      </TooltipRoot>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * The author's avatar, decorative beside the name. An agent row draws the
+ * identicon from the stored author id (else the label); a door reply's is
+ * muted, so a captured recipient's mark never reads as verified authorship.
+ * The user gets a neutral user glyph; an unrecognised row a placeholder.
+ */
+export function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
+  if (author.kind === "agent" || author.kind === "reply_door") {
+    return (
+      <span
+        className="lens-comments-avatar"
+        data-avatar="identicon"
+        data-tone={author.kind === "reply_door" ? "muted" : undefined}
+        aria-hidden="true"
+      >
+        <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
+      </span>
+    );
+  }
+  const user = author.kind === "user";
+  const Glyph = user ? UserRound : CircleHelp;
+  return (
+    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true">
+      <Glyph aria-hidden="true" className="lens-comments-avatar-glyph" />
+    </span>
+  );
+}
+
+/** One icon per non-user provenance case, distinct by shape and by name. */
+function CommentProvenanceMark({ author }: { author: CommentEntryView["author"] }) {
+  switch (author.kind) {
+    case "agent":
+      return (
+        <CommentExplainButton
+          icon={RadioTower}
+          provenance="relay"
+          name={RELAY_PROVENANCE_LABEL}
+          tooltip={RELAY_PROVENANCE_LABEL}
+          title={RELAY_PROVENANCE_LABEL}
+        />
+      );
+    case "reply_door":
+      return (
+        <CommentExplainButton
+          icon={SquareTerminal}
+          provenance="reply_door"
+          name={replyDoorAuthorText(author.label)}
+          tooltip={REPLY_DOOR_TOOLTIP}
+          title={REPLY_DOOR_TOOLTIP}
+        >
+          <p className="lens-comments-explain-note">{REPLY_DOOR_PROVENANCE_NOTE}</p>
+        </CommentExplainButton>
+      );
+    case "unrecognised":
+      return (
+        <CommentExplainButton
+          icon={TriangleAlert}
+          provenance="unrecognised"
+          name={UNRECOGNISED_SOURCE_TEXT}
+          tooltip={UNRECOGNISED_SOURCE_TEXT}
+          title={UNRECOGNISED_SOURCE_TEXT}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * One comment: avatar, name, provenance icon, time and alias. It follows the
+ * port's explicit provenance cases: the user (no icon), a verified relay
+ * agent, a reply for a recipient via the Lens reply command, or an
+ * unrecognised source (shown as "Unknown"; no stored label is shown).
+ */
+export function CommentEntryRow({
+  entry,
+  delivery,
+}: {
+  entry: CommentEntryView;
+  /** The host's delivery line for this comment (sending to an agent), else the plain note. */
+  delivery?: ReactNode;
+}) {
+  const { author } = entry;
+  const kind = author.kind;
+  return (
+    <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
+      <div className="lens-comments-entry-head">
+        <span className="lens-comments-entry-who">
+          <CommentAuthorAvatar author={author} />
+          <span className="lens-comments-author">
+            {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
+          </span>
+          <CommentProvenanceMark author={author} />
+        </span>
+        <span className="lens-comments-entry-meta">
+          <time
+            className="lens-comments-time"
+            dateTime={isoTime(entry.createdAt)}
+            title={fullTime(entry.createdAt)}
+          >
+            {formatRelativeTime(entry.createdAt)}
+          </time>
+          <span className="lens-comments-entry-alias">{entry.alias}</span>
+        </span>
       </div>
       <p className="lens-comments-body">{entry.body}</p>
-      {entry.provenance === "local" ? <CommentDeliveryNote entry={entry} /> : null}
+      {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
   );
 }
 
-function CommentDeliveryNote({ entry }: { entry: CommentEntryView }) {
-  if (!hasRecordedReceipt(entry.delivery)) {
-    return <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>;
+/**
+ * The panel's one announcer: a polite, atomic status region that is always
+ * rendered, empty until the store is refused, and then holds the full
+ * sentences and the backend's reason. Updating text in a region that already
+ * exists is what screen readers announce reliably; nothing interactive is in
+ * it. Visually hidden: the banner below is what is seen.
+ */
+export function CommentStoreAnnouncer({ reason }: { reason: string | null }) {
+  return (
+    <div className="lens-comments-announcer lens-comments-sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {reason === null ? null : (
+        <>
+          <span>{STORE_UNAVAILABLE_TEXT}</span> <span>{reason}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A refused comment store, compact and seen: a lock, "Comments are
+ * read-only" and the info button, whose popover shows the full sentences and
+ * the backend's reason. Not a live region (`CommentStoreAnnouncer` is).
+ */
+export const CommentStoreReadOnly = forwardRef<ExplainButtonHandle, { reason: string }>(
+  function CommentStoreReadOnly({ reason }, infoRef) {
+    return (
+      <div className="lens-comments-unavailable" data-reason="store">
+        <Lock aria-hidden="true" data-icon="lock" className="lens-comments-state-icon" />
+        <span className="lens-comments-unavailable-text">{STORE_READ_ONLY_TEXT}</span>
+        <CommentExplainButton
+          icon={Info}
+          name={STORE_DETAILS_LABEL}
+          tooltip={STORE_DETAILS_LABEL}
+          title={STORE_READ_ONLY_TEXT}
+          handleRef={infoRef}
+        >
+          <p className="lens-comments-explain-note">{STORE_UNAVAILABLE_TEXT}</p>
+          <p className="lens-comments-explain-detail">{reason}</p>
+        </CommentExplainButton>
+      </div>
+    );
+  },
+);
+
+/** An unavailable subject (or no comments port): its own words, with a distinct icon. */
+export function CommentUnavailableLine({ text, reason }: { text: string; reason: "subject" | "port" }) {
+  return (
+    <p className="lens-comments-unavailable" data-reason={reason} role="status">
+      <CircleSlash aria-hidden="true" className="lens-comments-state-icon" />
+      <span>{text}</span>
+    </p>
+  );
+}
+
+/** A draft kept while comments are read-only: shown with a lock, never sendable from here. */
+export function CommentKeptDraft({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  return (
+    <div className="lens-comments-draft-kept" role="note" aria-label={KEPT_DRAFT_LABEL}>
+      <CommentHintMark icon={Lock} label={KEPT_DRAFT_LABEL} />
+      <p className="lens-comments-draft-kept-text">{text}</p>
+    </div>
+  );
+}
+
+/** What a host that can send offers on one of the user's comments. */
+export type CommentDeliveryControls = {
+  /** The target's label while a send is out, else `null`. */
+  sendingTo: string | null;
+  /** A send's outcome that is not a receipt. */
+  notice: CommentNotice | null;
+  /** The linked PM and the composer's chosen target, once each. */
+  sendTargets: readonly CommentDeliveryTarget[];
+  /** False when the thread is closed or comments are read-only. */
+  canAct: boolean;
+  onSend: (target: CommentDeliveryTarget) => void;
+  onRetry: (record: CommentDeliveryView) => void;
+};
+
+/** A record that may be sent again: not accepted, and admitted for a thread recipient. */
+function retryable(record: CommentDeliveryView): boolean {
+  return record.state !== "accepted_by_bus" && record.state !== "not_sent" && record.threadRecipientId !== null;
+}
+
+/**
+ * A user comment's delivery, in words (C40 rule 4): saved and not sent, the
+ * send in progress, or each recipient's record with its receipt or reason.
+ * With `controls`, an unsent comment offers "send to the chosen target" and
+ * a failed or unconfirmed record offers Retry; an admitted recipient with no
+ * receipt yet (a send that was interrupted) is listed, never shown as sent.
+ */
+export function CommentDeliveryNote({
+  entry,
+  controls,
+}: {
+  entry: CommentEntryView;
+  controls?: CommentDeliveryControls;
+}) {
+  if (controls?.sendingTo) {
+    return (
+      <p className="lens-comments-delivery" role="status">
+        {sendingWords(controls.sendingTo)}
+      </p>
+    );
+  }
+  const notice = controls?.notice ? <CommentNoticeLine notice={controls.notice} /> : null;
+  const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
+  if (!listed) {
+    return (
+      <>
+        <div className="lens-comments-delivery-row">
+          <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>
+          {controls?.canAct && controls.sendTargets.map((target) => (
+            <Button
+              key={target.linkId}
+              variant="ghost"
+              size="xs"
+              className="lens-comments-delivery-action"
+              aria-label={`Send ${entry.alias} to ${target.label}`}
+              onClick={() => controls.onSend(target)}
+            >
+              <Send aria-hidden="true" className="lens-comments-mark-icon" />
+              Send to {target.label}
+            </Button>
+          ))}
+        </div>
+        {notice}
+      </>
+    );
   }
   return (
-    <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
-      {entry.delivery.map((recipient, index) => (
-        <li key={`${recipient.recipientLabel}-${index}`}>
-          {recipient.recipientLabel}: {deliveryWords(recipient.state)}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+        {entry.delivery.map((recipient, index) => (
+          <li key={`${recipient.snapshotId}-${index}`} className="lens-comments-delivery-record">
+            <span>{deliveryLine(recipient)}</span>
+            {controls?.canAct && retryable(recipient) ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="lens-comments-delivery-action"
+                aria-label={`Send ${entry.alias} to ${recipient.recipientLabel} again`}
+                onClick={() => controls.onRetry(recipient)}
+              >
+                <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
+                Retry
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {notice}
+    </>
+  );
+}
+
+/**
+ * Who Send goes to (C40 "Sending to an agent"): the subject's linked agents,
+ * first "Save only". Shown before every send; never a hidden default.
+ */
+export function CommentTargetPicker({
+  targets,
+  value,
+  onChange,
+}: {
+  targets: readonly CommentDeliveryTarget[];
+  value: string | undefined;
+  onChange: (linkId: string) => void;
+}) {
+  // Link ids cannot contain surrounding whitespace. An unselected picker
+  // must distinguish waiting for its first read from an explicit Save only.
+  const pendingValue = " ";
+  return (
+    <span className="lens-comments-target">
+      <Send aria-hidden="true" className="lens-comments-mark-icon" />
+      <Select
+        className="lens-comments-target-select"
+        aria-label={SEND_TO_LABEL}
+        value={value ?? pendingValue}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {value === undefined && <option value={pendingValue} disabled hidden>…</option>}
+        <option value="">{SAVE_ONLY_OPTION}</option>
+        {targets.map((target) => {
+          const word = targetStateWord(target.state);
+          return (
+            <option key={target.linkId} value={target.linkId}>
+              {word ? `${target.label} (${word})` : target.label}
+            </option>
+          );
+        })}
+      </Select>
+    </span>
   );
 }
 
@@ -163,17 +649,24 @@ export function CommentRecipientSelection({
 export type CommentComposerProps = {
   label: string;
   sendLabel: string;
+  /** Compact presentation names the recipient on the action itself. */
+  sendText?: string;
+  placeholder?: string;
   value: string;
   busy: boolean;
   acknowledgement: string | null;
   onChange: (text: string) => void;
   onSend: () => void;
   onCancel?: () => void;
+  /** The target picker, shown beside Send when the host can send to agents. */
+  target?: ReactNode;
+  /** A quiet line under the row (why there is no agent to send to). */
+  note?: string | null;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, value, busy, acknowledgement, onChange, onSend, onCancel },
+    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
     const canSend = Boolean(value.trim()) && !busy;
@@ -188,23 +681,26 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
           ref={ref}
           className="lens-comments-input"
           aria-label={label}
-          placeholder="Write a comment"
+          placeholder={placeholder ?? "Write a comment"}
           rows={3}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={onKeyDown}
         />
         <div className="lens-comments-composer-row">
-          <span className="lens-comments-hint">Ctrl+Enter</span>
+          {!sendText && <span className="lens-comments-hint">Ctrl+Enter</span>}
           {onCancel ? (
             <Button variant="ghost" size="xs" onClick={onCancel}>
               Cancel
             </Button>
           ) : null}
-          <Button size="xs" disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
-            Send
+          {!sendText && target}
+          <Button size="xs" variant={sendText ? "primary" : "default"} disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
+            {sendText ?? "Send"}
           </Button>
+          {sendText && target}
         </div>
+        {note ? <p className="lens-comments-hint">{note}</p> : null}
         <p className="lens-comments-ack" role="status" aria-live="polite">
           {acknowledgement ?? ""}
         </p>
@@ -213,12 +709,22 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
   },
 );
 
-export function CommentEntryList({ entries }: { entries: readonly CommentEntryView[] }) {
+export function CommentEntryList({
+  entries,
+  entryDelivery,
+}: {
+  entries: readonly CommentEntryView[];
+  entryDelivery?: (entry: CommentEntryView) => ReactNode;
+}) {
   if (!entries.length) return <p className="lens-comments-empty">No comments in this thread yet.</p>;
   return (
     <ol className="lens-comments-entries">
       {entries.map((entry) => (
-        <CommentEntryRow key={entry.id} entry={entry} />
+        <CommentEntryRow
+          key={entry.id}
+          entry={entry}
+          delivery={entryDelivery && entry.provenance === "local" ? entryDelivery(entry) : undefined}
+        />
       ))}
     </ol>
   );
@@ -238,6 +744,8 @@ export function CommentThreadCard({
   actions,
   composer,
   earlier,
+  entryDelivery,
+  preview = false,
 }: {
   thread: CommentThreadView;
   entries: readonly CommentEntryView[];
@@ -247,6 +755,9 @@ export function CommentThreadCard({
   actions?: ReactNode;
   composer?: ReactNode;
   earlier?: ReactNode;
+  /** The host's delivery line for each of the user's comments. */
+  entryDelivery?: (entry: CommentEntryView) => ReactNode;
+  preview?: boolean;
 }) {
   const head = (
     <div className="lens-comments-thread-head">
@@ -263,11 +774,36 @@ export function CommentThreadCard({
     <>
       <CommentRecipientSelection recipients={recipients} error={recipientsError} />
       {earlier}
-      <CommentEntryList entries={entries} />
-      {error ? <CommentNoticeLine notice={error} /> : null}
-      {composer}
+      <CommentEntryList entries={entries} entryDelivery={entryDelivery} />
     </>
   );
+  const feedback = error ? <CommentNoticeLine notice={error} /> : null;
+  if (preview) {
+    const latest = entries.at(-1);
+    return (
+      <article className="lens-comments-discussion-thread" aria-label={`Thread ${thread.alias}`}>
+        <Disclosure
+          className="lens-comments-fold lens-comments-preview"
+          defaultOpen={false}
+          label={<>
+            <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
+            {latest && <>
+              <span className="lens-comments-preview-author"
+                title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
+                {latest.author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : latest.author.label}
+              </span>
+              <span className="lens-comments-preview-text">{latest.body}</span>
+            </>}
+          </>}
+        >
+          {head}
+          {body}
+        </Disclosure>
+        {feedback}
+        {composer}
+      </article>
+    );
+  }
   if (thread.state === "closed") {
     return (
       <article className="lens-comments-thread" data-state="closed" aria-label={`Thread ${thread.alias}`}>
@@ -279,6 +815,8 @@ export function CommentThreadCard({
         >
           {head}
           {body}
+          {feedback}
+          {composer}
         </Disclosure>
       </article>
     );
@@ -287,16 +825,26 @@ export function CommentThreadCard({
     <article className="lens-comments-thread" data-state="open" aria-label={`Thread ${thread.alias}`}>
       {head}
       {body}
+      {feedback}
+      {composer}
     </article>
   );
 }
 
-/** Focus a textarea once it exists, for New thread and Reopen. */
-export function useFocusRequest() {
+/**
+ * Focus a textarea once it exists, for New thread and Reopen. While
+ * `enabled` is false (comments are read-only) a request is retired, not kept,
+ * so a later recovery never pulls focus back into a composer.
+ */
+export function useFocusRequest(enabled = true) {
   const targets = useRef(new Map<string, HTMLTextAreaElement>());
   const [request, setRequest] = useState<string | null>(null);
   useEffect(() => {
     if (!request) return;
+    if (!enabled) {
+      setRequest(null);
+      return;
+    }
     const target = targets.current.get(request);
     if (!target) return;
     target.focus();

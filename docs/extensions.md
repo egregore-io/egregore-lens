@@ -511,11 +511,15 @@ and returns `nexus-conversation` with `{mode: "session", target: <current
 name>, agentId, sessionId, gatewayUrl, projectId}`. That pane stays on the
 captured Gateway: every request carries it, and while a different Gateway is
 connected the pane shows that it is linked elsewhere instead of loading.
-Stored thread links are listed, but they are not opened or previewed until
-thread routes are source-fenced. In every other case `open` returns the Nexus
-home (`nexus`, `{projectId}`). It never opens a substitute, and opening never
-launches, revives, attaches a terminal or sends. There is no Link thread
-control.
+A thread link (`{kind: "nexus-thread", source, targetId: <exact name>,
+metadata: {label: name}}`, from the **Link thread** picker over the store's
+threads) resolves only on its own Gateway, to the one thread of that exact
+name, and opens as its own right-panel tab (`nexus-side-chat`, `{mode:
+"thread", target, gatewayUrl, projectId}`) whose history and posts carry the
+captured Gateway to the source-fenced thread routes. A renamed thread needs a
+relink. In every other case `open` returns the Nexus home (`nexus`,
+`{projectId}`). It never opens a substitute, and opening never launches,
+revives, attaches a terminal or sends.
 
 #### Linked members in the project Fleet
 

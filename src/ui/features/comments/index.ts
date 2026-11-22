@@ -1,6 +1,13 @@
+export { TaskDiscussionMark, TaskDiscussionSummaries } from "./TaskDiscussionMark";
 export { CommentThreads, type CommentThreadsProps } from "./CommentThreads";
 export { ReadOnlyCommentThreads, type ReadOnlyCommentThread } from "./ReadOnlyCommentThreads";
 export { NOT_SENT_MARKER } from "./commentFormat";
 // The public subject type, so hosts can name what they pass without
 // reaching into the port module.
 export type { CommentRange, CommentSubjectInput } from "@/ports/comments/CommentsPort";
+// Where comments can be sent: the host builds it (C40 "Sending to an agent").
+export type {
+  CommentDelivery,
+  CommentDeliveryOutcome,
+  CommentDeliveryTarget,
+} from "@/ports/comments/CommentDeliveryPort";

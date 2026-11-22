@@ -1,0 +1,291 @@
+/* Ask-user element (C44): content only; the frame draws the chrome. Neutral
+   everywhere except the accent on the checked option, the Recommended badge
+   and the primary action. State is shown by icon and shape too, never by
+   colour alone. */
+
+.lens-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3);
+  min-width: 0;
+}
+
+.lens-ask-question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1);
+  min-width: 0;
+}
+
+.lens-ask-question[data-skipped="true"] .lens-ask-options {
+  opacity: 0.55;
+}
+
+.lens-ask-question-head {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.lens-ask-header-chip {
+  font: 500 var(--lens-text-tiny) / 1.2 var(--lens-font-code);
+  flex: none;
+  padding: 2px var(--lens-space-1);
+  border-radius: calc(var(--lens-radius-md) - 4px);
+  border: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-muted);
+}
+
+.lens-ask-disclosure {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.lens-ask-disclosure svg,
+.lens-ask-discussion-count svg,
+.lens-ask-question-head .lens-button svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.lens-ask-disclosure[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.lens-ask-question + .lens-ask-question {
+  border-top: 1px solid var(--lens-border-subtle);
+  padding-top: var(--lens-space-2);
+}
+
+.lens-ask-question-head .lens-button {
+  flex: none;
+}
+
+
+.lens-ask-skip {
+  margin-inline-start: auto;
+}
+
+.lens-ask-question-text {
+  margin: 0;
+  font-size: var(--lens-text-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--lens-text-primary);
+}
+
+.lens-ask-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  gap: var(--lens-space-1);
+}
+
+.lens-ask-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  border: 1px solid transparent;
+  border-radius: calc(var(--lens-radius-md) - 3px);
+  background: transparent;
+  color: var(--lens-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.lens-ask-option:hover {
+  border-color: color-mix(in srgb, var(--lens-accent) 40%, var(--lens-border-subtle));
+}
+
+.lens-ask-option[data-checked="true"] {
+  border-color: var(--lens-accent);
+  background: color-mix(in srgb, var(--lens-accent) 10%, transparent);
+}
+
+.lens-ask-indicator {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--lens-text-muted);
+}
+
+.lens-ask-option[data-checked="true"] .lens-ask-indicator {
+  color: var(--lens-accent);
+}
+
+.lens-ask-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lens-ask-option-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-1);
+  font-size: var(--lens-text-xs);
+  font-weight: 500;
+}
+
+.lens-ask-option-description {
+  font-size: var(--lens-text-tiny);
+  color: var(--lens-text-muted);
+}
+
+.lens-ask-badge {
+  font: 500 calc(var(--lens-text-tiny) * 0.92) / 1.2 var(--lens-font-ui);
+  padding: 1px var(--lens-space-1);
+  border-radius: calc(var(--lens-radius-md) - 4px);
+  border: 1px solid color-mix(in srgb, var(--lens-warning) 55%, transparent);
+  color: var(--lens-warning);
+}
+
+.lens-ask-other-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+
+.lens-ask-other {
+  min-width: 0;
+  flex: 1;
+}
+
+.lens-ask-readonly-answer {
+  margin: 0;
+  font-size: var(--lens-text-xs);
+  color: var(--lens-text-primary);
+}
+
+.lens-ask-muted {
+  color: var(--lens-text-muted);
+}
+
+.lens-ask-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+  padding-top: var(--lens-space-2);
+  border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+}
+
+.lens-ask-footer > button:last-child {
+  margin-inline-start: auto;
+}
+
+.lens-ask-hints {
+  font-size: var(--lens-text-tiny);
+  color: var(--lens-text-faint);
+}
+
+.lens-ask-hints kbd {
+  font: 500 calc(var(--lens-text-tiny) * 0.92) / 1 var(--lens-font-code);
+  padding: 1px 4px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: calc(var(--lens-radius-md) - 4px);
+}
+
+.lens-ask-error {
+  font-size: var(--lens-text-tiny);
+  color: var(--lens-danger);
+}
+
+.lens-ask-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 16rem;
+  padding: 1px var(--lens-space-1);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: calc(var(--lens-radius-md) - 4px);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.lens-ask-chip-key {
+  color: var(--lens-text-muted);
+}
+
+.lens-ask-chip-value {
+  color: var(--lens-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lens-ask-discussion-count,
+.lens-ask-reply {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+
+.lens-ask-thread {
+  display: grid;
+  gap: var(--lens-space-2);
+  margin: var(--lens-space-1) 0 0 var(--lens-space-2);
+  padding-inline-start: var(--lens-space-3);
+  border-inline-start: 2px solid var(--lens-border-subtle);
+  font-size: var(--lens-text-xs);
+}
+
+.lens-ask-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--lens-space-2);
+}
+
+.lens-ask-comment p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--lens-text-secondary);
+}
+
+.lens-ask-comment strong {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-tiny);
+}
+
+.lens-ask-avatar {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.lens-ask-reply input {
+  flex: 1;
+  min-width: 0;
+}
+
+@container (max-width: 28rem) {
+  .lens-ask-question-head {
+    flex-wrap: wrap;
+    row-gap: var(--lens-space-1);
+  }
+
+  .lens-ask-disclosure {
+    width: 100%;
+  }
+
+  .lens-ask-question-head .lens-ask-chip {
+    max-width: 50%;
+    text-overflow: ellipsis;
+    display: block;
+  }
+}

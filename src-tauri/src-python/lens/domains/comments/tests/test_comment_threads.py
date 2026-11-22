@@ -158,6 +158,22 @@ def _open_task(task_id: str | None = None, **kwargs: Any) -> Any:
     return _open(_task_subject(task_id or _task().id), **kwargs)
 
 
+def _linked(*targets: str, title: str = "Task", **task_fields: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """A task in a real project with ``targets`` linked as runtime links, and
+    their identities: new admission resolves each recipient to a current
+    link of the thread's project (C39)."""
+    from lens.domains.projects.crud import add_project_runtime_link_impl
+    from lens.schemas import AddProjectRuntimeLinkArgs
+
+    project_id = task_fields.pop("egregoreProjectId", None) or _project(f"Linked {title}").id
+    identities = [_identity(target, project_id=project_id) for target in targets]
+    for item in identities:
+        _run(add_project_runtime_link_impl(AddProjectRuntimeLinkArgs(
+            project_id=project_id, kind=item["kind"], source=item["source"], target_id=item["target_id"],
+        ), _FakeHandle()))
+    return _task(title, egregoreProjectId=project_id, **task_fields), identities
+
+
 def _append(thread_id: str, kind: str = "note", body: str = "hello", **extra: Any) -> Any:
     from lens.domains.comments.threads import comment_entry_append_impl
     from lens.schemas import CommentEntryAppendArgs
@@ -218,10 +234,20 @@ def _remove_recipient(thread_id: str, recipient_id: str) -> Any:
 
 
 def _admit(entry_id: str, recipients: list[dict[str, Any]]) -> Any:
-    from lens.domains.comments.threads import admit_comment_for_delivery
+    """Admit with a test-built host authority; returns the frozen snapshot rows."""
+    import lens.stores.scaffold_cache as sc_mod
+    from lens.domains.comments import threads
+    from lens.domains.comments.tests.test_comment_admission import trusted_authority
     from lens.schemas import CommentAdmissionArgs
 
-    return _run(admit_comment_for_delivery(CommentAdmissionArgs(entry_id=entry_id, recipients=recipients), _FakeHandle()))
+    chosen = [{"label": "Recipient", **item} for item in recipients]
+    body = CommentAdmissionArgs(entry_id=entry_id, recipients=chosen)
+    _run(threads.admit_comment_for_delivery(body, trusted_authority(sc_mod.UI_CACHE_DB_PATH), _FakeHandle()))
+    conn = sqlite3.connect(sc_mod.UI_CACHE_DB_PATH)
+    try:
+        return threads._snapshots(conn, [entry_id]).get(entry_id, [])
+    finally:
+        conn.close()
 
 
 def _receipt(entry_recipient_id: str, state: str, **args: Any) -> Any:
@@ -269,6 +295,7 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     names = {name for name in _REGISTRY if name.startswith("comments.")}
     assert names == {
         "comments.threads_list",
+        "comments.task_summaries",
         "comments.entries_list",
         "comments.thread_open",
         "comments.entry_append",
@@ -277,7 +304,41 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.recipients_list",
         "comments.recipient_add",
         "comments.recipient_remove",
-    }, "no edit, delete, relay, admission or receipt wire exists"
+        # The send side (delivery slice): admission under the host's own
+        # authority, and receipts of returned evidence. Still no edit, delete
+        # or relay verb, and no wire verb records an agent reply.
+        "comments.entry_admit",
+        "comments.receipt_record",
+    }, "no edit, delete, relay or agent-reply wire exists"
+
+
+def test_task_summaries_count_across_threads_and_only_read_latest_preview(events):
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentTaskSummariesArgs
+
+    task = _task()
+    first = _open_task(task.id)
+    second = _open_task(task.id)
+    _append(second.id)
+    _close(second.id)
+    last = _append(first.id, body="z" * 1000)
+    _append(_open(_file_subject()).id)
+    _append(_open_task().id)
+    empty = _task()
+    _open_task(empty.id)
+    no_thread = _task()
+    args = CommentTaskSummariesArgs(task_ids=[task.id, empty.id, no_thread.id, task.id])
+    page = _run(CommentsService().task_summaries(args, _FakeHandle()))
+    rows = {row.task_id: row for row in page.summaries}
+    assert set(rows) == {task.id, empty.id}
+    assert rows[empty.id].count == 0 and rows[empty.id].latest is None
+    assert rows[task.id].count == 2
+    assert rows[task.id].latest.id == last.id
+    assert rows[task.id].latest.preview == "z" * 160
+    assert rows[task.id].latest.author == last.author
+    assert rows[task.id].latest.created_at == last.created_at
+    with pytest.raises(pydantic.ValidationError):
+        CommentTaskSummariesArgs(task_ids=["a"] * 201)
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +506,8 @@ def test_append_comments_and_read_them_back(tmp_path, events):
 
 
 def test_comments_cannot_be_edited_in_storage(tmp_path, events):
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("prism")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id)
     (snapshot,) = _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     _receipt(snapshot.id, "not_sent")
@@ -616,12 +678,14 @@ def test_active_recipients_are_bounded(tmp_path, events, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_admission_freezes_a_snapshot_that_later_changes_never_touch(tmp_path, events):
-    thread = _open_task(recipients=[_identity("prism"), _identity("bravo")])
+    task, linked = _linked("prism", "bravo")
+    thread = _open_task(task.id, recipients=linked)
     paul, bob = _recipients(thread.id)
     entry = _append(thread.id, "ask", "Review?")
 
+    with pytest.raises(RuntimeError, match="named twice"):
+        _admit(entry.id, [{"thread_recipient_id": paul.id}, {"thread_recipient_id": paul.id}])
     snapshot = _admit(entry.id, [
-        {"thread_recipient_id": prism.id, "agent_id": "agent-prism", "session_id": "s-1"},
         {"thread_recipient_id": prism.id, "agent_id": "agent-prism", "session_id": "s-1"},
         {"thread_recipient_id": bob.id},
     ])
@@ -657,7 +721,7 @@ def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_pat
     with pytest.raises(RuntimeError, match="only local note and ask comments are delivered"):
         _admit(system.id, [{"thread_recipient_id": _recipients(one.id)[0].id}])
     (paul,) = _recipients(one.id)
-    with pytest.raises(RuntimeError, match="named twice with different evidence"):
+    with pytest.raises(RuntimeError, match="named twice"):
         _admit(entry.id, [
             {"thread_recipient_id": paul.id, "agent_id": "a"},
             {"thread_recipient_id": paul.id, "agent_id": "b"},
@@ -666,7 +730,8 @@ def test_admission_refuses_foreign_recipients_and_undeliverable_comments(tmp_pat
 
 
 def _one_snapshot() -> Any:
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("prism")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     return thread, _admit(entry.id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])[0]
 
@@ -743,7 +808,8 @@ def test_a_repeat_after_different_evidence_is_new_evidence(tmp_path, events):
 
 
 def test_receipts_are_per_recipient_evidence(tmp_path, events):
-    thread = _open_task(recipients=[_identity("prism"), _identity("bravo")])
+    task, linked = _linked("prism", "bravo")
+    thread = _open_task(task.id, recipients=linked)
     entry = _append(thread.id, "ask", "Review?")
     paul, bob = _admit(entry.id, [{"thread_recipient_id": r.id} for r in _recipients(thread.id)])
     entry_rows = _tables(tmp_path)["comment_entries"]
@@ -772,7 +838,8 @@ def test_receipts_are_per_recipient_evidence(tmp_path, events):
     ],
 )
 def test_receipts_are_validated(tmp_path, events, kwargs, message):
-    thread = _open_task(recipients=[_identity()])
+    task, linked = _linked("prism")
+    thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id).id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     state = kwargs.pop("state")
     with pytest.raises(RuntimeError, match=message):
@@ -836,9 +903,9 @@ def test_deleting_a_task_with_threads_is_refused_without_the_flag(tmp_path, even
 
 
 def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events):
-    doomed, kept = _task("Doomed"), _task("Kept")
-    for task in (doomed, kept):
-        thread = _open_task(task.id, recipients=[_identity(task.title)])
+    (doomed, doomed_ids), (kept, kept_ids) = _linked("Doomed", title="Doomed"), _linked("Kept", title="Kept")
+    for task, linked in ((doomed, doomed_ids), (kept, kept_ids)):
+        thread = _open_task(task.id, recipients=linked)
         (snapshot,) = _admit(_append(thread.id).id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
         _receipt(snapshot.id, "not_sent")
     file_thread = _open(_file_subject())
@@ -858,8 +925,8 @@ def test_deleting_a_task_with_the_flag_removes_only_its_threads(tmp_path, events
 def test_moving_a_task_never_changes_its_threads(tmp_path, events):
     old, new = _project("Old"), _project("New")
     old_track, new_track = _track(old.id), _track(new.id)
-    task = _task("Mover", egregoreProjectId=old.id, trackId=old_track.id)
-    thread = _open_task(task.id, recipients=[_identity()])
+    task, linked = _linked("prism", title="Mover", egregoreProjectId=old.id, trackId=old_track.id)
+    thread = _open_task(task.id, recipients=linked)
     (snapshot,) = _admit(_append(thread.id, "ask").id, [{"thread_recipient_id": _recipients(thread.id)[0].id}])
     _receipt(snapshot.id, "accepted_by_bus", provider_id="lens.nexus", message_id="m-1")
     before = _tables(tmp_path)
@@ -953,12 +1020,12 @@ def test_concurrent_task_delete_and_thread_open_leave_no_orphans(tmp_path, event
 # ---------------------------------------------------------------------------
 
 def test_writes_emit_comment_threads_changed_after_commit(tmp_path, events):
-    task = _task()
+    task, linked = _linked("prism")
     thread = _open_task(task.id)
     key = {"threadId": thread.id, "subjectKind": "task", "subjectKey": task.id}
     entry = _append(thread.id)
-    recipient = _add_recipient(thread.id, _identity())
-    _add_recipient(thread.id, _identity())  # already active: no event
+    recipient = _add_recipient(thread.id, linked[0])
+    _add_recipient(thread.id, linked[0])  # already active: no event
     (snapshot,) = _admit(entry.id, [{"thread_recipient_id": recipient.id}])
     _receipt(snapshot.id, "not_sent")
     _remove_recipient(thread.id, recipient.id)

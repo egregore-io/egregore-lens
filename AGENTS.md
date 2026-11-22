@@ -451,7 +451,7 @@ npm run build
 npm run tauri:dev
 npm run electron:dev
 npm run electron:start
-python -m unittest discover src-tauri/src-python/lens/tests
+scripts/test-python src-tauri/src-python/lens/tests
 ```
 
 Egregore:

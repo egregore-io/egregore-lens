@@ -13,8 +13,14 @@ import {
 export type { ChatQueueAddOnCapability } from "@/ui/workbench/contracts";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
-import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol";
-import type { ChatPaneBindingResolver } from "@/ui/workbench/protocol";
+import {
+  registerChatPaneBindingResolver,
+  registerOwnedChatPaneBindingResolver,
+} from "@/ui/workbench/protocol";
+import type {
+  ChatPaneBindingResolver,
+  ChatPaneBindingResolverLifetime,
+} from "@/ui/workbench/protocol";
 
 export type ChatPlaneMessage = ChatMessage;
 export type ChatPlaneStreamRow = ChatStreamRow;
@@ -68,7 +74,16 @@ export interface ChatPlaneContract {
   registerResolver(resolver: ChatPaneBindingResolver): () => void;
 }
 
-export function createChatPlaneContract(): ChatPlaneContract {
+/**
+ * The plugin host passes the activation's resolver lifetime (C13 §1). Every
+ * resolver registered through this plane is stamped with its owner, fenced to
+ * the plugin's namespace, and lives only as long as that lifetime; the plane
+ * gives the plugin no handle on it. Without a lifetime the plane is the core
+ * door and registers built-in resolvers.
+ */
+export function createChatPlaneContract(
+  lifetime?: ChatPaneBindingResolverLifetime,
+): ChatPlaneContract {
   return {
     buildConversation(input) {
       const fallbackAddOns = createUnavailableChatAddOns(
@@ -173,8 +188,11 @@ export function createChatPlaneContract(): ChatPlaneContract {
         },
       });
     },
+    // Only the resolver is taken from the caller; extra arguments are ignored.
     registerResolver(resolver) {
-      return registerChatPaneBindingResolver(resolver);
+      return lifetime
+        ? registerOwnedChatPaneBindingResolver(lifetime, resolver)
+        : registerChatPaneBindingResolver(resolver);
     },
   };
 }

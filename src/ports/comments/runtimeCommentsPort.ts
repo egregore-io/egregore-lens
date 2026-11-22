@@ -4,20 +4,28 @@
 import { useMemo } from "react";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
-import type {
-  CommentEntry,
-  CommentEntryRecipient,
-  CommentRecipientIdentity,
-  CommentSubject,
-  CommentSubjectFilter,
-  CommentThread,
-  CommentThreadPage,
-  CommentThreadRecipient,
+import {
+  isCommentStoreUnavailableError,
+  type CommentDeliveryRecipient,
+  type CommentEntry,
+  type CommentEntryPreview,
+  type CommentEntryRecipient,
+  type CommentRecipientIdentity,
+  type CommentSubject,
+  type CommentSubjectFilter,
+  type CommentThread,
+  type CommentThreadPage,
+  type CommentThreadRecipient,
 } from "@/runtime/types/comments";
 import {
   CommentsPortError,
+  type CommentAdmittedRecipientView,
+  type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentProvenance,
+  type CommentReceiptStateView,
+  type CommentRecipientInput,
   type CommentRecipientView,
   type CommentSubjectInput,
   type CommentThreadPageView,
@@ -25,6 +33,8 @@ import {
   type CommentsChange,
   type CommentsPort,
   type CommentsPortErrorCode,
+  type DeliveringCommentsPort,
+  type TaskDiscussionSummary,
 } from "./CommentsPort";
 
 type CommentsRuntime = LensRuntimeContract["comments"];
@@ -34,12 +44,34 @@ type CommentsRuntime = LensRuntimeContract["comments"];
 const ENTRY_LIMIT_MAX = 100;
 const THREAD_LIMIT_MAX = 50;
 const ENTRIES_PAGE_MAX = 200;
+const TASK_SUMMARIES_MAX = 200;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
-export function createRuntimeCommentsPort(runtime: CommentsRuntime): CommentsPort {
+export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
+  Required<Pick<CommentsPort, "listTaskSummaries">> {
   return {
     subjectKey,
+    listTaskSummaries: (taskIds) =>
+      call(async () => {
+        const ids = [...new Set(taskIds)];
+        const summaries: TaskDiscussionSummary[] = [];
+        for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+          const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+          for (const { task_id, count, latest } of batch.summaries) {
+            summaries.push({
+              taskId: task_id, count,
+              latest: latest && {
+                id: latest.id,
+                createdAt: latest.created_at,
+                preview: latest.preview,
+                author: authorView(latest, provenanceOf(latest)),
+              },
+            });
+          }
+        }
+        return summaries;
+      }),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -101,6 +133,34 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): CommentsPor
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
+    // The user's Send: explicit thread recipients with their frozen labels,
+    // no authority, evidence or mention field (the backend builds those).
+    admitForDelivery: (entryId, recipients) =>
+      call(async () => {
+        const result = await runtime.admit(
+          entryId,
+          recipients.map((recipient) => ({
+            thread_recipient_id: recipient.threadRecipientId,
+            label: recipient.label,
+          })),
+        );
+        return {
+          entryId: result.entry_id,
+          entryAlias: result.entry_ref,
+          replayed: result.replayed,
+          recipients: result.recipients.map(admittedView),
+        };
+      }),
+    // Only the fields of the receipt's own state are sent.
+    recordReceipt: (snapshotId, receipt) =>
+      call(async () => {
+        await runtime.recordReceipt(
+          snapshotId,
+          receipt.state === "accepted_by_bus"
+            ? { state: receipt.state, provider_id: receipt.providerId, message_id: receipt.messageId }
+            : { state: receipt.state, detail: receipt.detail },
+        );
+      }),
     subscribe: subscribeToChanges,
   };
 }
@@ -169,49 +229,165 @@ function threadPageView(page: CommentThreadPage): CommentThreadPageView {
   };
 }
 
+const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
+  local: "user",
+  relay: "agent",
+  reply_door: "reply_door",
+  unrecognised: "unrecognised",
+};
+
+const FALLBACK_LABEL: Record<CommentProvenance, string> = {
+  local: "User",
+  relay: "Agent",
+  reply_door: "",
+  unrecognised: "",
+};
+
 function entryView(entry: CommentEntry): CommentEntryView {
-  const relay = entry.source === "relay";
-  // Agent authorship is shown only for verified ingress (a relay with its
-  // provider and message ids); a local comment is always the user's.
-  const agent = relay && entry.relay !== null && entry.author?.type === "agent";
-  const fallbackLabel = agent ? "Agent" : "User";
+  const provenance = provenanceOf(entry);
   return {
     id: entry.id,
     alias: entry.ref,
     number: entry.number,
     threadId: entry.thread_id,
-    author: {
-      kind: agent ? "agent" : "user",
-      label: entry.author?.label || entry.author?.id || fallbackLabel,
-    },
-    provenance: relay ? "relay" : "local",
+    author: authorView(entry, provenance),
+    provenance,
     body: String(entry.body ?? ""),
     createdAt: entry.created_at,
     delivery: (Array.isArray(entry.recipients) ? entry.recipients : []).map(deliveryView),
   };
 }
 
+/**
+ * The author as the view may show it. An unrecognised row exposes neither its
+ * stored label nor its stored id. Only a recognised agent row (a verified
+ * relay or a door reply) carries the stored author id, as avatar seed
+ * material: it is read from the stored author alone, never from a capability,
+ * relay or request id, and it is not authenticated caller proof.
+ */
+type AuthorEvidence = Pick<CommentEntryPreview,
+  "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
+>;
+
+function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
+  const kind = AUTHOR_KIND[provenance];
+  if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
+  const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
+  const storedId = entry.author?.id;
+  const agentRow = provenance === "relay" || provenance === "reply_door";
+  return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
+}
+
+/**
+ * The explicit provenance cases (C40 mapping rule). A comment is the user's
+ * only when its source is `local_user`. A `relay` is an agent's only with its
+ * relay ids and an agent author. A `local_reply_door` reply is the door's only
+ * with its stored evidence: the capability it consumed and the comment it
+ * answers, no relay ids, an agent-authored `reply` for a named recipient. Any
+ * other source (one added later included) or incomplete evidence is
+ * unrecognised: it never falls through to the user or to a verified agent.
+ */
+function provenanceOf(entry: AuthorEvidence): CommentProvenance {
+  switch (entry.source) {
+    case "local_user":
+      return "local";
+    case "relay":
+      return hasRelayIds(entry.relay) && entry.author?.type === "agent" ? "relay" : "unrecognised";
+    case "local_reply_door":
+      return hasDoorEvidence(entry) ? "reply_door" : "unrecognised";
+    default:
+      return "unrecognised";
+  }
+}
+
+function hasRelayIds(relay: CommentEntry["relay"] | undefined): boolean {
+  return Boolean(relay) && present(relay?.provider_id) && present(relay?.message_id);
+}
+
+// `reply_capability_id` is a provenance reference, read here only to recognise
+// the row. It is never copied into the view, so no component can display it.
+function hasDoorEvidence(entry: AuthorEvidence): boolean {
+  return (
+    present(entry.reply_capability_id) &&
+    present(entry.reply_to_entry_id) &&
+    (entry.relay === null || entry.relay === undefined) &&
+    entry.kind === "reply" &&
+    entry.author?.type === "agent" &&
+    (present(entry.author.label) || present(entry.author.id))
+  );
+}
+
+function present(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
-  const recorded = recipient.delivery?.state;
+  const messageId = recipient.delivery?.message_id;
   return {
-    recipientLabel: recipientLabel(recipient.recipient),
-    state:
-      recorded === undefined || recorded === null
-        ? null
-        : RECEIPT_STATES.has(recorded)
-          ? (recorded as CommentDeliveryView["state"])
-          : "unknown",
+    snapshotId: recipient.id,
+    threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
+    recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
+    targetId: recipient.recipient?.target_id ?? "",
+    state: receiptState(recipient.delivery?.state),
     detail: recipient.delivery?.detail ?? "",
+    messageId: present(messageId) ? messageId : null,
   };
+}
+
+/** A recorded state as the view may show it: never upgraded, unknown when unrecognised. */
+function receiptState(recorded: unknown): CommentReceiptStateView | null {
+  if (recorded === undefined || recorded === null) return null;
+  return typeof recorded === "string" && RECEIPT_STATES.has(recorded)
+    ? (recorded as CommentReceiptStateView)
+    : "unknown";
+}
+
+/**
+ * One admitted recipient. Readiness is the backend's (`reply_ready`); a
+ * missing or malformed value is never ready. The request id is not copied:
+ * it is inside the message, which is what is sent.
+ */
+function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
+  const ready = recipient.reply_ready === true && typeof recipient.message === "string";
+  return {
+    snapshotId: recipient.snapshot_id,
+    recipient: recipientIdentity(recipient.recipient),
+    label: recipient.label,
+    replyReady: ready,
+    replyProblem: ready ? null : replyProblem(recipient),
+    deliveryState: receiptState(recipient.delivery_state),
+    message: typeof recipient.message === "string" ? recipient.message : "",
+  };
+}
+
+function replyProblem(recipient: CommentDeliveryRecipient): string {
+  switch (recipient.capability_state) {
+    case "revoked":
+      return "Its reply key was withdrawn (the thread was closed or the agent was unlinked).";
+    case "consumed":
+      return "The agent already replied with its reply key.";
+    default:
+      break;
+  }
+  if (recipient.credential !== "present") return "Its reply key is not available in this Lens profile.";
+  return "Its reply key has expired.";
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
   return {
     id: recipient.id,
     label: recipientLabel(recipient.recipient),
-    kind: recipient.recipient?.kind ?? "",
-    targetId: recipient.recipient?.target_id ?? "",
+    ...recipientIdentity(recipient.recipient),
     removed: recipient.removed_at !== null && recipient.removed_at !== undefined,
+  };
+}
+
+function recipientIdentity(identity: CommentRecipientIdentity | undefined): CommentRecipientInput {
+  return {
+    projectId: identity?.project_id ?? "",
+    kind: identity?.kind ?? "",
+    source: identity?.source ?? "",
+    targetId: identity?.target_id ?? "",
   };
 }
 
@@ -280,8 +456,13 @@ export function backendMessage(raw: string): string {
 }
 
 function classify(message: string): CommentsPortErrorCode {
+  // First: a refused comment store, whatever its reason says ("must",
+  // "cannot", "not found" or "is closed" included).
+  if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
+  // The reply door is a send-side precondition, not a malformed request.
+  if (/reply door is not running/i.test(message)) return "failed";
   if (
     /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
   ) {

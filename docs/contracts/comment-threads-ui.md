@@ -153,18 +153,34 @@ It must behave as follows; each line is tested.
      the UI has no way to create one. A door reply is never shown as the
      user, never as a relay, never as verified or authenticated, has no
      delivery marker, and never shows the capability id.
-   - Each icon is a native button: its tooltip shows on hover and on
-     keyboard focus, and click, Enter or Space opens its popover (the
+   - Each icon is a native button: its tooltip shows on a deliberate hover
+     or keyboard focus, and click, Enter or Space opens its popover (the
      `Popover` primitive: `aria-expanded`, `aria-controls` naming the
      popover, a dialog labelled by its first line, which restates the
-     meaning). Escape closes it and focus returns to the button. Nothing is
-     hover-only: the accessible name and the popover carry every tooltip's
-     meaning. The popovers keep a collision padding from the window edge
-     (local to them) and show Lens's focus outline, not the browser's
-     default. The unrecognised icon uses the defined `--lens-warning` colour.
-   - An entry's head stays on one line at any width: avatar, icon, time and
-     alias keep their size and the name truncates with an ellipsis (its full
-     text stays in the DOM), so the alias never wraps or overflows.
+     meaning). Escape closes it and focus returns to the same button
+     without reopening the tooltip, so with no other overlay open a second
+     Escape is the host's (an open tooltip may still consume one). A later
+     deliberate hover or Tab shows it again. Nothing is hover-only: the
+     accessible name and the popover carry every tooltip's meaning.
+   - One accessible name per button: a tooltip whose text equals the name is
+     never attached as the button's description (no `aria-describedby` to
+     it; the kept-draft lock likewise). The door's tooltip differs from its
+     name and may describe it. `aria-expanded` and the popover's explanation
+     stay.
+   - The popovers keep a collision padding from the window edge (local to
+     them) and show Lens's focus outline, not the browser's default. The
+     unrecognised icon uses the defined `--lens-warning` colour.
+   - An entry's head lays out by the entry's own width (the entry is an
+     `inline-size` container; the head is who: avatar, name, icon, then
+     meta: time, alias). Default: who takes its own line and the meta wraps
+     below it, aligned to the end. From 14rem (224 px; a 1600 px window's
+     278 px entry) one compact line, a long name ellipsised. At 7.25rem
+     (116 px) and below (the 800x600 window's 81.5 px entry) the name keeps
+     `min(3.5rem, 100%)` beside the avatar and the icon and the meta wrap to
+     their own lines. At a 216 px panel (180 px entry) "Unknown" shows in
+     full; at 117 px the name, the icon and the whole alias stay reachable
+     with no clipping and no sideways scroll (a name may ellipsise). The full
+     name always stays in the DOM.
    - Copy: one constant each in `commentFormat.ts` (`RELAY_PROVENANCE_LABEL`,
      `replyDoorAuthorText`, `REPLY_DOOR_TOOLTIP`, `REPLY_DOOR_PROVENANCE_NOTE`,
      `UNRECOGNISED_SOURCE_TEXT`, `UNKNOWN_AUTHOR_NAME`).
@@ -209,12 +225,28 @@ It must behave as follows; each line is tested.
         text, the notice keeping the typed `store_unavailable` code (never
         matched from the backend's words). Other alerts and receipts are
         unchanged, and nothing says every pending operation failed.
-      - Focus: if this panel held the focus on a control that the transition
-        removed (focus fell to the body), focus moves to the info button.
-        Never from another pane, never when nothing in the panel was focused
-        (a background refresh), never on a repeated refusal. While read-only
-        a focus request is retired, so a later recovery never pulls focus
-        into a composer.
+      - Focus: focus moves to the info button, as the app did it (a visible
+        ring via `data-focus-ring`, no tooltip), only when this panel's
+        focused control was taken away: the panel held the focus in the
+        switching render, or a Send intent is still valid and focus fell to
+        the body (or stayed on the disabled control). The intent records,
+        at dispatch, the focused control of this panel (the Send button, or
+        the composer for Ctrl+Enter) and this owner, because Send is
+        disabled while the save is out and the browser drops its focus
+        before the refusal arrives. It is honoured once, on this owner's
+        switch, and dropped on a Tab, a pointer press anywhere (blank space
+        included), focus arriving on any other element (another panel
+        included), the window losing focus, success, a non-store failure, a
+        newer Send, a task switch or unmount. Never from another pane, never
+        when nothing in the panel was focused (a background refresh), never
+        on a repeated refusal. While read-only a focus request is retired,
+        so a later recovery never pulls focus into a composer.
+      - Recovery focus: on recovery of the same owner, if focus was on the
+        info button or inside its open popover and is lost with them, it
+        moves to the panel's "Comments" heading (`tabIndex=-1`, Lens's ring),
+        whether the panel has no threads or many. Never to a composer, never
+        from a surviving control or another pane, never across a task
+        switch.
 
       While latched, the new-thread and
       reply composers, Send,
@@ -291,10 +323,24 @@ It must behave as follows; each line is tested.
   repeat. Focus: moved to the info button only when this panel's focused
   control disappeared; kept when it stays, is in another pane or nothing was
   focused; not moved on a repeat; a retired request never refocuses a
-  composer on recovery.
+  composer on recovery. Send intent: the info button focused with a visible
+  ring and no tooltip after a mouse click on Send, keyboard activation of
+  Send and Ctrl+Enter, each refused (Send's real `disabled` change, with
+  the browser's blur to the body simulated because jsdom neither blurs a
+  disabled control nor lets `blur()` leave one); no move after a Tab away,
+  a click on blank space, focus to another panel or the window losing
+  focus; dropped on success and on a task switch; its listeners removed on
+  unmount. No tooltip when a closing popover restores focus, a second
+  Escape not consumed, a deliberate Tab or hover showing it; one accessible
+  name (no `aria-describedby` repeating it) on the relay, unrecognised and
+  info buttons and the kept-draft lock. Recovery: focus to the heading
+  from the focused info button and from inside its open popover (with no
+  threads); kept on a surviving control; never across a task switch.
 - `src/ui/features/comments/commentThreadsStyles.test.ts`: the stylesheet's
   load-bearing rules (the defined `--lens-warning` for the two warning
-  icons, the popover's Lens focus outline, the one-line entry head).
+  icons, the popover's Lens focus outline, the container-based entry head
+  with its 14rem and 7.25rem rules, Lens's ring on script focus and on the
+  heading).
 - `src/ui/features/comments/commentPopover.test.tsx`: the explanation
   popover opens with a positive collision padding.
 - `src/ui/features/comments/commentDrafts.test.ts`: draft ownership.
@@ -365,11 +411,12 @@ It must behave as follows; each line is tested.
 ## Known limits
 
 - Verified by TypeScript tests through a fake Electron backend in jsdom;
-  not in the running app or over Tauri. Visual review (the warning colour,
-  the popover's edge gap and outline, narrow rows), real keyboard use
-  (Escape returning focus to the icon, the focus move to the info button)
-  and real screen-reader output (the announcer spoken once, with focus
-  moving at the same moment) remain acceptance gates, not test claims.
+  not in the running app or over Tauri. Visual review (the rows at 117,
+  216 and 314 px panels, the rings on the info button and the heading),
+  real keyboard and mouse use (Send's focus loss on disable, the second
+  Escape reaching the host) and real screen-reader output (one name per
+  button, the announcer with focus moving at the same moment) remain
+  acceptance gates, not test claims.
 - The copy is the owner's except one new short string, provisional:
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.

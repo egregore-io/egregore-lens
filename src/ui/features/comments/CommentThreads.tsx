@@ -1,5 +1,13 @@
 import "./comment-threads.css";
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { Button } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -26,10 +34,16 @@ import {
   CommentSubjectChip,
   CommentThreadCard,
   CommentUnavailableLine,
+  focusWithRing,
   useFocusRequest,
+  type ExplainButtonHandle,
 } from "./CommentThreadParts";
 import { CommentThreadsBoundary } from "./commentThreadsBoundary";
-import { useCommentThreads, type CommentThreadState } from "./useCommentThreads";
+import {
+  useCommentThreads,
+  type CommentThreadState,
+  type CommentWriteResult,
+} from "./useCommentThreads";
 
 export type CommentThreadsProps = {
   /** What the threads are about. */
@@ -78,8 +92,10 @@ function CommentThreadsPanel({
   // While read-only, a focus request is retired rather than kept for later.
   const focus = useFocusRequest(storeRefused === null);
   const panelRef = useRef<HTMLElement>(null);
-  const infoRef = useRef<HTMLButtonElement>(null);
-  useStoreRefusalFocus(storeRefused !== null, panelRef, infoRef);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const infoRef = useRef<ExplainButtonHandle>(null);
+  const sendIntent = useSendIntent(panelRef, identity);
+  useReadOnlyFocus({ latched: storeRefused !== null, identity, panelRef, titleRef, infoRef, sendIntent });
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(identity, null);
@@ -101,7 +117,9 @@ function CommentThreadsPanel({
     const key = commentDraftKey(identity, thread.id);
     const body = readCommentDraft(drafts, key);
     if (!body.trim()) return;
+    const intent = sendIntent.capture();
     const result = await threads.appendTo(thread.id, body);
+    sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
     if (result.ok) acknowledge(key, result.entry);
   };
@@ -109,7 +127,9 @@ function CommentThreadsPanel({
   const sendNew = async () => {
     const body = readCommentDraft(drafts, newKey);
     if (!body.trim()) return;
+    const intent = sendIntent.capture();
     const result = await threads.startThread(body);
+    sendIntent.settle(intent, result);
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
@@ -205,7 +225,10 @@ function CommentThreadsPanel({
   return (
     <section ref={panelRef} className="lens-comments" aria-label={label}>
       <header className="lens-comments-head">
-        <h3 className="lens-comments-title">Comments</h3>
+        {/* Focusable by script only: where focus goes when recovery removes the info button. */}
+        <h3 ref={titleRef} className="lens-comments-title" tabIndex={-1}>
+          Comments
+        </h3>
         {state.threads.length ? (
           <span className="lens-comments-count">
             {state.threads.length === 1 ? "1 thread" : `${state.threads.length} threads`}
@@ -284,28 +307,129 @@ function CommentThreadsPanel({
 }
 
 /**
- * On the switch to read-only (the store refused), move focus to the banner's
- * info button only if this panel held the focus on a control the switch
- * removed (focus fell to the body). The switching render still sees the old
- * DOM, so it records whether the panel held the focus before the commit takes
- * the controls away. Never on a repeated refusal, never from another pane,
- * never when nothing in the panel was focused (a background refresh).
+ * A Send dispatched from a control of this panel that held the focus (the
+ * Send button, or the composer for Ctrl+Enter): this owner, that control.
+ * Send is disabled while the save is out and the browser then drops its
+ * focus to the body, so by the refusal the panel may no longer hold it.
  */
-function useStoreRefusalFocus(
-  latched: boolean,
-  panel: RefObject<HTMLElement>,
-  info: RefObject<HTMLButtonElement>,
-) {
-  const wasLatched = useRef(latched);
-  const heldFocus = useRef(false);
-  if (latched && !wasLatched.current) heldFocus.current = focusIsWithin(panel.current);
+type SendIntent = { owner: string; control: Element; release: () => void };
+
+type SendIntentControl = {
+  current: RefObject<SendIntent | null>;
+  /** At dispatch: record the focused control of this panel, superseding any earlier intent. */
+  capture: () => SendIntent | null;
+  /** When that operation settles: kept only for a store refusal, for the switch to read-only. */
+  settle: (intent: SendIntent | null, result: CommentWriteResult) => void;
+  drop: (only?: SendIntent | null) => void;
+};
+
+/**
+ * The intent is invalidated by any sign the person left on purpose after the
+ * dispatch: a Tab, a pointer press anywhere (blank space included), focus
+ * arriving on any other element (another panel included) or the window
+ * losing focus. Success, a non-store failure, a newer Send, a task switch and
+ * unmount drop it too.
+ */
+function useSendIntent(panel: RefObject<HTMLElement>, identity: string): SendIntentControl {
+  const current = useRef<SendIntent | null>(null);
+  const drop = useCallback((only?: SendIntent | null) => {
+    const intent = current.current;
+    if (!intent || (only !== undefined && only !== intent)) return;
+    current.current = null;
+    intent.release();
+  }, []);
+  const capture = useCallback((): SendIntent | null => {
+    drop();
+    if (typeof document === "undefined") return null;
+    const control = document.activeElement;
+    const node = panel.current;
+    if (!control || control === document.body || !node || !node.contains(control)) return null;
+    const intent: SendIntent = { owner: identity, control, release: () => undefined };
+    const leave = () => drop(intent);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") leave();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target !== control) leave();
+    };
+    document.addEventListener("pointerdown", leave, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    window.addEventListener("blur", leave);
+    intent.release = () => {
+      document.removeEventListener("pointerdown", leave, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("blur", leave);
+    };
+    current.current = intent;
+    return intent;
+  }, [drop, identity, panel]);
+  const settle = useCallback(
+    (intent: SendIntent | null, result: CommentWriteResult) => {
+      if (result.ok || result.error.code !== "store_unavailable") drop(intent);
+    },
+    [drop],
+  );
+  // A task switch or unmount drops it.
+  useEffect(() => () => drop(), [drop, identity]);
+  return useMemo(() => ({ current, capture, settle, drop }), [capture, settle, drop]);
+}
+
+/**
+ * Where focus goes when the panel switches to read-only and back:
+ * - To read-only: to the info button, as the app did it (a visible ring, no
+ *   tooltip), only if this panel's focused control was taken away: the panel
+ *   held the focus in the switching render, or a Send intent of this owner is
+ *   still valid and focus fell to the body (or stayed on the disabled
+ *   control). Never from another pane, a background refresh with nothing
+ *   focused here, or a repeated refusal.
+ * - Back (same owner only): to the Comments heading, only if focus was on the
+ *   info button or in its open popover and is lost with them. Never to a
+ *   composer, never from a surviving control, never across a task switch.
+ * Switching renders still see the DOM before their commit, so they record
+ * where the focus was.
+ */
+function useReadOnlyFocus({
+  latched,
+  identity,
+  panelRef,
+  titleRef,
+  infoRef,
+  sendIntent,
+}: {
+  latched: boolean;
+  identity: string;
+  panelRef: RefObject<HTMLElement>;
+  titleRef: RefObject<HTMLHeadingElement>;
+  infoRef: RefObject<ExplainButtonHandle>;
+  sendIntent: SendIntentControl;
+}) {
+  const seen = useRef({ latched, identity });
+  const panelHeldFocus = useRef(false);
+  const explanationHeldFocus = useRef(false);
+  if (latched && !seen.current.latched) panelHeldFocus.current = focusIsWithin(panelRef.current);
+  if (!latched && seen.current.latched && seen.current.identity === identity) {
+    explanationHeldFocus.current = focusIsOnExplanation(infoRef.current?.button() ?? null);
+  }
   useLayoutEffect(() => {
-    if (latched && !wasLatched.current && heldFocus.current && focusWasLost()) {
-      info.current?.focus();
+    const before = seen.current;
+    if (latched && !before.latched) {
+      const intent = sendIntent.current.current;
+      const intended = intent !== null && intent.owner === identity;
+      if ((panelHeldFocus.current || intended) && focusWasLost(intent?.control ?? null)) {
+        infoRef.current?.focusAutomatically();
+      }
+    } else if (!latched && before.latched && before.identity === identity) {
+      const title = titleRef.current;
+      if (explanationHeldFocus.current && title && focusWasLost(null)) focusWithRing(title);
     }
-    heldFocus.current = false;
-    wasLatched.current = latched;
-  }, [latched, panel, info]);
+    // An intent is honoured once, on this owner's switch; never later.
+    if (latched !== before.latched || identity !== before.identity) sendIntent.drop();
+    panelHeldFocus.current = false;
+    explanationHeldFocus.current = false;
+    seen.current = { latched, identity };
+  }, [latched, identity, panelRef, titleRef, infoRef, sendIntent]);
 }
 
 function focusIsWithin(node: HTMLElement | null): boolean {
@@ -314,10 +438,25 @@ function focusIsWithin(node: HTMLElement | null): boolean {
   return Boolean(active && active !== document.body && node.contains(active));
 }
 
-/** The focused control is gone: focus is on the body, nowhere, or on a removed node. */
-function focusWasLost(): boolean {
+/** Focus is on the info button, or inside the popover it controls. */
+function focusIsOnExplanation(button: HTMLButtonElement | null): boolean {
+  if (!button || typeof document === "undefined") return false;
   const active = document.activeElement;
-  return !active || active === document.body || !active.isConnected;
+  if (!active || active === document.body) return false;
+  if (active === button) return true;
+  const controlled = button.getAttribute("aria-controls");
+  const popover = controlled ? document.getElementById(controlled) : null;
+  return Boolean(popover && popover.contains(active));
+}
+
+/**
+ * The focused control is gone: focus is on the body, nowhere, on a removed
+ * node, or still on the intent's control now that it is disabled.
+ */
+function focusWasLost(control: Element | null): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected) return true;
+  return active === control && (control as HTMLButtonElement).disabled === true;
 }
 
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {

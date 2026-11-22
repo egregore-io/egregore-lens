@@ -21,8 +21,21 @@
 
   .lens-comments-title {
     margin: 0;
+    border-radius: var(--lens-radius-sm);
     font-size: var(--lens-text-sm);
     font-weight: 600;
+  }
+
+  /* Focusable by script only (recovery moves focus here): Lens's ring, not
+     the browser's outline, also after a mouse action. */
+  .lens-comments-title:focus {
+    outline: none;
+  }
+
+  .lens-comments-title:focus-visible,
+  .lens-comments-title[data-focus-ring="auto"] {
+    outline: none;
+    box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
   .lens-comments-count {
@@ -284,12 +297,15 @@
     font-size: var(--lens-text-xs);
   }
 
+  /* An entry is the container its head queries: the entry's own width (the
+     panel's, less its indent) decides how the head lays out. */
   .lens-comments-entry {
     display: flex;
     flex-direction: column;
     gap: var(--lens-space-1);
     border-inline-start: 2px solid var(--lens-border-subtle);
     padding-inline-start: var(--lens-space-2);
+    container-type: inline-size;
   }
 
   .lens-comments-entry[data-author="agent"] {
@@ -310,22 +326,74 @@
     font-weight: var(--lens-font-weight-regular);
   }
 
-  /* One line at any width: avatar, icon, time and alias keep their size and
-     the name gives way (ellipsis), so the alias never wraps or overflows. */
+  /* The head: who (avatar, name, provenance icon) then meta (time, alias).
+     By default (a 216 px panel, a 180 px entry) who takes its own line, the
+     name at its full width up to that line, and the meta wraps below it,
+     aligned to the end. Nothing is clipped and nothing scrolls sideways. */
   .lens-comments-entry-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    flex-wrap: nowrap;
-    gap: var(--lens-space-2);
+    column-gap: var(--lens-space-2);
+    row-gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-comments-entry-who {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .lens-comments-entry-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--lens-space-2);
+    margin-inline-start: auto;
     min-width: 0;
   }
 
   .lens-comments-author {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 600;
+  }
+
+  /* A wide entry (14rem and up, a 1600 px window): one compact line; a long
+     name gives way with an ellipsis. */
+  @container (min-width: 14rem) {
+    .lens-comments-entry-head {
+      flex-wrap: nowrap;
+    }
+
+    .lens-comments-entry-who {
+      flex: 1 1 auto;
+    }
+
+    .lens-comments-entry-meta {
+      flex: none;
+    }
+  }
+
+  /* A very narrow entry (7.25rem and below, the 800x600 window's 117 px
+     panel): the name keeps a readable width beside the avatar; the
+     provenance icon and then the meta wrap to their own lines, the alias
+     always whole. */
+  @container (max-width: 7.25rem) {
+    .lens-comments-entry-who {
+      flex-wrap: wrap;
+    }
+
+    .lens-comments-entry-who .lens-comments-author {
+      flex: 1 1 0;
+      min-width: min(3.5rem, 100%);
+    }
   }
 
   /* The author's avatar: decorative beside the name. */
@@ -375,6 +443,15 @@
 
   .lens-comments-mark[data-provenance="unrecognised"] {
     color: var(--lens-warning);
+  }
+
+  /* Focused by the app (the switch to read-only): the same ring a keyboard
+     focus gets from the Lens button, which script focus after a mouse
+     action does not trigger. Local to these buttons. */
+  .lens-comments-mark[data-focus-ring="auto"] {
+    outline: none;
+    border-color: var(--lens-border-focus);
+    box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
   .lens-comments-mark-icon {
@@ -438,7 +515,6 @@
   }
 
   .lens-comments-entry-alias {
-    margin-inline-start: auto;
     flex: none;
   }
 

@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useId,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
@@ -143,22 +144,42 @@ export function CommentNoticeLine({
   );
 }
 
-/**
- * An icon button whose meaning is in its accessible name and in a tooltip on
- * hover and keyboard focus, and whose explanation opens in a popover on click,
- * Enter or Space (a native button). Escape closes the popover and focus
- * returns to the button. Nothing it says is hover-only.
- */
 /** The gap an explanation popover keeps from the window edge (the `--lens-space-2` step). */
 const EXPLAIN_EDGE_GAP_PX = 8;
 
+/**
+ * Focus an element by script with Lens's visible ring: script focus after a
+ * mouse click does not match `:focus-visible`, so `data-focus-ring` carries
+ * the ring until the element loses focus.
+ */
+export function focusWithRing(element: HTMLElement): void {
+  element.setAttribute("data-focus-ring", "auto");
+  element.addEventListener("blur", () => element.removeAttribute("data-focus-ring"), { once: true });
+  element.focus({ focusVisible: true } as FocusOptions);
+}
+
+/** What a caller may do with an explanation button it must move focus to. */
+export type ExplainButtonHandle = {
+  button: () => HTMLButtonElement | null;
+  /** Focus it as the app (not the person) did: a visible ring, no tooltip. */
+  focusAutomatically: () => void;
+};
+
+/**
+ * An icon button whose meaning is in its accessible name and in a tooltip on
+ * a deliberate hover or keyboard focus, and whose explanation opens in a
+ * popover on click, Enter or Space (a native button). Escape closes the
+ * popover and focus returns to the button without reopening the tooltip, so a
+ * second Escape is the host's. Nothing it says is hover-only, and a tooltip
+ * that repeats the name is never attached as the button's description.
+ */
 function CommentExplainButton({
   icon: Icon,
   name,
   tooltip,
   title,
   provenance,
-  buttonRef,
+  handleRef,
   children,
 }: {
   icon: LucideIcon;
@@ -170,24 +191,59 @@ function CommentExplainButton({
   title: string;
   /** Which provenance case the icon stands for (entry rows only). */
   provenance?: "relay" | "reply_door" | "unrecognised";
-  /** The button itself, for a caller that must move focus to it. */
-  buttonRef?: Ref<HTMLButtonElement>;
+  /** For a caller that must move focus to the button. */
+  handleRef?: Ref<ExplainButtonHandle>;
   children?: ReactNode;
 }) {
   const titleId = useId();
+  const buttonEl = useRef<HTMLButtonElement>(null);
+  const [tipOpen, setTipOpen] = useState(false);
+  // The next focus is not deliberate (restored by the closing popover, or
+  // moved here by the app): no tooltip for it. It expires after this task.
+  const quietFocus = useRef(false);
+  const quiet = () => {
+    quietFocus.current = true;
+    queueMicrotask(() => {
+      quietFocus.current = false;
+    });
+  };
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      button: () => buttonEl.current,
+      focusAutomatically: () => {
+        const element = buttonEl.current;
+        if (!element) return;
+        quiet();
+        focusWithRing(element);
+      },
+    }),
+    [],
+  );
   return (
     <TooltipProvider>
       <Popover>
-        <TooltipRoot>
+        <TooltipRoot
+          open={tipOpen}
+          onOpenChange={(next) => {
+            if (next && quietFocus.current) {
+              quietFocus.current = false;
+              return;
+            }
+            setTipOpen(next);
+          }}
+        >
           <TooltipTrigger asChild>
             <PopoverTrigger asChild>
               <Button
-                ref={buttonRef}
+                ref={buttonEl}
                 variant="ghost"
                 size="icon-xs"
                 className="lens-comments-mark"
                 aria-label={name}
                 data-provenance={provenance}
+                // One accessible name: a tooltip that says the same is not a description.
+                {...(tooltip === name ? { "aria-describedby": undefined } : {})}
               >
                 <Icon aria-hidden="true" className="lens-comments-mark-icon" />
               </Button>
@@ -200,6 +256,7 @@ function CommentExplainButton({
           collisionPadding={EXPLAIN_EDGE_GAP_PX}
           className="lens-comments-explain"
           aria-labelledby={titleId}
+          onCloseAutoFocus={quiet}
         >
           <p id={titleId} className="lens-comments-explain-title">
             {title}
@@ -217,7 +274,14 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
     <TooltipProvider>
       <TooltipRoot>
         <TooltipTrigger asChild>
-          <span role="img" aria-label={label} tabIndex={0} className="lens-comments-hint-mark">
+          <span
+            role="img"
+            aria-label={label}
+            // One accessible name: the tooltip says the same, so it is not a description.
+            aria-describedby={undefined}
+            tabIndex={0}
+            className="lens-comments-hint-mark"
+          >
             <Icon aria-hidden="true" className="lens-comments-mark-icon" />
           </span>
         </TooltipTrigger>
@@ -307,19 +371,23 @@ export function CommentEntryRow({ entry }: { entry: CommentEntryView }) {
   return (
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
-        <CommentAuthorAvatar author={author} />
-        <span className="lens-comments-author">
-          {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
+        <span className="lens-comments-entry-who">
+          <CommentAuthorAvatar author={author} />
+          <span className="lens-comments-author">
+            {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
+          </span>
+          <CommentProvenanceMark author={author} />
         </span>
-        <CommentProvenanceMark author={author} />
-        <time
-          className="lens-comments-time"
-          dateTime={isoTime(entry.createdAt)}
-          title={fullTime(entry.createdAt)}
-        >
-          {formatRelativeTime(entry.createdAt)}
-        </time>
-        <span className="lens-comments-entry-alias">{entry.alias}</span>
+        <span className="lens-comments-entry-meta">
+          <time
+            className="lens-comments-time"
+            dateTime={isoTime(entry.createdAt)}
+            title={fullTime(entry.createdAt)}
+          >
+            {formatRelativeTime(entry.createdAt)}
+          </time>
+          <span className="lens-comments-entry-alias">{entry.alias}</span>
+        </span>
       </div>
       <p className="lens-comments-body">{entry.body}</p>
       {entry.provenance === "local" ? <CommentDeliveryNote entry={entry} /> : null}
@@ -351,7 +419,7 @@ export function CommentStoreAnnouncer({ reason }: { reason: string | null }) {
  * read-only" and the info button, whose popover shows the full sentences and
  * the backend's reason. Not a live region (`CommentStoreAnnouncer` is).
  */
-export const CommentStoreReadOnly = forwardRef<HTMLButtonElement, { reason: string }>(
+export const CommentStoreReadOnly = forwardRef<ExplainButtonHandle, { reason: string }>(
   function CommentStoreReadOnly({ reason }, infoRef) {
     return (
       <div className="lens-comments-unavailable" data-reason="store">
@@ -362,7 +430,7 @@ export const CommentStoreReadOnly = forwardRef<HTMLButtonElement, { reason: stri
           name={STORE_DETAILS_LABEL}
           tooltip={STORE_DETAILS_LABEL}
           title={STORE_READ_ONLY_TEXT}
-          buttonRef={infoRef}
+          handleRef={infoRef}
         >
           <p className="lens-comments-explain-note">{STORE_UNAVAILABLE_TEXT}</p>
           <p className="lens-comments-explain-detail">{reason}</p>

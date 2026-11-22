@@ -72,15 +72,19 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  it("omits real threads without an authoritative nexus-thread runtime link", () => {
-    render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")] }));
-
+  it("places Agents before Threads in the responsive column layout", () => {
+    render(view());
     const sections = screen.getByRole("region", { name: "Linked threads" }).closest(".nx-project-columns");
     expect(sections?.closest(".nx-project")).toBeTruthy();
     expect(Array.from(sections!.children, (section) => section.getAttribute("aria-label"))).toEqual([
       "Linked agents",
       "Linked threads",
     ]);
+  });
+
+  it("omits real threads without an authoritative nexus-thread runtime link", () => {
+    render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")] }));
+
     expect(screen.getByRole("button", { name: /thread-one/ })).toBeTruthy();
     expect(screen.queryByText(/unlinked-thread/)).toBeNull();
   });

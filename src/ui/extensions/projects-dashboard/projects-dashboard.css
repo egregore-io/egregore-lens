@@ -198,6 +198,7 @@
      hard right; no chip border inside the widget. */
   .lens-projects-repo-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -243,6 +244,7 @@
     margin: var(--lens-space-1) 0 0;
     color: var(--lens-text-faint);
     font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
   }
 
   .lens-projects-repos .lens-projects-repos-notice:empty {
@@ -255,6 +257,7 @@
 
   .lens-projects-repos-form {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--lens-space-2);
     margin-top: var(--lens-space-2);
   }
@@ -267,6 +270,7 @@
 
   .lens-projects-repos .lens-projects-repos-error {
     margin: 0;
+    overflow-wrap: anywhere;
     color: var(--lens-danger);
     font-size: var(--lens-text-xs);
   }
@@ -437,6 +441,7 @@
   .lens-projects-decision-ref {
     grid-area: ref;
     font-family: var(--lens-font-mono);
+    overflow-wrap: anywhere;
   }
 
   .lens-projects-decision-title {
@@ -470,11 +475,9 @@
   }
 
   .lens-projects-decision-options > li {
-    display: inline-flex;
+    display: block;
     min-width: 0;
     max-width: 100%;
-    align-items: center;
-    gap: var(--lens-space-1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -488,7 +491,9 @@
   .lens-projects-decision-star {
     width: 10px;
     height: 10px;
-    flex: 0 0 auto;
+    display: inline-block;
+    margin-inline-end: var(--lens-space-1);
+    vertical-align: baseline;
   }
 
   .lens-projects-decision-details {
@@ -504,9 +509,11 @@
 
   .lens-projects-decision-detail-body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     max-height: 20rem;
     gap: var(--lens-space-2);
     overflow: auto;
+    overflow-wrap: anywhere;
     color: var(--lens-text-muted);
   }
 
@@ -528,9 +535,7 @@
   }
 
   .lens-projects-decision-option-details strong {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--lens-space-1);
+    white-space: normal;
     color: var(--lens-text-secondary);
     font-weight: 500;
   }
@@ -1903,12 +1908,12 @@
 
   .lens-projects-overview-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem);
+    grid-template-columns: minmax(0, 1fr) var(--lens-space-5) var(--overview-rail-width);
     grid-template-rows: auto 1fr;
     grid-template-areas:
-      "main rail"
-      "below rail";
-    gap: var(--lens-space-5);
+      "main handle rail"
+      "below handle rail";
+    row-gap: var(--lens-space-5);
     align-items: start;
   }
 
@@ -1938,8 +1943,26 @@
 
   .lens-projects-overview-rail {
     grid-area: rail;
-    border-left: 1px solid var(--lens-border-default);
-    padding-left: var(--lens-space-4);
+  }
+
+  .lens-projects-overview-handle {
+    grid-area: handle;
+    align-self: stretch;
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  .lens-projects-overview-handle::after {
+    inset-block: 0;
+    left: 50%;
+    width: 1px;
+    background: var(--lens-border-default);
+    opacity: 1;
+  }
+
+  .lens-projects-overview-handle:is(:hover, :focus-visible, :active)::after {
+    width: 2px;
+    background: var(--lens-text-muted);
   }
 
   .lens-projects-overview-rail > * + * {
@@ -1949,13 +1972,13 @@
   }
 
   @container (width > 56rem) {
-    .lens-projects-overview-grid:has(> .lens-projects-overview-rail:first-child) {
-      grid-template-areas: "below rail";
+    .lens-projects-overview-grid:not(:has(> .lens-projects-overview-main)) {
+      grid-template-areas: "below handle rail";
       grid-template-rows: auto;
     }
 
     .lens-projects-overview-grid:has(> .lens-projects-overview-rail:last-child) {
-      grid-template-areas: "main rail";
+      grid-template-areas: "main handle rail";
       grid-template-rows: auto;
     }
   }
@@ -1967,12 +1990,14 @@
       align-items: stretch;
     }
 
+    .lens-projects-overview-handle {
+      display: none;
+    }
+
     /* Full width now: the compact widgets sit side by side where they fit. */
     .lens-projects-overview-rail {
       grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
       column-gap: var(--lens-space-5);
-      border-left: 0;
-      padding-left: 0;
     }
 
     .lens-projects-overview-rail > *,
@@ -1991,6 +2016,7 @@
 
   .lens-projects-widget-head {
     display: flex;
+    flex-wrap: wrap;
     min-height: 2rem;
     align-items: center;
     gap: var(--lens-space-2);
@@ -2085,11 +2111,6 @@
     align-items: stretch;
   }
 
-  .lens-projects-overview-rail:only-child {
-    border-left: 0;
-    padding-left: 0;
-  }
-
   .lens-projects-widget-tray {
     display: flex;
     flex-wrap: wrap;
@@ -2180,6 +2201,7 @@
 
   .lens-projects-metric-rows > div {
     display: flex;
+    flex-wrap: wrap;
     min-height: 2rem;
     align-items: center;
     justify-content: space-between;
@@ -2278,7 +2300,7 @@
   /* Needs you in the rail: the ref beside a title that may wrap to two
      lines, the options under it; the age stays on the Decisions tab. */
   .lens-projects-overview-rail .lens-projects-decision {
-    grid-template-columns: minmax(2.75rem, auto) minmax(0, 1fr);
+    grid-template-columns: fit-content(35%) minmax(0, 1fr);
     grid-template-areas:
       "ref title"
       ". options"
@@ -2291,6 +2313,7 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .lens-projects-overview-rail .lens-projects-decision-age {

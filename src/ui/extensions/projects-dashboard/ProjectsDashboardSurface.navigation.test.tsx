@@ -751,6 +751,82 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
+    const railWidthKey = "overview:rail-width:v1";
+    const findRailHandle = () => screen.findByRole("separator", { name: "Resize Overview rail" });
+
+    it("resizes the rail with arrows, restores the user's width across projects, and resets on double-click", async () => {
+      mockGetProject.mockImplementation(async (id) => ({
+        project: { ...project, id }, resources: [], runtime_links: [], sessions: [],
+      }));
+      const view = renderProject();
+      const handle = await findRailHandle();
+      expect(handle.tabIndex).toBe(0);
+      expect(document.getElementById(handle.getAttribute("aria-controls")!)?.dataset.slot).toBe("rail");
+      expect(handle.getAttribute("aria-valuenow")).toBe("416");
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(handle.getAttribute("aria-valuenow")).toBe("432");
+      expect(storageState.get(railWidthKey)).toBe(432);
+
+      view.unmount();
+      render(projectSurface("project-2"));
+      const restored = await findRailHandle();
+      expect(restored.getAttribute("aria-valuenow")).toBe("432");
+      fireEvent.keyDown(restored, { key: "ArrowRight" });
+      fireEvent.keyDown(restored, { key: "ArrowRight" });
+      expect(restored.getAttribute("aria-valuenow")).toBe("400");
+      fireEvent.doubleClick(restored);
+      expect(restored.getAttribute("aria-valuenow")).toBe("416");
+      expect(storageState.get(railWidthKey)).toBe(416);
+    });
+
+    it.each([
+      [10, "256", "ArrowRight"],
+      [9999, "560", "ArrowLeft"],
+    ])("bounds the stored width %s and keyboard resizing", async (saved, limit, key) => {
+      storageState.set(railWidthKey, saved);
+      renderProject();
+      const handle = await findRailHandle();
+      expect(handle.getAttribute("aria-valuenow")).toBe(limit);
+      fireEvent.keyDown(handle, { key });
+      expect(handle.getAttribute("aria-valuenow")).toBe(limit);
+    });
+
+    it("keeps the rail resizable when storage is inaccessible", async () => {
+      const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
+        if (key === railWidthKey) throw new Error("Storage denied");
+        return false;
+      });
+      const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
+      try {
+        renderProject();
+        const handle = await findRailHandle();
+        expect(handle.getAttribute("aria-valuenow")).toBe("416");
+        fireEvent.keyDown(handle, { key: "ArrowLeft" });
+        expect(handle.getAttribute("aria-valuenow")).toBe("432");
+        expect(write).toHaveBeenCalledWith(railWidthKey, 432);
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+      }
+    });
+
+    it("drags the rail from its current width and persists the final clamped width on release", async () => {
+      renderProject();
+      const handle = await findRailHandle();
+      handle.setPointerCapture = vi.fn();
+      const pointer = (event: string, clientX: number) =>
+        fireEvent(handle, Object.assign(new MouseEvent(event, { bubbles: true, clientX }), { pointerId: 1 }));
+      pointer("pointerdown", 640);
+      expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
+      pointer("pointermove", 600);
+      expect(handle.getAttribute("aria-valuenow")).toBe("456");
+      expect(handle.parentElement?.style.getPropertyValue("--overview-rail-width")).toBe("456px");
+      expect(storageState.has(railWidthKey)).toBe(false);
+      pointer("pointerup", 420);
+      expect(handle.getAttribute("aria-valuenow")).toBe("560");
+      expect(storageState.get(railWidthKey)).toBe(560);
+    });
+
     const pairs = (region: HTMLElement) =>
       Array.from(region.querySelectorAll("dl > div")).map((cell) => [
         cell.querySelector("dt")?.textContent,
@@ -1088,6 +1164,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
       }
       expect(document.querySelector("[data-slot=rail]")).toBeNull();
+      expect(screen.queryByRole("separator", { name: "Resize Overview rail" })).toBeNull();
       expect(document.querySelector(".lens-projects-overview-grid")?.getAttribute("data-rail")).toBe("none");
     });
 

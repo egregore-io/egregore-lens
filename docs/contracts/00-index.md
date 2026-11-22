@@ -196,6 +196,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   cannot as hover and description. No thread linking and no change to link
   resolution.
 
+- 2026-11-22 — C35 Overview rail. The separator saves one width per browser
+  profile and supports drag, arrow keys and double-click reset. In a narrow
+  Nexus widget, Agents appear above Threads. The linked thread's name and
+  member count open its exact right-panel tab. Unlink has its own button.
+
 - 2026-11-22 — C35/C44 project Overview as a widget dashboard (the owner's
   chosen prototype C, layout slice). New C35 section "Overview widgets":
   the dashboard owns the layout and frames (`projectOverviewWidgets.ts`,

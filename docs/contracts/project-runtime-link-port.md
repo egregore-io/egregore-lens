@@ -525,8 +525,11 @@ types in this note.
     name equals `target_id` exactly (never a near or case-folded name).
     Otherwise unavailable: "Linked on another Gateway", "Not on this
     Gateway" (also a renamed thread: relink it), "Nexus is not connected".
-    A null source stays unresolved. A resolved row shows `#<name>` and its
-    member count and selects the link by id.
+    A null source stays unresolved. The resolved row is a keyboard-reachable
+    button that opens the link by ID from either its name or its member count.
+    The name uses the available width and has a full-name tooltip. Unlink is
+    a separate named icon button. An unresolved or unavailable row shows the
+    reason on hover and offers no open action.
   - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
     gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
     and the binding `{resolverId: "lens.nexus.conversation", target: {mode:
@@ -918,14 +921,19 @@ and Projects still imports no Action Board or Nexus code.
   namespace. A new project starts with all eight widgets. Missing or
   unreadable preferences restore the defaults. Unknown and duplicate IDs
   are ignored. An unsuccessful write leaves the current Overview editable.
-  Adding a widget restores its original position.
+  Adding a widget restores its original position. Projects stores the preferred
+  rail width under `overview:rail-width:v1` in the same namespace, shared by
+  all projects in the browser profile.
 - **Layout** (`ProjectOverview.tsx`, `projects-dashboard.css`). A container
-  query on the Overview: the main column and a slim rail (16 to 21rem)
-  separated by a rule, Trackers and Activity under the main column; below
-  56rem of Overview width the rail drops below the main area (its compact
-  widgets side by side where they fit), with no horizontal scroll. Widgets
-  have no border of their own: a heading hard left (count beside it),
-  controls hard right, thin rules between rail widgets.
+  query on the Overview places the rail beside the main column, with Trackers
+  and Activity underneath the main column. Drag the separator or use its
+  left and right arrow keys to resize the rail between 256 and 560px.
+  Double-click restores the 416px default. At 56rem of Overview width or
+  less the rail drops below the main area and the separator disappears.
+  The compact widgets sit side by side where they fit, without horizontal
+  scrolling. Agents stack above Threads when their widget is narrower than
+  32rem. Each widget places its heading and count on the left and its controls
+  on the right. Thin rules separate adjacent rail widgets.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the

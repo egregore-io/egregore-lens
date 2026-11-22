@@ -96,7 +96,8 @@ export function ProjectIntegrationBento({
       data-status={state.status}
       data-testid="project-integration-bento"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && expanded) {
+        // An Escape the content already handled (its open task, a picker) is not ours.
+        if (event.key === "Escape" && expanded && !event.defaultPrevented) {
           event.preventDefault();
           expandRef.current?.focus();
           onToggle();

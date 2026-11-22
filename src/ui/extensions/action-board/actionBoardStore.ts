@@ -1071,7 +1071,24 @@ export function projectTabBoardScope(projectId: string): ActionBoardInstanceScop
   return scope;
 }
 
-/** Tests only: forget every project tab's in-memory board scope. */
+const projectPanelSelections = new Map<string, ActionBoardSelection>();
+
+/**
+ * The task open in the Overview's Action Board panel of `projectId` (one per
+ * project, in memory). Its own selection: never the project tab's scope nor
+ * the global `selected` key.
+ */
+export function projectPanelSelection(projectId: string): ActionBoardSelection {
+  let selection = projectPanelSelections.get(projectId);
+  if (!selection) {
+    selection = createMemoryBoardScope().selection;
+    projectPanelSelections.set(projectId, selection);
+  }
+  return selection;
+}
+
+/** Tests only: forget every project tab's board scope and every Overview panel's open task. */
 export function resetProjectTabBoardScopesForTest(): void {
   projectTabScopes.clear();
+  projectPanelSelections.clear();
 }

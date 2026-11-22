@@ -750,6 +750,21 @@ through the port; Projects still imports no Action Board code.
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
   and navigates nowhere. Choosing the tab directly hands it nothing. Without
   a `ProjectView`, Go to opens the provider's surface as before.
+- **Cards expand in place.** In the Overview panel, in each of its forms,
+  a card's title is a real disclosure button ("Open <title>" / "Close
+  <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
+  the task INSIDE the panel: the same detail panel as the tab (details and
+  comment threads over the same comments port), below the cards, in one
+  bounded box (`lens-project-action-panel-open`: the cards and the detail
+  scroll inside it) that returns to its size on close. One task at a time;
+  a second click, the detail's Close or Escape closes it (an Escape a
+  control already consumed is left alone, by the panel and by the bento);
+  focus moves into the detail and back to the card. The card's status
+  select moves the task without opening it. The open task is the panel's
+  own in-memory state per project ([C37](./action-board-store.md) "Board
+  instances"); while open it is also the panel's selection, so Go to opens
+  the same task in the tab. Nothing here changes the tab or navigates;
+  this is provider content, so the port is unchanged.
 - **Provider** ([C37](./action-board-store.md) "Board instances"). The same
   board, controls and detail components as the surface, locked to the
   project, with a per-project in-memory scope; it never opens the detail
@@ -812,7 +827,10 @@ through the port; Projects still imports no Action Board code.
   `src/runtime/agui/actionBoardProjectTab.test.tsx`,
   `ProjectsDashboardSurface.navigation.test.tsx`,
   `ProjectIntegrationBento.test.tsx`, `projectDashboardTabs.test.ts`, the
-  adapter pin).
+  adapter pin). Cards expanding in place: `ActionBoardProjectIntegration.tsx`
+  (`usePanelTask`), `ActionBoardDetailPanel` (`ActionBoardSurface.tsx`),
+  the bento's Escape (tests: `src/runtime/agui/actionBoardOverviewPanel.test.tsx`,
+  `ProjectIntegrationBento.test.tsx`, `ProjectsDashboardSurface.navigation.test.tsx`).
 - Decisions tab: `src/ui/extensions/projects-dashboard/useProjectOpenDecisions.ts`,
   `projectDecisions.ts`, `ProjectNeedsYouPanel.tsx`, `projectsConsolePanel.tsx`,
   `projectDashboardTabs.ts`, `ProjectsDashboardSurface.tsx` (tests:

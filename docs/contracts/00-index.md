@@ -159,6 +159,19 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-22 — C35/C37 Overview Action Board panel cards expand in place.
+  A card's title (each panel form) is a disclosure button ("Open/Close
+  <title>") that opens the task inside the panel with the same
+  `ActionBoardDetailPanel` (details and comment threads), below the cards
+  in a bounded box; one task at a time; second click, Close or Escape
+  closes it; focus moves in and back; the status select never opens it.
+  The open task is the panel's own in-memory selection per project
+  (`projectPanelSelection`), apart from the tab's scope and the `selected`
+  key; while open it is the panel's selection, so Go to opens it in the
+  tab. The bento leaves an already-consumed Escape alone. No port change,
+  no new read or listener; a thread-count mark on cards is not shown (no
+  count on items or the comments port).
+
 - 2026-11-22 — C35/C37/C38 Action Board tab on the project page. The
   strip is Overview | Metrics | Decisions | Action Board. The port gains a
   host-only `ProjectView` (`{projectId, projectName, openItemId?}`,

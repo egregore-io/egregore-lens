@@ -30,6 +30,13 @@ vi.mock("./actionBoardStore", () => ({
     storeMocks.listeners.add(listener);
     return () => storeMocks.listeners.delete(listener);
   },
+  // The panel's own open task (nothing opens here).
+  projectPanelSelection: () => ({
+    read: () => null,
+    write: () => undefined,
+    clear: () => undefined,
+    subscribe: () => () => undefined,
+  }),
   // The contribution also carries the dashboard decisions source (C35).
   subscribeDashboardDecisions: vi.fn(() => () => undefined),
   readDashboardDecisions: vi.fn(() => null),

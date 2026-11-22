@@ -252,6 +252,12 @@ an instance differs only in where its UI state lives.
   included). Escape inside it closes it unless a picker or popover already
   consumed the key; the close button does the same. A task created on a
   locked board belongs to its project.
+- **Overview panel.** A card in the project page's Overview Action Board
+  panel expands its task in place with the same `ActionBoardDetailPanel`
+  (C35 "Cards expand in place"), bound to the panel's own in-memory
+  selection per project (`projectPanelSelection`): nothing is stored, and
+  it never reads or writes the tab's scope or the `selected` key, nor do
+  they move it.
 - **Data** is shared: every instance reads the one item and track cache
   under the store's one window listener (C38).
 

@@ -677,8 +677,12 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   return <ActionBoardDetailPanel selection={globalActionBoardSelection} onClose={close} />;
 }
 
-/** The task detail editor of one board instance, bound to that instance's selection. */
-function ActionBoardDetailPanel({
+/**
+ * The task detail editor of one board instance, bound to that instance's
+ * selection: the global companion, the project tab's inline detail and the
+ * Overview panel's expanded task.
+ */
+export function ActionBoardDetailPanel({
   selection,
   onClose,
 }: {

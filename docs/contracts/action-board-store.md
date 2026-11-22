@@ -210,7 +210,11 @@ Overview panel. It shows the copyable task ref, title, editable status chip,
 plain-text description and [discussion](./comment-threads-ui.md). Commenting
 and changing status are independent of Edit. Edit opens Details, Planning,
 Links and More tabs. Save applies field changes, Cancel discards them, and
-More contains Delete with its existing thread confirmation.
+More contains Delete with its existing thread confirmation. In a project
+list or board, the row or card supplies the task title. The expanded detail
+and edit form grow to their content. Edit starts at the top of the form,
+hides the discussion while retaining unsent comments, and keeps Save and
+Cancel at the visible bottom edge of the form.
 
 In Planning, a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is
@@ -253,11 +257,12 @@ an instance differs only in where its UI state lives.
   `selected` key and the pane params are never read or written, the global
   board never moves it nor it the global board, and the tab gets its state
   back when it returns within the session. Its task detail is the same
-  detail panel opened inline beside the board, bound to the tab's
-  selection; it never opens the companion, never navigates and never
+  detail panel, bound to the tab's selection. List rows and board cards
+  open it directly beneath the selected task. Calendar and tasks outside
+  the current filter retain a detail header in the tab. In all cases it never opens the companion, never navigates and never
   changes the right slot (the right panel stays the user's, side chats
   included). Escape inside it closes it unless a picker or popover already
-  consumed the key; the close button does the same. A task created on a
+  consumed the key. Activating the open row or card closes it. A task created on a
   locked board belongs to its project.
 - **Overview panel.** A card in the project page's Overview Action Board
   panel expands its task in place with the same `ActionBoardDetailPanel`

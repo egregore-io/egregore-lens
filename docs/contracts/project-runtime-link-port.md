@@ -883,8 +883,8 @@ through the port; Projects still imports no Action Board code.
   the same `useProjectDependency` readiness as its Overview panel and
   mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
   without a ready contribution or a `ProjectView` it says "The Action Board
-  is not available in this window." The tab is one bounded box (the board
-  scrolls inside it, as on the surface; the page scrolls around it).
+  is not available in this window." The project page owns vertical scrolling
+  for its board and task detail. Track tabs stay on one horizontal line.
 - **Go to.** When the contribution has a `ProjectView`, the Overview
   panel's "Go to Action Board" selects the tab and hands it the panel's
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
@@ -903,7 +903,7 @@ through the port; Projects still imports no Action Board code.
   `--lens-duration-standard`; none under `prefers-reduced-motion`), and once
   open the nearest scroller moves the least it needs to show the row and as
   much of the task as fits, never the row out of view. One task at a time;
-  a second click, the detail's Close or Escape closes it (an Escape a
+  a second click or Escape closes it (an Escape a
   control already consumed is left alone, by the panel and by the bento);
   focus moves into the detail and back to the card. The card's status
   select moves the task without opening it. The open task is the panel's
@@ -928,21 +928,19 @@ through the port; Projects still imports no Action Board code.
   and calls `openProjectView()`, which selects the tab with no selection.
   The calendar itself stays on the tab: it is a month grid at least 928px
   wide with six rows of cells at least 128px high and an Unscheduled
-  column, and its items are not disclosure buttons. Board is four columns
-  (Staged, Doing, Blocked, Done), each with a stage dot (grey; red only for
-  Blocked) and its count hard right, kept apart by column rules and each
-  scrolling on its own inside a bounded box; a card is the assignee's
-  avatar (the kernel identicon of the assignee, else a neutral person
-  glyph with no word on screen), the title (a red dot before it on a
-  Blocked card), the age with a small clock, a tracker key only when there
-  is one, and the quiet status select. List is the same anatomy in rows,
-  grouped by stage in the board's order (a group label with its dot and
-  count, no stage word per row), the age hard right, for every task of the
-  panel, scrolling inside it; the collapsed form keeps a stage word per
-  row. A card's or row's description is its stage, assignee and age. Tasks
-  with threads show the shared discussion mark from the batched comments
-  summary (C40), with count, last speaker and unread state. Cards and rows
-  expand in place to the same read-only task detail in every view. The view is the panel's own
+  column, and its items are not disclosure buttons. Board shows one horizontally scrollable row
+  of content-height columns with sticky headers. The panel and project tab
+  label each stored status identically. Backlog, Todo, In Progress, In Review,
+  Blocked and Done each have their own column and count. Cancelled tasks are
+  excluded from these projections. Each card has a status dot, task ref when
+  present, a two-line title with the full title on hover, an optional one-line
+  description and one named status selector. Its metadata groups the assigned
+  person's avatar, a non-default priority mark, the shared discussion mark
+  (C40) and age. List rows reserve a fixed width for the ref ahead of the
+  title and align the metadata at the right. An unassigned task has no avatar.
+  The collapsed summary includes the status beside each row. List rows and
+  board cards expand in place with the task's controls beneath the header.
+  The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read
   validated, Board on any other value or an unreadable storage, kept for

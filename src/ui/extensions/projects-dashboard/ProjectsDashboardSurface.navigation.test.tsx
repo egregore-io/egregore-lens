@@ -224,7 +224,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockAddResource.mockReset();
   });
 
-  it("shows Overview/Metrics; the Overview gives the Action Board the main area and Agents and threads the rail, with no expand control", async () => {
+  it("shows Overview/Metrics; the Overview gives the Action Board the main area and Agents and channels the rail, with no expand control", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -251,7 +251,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
-      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
+      ["nexus", "Agents and channels", "lens.project-nexus", "lens.nexus"],
     ] as const) {
       projectIntegrations.push({
         extension: { id: pluginId },
@@ -297,7 +297,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     // The layout fixes each form: the board is the main area, the agents a compact rail widget.
     expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
     const board = screen.getByRole("region", { name: "Action Board" });
-    const agents = screen.getByRole("region", { name: "Agents and threads" });
+    const agents = screen.getByRole("region", { name: "Agents and channels" });
     expect(within(board).getByText("action-board:expanded")).toBeTruthy();
     expect(within(agents).getByText("nexus:summary")).toBeTruthy();
     expect(board.closest("[data-slot]")?.getAttribute("data-slot")).toBe("main");
@@ -1022,7 +1022,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "Stats",
       "Action Board",
       "Needs you",
-      "Agents and threads",
+      "Agents and channels",
       "Repos",
       "Metrics",
       "Trackers",
@@ -1177,7 +1177,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      for (const title of ["Needs you", "Agents and threads", "Repos", "Metrics"]) {
+      for (const title of ["Needs you", "Agents and channels", "Repos", "Metrics"]) {
         fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
       }
       expect(document.querySelector("[data-slot=rail]")).toBeNull();
@@ -1481,7 +1481,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
-    const missing = await screen.findByRole("region", { name: "Agents and threads" });
+    const missing = await screen.findByRole("region", { name: "Agents and channels" });
     expect(missing.textContent).toContain("lens.nexus adds this view.");
 
     projectIntegrations.push({
@@ -1490,7 +1490,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Agents and threads",
+        title: "Agents and channels",
         goToLabel: "Open",
         Render: () => React.createElement("div", null, "Live Nexus integration"),
         open: () => ({ extensionId: "lens.nexus", surfaceId: "nexus", params: {} }),
@@ -1501,7 +1501,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       for (const listener of extensionRegistry.listeners) listener();
     });
 
-    const live = await screen.findByRole("region", { name: "Agents and threads" });
+    const live = await screen.findByRole("region", { name: "Agents and channels" });
     expect(within(live).getByText("Live Nexus integration")).toBeTruthy();
     expect(live.textContent).not.toContain("lens.nexus adds this view.");
   });
@@ -1623,7 +1623,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
   function registerIntegrations(select: { nexus?: string; "action-board"?: string } = {}) {
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
-      ["nexus", "Agents and threads", "lens.project-nexus", "lens.nexus"],
+      ["nexus", "Agents and channels", "lens.project-nexus", "lens.nexus"],
     ] as const) {
       projectIntegrations.push({
         extension: { id: pluginId },
@@ -1703,7 +1703,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     const row = { ...link("agent-link", "project-1"), kind: "nexus-agent", target_id: "ada-id",
       metadata: { label: "Ada" } };
     const thread = link("thread-link", "project-1");
-    const foreign = { ...row, id: "foreign-link", provider_id: "another.provider", target_id: "other" };
+    const foreign = { ...row, id: "foreign-link", provider_id: "another.provider", target_id: "other", metadata: { label: "Other" } };
     let links = [row, thread, foreign];
     let state = { project_id: "project-1", revision: 1, link_set: links.map(l => l.id),
       status: "unset", link: null, vacated_from_row_id: null as string | null };
@@ -1713,37 +1713,65 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     manager.set.mockResolvedValue({ status: "committed", state: {
       ...state, status: "set", revision: 2, link: candidate,
     } });
-    manager.clear.mockImplementation(async () => ({ status: "committed",
-      state: { ...state, status: "unset", revision: 4, vacated_from_row_id: null } }));
+    manager.clear.mockImplementation(async (_projectId, expected) => ({ status: "committed",
+      state: { ...state, status: "unset", revision: expected.designation_revision + 1, vacated_from_row_id: null } }));
     registerIntegrations();
     const integration = projectIntegrations.at(-1)!.integration as Record<string, unknown>;
     const current = vi.fn(() => true);
     integration.projectManagerDeclaration = { kinds: ["nexus-agent"], capture: () => current };
+    const { createProjectNexusIntegrationBinding } = await import(
+      "../../../../plugins/lens.nexus/ui/ProjectNexusIntegration"
+    );
+    const snapshot = {
+      status: { configured: true, connected: true, gatewayUrl: row.source },
+      members: [{ name: "Ada", agentId: row.target_id, sessionId: "s-ada", agent: "codex",
+        currentWork: null, presence: "online", role: null }],
+      threads: [{ name: thread.target_id, members: [], lastAt: 0 }],
+      runtimes: [], avatars: new Map(), conversationRevisions: {}, errors: {}, loading: false,
+    };
+    integration.Render = createProjectNexusIntegrationBinding({
+      store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: async () => {} },
+      conversationRows: async () => [],
+    }).Render;
     render(surfaceFor("project-1"));
 
-    const openMenu = (name: string | RegExp) =>
-      fireEvent.keyDown(screen.getByRole("button", { name }), { key: "ArrowDown" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Choose project manager" }).hasAttribute("disabled")).toBe(false));
-    openMenu("Choose project manager");
-    expect(screen.getAllByRole("menuitemradio")).toHaveLength(1);
+    const widget = await screen.findByRole("region", { name: "Agents and channels" });
+    const header = within(widget.querySelector("header")!);
+    expect(header.getByRole("button", { name: "Link an agent or channel" })).toBeTruthy();
+    expect(header.queryByText("PM")).toBeNull();
+    const ada = within((await within(widget).findByText("Ada")).closest("li")!);
+    const foreignRow = within(within(widget).getByText("Other").closest("li")!);
+    expect(foreignRow.queryByRole("button", { name: /actions/i })).toBeNull();
+    const openAdaMenu = () =>
+      fireEvent.keyDown(ada.getByRole("button", { name: /actions/i }), { key: "ArrowDown" });
+    openAdaMenu();
+    const make = await screen.findByRole("menuitem", { name: "Make PM" });
     current.mockReturnValueOnce(false);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Ada" }));
+    fireEvent.click(make);
     expect(manager.set).not.toHaveBeenCalled();
-    openMenu("Choose project manager");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Ada" }));
-    await screen.findByRole("button", { name: "Project manager: Ada" });
+    openAdaMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make PM" }));
+    await ada.findByText("PM");
+    expect(header.queryByText("PM")).toBeNull();
     expect(manager.set).toHaveBeenCalledWith("project-1",
       { designation_revision: 1, link_set: state.link_set, eligible_kinds: ["nexus-agent"] },
       { ...candidate, evidence: { source: row.source, observed_at: expect.any(Number) } });
     expect(current).toHaveBeenCalled();
 
+    openAdaMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove as PM" }));
+    expect(manager.clear).toHaveBeenCalledWith("project-1", { designation_revision: 2, link_set: state.link_set });
+    await waitFor(() => expect(ada.queryByText("PM")).toBeNull());
+
     links = [thread, foreign];
-    state = { ...state, revision: 3, link_set: links.map(l => l.id), vacated_from_row_id: row.id };
+    state = { ...state, revision: 5, link_set: links.map(l => l.id), vacated_from_row_id: row.id };
     act(() => window.dispatchEvent(new CustomEvent("lens:projects-refresh", { detail: { id: "project-1" } })));
     await screen.findByRole("button", { name: "Stale project manager" });
-    openMenu("Stale project manager");
+    expect(header.queryByRole("button", { name: "Stale project manager" })).toBeNull();
+    const agents = within(within(widget).getByRole("region", { name: "Linked agents" }));
+    fireEvent.keyDown(agents.getByRole("button", { name: "Stale project manager" }), { key: "ArrowDown" });
     fireEvent.click(screen.getByRole("menuitem", { name: "Clear project manager" }));
-    expect(manager.clear).toHaveBeenCalledWith("project-1", { designation_revision: 3, link_set: state.link_set });
+    expect(manager.clear).toHaveBeenCalledWith("project-1", { designation_revision: 5, link_set: state.link_set });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stale project manager" })).toBeNull());
   });
 

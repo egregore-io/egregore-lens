@@ -279,13 +279,13 @@ describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
         selectedId={null}
         onSelect={() => undefined}
         onNavigate={() => undefined}
-        headerEnd={<button type="button">Remove Agents and threads widget</button>}
+        headerEnd={<button type="button">Remove Agents and channels widget</button>}
       />,
     );
-    const region = screen.getByRole("region", { name: "Agents and threads" });
+    const region = screen.getByRole("region", { name: "Agents and channels" });
     expect(region.textContent).toContain("lens.nexus adds this view.");
     const header = region.querySelector("header")!;
-    expect(within(header).getByRole("button", { name: "Remove Agents and threads widget" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Remove Agents and channels widget" })).toBeTruthy();
   });
 });
 
@@ -298,7 +298,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     id: "nexus",
     contract: "lens.project-nexus",
     version: 1,
-    title: "Agents and threads",
+    title: "Agents and channels",
     goToLabel: "Open",
     runtimeLinkWrite: { kinds: ["nexus-thread"] },
     Render: () => null,

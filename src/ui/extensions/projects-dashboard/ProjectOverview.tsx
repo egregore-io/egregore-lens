@@ -491,25 +491,25 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
     refreshDetail: refreshProjectDetail,
   });
   return (
-    <ProjectIntegrationBento
-      state={state}
-      expanded={false}
+    <ProjectManagerControl
+      key={projectId}
       projectId={projectId}
-      runtimeLinks={props.detail?.runtime_links ?? []}
-      selectedId={props.selectedThreadId}
-      selection="runtime-link"
-      runtimeLinkActions={writer}
-      headerAction={props.detail?.runtime_links && (
-        <ProjectManagerControl
-          projectId={projectId}
-          links={props.detail.runtime_links}
-          provider={state.status === "ready" ? state : null}
-        />
-      )}
-      onSelect={props.onSelectThread}
-      onNavigate={props.onNavigate}
-      headerEnd={props.control}
-    />
+      links={props.detail?.runtime_links}
+      provider={state.status === "ready" ? state : null}
+    >
+      <ProjectIntegrationBento
+        state={state}
+        expanded={false}
+        projectId={projectId}
+        runtimeLinks={props.detail?.runtime_links ?? []}
+        selectedId={props.selectedThreadId}
+        selection="runtime-link"
+        runtimeLinkActions={writer}
+        onSelect={props.onSelectThread}
+        onNavigate={props.onNavigate}
+        headerEnd={props.control}
+      />
+    </ProjectManagerControl>
   );
 }
 

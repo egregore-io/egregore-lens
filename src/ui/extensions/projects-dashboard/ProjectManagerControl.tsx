@@ -1,22 +1,33 @@
-import { useCallback, useEffect, useState } from "react";
-import { UserRound, UserRoundX } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { UserRoundX } from "lucide-react";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectManagerState, ProjectManagerWriteResult, ProjectRuntimeLink } from "@/runtime/types/projects";
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup,
-  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger, Identicon,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/ui/design/primitives";
+import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import { listRegisteredProjectIntegrations, surfaceUserActionError } from "@/ui/extensions/host";
 import { officialProjectIntegration, type ProjectDependencyState } from "./projectDependencyState";
 
-function agentLabel(link: ProjectRuntimeLink) {
-  const label = link.metadata?.label;
-  return typeof label === "string" && label.trim() ? label : link.target_id;
+// The plugin receives opaque presentation elements. The Projects host alone
+// resolves their row ids and dispatches the guarded C41 writes.
+const ManagerControls = createContext<{
+  renderItem(id: string): ReactNode;
+  renderStatus(): ReactNode;
+} | null>(null);
+
+function ManagerMenuItem({ id }: { id: string }) {
+  return useContext(ManagerControls)?.renderItem(id) ?? null;
 }
 
-export function ProjectManagerControl({ projectId, links, provider }: {
+function ManagerStatus() {
+  return useContext(ManagerControls)?.renderStatus() ?? null;
+}
+
+export function ProjectManagerControl({ projectId, links, provider, children }: {
+  children: ReactNode;
   projectId: string;
-  links: readonly ProjectRuntimeLink[];
+  links?: readonly ProjectRuntimeLink[];
   provider: Extract<ProjectDependencyState, { status: "ready" }> | null;
 }) {
   const projects = useLensRuntime().projects;
@@ -35,6 +46,7 @@ export function ProjectManagerControl({ projectId, links, provider }: {
   // Every dashboard link read (including a projects_changed refresh) gets
   // the matching designation. A late read cannot undo a newer write.
   useEffect(() => {
+    if (!links) return;
     let live = true;
     Promise.resolve().then(() => projects.getManager(projectId)).then(
       state => { if (live) apply(state); },
@@ -45,7 +57,7 @@ export function ProjectManagerControl({ projectId, links, provider }: {
 
   const declaration = provider?.contract.projectManagerDeclaration;
   const stillActive = declaration?.capture();
-  const projectLinks = links.filter(link => link.project_id === projectId);
+  const projectLinks = (links ?? []).filter(link => link.project_id === projectId);
   const linkIds = new Set(manager?.link_set);
   const candidates = projectLinks.filter(link =>
     link.source && linkIds.has(link.id) &&
@@ -57,12 +69,7 @@ export function ProjectManagerControl({ projectId, links, provider }: {
     link.id === current.link_row_id && link.kind === current.kind &&
     link.source === current.source && link.target_id === current.target_id,
   );
-  const name = currentLink ? agentLabel(currentLink) : current?.target_id;
   const stale = manager?.status === "dangling" || Boolean(manager?.vacated_from_row_id || (current && !currentLink));
-  const accessibleName = stale ? "Stale project manager" : name ? `Project manager: ${name}` : "Choose project manager";
-  const reason = stale ? "The project manager’s agent link was removed or changed."
-    : name ? `${name} receives project task comments by default.`
-    : candidates.length ? "Choose the default recipient for project task comments." : "Link an agent to choose a project manager.";
 
   async function change(link: ProjectRuntimeLink | null) {
     if (!manager || saving) return;
@@ -100,37 +107,61 @@ export function ProjectManagerControl({ projectId, links, provider }: {
     }
   }
 
-  if (readFailed) {
-    return <Button size="xs" variant="ghost" aria-label="Retry loading project manager"
-      title="Could not load the project manager. Click to retry." onClick={() => setRetry(n => n + 1)}>
-      <UserRoundX className="lens-projects-button-icon" /> PM
-    </Button>;
+  const activeId = currentLink?.id ?? null;
+  const targets = new Map<string, ProjectRuntimeLink | null>();
+  if (!readFailed) {
+    if (stillActive) for (const link of candidates) targets.set(link.id, link);
+    if (activeId) targets.set(activeId, null); // Clear is a host action, even if the provider retired.
   }
-  const Glyph = stale ? UserRoundX : UserRound;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button size="xs" variant="outline" aria-label={accessibleName} title={reason}
-          disabled={!manager || saving || (!current && !stale && (!stillActive || !candidates.length))}>
-          {current && !stale ? <Identicon seed={current.target_id} className="lens-projects-button-icon" />
-            : <Glyph className="lens-projects-button-icon" aria-hidden="true" />} PM
+  const menuItems = new Map(Array.from(targets.keys(), id => [id, <ManagerMenuItem key={id} id={id} />] as const));
+
+  function renderItem(id: string) {
+    const target = targets.get(id);
+    if (target === undefined) return null;
+    return (
+      <DropdownMenuItem disabled={saving} onSelect={() => void change(target)}>
+        {target ? "Make PM" : "Remove as PM"}
+      </DropdownMenuItem>
+    );
+  }
+
+  function renderStatus() {
+    if (readFailed) {
+      return (
+        <Button size="xs" variant="ghost" aria-label="Retry loading project manager"
+          title="Could not load the project manager. Click to retry." onClick={() => setRetry(n => n + 1)}>
+          <UserRoundX className="lens-projects-button-icon" /> PM
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup value={current?.link_row_id ?? ""}>
-          {stillActive && candidates.map(link => (
-            <DropdownMenuRadioItem key={link.id} value={link.id} title={`${link.target_id} · ${link.source}`}
-              onSelect={() => void change(link)}>
-              <Identicon seed={link.target_id} className="lens-projects-button-icon" />
-              {agentLabel(link)}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {(current || stale) && <>
-          {stillActive && candidates.length > 0 && <DropdownMenuSeparator />}
+      );
+    }
+    // A previously assigned PM can still be cleared if its provider is unavailable.
+    const label = currentLink?.metadata.label;
+    const statusText = stale ? "Stale PM" : typeof label === "string" && label.trim()
+      ? label : currentLink?.target_id;
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="xs" variant="outline" aria-label={stale ? "Stale project manager" : `Project manager: ${statusText}`}
+            title={stale ? "The project manager’s agent link was removed or changed." : "Project manager"} disabled={saving}>
+            <UserRoundX className="lens-projects-button-icon" aria-hidden="true" /> {statusText}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => void change(null)}>Clear project manager</DropdownMenuItem>
-        </>}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  return (
+    <ManagerControls.Provider value={{ renderItem, renderStatus }}>
+      <ProjectWidgetManagerContext.Provider value={{
+        linkId: activeId,
+        menuItems,
+        status: readFailed || stale || (!provider && activeId) ? <ManagerStatus /> : null,
+      }}>
+        {children}
+      </ProjectWidgetManagerContext.Provider>
+    </ManagerControls.Provider>
   );
 }

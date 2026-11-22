@@ -19,13 +19,13 @@ describe("nexus pane scroll contract", () => {
   });
 });
 
-describe("Agents and threads widget", () => {
-  it("stacks its sections until the widget itself has room for two columns", () => {
-    expect(cssRule(".nx-project")).toMatch(/container:\s*nexus-project\s*\/\s*inline-size/);
-    expect(cssRule(".nx-project-columns")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/);
-    expect(css).toMatch(
-      /@container nexus-project \(min-width: 32rem\)\s*\{\s*\.nx-project-columns\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(0, 1fr\)/,
+describe("Agents and channels widget", () => {
+  it("keeps a single stack across rail widths", () => {
+    const layouts = [...css.matchAll(/\.nx-project\s*\{([^}]*)\}/g)];
+    const columns = layouts.flatMap(([, body]) =>
+      [...body!.matchAll(/grid-template-columns:\s*([^;]+);/g)].map(match => match[1]),
     );
+    expect(columns).toEqual(["minmax(0, 1fr)"]);
   });
 });
 

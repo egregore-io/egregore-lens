@@ -20,7 +20,7 @@ describe("project Overview widgets", () => {
     expect(new Set(PROJECT_OVERVIEW_WIDGETS.map((widget) => widget.id)).size).toBe(PROJECT_OVERVIEW_WIDGETS.length);
     expect(projectOverviewSlotWidgets("rail").map((widget) => widget.title)).toEqual([
       "Needs you",
-      "Agents and threads",
+      "Agents and channels",
       "Repos",
       "Metrics",
     ]);

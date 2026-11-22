@@ -97,7 +97,7 @@ function register(source: ProjectFleetSource | undefined, open = vi.fn()) {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Agents and threads",
+        title: "Agents and channels",
         goToLabel: "Go",
         fleetDeclaration: { kinds: ["provider-agent"], label: "Linked agent" },
         ...(source ? { fleet: source } : {}),

@@ -71,6 +71,18 @@ export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { useLayoutMax } from "@/stores/workbench/layout";
 export { surfaceUserActionError } from "@/stores/userActions";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+// The Markdown link that opens a local path in a Files tab (and a web link in
+// the in-app browser), for a renderer that handles some links itself.
+export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+// References in text, recognised and resolved in one place (tickets, paths).
+export {
+  linkifyReferences,
+  referenceFor,
+  referenceFromHref,
+  type Reference,
+} from "@/ui/features/references/references";
+// Open a task (T-24) in a right-panel tab of its own.
+export { useOpenTaskTab } from "@/plugin/taskDiscussionSideOpen";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.

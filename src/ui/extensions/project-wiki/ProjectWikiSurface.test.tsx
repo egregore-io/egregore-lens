@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProjectDoc,
@@ -48,7 +48,13 @@ const {
   updateActionItemMock: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
+const openTaskTabMock = vi.fn();
+
+vi.mock("@/ui/extensions/host", async () => ({
+  ...(await import("@/ui/features/references/references")),
+  MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
+    React.createElement("a", { href, "data-testid": "path-link" }, children),
+  useOpenTaskTab: () => openTaskTabMock,
   AssistantMarkdown: ({ content }: { content: string }) =>
     React.createElement("div", { "data-testid": "markdown" }, content),
   addProjectPlanComment: addProjectPlanCommentMock,
@@ -329,6 +335,27 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
     expect(screen.getByTestId("markdown").textContent).not.toContain("# Roadmap");
     expect(screen.getByTestId("markdown").textContent).toContain("Intro");
+  });
+
+  it("makes tickets and paths live: in the related line and in the text", async () => {
+    readProjectDocMock.mockResolvedValue({
+      ...doc,
+      related: ["T-119", "/home/earl/notes/recap.md", "roadmap"],
+      body: "Follows T-24 and `/home/earl/src/app.ts`; see TR-3 later.",
+    });
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    fireEvent.click(screen.getByRole("button", { name: "T-119" }));
+    expect(openTaskTabMock).toHaveBeenCalledWith("T-119");
+    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/earl/notes/recap.md");
+    // A related document opens in its own tab.
+    fireEvent.click(within(screen.getByTitle("related: roadmap")).getByRole("button", { name: "Roadmap" }));
+    expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
+    // The text the renderer gets: tickets and path code spans as links; other kinds left alone.
+    expect(screen.getByTestId("markdown").textContent).toBe(
+      "Follows [T-24](#lens-ref:ticket:T-24) and [`/home/earl/src/app.ts`](/home/earl/src/app.ts); see TR-3 later.",
+    );
   });
 
   it("names the document's tab by its title", async () => {

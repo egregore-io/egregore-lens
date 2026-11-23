@@ -1,6 +1,6 @@
 // One Control Center document as Lens reads it: the header, the rendered
 // Markdown with its links, and (for plans) the comment rail beside it.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,7 +14,11 @@ import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
+  MarkdownPathLink,
   createActionItem,
+  linkifyReferences,
+  referenceFor,
+  referenceFromHref,
   listActionItems,
   surfaceUserActionError,
   updateActionItem,
@@ -28,7 +32,7 @@ import {
   formatDocDate as formatDate,
   planCommentActionId,
 } from "./planCommentStore";
-import { markdownWithWikiLinks, type ProjectWikiKind } from "./projectWikiModel";
+import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
 import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
 
@@ -53,6 +57,7 @@ export function ProjectDocumentView({
   lookup,
   onCreateComment,
   onFollowWikiLink,
+  onOpenTicket,
   onReplyComment,
   onResolveComment,
   projectId,
@@ -64,6 +69,8 @@ export function ProjectDocumentView({
   onCreateComment: (selection: PendingCommentSelection, body: string) => void;
   /** Open a linked document (in its own tab). */
   onFollowWikiLink: (target: string) => void;
+  /** Open a ticket (T-24) named in the document, in a tab of its own. */
+  onOpenTicket: (alias: string) => void;
   onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
   onResolveComment: (commentId: string) => void;
   projectId: string;
@@ -180,7 +187,27 @@ export function ProjectDocumentView({
           {doc.kind}/{doc.slug}.md
         </span>
         <h2>{doc.title}</h2>
-        <ProjectDocumentHeader doc={doc} lookup={lookup} onOpenDocument={onFollowWikiLink} />
+        <ProjectDocumentHeader
+          doc={doc}
+          lookup={lookup}
+          onOpenDocument={onFollowWikiLink}
+          renderReference={(value) => {
+            // The related line names tickets, paths and documents.
+            const reference = referenceFor(value);
+            if (reference?.kind === "ticket") {
+              return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{value}</TicketLink>;
+            }
+            if (reference?.kind === "path") {
+              return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
+            }
+            const linked = lookup.get(normalizeWikiTarget(value));
+            return linked ? (
+              <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
+                {linked.doc.title}
+              </button>
+            ) : value;
+          }}
+        />
         <ProjectDocumentOutline
           entries={outline}
           onJump={(entry) => {
@@ -229,12 +256,19 @@ export function ProjectDocumentView({
             onMouseUp={captureSelection}
           >
             <AssistantMarkdown
-              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
+              content={linkifyReferences(markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title)))}
               components={{
-                a({ href, children }) {
+                a({ href, children, node, ...rest }) {
+                  void node;
                   const target = wikiHrefTarget(href);
                   if (!target) {
-                    return <a href={href}>{children}</a>;
+                    // A ticket opens in a tab; a local path in a Files tab and
+                    // a web link in the browser (the renderer's own link).
+                    const reference = referenceFromHref(href);
+                    if (reference?.kind === "ticket") {
+                      return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{children}</TicketLink>;
+                    }
+                    return <MarkdownPathLink href={href} {...rest}>{children}</MarkdownPathLink>;
                   }
                   const resolved = lookup.has(target);
                   return (
@@ -600,6 +634,29 @@ function scrollToCommentQuote(markdownRoot: HTMLElement | null, quote: string) {
  * body only. `scrollIntoView` would also scroll every clipped ancestor up to
  * the window, shifting the whole workbench by a few pixels.
  */
+/** A ticket named in a document: opens that ticket in a tab of its own. */
+function TicketLink({
+  alias,
+  onOpen,
+  children,
+}: {
+  alias: string;
+  onOpen: (alias: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="lens-project-doc-ref"
+      data-kind="ticket"
+      title={`Open ${alias}`}
+      onClick={() => onOpen(alias)}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function scrollWithinDocument(target: Element | null, block: "start" | "center" = "start") {
   const body = target?.closest(".lens-project-wiki-body");
   if (!target || !(body instanceof HTMLElement)) return;

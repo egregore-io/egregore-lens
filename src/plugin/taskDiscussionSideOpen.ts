@@ -1,5 +1,7 @@
+import { useCallback } from "react";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
 import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
@@ -10,9 +12,28 @@ export function registerTaskDiscussionResolver() {
     id: TASK_DISCUSSION_RESOLVER_ID,
     resolve(binding) {
       const refs = taskDiscussionRefs(binding.target);
-      return refs ? { binding, chatId: `${refs.taskRef}/${refs.threadRef}` } : null;
+      if (!refs) return null;
+      // A task opened from a reference (no thread) is its own tab.
+      return { binding, chatId: refs.threadRef ? `${refs.taskRef}/${refs.threadRef}` : refs.taskRef };
     },
   });
+}
+
+const ACTION_BOARD_EXTENSION_ID = "lens.action-board";
+const ACTION_BOARD_TASK_SURFACE_ID = "action-board-task";
+
+/**
+ * Open a task (`T-24`) in a right-panel tab of its own, the same door a task
+ * discussion opens through, with no comment thread selected.
+ */
+export function useOpenTaskTab(): (taskRef: string) => void {
+  const layout = useLayoutPort();
+  return useCallback(
+    (taskRef: string) => {
+      openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
+    },
+    [layout],
+  );
 }
 
 export function openTaskDiscussionSide(

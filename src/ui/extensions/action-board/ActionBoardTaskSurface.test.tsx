@@ -43,14 +43,16 @@ async function createThread(body: string) {
   return thread;
 }
 
-function taskTab(threadRef: string, bindingThreadRef = threadRef) {
+function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef) {
   const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
   const close = vi.fn();
   const updateParams = vi.fn();
+  const target = bindingThreadRef ? { taskRef: task.ref, threadRef: bindingThreadRef } : { taskRef: task.ref };
+  const params = threadRef ? { taskRef: task.ref, threadRef } : { taskRef: task.ref };
   const props = {
     extension, surface, updateParams,
-    pane: { chatBinding: { resolverId: "lens.comments.task-thread", target: { taskRef: task.ref, threadRef: bindingThreadRef } } },
-    contract: { params: { taskRef: task.ref, threadRef }, title: task.ref, actions: { close, updateParams } },
+    pane: { chatBinding: { resolverId: "lens.comments.task-thread", target } },
+    contract: { params, title: task.ref, actions: { close, updateParams } },
   } as unknown as ExtensionSurfaceRenderProps;
   const Render = surface.Render;
   render(<Render {...props} />);
@@ -62,6 +64,14 @@ it("refuses restored params that point at a different discussion than the pane b
   expect((await screen.findByRole("alert")).textContent).toContain("Task discussion unavailable");
   expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("opens a task named by reference (T-12 in a document) with no thread selected", async () => {
+  const { updateParams } = taskTab(undefined);
+
+  expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
+  expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("opens the independent right surface at its task and thread, with its title, editor and composer", async () => {

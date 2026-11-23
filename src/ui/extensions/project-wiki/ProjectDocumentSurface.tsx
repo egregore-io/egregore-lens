@@ -9,6 +9,7 @@ import {
   replyProjectPlanComment,
   resolveProjectPlanComment,
   surfaceUserActionError,
+  useOpenTaskTab,
   type ExtensionSurfaceRenderProps,
   type ProjectDoc,
   type ProjectPlanCommentsResult,
@@ -188,6 +189,23 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
     [layout, lookup, projectId],
   );
 
+  const openTaskTab = useOpenTaskTab();
+  const openTicket = useCallback(
+    (alias: string) => {
+      try {
+        openTaskTab(alias);
+      } catch (err) {
+        surfaceUserActionError(err, {
+          action: "reference.open-ticket",
+          area: "project-wiki",
+          details: { ref: alias, project_id: projectId },
+          message: `Could not open ${alias}.`,
+        });
+      }
+    },
+    [openTaskTab, projectId],
+  );
+
   if (!ref) {
     return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
   }
@@ -201,6 +219,7 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
           lookup={lookup}
           onCreateComment={createPlanComment}
           onFollowWikiLink={followWikiLink}
+          onOpenTicket={openTicket}
           onReplyComment={replyToPlanComment}
           onResolveComment={resolvePlanComment}
           projectId={projectId}

@@ -591,6 +591,30 @@
     outline: none;
   }
 
+  /* A reference in a document (a ticket, a document named in the header):
+     a link that opens it in a tab of its own. */
+  .lens-project-doc-ref {
+    display: inline;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-accent);
+    font: inherit;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .lens-project-doc-ref:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+    outline-offset: 1px;
+  }
+
+  .lens-project-doc-ref > code {
+    color: inherit;
+  }
+
   /* Progress from task boxes: a short bar and ticked/total. */
   .lens-project-doc-progress {
     display: inline-flex;

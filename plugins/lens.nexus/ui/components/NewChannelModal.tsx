@@ -3,7 +3,7 @@
 // Obsidian Void, monochrome chrome, hairline borders not shadows, white
 // primary CTA with black text, member pills as restrained monochrome chips
 // with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
@@ -18,6 +18,7 @@ export function NewChannelModal({
   mode = "create",
   threadName,
   existingMembers = [],
+  initialSelected = null,
 }: {
   ui: NexusUi;
   open: boolean;
@@ -26,6 +27,8 @@ export function NewChannelModal({
   mode?: "create" | "add-members" | "remove-members";
   threadName?: string;
   existingMembers?: readonly string[];
+  /** Opened from one member's Remove: that member starts selected. */
+  initialSelected?: string | null;
 }) {
   const addMembersMode = mode === "add-members";
   const removeMembersMode = mode === "remove-members";
@@ -37,6 +40,10 @@ export function NewChannelModal({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/^#+\s*/, "");
+
+  useEffect(() => {
+    if (open && initialSelected) setSelected(new Set([initialSelected]));
+  }, [open, initialSelected]);
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();

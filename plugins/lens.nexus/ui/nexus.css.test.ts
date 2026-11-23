@@ -69,11 +69,12 @@ describe("threads rail and header chrome styles", () => {
     expect(rule).toMatch(/z-index:\s*420/);
   });
 
-  it("centers header extras while passing pointer events through", () => {
-    const rule = cssRule(".lens-app-header .nxw-hdr-extras");
+  it("keeps header extras in the header's own flow beside the title, never over the side panel", () => {
+    const extras = cssRule(".nxw-hdr-extras");
 
-    expect(rule).toMatch(/position:\s*absolute/);
-    expect(rule).toMatch(/left:\s*50%/);
-    expect(rule).toMatch(/pointer-events:\s*none/);
+    expect(css).not.toMatch(/\.nxw-hdr-extras\s*\{[^}]*position:\s*absolute/);
+    expect(extras).toMatch(/order:\s*-1/);
+    expect(extras).toMatch(/white-space:\s*nowrap/);
+    expect(cssRule(".lens-app-header .lens-header-right-zone > .nxw-hdr-extras")).toMatch(/pointer-events:\s*none/);
   });
 });

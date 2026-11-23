@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+// The channel header beside the title: a status dot (word on hover), one
+// members button (avatar stack, collapsing to the count), and its menu with
+// a Remove per member and Add member. Add and remove open the existing
+// member dialogs, so the Nexus calls are the ones they always made.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { makeConversationHeaderRightControls } from "./Conversation";
+import type { NexusUi } from "../runtime";
+
+afterEach(cleanup);
+
+const MEMBERS = [
+  { agentId: "a1", name: "hugo", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
+  { agentId: "a2", name: "liv", sessionId: "s_2", agent: "codex", role: null, presence: "online", currentWork: null },
+];
+
+function fakeUi(threadMembers: string[], lastAt: number | null = Date.now()) {
+  const snapshot = {
+    status: { connected: true },
+    threads: [{ name: "core-leads", members: threadMembers, lastAt }],
+    members: MEMBERS,
+  };
+  const ui = {
+    store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: vi.fn(async () => {}) },
+    addThreadMember: vi.fn(async () => {}),
+    removeThreadMember: vi.fn(async () => {}),
+  };
+  return ui;
+}
+
+function renderHeader(ui: ReturnType<typeof fakeUi>) {
+  const Header = makeConversationHeaderRightControls(ui as unknown as NexusUi);
+  return render(
+    <Header active pane={{ active: true, params: { mode: "thread", target: "core-leads" } } as never} updateParams={() => {}} />,
+  );
+}
+
+function openMembers(count: number) {
+  const trigger = screen.getByRole("button", { name: `Members (${count})` });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  return screen.getByRole("menu");
+}
+
+describe("channel header", () => {
+  it("is one line: a status dot with its word on hover, then one members button", () => {
+    renderHeader(fakeUi(["earl", "hugo"]));
+    const status = screen.getByRole("img", { name: "Active in the last day" });
+    expect(status.getAttribute("title")).toBe("active");
+    expect(status.textContent).toBe("");
+    const members = screen.getByRole("button", { name: "Members (2)" });
+    expect(members.getAttribute("title")).toBe("earl, hugo");
+    expect(screen.queryByRole("button", { name: /Add member|Remove member/ })).toBeNull();
+    expect(document.querySelector("[data-nxw-topic]")).toBeNull();
+  });
+
+  it("shows three avatars, then +N", () => {
+    renderHeader(fakeUi(["earl", "hugo", "liv", "ray", "bea"]));
+    const avatars = document.querySelector("[data-nxw-avatars]")!;
+    expect(avatars.querySelectorAll(".nxw-hdr-avatar")).toHaveLength(3);
+    expect(avatars.textContent).toContain("+2");
+    expect(document.querySelector("[data-nxw-count]")?.textContent).toBe("5");
+  });
+
+  it("collapses to the count alone when the header is tight", () => {
+    const css = readFileSync(resolve(process.cwd(), "plugins/lens.nexus/ui/nexus.css"), "utf8");
+    const start = css.indexOf("@container lens-header-right-zone (width < 9rem) {");
+    expect(start).toBeGreaterThan(-1);
+    const tight = css.slice(start, css.indexOf("\n}", start));
+    expect(tight).toMatch(/\.nxw-hdr-avatars \{ display: none; \}/);
+    expect(tight).toMatch(/\.nxw-hdr-count \{ display: inline; \}/);
+    // The count is its own element beside the avatars, so hiding them leaves it.
+    renderHeader(fakeUi(["earl", "hugo", "liv", "ray"]));
+    const button = screen.getByRole("button", { name: "Members (4)" });
+    const count = within(button).getByText("4");
+    expect(count.closest("[data-nxw-avatars]")).toBeNull();
+  });
+
+  it("lists members in one menu: Remove opens the remove dialog with that member chosen", async () => {
+    const ui = fakeUi(["earl", "hugo"]);
+    renderHeader(ui);
+    const menu = openMembers(2);
+    expect(within(menu).getByRole("menuitem", { name: "Remove earl" })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove hugo" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove members" });
+    expect(within(dialog).getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove members" }));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo"));
+    expect(ui.removeThreadMember).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds a member from the same menu through the add dialog", async () => {
+    const ui = fakeUi(["earl", "hugo"]);
+    renderHeader(ui);
+    fireEvent.click(within(openMembers(2)).getByRole("menuitem", { name: "Add member" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add members" });
+    fireEvent.click(within(dialog).getByRole("option", { name: "liv" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv"));
+  });
+
+  it("marks a quiet channel with a muted dot, and an empty one with a 0 count", () => {
+    renderHeader(fakeUi([], null));
+    expect(screen.getByRole("img", { name: "Quiet for a day or more" }).getAttribute("title")).toBe("quiet");
+    expect(within(screen.getByRole("button", { name: "Members (0)" })).getByText("0")).toBeTruthy();
+  });
+});

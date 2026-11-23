@@ -3,7 +3,7 @@
 // comments it moved. Only these diffs are kept; no earlier version is.
 import "./file-comments.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { History, MoveVertical, TriangleAlert, X } from "lucide-react";
+import { History, MoveVertical, PencilLine, TriangleAlert, X } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { CommentFileChangeView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { fullTime } from "./commentFormat";
@@ -151,7 +151,9 @@ export function FileChangeLog({ path, port, focusAlias, onClose, onOpenThread }:
               {change.moved.length ? (
                 <div className="lens-file-change-moved">
                   {change.moved.map((moved) => {
-                    const Icon = moved.state === "placed" ? MoveVertical : TriangleAlert;
+                    const Icon = moved.state === "placed"
+                      ? MoveVertical
+                      : moved.state === "edited" ? PencilLine : TriangleAlert;
                     const where = `${lineLabel(moved.fromLines[0], moved.fromLines[1])} → ${lineLabel(moved.toLines[0], moved.toLines[1])}`;
                     return (
                       <button

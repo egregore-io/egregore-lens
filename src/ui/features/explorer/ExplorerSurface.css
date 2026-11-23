@@ -299,6 +299,26 @@
   grid-column: 1;
 }
 
+/* The comment panel beside a narrow reader (the side panel, about 570 px):
+   side by side, neither column is wide enough to read, so the panel reflows
+   under the document. Both keep the full width; the panel grows with its
+   threads up to 45% of the height and scrolls as a pane past that, and the
+   document keeps the rest. Wider readers keep the panel beside the text. */
+@container file-viewer (max-width: 44rem) {
+  .file-preview-body:has(> .lens-file-comment-panel) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) fit-content(45%);
+  }
+
+  .file-preview-body:has(> .lens-file-comment-panel) > .explorer-tree-resize-handle {
+    display: none;
+  }
+
+  .file-preview-body:has(> .lens-file-comment-panel) > .lens-file-comment-panel {
+    border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+}
+
 .file-preview-main {
   display: grid;
   min-width: 0;

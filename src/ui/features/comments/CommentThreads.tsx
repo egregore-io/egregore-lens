@@ -8,7 +8,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { ChevronDown, CircleCheck, MessageSquarePlus } from "lucide-react";
+import { ChevronDown, CircleCheck, MessageSquarePlus, Send } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -32,6 +32,7 @@ import {
   CommentComposer,
   CommentDeliveryNote,
   CommentKeptDraft,
+  CommentMarksProvider,
   CommentNoticeLine,
   CommentStoreAnnouncer,
   CommentStoreReadOnly,
@@ -71,6 +72,12 @@ export type CommentThreadsProps = {
   delivery?: CommentDelivery | null;
   /** Fold existing conversations into one-line previews with a single composer. */
   presentation?: "full" | "discussion";
+  /**
+   * Marks density for a narrow side panel: counts, avatars and icons in
+   * place of the words they repeat; each word stays as hover and
+   * screen-reader text.
+   */
+  marks?: boolean;
   /** Discussion alias to expand and select when this panel opens. */
   initialThreadRef?: string;
   /**
@@ -94,9 +101,11 @@ type ComposerTarget = CommentDeliveryTarget | null | undefined;
  */
 export function CommentThreads(props: CommentThreadsProps) {
   return (
-    <CommentThreadsBoundary label={props.label}>
-      <CommentThreadsPanel {...props} />
-    </CommentThreadsBoundary>
+    <CommentMarksProvider value={props.marks ?? false}>
+      <CommentThreadsBoundary label={props.label}>
+        <CommentThreadsPanel {...props} />
+      </CommentThreadsBoundary>
+    </CommentMarksProvider>
   );
 }
 
@@ -108,6 +117,7 @@ function CommentThreadsPanel({
   label = "Comments",
   delivery = null,
   presentation = "full",
+  marks = false,
   initialThreadRef,
   threadFilter,
   scope,
@@ -252,6 +262,15 @@ function CommentThreadsPanel({
   const composerLabels = (base: string, target: ComposerTarget) => {
     if (!compact) return { sendLabel: sendLabelFor(base, target) };
     const sendText = target ? `Send to ${target.label}` : target === null ? "Save comment" : "Send";
+    if (marks) {
+      // The action keeps its full name; it shows where it goes as a mark and a name.
+      return {
+        sendText: target ? target.label : target === null ? "Save" : "Send",
+        sendMark: target ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
+        sendLabel: sendText,
+        placeholder: target ? `Comment or ask ${target.label}` : "Write a comment",
+      };
+    }
     return {
       sendText, sendLabel: sendText,
       placeholder: target ? `Comment or ask ${target.label} about this` : "Write a comment",
@@ -451,10 +470,20 @@ function CommentThreadsPanel({
   };
 
   return (
-    <section ref={panelRef} className="lens-comments" aria-label={label} data-presentation={presentation}>
+    <section
+      ref={panelRef}
+      className="lens-comments"
+      aria-label={label}
+      data-presentation={presentation}
+      data-density={marks ? "marks" : undefined}
+    >
       <header className="lens-comments-head">
         {/* Focusable by script only: where focus goes when recovery removes the info button. */}
-        <h3 ref={titleRef} className={compact && visibleThreads.length ? "lens-comments-sr-only" : "lens-comments-title"} tabIndex={-1}>
+        <h3
+          ref={titleRef}
+          className={(compact && visibleThreads.length) || marks ? "lens-comments-sr-only" : "lens-comments-title"}
+          tabIndex={-1}
+        >
           {compact ? "Discuss" : "Comments"}
         </h3>
         {!compact && visibleThreads.length ? (

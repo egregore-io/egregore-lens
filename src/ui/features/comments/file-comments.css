@@ -202,6 +202,7 @@
   }
 
   .lens-file-comment-panel-icon {
+    display: inline-flex;
     flex: none;
     width: var(--lens-space-4);
     height: var(--lens-space-4);
@@ -315,17 +316,18 @@
     cursor: default;
   }
 
+  /* A diff wraps its long lines: no box that scrolls sideways inside the pane. */
   .lens-file-change-diff {
     margin: 0;
     padding: var(--lens-space-2);
-    overflow-x: auto;
     border-radius: var(--lens-radius-sm);
     background: var(--lens-surface-inset);
     color: var(--lens-text-muted);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-micro);
     line-height: var(--lens-line-tight);
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .lens-file-change-diff > [data-tone="added"] {

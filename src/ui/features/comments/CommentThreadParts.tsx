@@ -1,5 +1,7 @@
 import {
+  createContext,
   forwardRef,
+  useContext,
   useEffect,
   useId,
   useImperativeHandle,
@@ -10,11 +12,13 @@ import {
   type Ref,
 } from "react";
 import {
+  CircleCheck,
   CircleHelp,
   CircleSlash,
   FileClock,
   Info,
   Lock,
+  MessageCircle,
   RadioTower,
   RotateCw,
   Send,
@@ -75,6 +79,24 @@ import {
   targetStateWord,
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
+
+/**
+ * Marks density (a narrow side panel): words that repeat what an icon,
+ * avatar or count already shows fold into that mark. Each folded word stays
+ * the mark's accessible text and its hover text; nothing is lost, only drawn
+ * smaller. Off by default.
+ */
+const CommentMarksContext = createContext(false);
+export const CommentMarksProvider = CommentMarksContext.Provider;
+
+export function useCommentMarks(): boolean {
+  return useContext(CommentMarksContext);
+}
+
+/** A word that folds into the mark beside it under marks density. */
+function Word({ children }: { children: ReactNode }) {
+  return useCommentMarks() ? <span className="lens-comments-sr-only">{children}</span> : <>{children}</>;
+}
 
 /** Informational only: it never reads, opens or fetches what it names. */
 export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }) {
@@ -346,7 +368,14 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
  * muted, so a captured recipient's mark never reads as verified authorship.
  * The user gets a neutral user glyph; an unrecognised row a placeholder.
  */
-export function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
+export function CommentAuthorAvatar({
+  author,
+  title,
+}: {
+  author: CommentEntryView["author"];
+  /** Hover text, where the avatar stands in for the author's name. */
+  title?: string;
+}) {
   if (author.kind === "agent" || author.kind === "reply_door") {
     return (
       <span
@@ -354,6 +383,7 @@ export function CommentAuthorAvatar({ author }: { author: CommentEntryView["auth
         data-avatar="identicon"
         data-tone={author.kind === "reply_door" ? "muted" : undefined}
         aria-hidden="true"
+        title={title}
       >
         <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
       </span>
@@ -362,10 +392,14 @@ export function CommentAuthorAvatar({ author }: { author: CommentEntryView["auth
   const user = author.kind === "user";
   const Glyph = user ? UserRound : CircleHelp;
   return (
-    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true">
+    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true" title={title}>
       <Glyph aria-hidden="true" className="lens-comments-avatar-glyph" />
     </span>
   );
+}
+
+function authorName(author: CommentEntryView["author"]): string {
+  return author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label;
 }
 
 /** One icon per non-user provenance case, distinct by shape and by name. */
@@ -434,13 +468,17 @@ export function CommentEntryRow({
 }) {
   const { author } = entry;
   const kind = author.kind;
+  const marks = useCommentMarks();
+  // Marks: the user's own comments carry their avatar only (an agent keeps
+  // its name beside its identicon); the alias moves into the time's hover.
+  const nameFolds = marks && kind === "user";
   return (
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
         <span className="lens-comments-entry-who">
-          <CommentAuthorAvatar author={author} />
-          <span className="lens-comments-author">
-            {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
+          <CommentAuthorAvatar author={author} title={nameFolds ? authorName(author) : undefined} />
+          <span className={nameFolds ? "lens-comments-author lens-comments-sr-only" : "lens-comments-author"}>
+            {authorName(author)}
           </span>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
@@ -448,11 +486,13 @@ export function CommentEntryRow({
           <time
             className="lens-comments-time"
             dateTime={isoTime(entry.createdAt)}
-            title={fullTime(entry.createdAt)}
+            title={marks ? `${fullTime(entry.createdAt)} · ${entry.alias}` : fullTime(entry.createdAt)}
           >
             {formatRelativeTime(entry.createdAt)}
           </time>
-          <span className="lens-comments-entry-alias">{entry.alias}</span>
+          <span className={marks ? "lens-comments-entry-alias lens-comments-sr-only" : "lens-comments-entry-alias"}>
+            {entry.alias}
+          </span>
         </span>
       </div>
       <p className="lens-comments-body">{entry.body}</p>
@@ -552,22 +592,29 @@ function DeliveryIssue({
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const marks = useCommentMarks();
   return (
     <div className="lens-comments-delivery-row">
-      <span className="lens-comments-delivery-mark" data-tone="warning" title={detail || undefined}>
+      <span
+        className="lens-comments-delivery-mark"
+        data-tone="warning"
+        title={(marks && detail ? `${summary}: ${detail}` : detail || (marks ? summary : undefined)) || undefined}
+      >
         <TriangleAlert aria-hidden="true" className="lens-comments-mark-icon" />
-        {summary}
+        <Word>{summary}</Word>
       </span>
       {retry}
       {detail && (
         <Button
           variant="ghost"
-          size="xs"
+          size={marks ? "icon-xs" : "xs"}
           aria-expanded={expanded}
           aria-controls={detailsId}
+          title={marks ? "Details" : undefined}
           onClick={() => setExpanded((previous) => !previous)}
         >
-          Details
+          {marks ? <Info aria-hidden="true" className="lens-comments-mark-icon" /> : null}
+          <Word>Details</Word>
         </Button>
       )}
       {expanded && <span id={detailsId} className="lens-comments-delivery-detail">{detail}</span>}
@@ -589,6 +636,7 @@ export function CommentDeliveryNote({
   entry: CommentEntryView;
   controls?: CommentDeliveryControls;
 }) {
+  const marks = useCommentMarks();
   if (controls?.sendingTo) {
     return (
       <p className="lens-comments-delivery" role="status">
@@ -596,18 +644,23 @@ export function CommentDeliveryNote({
       </p>
     );
   }
-  const retryButton = (request: CommentDeliveryRequest) => controls?.canAct && (
-    <Button
-      variant="ghost"
-      size="xs"
-      className="lens-comments-delivery-action"
-      aria-label={`Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`}
-      onClick={() => controls.onDeliver(request)}
-    >
-      <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
-      Retry
-    </Button>
-  );
+  const retryButton = (request: CommentDeliveryRequest) => {
+    if (!controls?.canAct) return false;
+    const name = `Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`;
+    return (
+      <Button
+        variant="ghost"
+        size={marks ? "icon-xs" : "xs"}
+        className="lens-comments-delivery-action"
+        aria-label={name}
+        title={marks ? name : undefined}
+        onClick={() => controls.onDeliver(request)}
+      >
+        <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
+        <Word>Retry</Word>
+      </Button>
+    );
+  };
   const issue = controls?.notice;
   const retryId = issue?.request.kind === "retry" ? issue.request.threadRecipientId : undefined;
   // Another view may have recovered the missing receipt since this send failed.
@@ -622,7 +675,7 @@ export function CommentDeliveryNote({
       <div className="lens-comments-delivery-row">
         <span className="lens-comments-delivery-mark" title={NOT_SENT_TOOLTIP}>
           <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
-          {NOT_SENT_MARKER}
+          <Word>{NOT_SENT_MARKER}</Word>
         </span>
         {controls?.canAct && controls.sendTargets.map((target) => (
           <Button
@@ -631,10 +684,14 @@ export function CommentDeliveryNote({
             size="xs"
             className="lens-comments-delivery-action"
             aria-label={`Send ${entry.alias} to ${target.label}`}
+            title={marks ? `Send ${entry.alias} to ${target.label}` : undefined}
             onClick={() => controls.onDeliver({ kind: "target", target })}
           >
             <Send aria-hidden="true" className="lens-comments-mark-icon" />
-            Send to {target.label}
+            {marks ? (
+              <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            ) : null}
+            <Word>Send to {target.label}</Word>
           </Button>
         ))}
       </div>
@@ -746,6 +803,8 @@ export type CommentComposerProps = {
   sendLabel: string;
   /** Compact presentation names the recipient on the action itself. */
   sendText?: string;
+  /** A mark drawn before `sendText` (where it goes). */
+  sendMark?: ReactNode;
   placeholder?: string;
   value: string;
   busy: boolean;
@@ -761,9 +820,10 @@ export type CommentComposerProps = {
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
+    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
+    const marks = useCommentMarks();
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
@@ -790,13 +850,24 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
             </Button>
           ) : null}
           {!sendText && target}
-          <Button size="xs" variant={sendText ? "primary" : "default"} disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
+          <Button
+            size="xs"
+            variant={sendText ? "primary" : "default"}
+            disabled={!canSend}
+            aria-label={sendLabel}
+            title={marks ? sendLabel : undefined}
+            onClick={onSend}
+          >
+            {sendMark}
             {sendText ?? "Send"}
           </Button>
           {sendText && target}
+          {/* Marks: why there is no agent to send to is the icon's hover text. */}
+          {note && marks ? <CommentHintMark icon={CircleSlash} label={note} /> : null}
         </div>
-        {note ? <p className="lens-comments-hint">{note}</p> : null}
-        <p className="lens-comments-ack" role="status" aria-live="polite">
+        {note && !marks ? <p className="lens-comments-hint">{note}</p> : null}
+        {/* Marks: the saved comment shows in its thread; this line is spoken, not drawn. */}
+        <p className={marks ? "lens-comments-ack lens-comments-sr-only" : "lens-comments-ack"} role="status" aria-live="polite">
           {acknowledgement ?? ""}
         </p>
       </div>
@@ -858,14 +929,16 @@ export function CommentThreadCard({
   initiallyExpanded?: boolean;
   previewActions?: ReactNode;
 }) {
+  const marks = useCommentMarks();
+  // Marks: the folded summary already shows the state and the count.
   const head = (
     <div className="lens-comments-thread-head">
       <CopyAlias alias={thread.alias} what="comment thread" />
-      <span className="lens-comments-state" data-state={thread.state}>
+      <span className={marks ? "lens-comments-sr-only" : "lens-comments-state"} data-state={thread.state}>
         {thread.state === "open" ? "Open" : "Closed"}
       </span>
       {thread.title ? <span className="lens-comments-thread-title">{thread.title}</span> : null}
-      <span className="lens-comments-count">{commentCountLabel(thread.entryCount)}</span>
+      <span className={marks ? "lens-comments-sr-only" : "lens-comments-count"}>{commentCountLabel(thread.entryCount)}</span>
       <span className="lens-comments-thread-actions">{actions}</span>
     </div>
   );
@@ -884,13 +957,35 @@ export function CommentThreadCard({
         <Disclosure
           className="lens-comments-fold lens-comments-preview"
           defaultOpen={initiallyExpanded}
-          label={<>
+          label={marks ? (
+            <>
+              <span className="lens-comments-state lens-comments-preview-count" title={commentCountLabel(thread.entryCount)}>
+                <MessageCircle aria-hidden="true" className="lens-comments-mark-icon" />
+                <span className="lens-comments-sr-only">Discuss · </span>
+                {thread.entryCount}
+              </span>
+              {thread.state === "closed" && (
+                <span className="lens-comments-preview-closed" data-state="closed" title="Closed">
+                  <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
+                  <span className="lens-comments-sr-only">Closed</span>
+                </span>
+              )}
+              {latest && <>
+                <CommentAuthorAvatar
+                  author={latest.author}
+                  title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : authorName(latest.author)}
+                />
+                <span className="lens-comments-sr-only">{authorName(latest.author)}</span>
+                <span className="lens-comments-preview-text" title={latest.body}>{latest.body}</span>
+              </>}
+            </>
+          ) : <>
             <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
             {thread.state === "closed" && <span className="lens-comments-state" data-state="closed">Closed</span>}
             {latest && <>
               <span className="lens-comments-preview-author"
                 title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
-                {latest.author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : latest.author.label}
+                {authorName(latest.author)}
               </span>
               <span className="lens-comments-preview-text">{latest.body}</span>
             </>}

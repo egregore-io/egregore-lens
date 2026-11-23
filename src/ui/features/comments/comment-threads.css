@@ -729,6 +729,46 @@
     justify-content: flex-start;
   }
 
+  /* Marks density (a narrow side panel): a count, an avatar and icons stand
+     in for the words they repeat (those stay as hover and spoken text), and
+     a folded thread's summary wraps to two lines instead of cutting off. */
+  .lens-comments[data-density="marks"] .lens-comments-preview .lens-disclosure-label {
+    align-items: center;
+    white-space: normal;
+  }
+
+  .lens-comments-preview-count,
+  .lens-comments-preview-closed {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--lens-space-1);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-comments-preview-closed {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments[data-density="marks"] .lens-comments-preview-text {
+    display: -webkit-box;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    line-height: var(--lens-line-tight);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .lens-comments[data-density="marks"] .lens-comments-composer-row > button,
+  .lens-comments[data-density="marks"] .lens-comments-delivery-action {
+    gap: var(--lens-space-1);
+  }
+
   .lens-comments-head h3.lens-comments-sr-only:focus {
     position: static;
     width: auto;

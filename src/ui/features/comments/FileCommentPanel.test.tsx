@@ -79,6 +79,37 @@ describe("file comment panel", () => {
     });
   });
 
+  it("names the host's project on a new thread when no linked folder holds the file", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    render(
+      <FileCommentPanel focus={focusOn(BLOCKS[0])} marks={[]} port={port} projectId="p-active"
+        onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    const composer = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(composer, { target: { value: "Ask the PM" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+    const opened = backend.state.calls.filter((call) => call.command === "comments.thread_open").at(-1);
+    expect(opened?.args.subject).toMatchObject({ kind: "file", path: PATH, projectId: "p-active" });
+  });
+
+  it("folds words into marks: the section's kind, the thread's count and state, the author", async () => {
+    await fileThread(6, 6, "About the table");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    // The kind is the icon's name and hover text, not a word beside the lines.
+    expect(within(panel).getByRole("img", { name: "table" }).getAttribute("title")).toBe("table");
+    const summary = (await within(panel).findByRole("article")).querySelector("summary")!;
+    // The count is a pill with its words on hover; the words stay for screen readers.
+    const count = summary.querySelector(".lens-comments-preview-count")!;
+    expect(count.getAttribute("title")).toBe("1 comment");
+    expect(count.querySelector(".lens-comments-sr-only")?.textContent).toBe("Discuss · ");
+    expect(summary.querySelector(".lens-comments-preview-author")).toBeNull();
+    expect(summary.querySelector(".lens-comments-avatar")?.getAttribute("title")).toBe("User");
+    expect(summary.querySelector(".lens-comments-preview-text")?.getAttribute("title")).toBe("About the table");
+  });
+
   it("starts with a composer when the section has no thread yet", async () => {
     await fileThread(3, 3, "About the paragraph");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());

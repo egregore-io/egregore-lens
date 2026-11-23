@@ -12,6 +12,10 @@ from lens.schemas import (
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
     CommentEntryAppendArgs,
+    CommentFileChangesListArgs,
+    CommentFileChangesListResult,
+    CommentFileObserveArgs,
+    CommentFileObserveResult,
     CommentLatestEntry,
     CommentReceipt,
     CommentReceiptArgs,
@@ -125,3 +129,17 @@ class CommentsService(CommandService):
         """wire: comments.receipt_record (the provider's returned evidence)"""
         from lens.domains.comments.delivery import comment_receipt_record_impl
         return await comment_receipt_record_impl(body, app_handle)
+
+    @register_command
+    async def file_observe(self, body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:
+        """wire: comments.file_observe (the one verb that reads a commented file)"""
+        from lens.domains.comments.file_threads import comment_file_observe_impl
+        return await comment_file_observe_impl(body, app_handle)
+
+    @register_command
+    async def file_changes_list(
+        self, body: CommentFileChangesListArgs, app_handle: "AppHandle",
+    ) -> CommentFileChangesListResult:
+        """wire: comments.file_changes_list"""
+        from lens.domains.comments.file_threads import comment_file_changes_list_impl
+        return await comment_file_changes_list_impl(body, app_handle)

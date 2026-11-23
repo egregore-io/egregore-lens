@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING, Any
 
 from lens import appspace
 from lens.domains.comments import threads
-from lens.domains.comments.lens_thread import encode_message, lookup_thread
+from lens.domains.comments.lens_thread import (
+    FILE_LOCATION_FIELDS,
+    FILE_SOURCE,
+    TASK_SOURCE,
+    encode_message,
+    file_location,
+    lookup_thread,
+)
 from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
 from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
@@ -47,14 +54,21 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
     authority = host_admission_authority()
     with _comment_write() as conn:
         thread, replayed = threads.freeze_comment_recipients(conn, args, authority)
-        if thread.subject_ref is None:
+        location = None
+        if thread.subject_kind == "file":
+            # A file comment is named by its thread alone, and says what it points at.
+            discussion = thread.ref
+            location = file_location(conn, thread.id)
+        elif thread.subject_ref is None:
             raise RuntimeError("Action Board comment delivery requires a task reference")
+        else:
+            discussion = f"{thread.subject_ref}/{thread.ref}"
         number, content = conn.execute(
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)
         ).fetchone()
         message = encode_message(
-            f"{thread.subject_ref}/{thread.ref}", thread.subject_kind, number - 1, content,
-            home=appspace.LENS_DATA_HOME,
+            discussion, thread.subject_kind, number - 1, content,
+            home=appspace.LENS_DATA_HOME, location=location,
         )
         recipients = [
             CommentDeliveryRecipient(
@@ -99,10 +113,16 @@ def _parse_reply(body: str) -> tuple[str, str, str] | None:
         except (ValueError, RecursionError):
             return None
     if (not isinstance(value, dict) or value.keys() != {"type", "source", "payload"}
-            or value["type"] != "message-thread" or value["source"] != "action-board"):
+            or value["type"] != "message-thread" or value["source"] not in (TASK_SOURCE, FILE_SOURCE)):
         return None
     payload = value["payload"]
-    if not isinstance(payload, dict) or payload.keys() - {"id", "type", "seq", "content"}:
+    # A file comment's reply may echo what it points at; that is never stored.
+    allowed = {"id", "type", "seq", "content"}
+    if value["source"] == FILE_SOURCE:
+        allowed |= set(FILE_LOCATION_FIELDS)
+    if not isinstance(payload, dict) or payload.keys() - allowed:
+        return None
+    if (payload.get("type") == "file") != (value["source"] == FILE_SOURCE):
         return None
     if ("content" in payload) != (trailing is None):
         return None

@@ -311,6 +311,11 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         # or relay verb, and no wire verb records an agent reply.
         "comments.entry_admit",
         "comments.receipt_record",
+        # File-reader comments: compare a commented file with its baseline
+        # (relocating anchors, logging the change) and page its change log.
+        # Neither edits or deletes a comment.
+        "comments.file_observe",
+        "comments.file_changes_list",
     }, "no edit, delete, relay or agent-reply wire exists"
 
 

@@ -130,6 +130,41 @@ derived from the subject at creation that never changes afterwards.
   - It is a captured reference: not permission to read the path and not
     proof that the file still matches. `revision`/`contentHash` identify the
     captured content when known.
+- `file` v1 (the file reader, crit's anchoring model): `{kind: "file", v: 1,
+  path, startLine, endLine, block, anchor, quote?, projectId?}`. Key: the
+  absolute `path` (normalised POSIX: no `.`, `..` or empty segment, at most
+  4096 characters). `startLine`/`endLine` are 1-based inclusive source lines
+  when placed; `block` is what was pointed at (`paragraph`, `heading`, `list`,
+  `table`, `code`, `image`, `blockquote`, `html`, `rule`, `math`, `block`);
+  `anchor` (1 to 6000 characters) is the full source text of those lines when
+  placed; `quote` (1 to 2000) the exact selected words of a highlight.
+  Project: `projectId` when given, else the project whose linked workspace
+  folder (C44) holds the path, deepest first (string rules, no file I/O).
+  The subject is the placement as captured and never changes. Where the
+  comment is NOW is the thread's `file_anchor` (`{start_line, end_line,
+  state, change_id, change_ref, updated_at}`, table `file_comment_anchors`):
+  `placed` (the anchor text is at those lines), `edited` (a rewritten version
+  of it is) or `drifted` (gone or heavily rewritten; the lines are only near
+  where it was). A comment is never dropped.
+  - `comments.file_observe {path}` is the one verb that reads a file, and
+    only a file that has `file` threads. Against the file's baseline
+    (`file_comment_baselines`, the last observed text, replaced on every
+    change; no version history is kept) a change relocates every comment of
+    the file by anchor text (exact lines nearest to where the old line went,
+    then whitespace-insensitive, then the most similar window, else drifted),
+    records ONE `file_change_log` entry (`FC-<n>`: the file's modification
+    time, a bounded unified diff of the affected lines, added/removed counts,
+    the comments it moved; `author` only when actually known, never guessed),
+    links each edited or drifted comment to it (`change_id`) and emits
+    `comment_threads_changed` with `change: "file_changed"`. A file of more
+    than 2 MiB is not compared.
+  - `comments.file_changes_list {path, limit?, before?}` pages the entries,
+    newest first.
+  - Agent messages for a `file` thread use the same envelope with `source:
+    "file-reader"`, `payload.type: "file"`, `payload.id: "TH-<n>"` and the
+    location fields `path`, `start_line`/`end_line` (current), `block`,
+    `anchor`, `quote?` and `drifted: true` when drifted. `lens_thread.py
+    history|reply TH-<n>` serves them.
 
 ## Comments
 

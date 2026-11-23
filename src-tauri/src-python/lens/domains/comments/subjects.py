@@ -28,9 +28,25 @@ permission to read the path and not proof that the file still matches; the
 - ``headingPath?``: markdown heading titles enclosing the range.
 - ``language?``: a language or mime-like token.
 
+``file`` v1: a comment placed in the file reader on a local file, located
+the way crit locates comments (``lens.domains.comments.file_anchors``):
+
+- ``path``: the absolute, normalised POSIX path the reader opened.
+- ``startLine``/``endLine``: 1-based source lines (inclusive) when placed.
+- ``block``: what was pointed at (``paragraph``, ``heading``, ``list``,
+  ``table``, ``code``, ``image``, ``blockquote``, ``html``, ``rule``,
+  ``math`` or ``block``).
+- ``anchor``: the full source text of those lines when placed (it may be
+  cut at a line boundary for a very long block).
+- ``quote?``: the exact selected words of a highlight.
+- ``projectId?``: the project the host knows the file belongs to.
+
+The subject is the placement as captured and never changes; where the
+comment is NOW lives beside it (``file_comment_anchors``).
+
 Canonical keys (``subject_key``) make "threads for this task" and "threads
 for this file" one indexed lookup: task -> the task id; file_range ->
-``"<projectId or empty>:<path>"``.
+``"<projectId or empty>:<path>"``; file -> the absolute path.
 """
 from __future__ import annotations
 
@@ -203,7 +219,64 @@ def _file_range_v1(raw: dict[str, Any]) -> Subject:
     return Subject("file_range", 1, key, value, project_id)
 
 
-_VALIDATORS = {("task", 1): _task_v1, ("file_range", 1): _file_range_v1}
+FILE_BLOCKS = frozenset({
+    "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+})
+_ABSOLUTE_PATH_MAX = 4096
+_ANCHOR_MAX = 6000
+_FILE_QUOTE_MAX = 2000
+
+
+def absolute_path(value: Any, label: str = "file path") -> str:
+    """An absolute, normalised POSIX path (string rules only; never touches the filesystem)."""
+    if not isinstance(value, str) or not value:
+        raise RuntimeError(f"{label} cannot be empty")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise RuntimeError(f"{label} is not valid text") from exc
+    if has_control_character(value):
+        raise RuntimeError(f"{label} contains control characters")
+    if not value.startswith("/"):
+        raise RuntimeError(f"{label} must be absolute")
+    segments = value.split("/")[1:]
+    if value != "/" and any(segment in ("", ".", "..") for segment in segments):
+        raise RuntimeError(f"{label} must be normalised")
+    if len(value) > _ABSOLUTE_PATH_MAX:
+        raise RuntimeError(f"{label} exceeds {_ABSOLUTE_PATH_MAX} characters")
+    return value
+
+
+def _file_v1(raw: dict[str, Any]) -> Subject:
+    _fields(raw, {"kind", "v", "path", "startLine", "endLine", "block", "anchor"}, {"quote", "projectId"}, "file")
+    value: dict[str, Any] = {"kind": "file", "v": 1, "path": absolute_path(raw["path"])}
+    start = _int(raw["startLine"], "startLine", 1, _LINE_MAX)
+    end = _int(raw["endLine"], "endLine", 1, _LINE_MAX)
+    if end < start:
+        raise RuntimeError("endLine must not be before startLine")
+    value["startLine"], value["endLine"] = start, end
+    if not isinstance(raw["block"], str) or raw["block"] not in FILE_BLOCKS:
+        raise RuntimeError("invalid file block kind")
+    value["block"] = raw["block"]
+    anchor = multiline_text(raw["anchor"], "file anchor", max_len=_ANCHOR_MAX)
+    if not anchor.strip():
+        raise RuntimeError("file anchor cannot be empty")
+    value["anchor"] = anchor
+    if "quote" in raw:
+        quote = multiline_text(raw["quote"], "file quote", max_len=_FILE_QUOTE_MAX)
+        if not quote.strip():
+            raise RuntimeError("file quote cannot be empty")
+        value["quote"] = quote
+    project_id = None
+    if "projectId" in raw:
+        project_id = _validate_project_id(raw["projectId"]) if isinstance(raw["projectId"], str) else None
+        if project_id is None:
+            raise RuntimeError("invalid project id")
+        value["projectId"] = project_id
+    return Subject("file", 1, value["path"], value, project_id)
+
+
+_VALIDATORS = {("task", 1): _task_v1, ("file_range", 1): _file_range_v1, ("file", 1): _file_v1}
 
 
 def validate_subject(raw: Any) -> Subject:
@@ -237,4 +310,7 @@ def subject_filter(raw: Any) -> tuple[str, str]:
                 raise RuntimeError("invalid project id")
             project_id = _validate_project_id(raw["projectId"])
         return "file_range", f"{project_id}:{_path(raw['path'])}"
+    if kind == "file":
+        _fields(raw, {"kind", "path"}, {"v"}, "file filter")
+        return "file", absolute_path(raw["path"])
     raise RuntimeError("unsupported comment subject kind")

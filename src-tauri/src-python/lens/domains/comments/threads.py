@@ -49,6 +49,7 @@ from lens.domains.projects.action_board_rules import (
     single_line_text,
 )
 from lens.domains.comments.availability import require_available
+from lens.domains.comments.file_threads import insert_anchor, project_for_path, with_file_anchors
 from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
 from lens.domains.comments.metadata import validate_v1 as validate_metadata
 from lens.domains.projects.action_items import _read_connection, _write_transaction
@@ -335,7 +336,10 @@ def _read_thread(conn: Any, thread_id: str) -> CommentThread | None:
         f"SELECT {_THREAD_COLUMNS} FROM comment_threads t WHERE t.id = ?",
         (thread_id,),
     ).fetchone()
-    return None if row is None else _thread_from_row(row)
+    if row is None:
+        return None
+    thread = _thread_from_row(row)
+    return with_file_anchors(conn, [thread])[0] if thread.subject_kind == "file" else thread
 
 
 def _require_thread(conn: Any, thread_id: str) -> CommentThread:
@@ -567,7 +571,7 @@ async def comment_threads_list_impl(
             (*params, before, before, thread_limit + 1),
         ).fetchall()
         more = len(rows) > thread_limit
-        threads = [_thread_from_row(row) for row in rows[:thread_limit]]
+        threads = with_file_anchors(conn, [_thread_from_row(row) for row in rows[:thread_limit]])
         pages = []
         for thread in threads:
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
@@ -644,6 +648,9 @@ async def comment_thread_open_impl(
         elif project_id is not None:
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
                 raise RuntimeError(f"project not found: {project_id}")
+        elif subject.kind == "file":
+            # The project whose folder holds the file, so its agents can be asked.
+            project_id = project_for_path(conn, subject.key)
         thread_id = uuid.uuid4().hex
         conn.execute(
             """
@@ -666,6 +673,8 @@ async def comment_thread_open_impl(
         )
         for identity in identities:
             _insert_recipient(conn, thread_id, identity, now)
+        if subject.kind == "file":
+            insert_anchor(conn, thread_id, subject.value, now)
         thread = _require_thread(conn, thread_id)
     emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "opened"))
     return thread

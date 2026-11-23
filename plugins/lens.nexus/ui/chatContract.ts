@@ -606,6 +606,30 @@ function composerPlaceholder(
   return `Message # ${target}…`;
 }
 
-function summarizeBody(body: string): string {
-  return body.replace(/\s+/g, " ").trim().slice(0, 260);
+const SUMMARY_MAX_CHARS = 260;
+
+/** Collapse whitespace runs and return up to 260 chars without scanning a
+ * 512 KB body via a full-string regex on every projection pass. */
+export function summarizeBody(body: string): string {
+  let out = "";
+  let inSpace = false;
+  for (let i = 0; i < body.length && out.length < SUMMARY_MAX_CHARS; i += 1) {
+    const ch = body.charCodeAt(i);
+    // Fast-path ASCII whitespace; fall back to /\s/ only for non-ASCII chars.
+    const isSpace =
+      ch <= 0x20
+        ? ch === 0x20 || ch === 0x0a || ch === 0x0d || ch === 0x09 || ch === 0x0c || ch === 0x0b
+        : ch >= 0xa0 && /\s/.test(body[i]!);
+    if (isSpace) {
+      if (out.length > 0) inSpace = true;
+      continue;
+    }
+    if (inSpace) {
+      out += " ";
+      inSpace = false;
+      if (out.length >= SUMMARY_MAX_CHARS) break;
+    }
+    out += body[i]!;
+  }
+  return out;
 }

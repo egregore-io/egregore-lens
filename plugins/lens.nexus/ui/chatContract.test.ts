@@ -8,6 +8,7 @@ import {
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
+  summarizeBody,
 } from "./chatContract";
 import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
@@ -764,6 +765,25 @@ describe("buildNexusChatContract (session-lane suite)", () => {
         available: false,
         reason: "nexus conversations carry no session add-ons",
       });
+    }
+  });
+
+  it("summarizeBody matches full-string whitespace collapse + 260-char slice without scanning huge bodies", () => {
+    const reference = (body: string) =>
+      body.replace(/\s+/g, " ").trim().slice(0, 260);
+    const cases = [
+      "",
+      "   \n\t\r\f\v  ",
+      "  hello\n\n\tworld  ",
+      "   hello\u00a0\u2003world   ",
+      `${"a".repeat(259)}   b`,
+      `${"a".repeat(259)}   `,
+      `${"a".repeat(260)}   b`,
+      `${"word ".repeat(80)}tail`,
+      `  first line\n\nsecond line  ${"x ".repeat(262_144)}`,
+    ];
+    for (const sample of cases) {
+      expect(summarizeBody(sample)).toBe(reference(sample));
     }
   });
 });

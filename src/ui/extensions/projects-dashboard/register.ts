@@ -1,5 +1,6 @@
 import { FolderKanban } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
+import { ProjectDocumentSurface } from "../project-wiki/ProjectDocumentSurface";
 import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
 import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
@@ -41,6 +42,17 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     preferredChrome: "inspector",
     preferredSlot: "right",
     Render: ProjectWikiSurface,
+  });
+  host.surfaces.register({
+    id: "project-document",
+    label: "Document",
+    description:
+      "One Control Center document (a plan, doc or report) in its own tab.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    restorableParams: ["projectId", "kind", "slug"],
+    Render: ProjectDocumentSurface,
   });
   host.surfaces.register({
     id: "project-coding-files",

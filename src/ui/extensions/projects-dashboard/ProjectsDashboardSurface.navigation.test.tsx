@@ -1166,10 +1166,13 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(within(rows[1]).queryByRole("img")).toBeNull();
       expect(trackers.closest("[data-slot]")?.getAttribute("data-slot")).toBe("below");
       fireEvent.click(rows[0]);
+      // The plan opens in a tab of its own (one tab per document).
       expect(mockOpenSurface).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          extensionSurfaceId: "project-wiki",
+          extensionSurfaceId: "project-document",
           params: { projectId: "project-1", kind: "plans", slug: "f2-lens" },
+          dedupeParams: ["projectId", "kind", "slug"],
+          placement: "tab",
         }),
       );
     });

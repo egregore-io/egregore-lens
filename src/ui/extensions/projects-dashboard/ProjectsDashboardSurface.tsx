@@ -68,6 +68,7 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
+import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
@@ -1058,6 +1059,12 @@ function openProjectWikiSurface({
   /** A plan to show (a tracker row of the Overview); none opens the plans list. */
   slug?: string;
 }): string | null {
+  // A plan opens in a tab of its own, beside the Control Center.
+  if (slug && contract.capabilities.layout.available) {
+    return contract.capabilities.layout.openSurface(
+      projectDocumentOpenInput({ projectId, kind: "plans", slug }),
+    );
+  }
   const params: PaneParams = { projectId, kind: "plans", ...(slug ? { slug } : {}) };
   const input: SurfaceOpenInput = {
     kind: "extension",

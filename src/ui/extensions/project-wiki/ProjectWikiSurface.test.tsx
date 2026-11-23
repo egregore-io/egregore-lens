@@ -97,7 +97,23 @@ vi.mock("@/ui/extensions/host", () => ({
   useOpenExtensionSurface: () => vi.fn(),
 }));
 
+import { ProjectDocumentSurface } from "./ProjectDocumentSurface";
 import { ProjectWikiSurface } from "./ProjectWikiSurface";
+
+const openSurfaceMock = vi.fn(() => "surface-doc");
+const updateParamsMock = vi.fn();
+const updateContractParamsMock = vi.fn();
+
+function contractWith(params: Record<string, unknown> | undefined, surfaceId: string) {
+  return {
+    bus: { publish: vi.fn() },
+    identity: { surfaceId },
+    params,
+    title: "Document",
+    actions: { updateParams: updateContractParamsMock },
+    capabilities: { layout: { available: true, openSurface: openSurfaceMock } },
+  } as never;
+}
 
 const summary: ProjectDocSummary = {
   project_id: "project-1",
@@ -172,20 +188,40 @@ function renderWiki({
   return render(
     <ProjectWikiSurface
       chat={null as never}
-      contract={{
-        bus: { publish: vi.fn() },
-        identity: { surfaceId: "project-wiki:test" },
-        params: contractParams,
-      } as never}
+      contract={contractWith(contractParams, "project-wiki:test")}
       extension={{ id: "lens.projects" } as never}
       pane={{
-        params: paneParams ?? { projectId: "project-1", kind: "plans", slug: "roadmap" },
+        params: paneParams ?? { projectId: "project-1", kind: "plans" },
       } as never}
       surface={{ id: "project-wiki" } as never}
-      updateParams={vi.fn()}
+      updateParams={updateParamsMock}
     />,
   );
 }
+
+function renderDocument(params: Record<string, unknown> = { projectId: "project-1", kind: "plans", slug: "roadmap" }) {
+  return render(
+    <ProjectDocumentSurface
+      chat={null as never}
+      contract={contractWith(params, "project-document:test")}
+      extension={{ id: "lens.projects" } as never}
+      pane={{ params } as never}
+      surface={{ id: "project-document" } as never}
+      updateParams={updateParamsMock}
+    />,
+  );
+}
+
+const roadmapTab = {
+  kind: "extension",
+  extensionId: "lens.projects",
+  extensionSurfaceId: "project-document",
+  params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+  dedupeParams: ["projectId", "kind", "slug"],
+  placement: "tab",
+  regionAffinity: "right",
+  title: "Roadmap",
+};
 
 describe("ProjectWikiSurface silent-failure surfacing", () => {
   afterEach(() => {
@@ -234,15 +270,41 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
+  it("opens a document in a tab of its own and keeps the index", async () => {
+    renderWiki();
+    fireEvent.click(await screen.findByRole("button", { name: /Roadmap/ }));
+
+    expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
+    // The panel is still the index: nothing replaced it.
+    expect(screen.getByRole("searchbox", { name: "Search documents" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Roadmap/ })).toBeTruthy();
+    expect(readProjectDocMock).not.toHaveBeenCalled();
+  });
+
+  it("turns an opener's document request into a tab and stays the index", async () => {
+    renderWiki({ paneParams: { projectId: "project-1", kind: "plans", slug: "roadmap" } });
+
+    await waitFor(() => expect(openSurfaceMock).toHaveBeenCalled());
+    expect(openSurfaceMock).toHaveBeenCalledWith({ ...roadmapTab, title: "roadmap" });
+    expect(updateParamsMock).toHaveBeenCalledWith({ projectId: "project-1", kind: "plans", slug: "" });
+    expect(await screen.findByRole("button", { name: /Roadmap/ })).toBeTruthy();
+  });
+
+  it("names the document's tab by its title", async () => {
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    await waitFor(() =>
+      expect(updateContractParamsMock).toHaveBeenCalledWith({}, { title: "Roadmap" }),
+    );
+  });
+
   it("preserves reply drafts and surfaces failed plan-comment replies", async () => {
     replyProjectPlanCommentMock.mockRejectedValueOnce(new Error("reply bridge down"));
 
-    renderWiki();
+    renderDocument();
 
     await screen.findByPlaceholderText("Reply");
-    await waitFor(() => {
-      expect(readProjectDocMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-    });
     await waitFor(() => {
       expect(screen.queryByText("Loading document...")).toBeNull();
     });
@@ -273,33 +335,12 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
-  it("uses current contract params so stale pane params do not drop an open doc to the index", async () => {
-    renderWiki({
-      contractParams: { projectId: "project-1", kind: "plans", slug: "roadmap" },
-      paneParams: { projectId: "project-1", kind: "plans" },
-    });
+  it("reads its document from the contract's params", async () => {
+    renderDocument({ projectId: "project-1", kind: "plans", slug: "roadmap" });
 
     await screen.findByRole("heading", { name: "Roadmap" });
     await screen.findByPlaceholderText("Reply");
-    expect(screen.queryByText("No plans written yet.")).toBeNull();
-  });
-
-  it("routes Expand through canonical navigation instead of direct open plus record", async () => {
-    renderWiki();
-
-    await screen.findByRole("heading", { name: "Roadmap" });
-    await waitFor(() => {
-      expect(screen.queryByText("Loading document...")).toBeNull();
-    });
-    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
-
-    expect(toMock).toHaveBeenCalledWith({
-      kind: "extension-surface",
-      extensionId: "lens.projects",
-      extensionSurfaceId: "project-wiki",
-      params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
-      title: "Roadmap",
-    });
+    expect(readProjectDocMock).toHaveBeenCalledWith("project-1", "plans", "roadmap");
   });
 
   it("matches the Projects wiki rail with an explicit page search", async () => {
@@ -319,7 +360,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {
     listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
 
-    renderWiki();
+    renderDocument();
 
     await waitFor(() => {
       expect(listActionItemsMock).toHaveBeenCalled();

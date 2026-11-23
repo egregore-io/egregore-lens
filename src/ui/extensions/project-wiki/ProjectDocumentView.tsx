@@ -1,0 +1,604 @@
+// One Control Center document as Lens reads it: the header, the rendered
+// Markdown with its links, and (for plans) the comment rail beside it.
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Link as LinkIcon,
+  MessageSquare,
+  Pin,
+  Reply,
+  X,
+} from "lucide-react";
+import { Button } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
+import {
+  AssistantMarkdown,
+  createActionItem,
+  listActionItems,
+  surfaceUserActionError,
+  updateActionItem,
+  type ProjectDoc,
+  type ProjectDocSummary,
+  type ProjectPlanComment,
+  type ProjectPlanCommentsResult,
+} from "@/ui/extensions/host";
+import {
+  buildPlanCommentActionItem,
+  formatDocDate as formatDate,
+  planCommentActionId,
+} from "./planCommentStore";
+import { markdownWithWikiLinks, type ProjectWikiKind } from "./projectWikiModel";
+
+export type WikiCommentState = {
+  result: ProjectPlanCommentsResult | null;
+  loading: boolean;
+  error: string;
+  submitting: string;
+};
+export type PendingCommentSelection = {
+  quote: string;
+  quoteOffset: number | null;
+  anchor: string;
+  top: number;
+  left: number;
+};
+
+export function ProjectDocumentView({
+  commentState,
+  doc,
+  error,
+  lookup,
+  onCreateComment,
+  onFollowWikiLink,
+  onReplyComment,
+  onResolveComment,
+  projectId,
+}: {
+  commentState: WikiCommentState;
+  doc: ProjectDoc | null;
+  error: string;
+  lookup: Map<string, { kind: ProjectWikiKind; doc: ProjectDocSummary }>;
+  onCreateComment: (selection: PendingCommentSelection, body: string) => void;
+  /** Open a linked document (in its own tab). */
+  onFollowWikiLink: (target: string) => void;
+  onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
+  onResolveComment: (commentId: string) => void;
+  projectId: string;
+}) {
+  const frameRef = useRef<HTMLElement | null>(null);
+  const markdownRef = useRef<HTMLDivElement | null>(null);
+  const [pendingSelection, setPendingSelection] =
+    useState<PendingCommentSelection | null>(null);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [selectedCommentId, setSelectedCommentId] = useState("");
+  const comments = commentState.result?.comments ?? [];
+  const openComments = comments.filter((comment) => !comment.resolved && !comment.drifted);
+  const driftedComments = comments.filter((comment) => !comment.resolved && comment.drifted);
+  const resolvedCount = comments.filter((comment) => comment.resolved).length;
+
+  useEffect(() => {
+    if (!doc || doc.kind !== "plans") return;
+    return installCommentHighlights(markdownRef.current, openComments);
+  }, [doc, openComments]);
+
+  useEffect(() => {
+    setPendingSelection(null);
+    setCommentDraft("");
+    setSelectedCommentId("");
+  }, [doc?.slug]);
+
+  useEffect(() => {
+    if (!doc || doc.kind !== "plans" || !commentState.result) return;
+    const openCount = commentState.result.open_count;
+    const actionId = planCommentActionId(projectId, doc.slug);
+    void listActionItems()
+      .then(({ items }) => {
+        const existing = items.find((item) => item.id === actionId);
+        if (openCount > 0) {
+          const next = buildPlanCommentActionItem({ doc, openCount, projectId });
+          if (existing) {
+            return updateActionItem(actionId, {
+              title: next.title,
+              description: next.description,
+              status: "todo",
+              completedAt: null,
+              linkedFile: next.linkedFile,
+              metadata: next.metadata,
+              updatedAt: Date.now(),
+            });
+          }
+          return createActionItem(next);
+        }
+        if (existing && existing.status !== "done") {
+          return updateActionItem(actionId, {
+            status: "done",
+            completedAt: Date.now(),
+            metadata: {
+              ...existing.metadata,
+              open_comments: 0,
+            },
+            updatedAt: Date.now(),
+          });
+        }
+        return null;
+      })
+      .catch((err) => {
+        surfaceUserActionError(err, {
+          action: "plan-comment.action-sync",
+          area: "project-wiki",
+          details: {
+            open_count: openCount,
+            project_id: projectId,
+            slug: doc.slug,
+          },
+          message: "Could not sync plan comments to Action Board.",
+        });
+      });
+  }, [commentState.result, doc, projectId]);
+
+  if (error) return <div className="lens-project-wiki-error">{error}</div>;
+  if (!doc) {
+    return (
+      <LoadingPlaceholder
+        className="lens-project-wiki-empty"
+        label="Loading document..."
+      />
+    );
+  }
+  const commentsEnabled = doc.kind === "plans";
+  const authoringEnabled =
+    commentsEnabled && String(doc.status || "").toLowerCase() === "draft";
+  const captureSelection = () => {
+    if (!authoringEnabled) return;
+    const selection = readDocCommentSelection(
+      markdownRef.current,
+      frameRef.current,
+      doc,
+    );
+    setPendingSelection(selection);
+    if (selection) setCommentDraft("");
+  };
+  const submitComment = () => {
+    if (!pendingSelection || !commentDraft.trim()) return;
+    onCreateComment(pendingSelection, commentDraft);
+    setPendingSelection(null);
+    setCommentDraft("");
+  };
+  const pinComment = (comment: ProjectPlanComment) => {
+    setSelectedCommentId(comment.id);
+    scrollToCommentQuote(markdownRef.current, comment.quote);
+  };
+
+  return (
+    <article ref={frameRef} className="lens-project-wiki-doc">
+      <header className="lens-project-wiki-doc-header">
+        <span className="lens-project-wiki-path">
+          {doc.kind}/{doc.slug}.md
+        </span>
+        <h2>{doc.title}</h2>
+        <div className="lens-project-wiki-chips">
+          {[
+            doc.status,
+            doc.importance,
+            doc.owner,
+            doc.repo,
+          ].filter(Boolean).map((value) => (
+            <span key={value} className="lens-project-wiki-chip">
+              {value}
+            </span>
+          ))}
+        </div>
+        {commentsEnabled ? (
+          <div className="lens-project-wiki-comment-meta" aria-live="polite">
+            <span>
+              Round {commentState.result?.round ?? 1}
+            </span>
+            <span>
+              {commentState.result?.open_count ?? 0} open
+            </span>
+            {driftedComments.length ? (
+              <span data-tone="warning">{driftedComments.length} drifted</span>
+            ) : null}
+            {resolvedCount ? <span>{resolvedCount} resolved</span> : null}
+          </div>
+        ) : null}
+      </header>
+      <div
+        className="lens-project-wiki-doc-layout"
+        data-comments={commentsEnabled ? "true" : "false"}
+      >
+        <div className="lens-project-wiki-doc-reader">
+          {authoringEnabled && pendingSelection ? (
+            <button
+              className="lens-project-wiki-floating-comment"
+              style={{
+                left: `${pendingSelection.left}px`,
+                top: `${pendingSelection.top}px`,
+              }}
+              type="button"
+              onClick={() => setCommentDraft((current) => current || "")}
+            >
+              <MessageSquare className="lens-project-wiki-button-icon" />
+              Comment
+            </button>
+          ) : null}
+          <div
+            ref={markdownRef}
+            className="markdown-body lens-render-md lens-project-wiki-markdown"
+            onKeyUp={captureSelection}
+            onMouseUp={captureSelection}
+          >
+            <AssistantMarkdown
+              content={markdownWithWikiLinks(doc.body)}
+              components={{
+                a({ href, children }) {
+                  const target = wikiHrefTarget(href);
+                  if (!target) {
+                    return <a href={href}>{children}</a>;
+                  }
+                  const resolved = lookup.has(target);
+                  return (
+                    <button
+                      className="lens-project-wiki-link"
+                      data-resolved={resolved ? "true" : "false"}
+                      type="button"
+                      title={resolved ? "Open linked document" : "Not written yet"}
+                      onClick={() => {
+                        if (resolved) onFollowWikiLink(target);
+                      }}
+                    >
+                      {children}
+                    </button>
+                  );
+                },
+              }}
+            />
+          </div>
+        </div>
+        {commentsEnabled ? (
+          <PlanCommentRail
+            authoringEnabled={authoringEnabled}
+            commentDraft={commentDraft}
+            commentState={commentState}
+            driftedComments={driftedComments}
+            onCancelDraft={() => {
+              setPendingSelection(null);
+              setCommentDraft("");
+            }}
+            onChangeDraft={setCommentDraft}
+            onPinComment={pinComment}
+            onReplyComment={onReplyComment}
+            onResolveComment={onResolveComment}
+            onSubmitDraft={submitComment}
+            openComments={openComments}
+            pendingSelection={pendingSelection}
+            selectedCommentId={selectedCommentId}
+          />
+        ) : null}
+      </div>
+      <footer className="lens-project-wiki-footer">
+        <div className="lens-project-wiki-links">
+          <LinkIcon className="lens-project-wiki-button-icon" />
+          {doc.wikilinks.length ? (
+            doc.wikilinks.map((target) => {
+              const resolved = lookup.get(target);
+              return (
+                <button
+                  key={target}
+                  className="lens-project-wiki-footer-link"
+                  data-resolved={resolved ? "true" : "false"}
+                  type="button"
+                  title={resolved ? "Open linked doc" : "Not written yet"}
+                  onClick={() => {
+                    if (resolved) onFollowWikiLink(target);
+                  }}
+                >
+                  {resolved?.doc.title ?? target}
+                </button>
+              );
+            })
+          ) : (
+            <span>No links</span>
+          )}
+        </div>
+        <span>Updated {formatDate(doc.updated_at)}</span>
+      </footer>
+    </article>
+  );
+}
+
+function PlanCommentRail({
+  authoringEnabled,
+  commentDraft,
+  commentState,
+  driftedComments,
+  onCancelDraft,
+  onChangeDraft,
+  onPinComment,
+  onReplyComment,
+  onResolveComment,
+  onSubmitDraft,
+  openComments,
+  pendingSelection,
+  selectedCommentId,
+}: {
+  authoringEnabled: boolean;
+  commentDraft: string;
+  commentState: WikiCommentState;
+  driftedComments: ProjectPlanComment[];
+  onCancelDraft: () => void;
+  onChangeDraft: (value: string) => void;
+  onPinComment: (comment: ProjectPlanComment) => void;
+  onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
+  onResolveComment: (commentId: string) => void;
+  onSubmitDraft: () => void;
+  openComments: ProjectPlanComment[];
+  pendingSelection: PendingCommentSelection | null;
+  selectedCommentId: string;
+}) {
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const updateReplyDraft = (commentId: string, value: string) => {
+    setReplyDrafts((current) => ({ ...current, [commentId]: value }));
+  };
+  const submitReply = (commentId: string) => {
+    const body = replyDrafts[commentId] ?? "";
+    if (!body.trim()) return;
+    void Promise.resolve(onReplyComment(commentId, body)).then((succeeded) => {
+      if (succeeded === false) return;
+      setReplyDrafts((current) => ({ ...current, [commentId]: "" }));
+    });
+  };
+
+  return (
+    <aside className="lens-project-wiki-comments" aria-label="Plan comments">
+      <div className="lens-project-wiki-comments-header">
+        <span>
+          <MessageSquare className="lens-project-wiki-button-icon" />
+          Comments
+        </span>
+        <span className="lens-project-wiki-count">
+          {commentState.loading ? "loading" : `${commentState.result?.open_count ?? 0} open`}
+        </span>
+      </div>
+      {commentState.error ? (
+        <div className="lens-project-wiki-comment-error">{commentState.error}</div>
+      ) : null}
+      {!authoringEnabled ? (
+        <div className="lens-project-wiki-comment-empty">
+          Commenting is available only while status is draft.
+        </div>
+      ) : null}
+      {authoringEnabled && pendingSelection ? (
+        <section className="lens-project-wiki-comment-composer">
+          <div className="lens-project-wiki-comment-quote">
+            {pendingSelection.quote}
+          </div>
+          <textarea
+            className="lens-project-wiki-comment-textarea"
+            onChange={(event) => onChangeDraft(event.target.value)}
+            placeholder="Leave a comment"
+            rows={3}
+            value={commentDraft}
+          />
+          <div className="lens-project-wiki-comment-actions">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={onCancelDraft}
+            >
+              <X className="lens-project-wiki-button-icon" />
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              onClick={onSubmitDraft}
+              disabled={!commentDraft.trim() || commentState.submitting === "new"}
+            >
+              <MessageSquare className="lens-project-wiki-button-icon" />
+              Add comment
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {openComments.length ? (
+        <div className="lens-project-wiki-thread-list">
+          {openComments.map((comment) => {
+            const replyDraft = replyDrafts[comment.id] ?? "";
+            return (
+              <section
+                key={comment.id}
+                className="lens-project-wiki-thread"
+                data-selected={selectedCommentId === comment.id ? "true" : "false"}
+              >
+                <div className="lens-project-wiki-thread-head">
+                  <button
+                    className="lens-project-wiki-pin"
+                    type="button"
+                    onClick={() => onPinComment(comment)}
+                  >
+                    <Pin className="lens-project-wiki-button-icon" />
+                    Pin
+                  </button>
+                  <span>Round {comment.round}</span>
+                </div>
+                {comment.quote ? (
+                  <button
+                    className="lens-project-wiki-comment-quote lens-project-wiki-comment-quote-button"
+                    type="button"
+                    onClick={() => onPinComment(comment)}
+                  >
+                    {comment.quote}
+                  </button>
+                ) : null}
+                <p>{comment.body}</p>
+                {comment.replies.length ? (
+                  <div className="lens-project-wiki-replies">
+                    {comment.replies.map((reply) => (
+                      <div key={reply.id} className="lens-project-wiki-reply">
+                        <span>{reply.author.id || reply.author.type}</span>
+                        <p>{reply.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea
+                  className="lens-project-wiki-comment-textarea"
+                  disabled={!authoringEnabled}
+                  onChange={(event) => updateReplyDraft(comment.id, event.target.value)}
+                  placeholder="Reply"
+                  rows={2}
+                  value={replyDraft}
+                />
+                <div className="lens-project-wiki-comment-actions">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => submitReply(comment.id)}
+                    disabled={
+                      !authoringEnabled ||
+                      !replyDraft.trim() ||
+                      commentState.submitting === comment.id
+                    }
+                  >
+                    <Reply className="lens-project-wiki-button-icon" />
+                    Reply
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => onResolveComment(comment.id)}
+                    disabled={commentState.submitting === comment.id}
+                  >
+                    <CheckCircle2 className="lens-project-wiki-button-icon" />
+                    Resolve
+                  </Button>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="lens-project-wiki-comment-empty">
+          {authoringEnabled
+            ? "Select plan text to start a review thread."
+            : "No open comments."}
+        </div>
+      )}
+      {driftedComments.length ? (
+        <section className="lens-project-wiki-drifted">
+          <div className="lens-project-wiki-drifted-title">
+            <AlertTriangle className="lens-project-wiki-button-icon" />
+            Drifted
+          </div>
+          {driftedComments.map((comment) => (
+            <div key={comment.id} className="lens-project-wiki-drifted-item">
+              <span>{comment.quote || "Missing quote"}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => onResolveComment(comment.id)}
+                disabled={commentState.submitting === comment.id}
+              >
+                Resolve
+              </Button>
+            </div>
+          ))}
+        </section>
+      ) : null}
+    </aside>
+  );
+}
+
+function readDocCommentSelection(
+  markdownRoot: HTMLElement | null,
+  frame: HTMLElement | null,
+  doc: ProjectDoc,
+): PendingCommentSelection | null {
+  if (!markdownRoot || !frame || typeof window === "undefined") return null;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const anchor = selection.anchorNode;
+  const focus = selection.focusNode;
+  if (
+    !anchor ||
+    !focus ||
+    !markdownRoot.contains(anchor) ||
+    !markdownRoot.contains(focus)
+  ) {
+    return null;
+  }
+  const quote = selection.toString().trim();
+  if (!quote) return null;
+  const range = selection.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+  const frameRect = frame.getBoundingClientRect();
+  const quoteOffset = doc.content.indexOf(quote);
+  return {
+    quote,
+    quoteOffset: quoteOffset >= 0 ? quoteOffset : null,
+    anchor: `selection:${quoteOffset >= 0 ? quoteOffset : Date.now()}`,
+    left: Math.max(0, rect.left - frameRect.left),
+    top: Math.max(0, rect.bottom - frameRect.top + 8),
+  };
+}
+
+function installCommentHighlights(
+  markdownRoot: HTMLElement | null,
+  comments: ProjectPlanComment[],
+) {
+  if (!markdownRoot || typeof window === "undefined") return undefined;
+  const highlightCtor = (window as typeof window & { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  const cssHighlights = (CSS as typeof CSS & {
+    highlights?: { set(name: string, value: unknown): void; delete(name: string): void };
+  }).highlights;
+  if (!highlightCtor || !cssHighlights) return undefined;
+  const ranges = comments
+    .filter((comment) => comment.quote)
+    .map((comment) => rangeForQuote(markdownRoot, comment.quote))
+    .filter((range): range is Range => Boolean(range));
+  if (!ranges.length) {
+    cssHighlights.delete("lens-project-wiki-comment-open");
+    return undefined;
+  }
+  cssHighlights.set("lens-project-wiki-comment-open", new highlightCtor(...ranges));
+  return () => {
+    cssHighlights.delete("lens-project-wiki-comment-open");
+  };
+}
+
+function rangeForQuote(markdownRoot: HTMLElement, quote: string): Range | null {
+  const ownerDocument = markdownRoot.ownerDocument;
+  const walker = ownerDocument.createTreeWalker(markdownRoot, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const text = node.textContent ?? "";
+    const offset = text.indexOf(quote);
+    if (offset >= 0) {
+      const range = ownerDocument.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + quote.length);
+      return range;
+    }
+    node = walker.nextNode();
+  }
+  return null;
+}
+
+function scrollToCommentQuote(markdownRoot: HTMLElement | null, quote: string) {
+  if (!markdownRoot || !quote) return;
+  const range = rangeForQuote(markdownRoot, quote);
+  const target = range?.startContainer.parentElement;
+  target?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+function wikiHrefTarget(href?: string) {
+  if (!href?.startsWith("lens-wiki:")) return "";
+  return decodeURIComponent(href.slice("lens-wiki:".length));
+}
+

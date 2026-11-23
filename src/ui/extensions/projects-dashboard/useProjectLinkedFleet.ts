@@ -56,6 +56,14 @@ export function projectRefreshConcerns(event: Event, projectId: string): boolean
 export function useProjectRuntimeLinks(
   projectId: string | null,
 ): readonly ProjectRuntimeLink[] {
+  return useProjectRuntimeLinkState(projectId).links;
+}
+
+/** The same links, with the re-read (for a writer that just changed them). */
+export function useProjectRuntimeLinkState(projectId: string | null): {
+  links: readonly ProjectRuntimeLink[];
+  refresh(): void;
+} {
   const runtime = useLensRuntime();
   const [state, setState] = useState<{
     projectId: string | null;
@@ -92,7 +100,7 @@ export function useProjectRuntimeLinks(
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
   }, [projectId, refresh]);
 
-  return state.projectId === projectId && projectId ? state.links : NO_LINKS;
+  return { links: state.projectId === projectId && projectId ? state.links : NO_LINKS, refresh };
 }
 
 type FleetCapture = {
@@ -282,4 +290,13 @@ function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {
 export function useProjectLinkedFleetForProject(projectId: string | null): ProjectLinkedFleet {
   const links = useProjectRuntimeLinks(projectId);
   return useProjectLinkedFleet({ projectId, links });
+}
+
+/** The rail's entry point with the links themselves (agents and channels). */
+export function useProjectLinkedFleetAndLinks(projectId: string | null): ProjectLinkedFleet & {
+  links: readonly ProjectRuntimeLink[];
+  refreshLinks(): void;
+} {
+  const { links, refresh } = useProjectRuntimeLinkState(projectId);
+  return { ...useProjectLinkedFleet({ projectId, links }), links, refreshLinks: refresh };
 }

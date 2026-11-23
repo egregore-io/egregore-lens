@@ -10,7 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectMeta, RegisteredExtension, SessionMeta } from "@/ports";
 
 vi.mock("@/ui/extensions/projects-dashboard/useProjectLinkedFleet", () => ({
-  useProjectLinkedFleetForProject: () => ({ members: [], open: vi.fn() }),
+  useProjectLinkedFleetAndLinks: () => ({ members: [], open: vi.fn(), links: [], refreshLinks: () => {} }),
+}));
+vi.mock("@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels", () => ({
+  useProjectRailAgentsChannels: () => ({ ready: false, header: null, body: null }),
 }));
 vi.mock("../projectProfileNavigation", () => ({
   useProjectProfileNavigation: () => ({ openProjectProfile: vi.fn() }),

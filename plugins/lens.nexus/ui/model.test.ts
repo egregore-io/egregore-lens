@@ -16,6 +16,10 @@ describe("harnessKind", () => {
     expect(harnessKind("some-future-harness")).toBe("other");
     expect(harnessKind(null)).toBe("other");
   });
+
+  it("knows agy (Antigravity), so neon's Fleet row no longer reads other", () => {
+    expect(harnessKind("agy")).toBe("agy");
+  });
 });
 
 describe("isLivePresence", () => {

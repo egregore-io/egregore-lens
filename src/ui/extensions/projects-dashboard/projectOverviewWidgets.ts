@@ -16,13 +16,20 @@ export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "trackers", title: "Trackers", slot: "below" },
   { id: "activity", title: "Activity", slot: "below" },
   { id: "needs-you", title: "Needs you", slot: "rail" },
-  { id: "agents", title: "Agents and channels", slot: "rail" },
+  // Lives in the Projects bar (under Fleet) since 2026-11-23; still in the
+  // Add widget tray, hidden unless a person adds it back.
+  { id: "agents", title: "Agents and channels", slot: "rail", hiddenByDefault: true },
   // Folders, repos and media: the widget id stays "repos" (stored layouts use it).
   { id: "repos", title: "Folders", slot: "rail" },
   { id: "metrics", title: "Metrics", slot: "rail" },
 ] as const);
 
 export type ProjectOverviewWidget = (typeof PROJECT_OVERVIEW_WIDGETS)[number];
+
+/** Widgets shown only once a person adds them (stored as "shown", not "hidden"). */
+export function isHiddenByDefault(id: string): boolean {
+  return PROJECT_OVERVIEW_WIDGETS.some((widget) => widget.id === id && "hiddenByDefault" in widget);
+}
 export type ProjectOverviewWidgetId = ProjectOverviewWidget["id"];
 export type ProjectOverviewSlot = ProjectOverviewWidget["slot"];
 

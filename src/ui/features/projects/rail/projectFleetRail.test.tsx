@@ -8,13 +8,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/projectFleet";
 
-const { linked, openProjectProfile } = vi.hoisted(() => ({
+const { linked, openProjectProfile, agentsChannels } = vi.hoisted(() => ({
   linked: { members: [] as ProjectFleetLinkMember[], open: vi.fn() },
   openProjectProfile: vi.fn(),
+  agentsChannels: { ready: false, header: null as unknown, body: null as unknown },
+}));
+
+vi.mock("@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels", () => ({
+  useProjectRailAgentsChannels: () => agentsChannels,
 }));
 
 vi.mock("@/ui/extensions/projects-dashboard/useProjectLinkedFleet", () => ({
-  useProjectLinkedFleetForProject: () => linked,
+  useProjectLinkedFleetAndLinks: () => ({ ...linked, links: [], refreshLinks: () => {} }),
 }));
 vi.mock("../projectProfileNavigation", () => ({
   useProjectProfileNavigation: () => ({ openProjectProfile }),
@@ -29,6 +34,7 @@ import { ProjectsRailSections } from "./ProjectsRailSections";
 
 afterEach(cleanup);
 beforeEach(() => {
+  Object.assign(agentsChannels, { ready: false, header: null, body: null });
   linked.members = [];
   linked.open.mockReset();
   openProjectProfile.mockReset();
@@ -119,7 +125,7 @@ it("keeps the empty state when there are no running sessions and no linked agent
   expect(screen.getByText("No working agents in this project.")).toBeTruthy();
 });
 
-it("lists linked agents beside running sessions without changing the running count", () => {
+it("lists linked agents beside running sessions and counts every row it lists", () => {
   linked.members = [
     member({ linkId: "l1", label: "ada", state: "online", statusLabel: "online" }),
     member({ linkId: "l2", label: "ada", state: "offline", statusLabel: "offline" }),
@@ -136,8 +142,10 @@ it("lists linked agents beside running sessions without changing the running cou
     "bo, Nexus agent, Nexus unavailable",
   ]);
   expect(rows[2]!.getAttribute("data-live")).toBe("false");
-  // The running count is the native running sessions only.
-  expect(fleetSection().textContent).toMatch(/Fleet\s*1/);
+  // The header counts what the section lists (it said 0 beside three agents);
+  // the spinner still marks the one running session.
+  expect(fleetSection().textContent).toMatch(/Fleet\s*4/);
+  expect(fleetSection().querySelector(".lens-rail-running")).not.toBeNull();
 });
 
 it("shows the provider detail instead of the declared label, and a state word only when not online", () => {
@@ -148,13 +156,30 @@ it("shows the provider detail instead of the declared label, and a state word on
   ];
   renderRail([]);
   const rows = within(screen.getByLabelText("Linked agents")).getAllByRole("button");
-  expect(rows.map((row) => row.textContent)).toEqual([
-    "trishaclaude",
-    "bocodexoffline",
-    "cyNexus agentNexus unavailable",
+  // Without a provider mark the harness is a neutral mark with its word on
+  // hover, never the word in the row (neon's row read "other").
+  expect(rows.map((row) => row.textContent)).toEqual(["trisha", "booffline", "cyNexus unavailable"]);
+  expect(rows.map((row) => row.querySelector("[data-fleet-neutral-mark]")?.getAttribute("title"))).toEqual([
+    "claude", "codex", "Nexus agent",
   ]);
   expect(rows[0]!.getAttribute("aria-label")).toBe("trisha, claude, online");
-  expect(fleetSection().textContent).toMatch(/Fleet\s*0/);
+  expect(fleetSection().textContent).toMatch(/Fleet\s*3/);
+});
+
+it("shows the project's agents and channels block, with its + and open, in place of the generic rows", () => {
+  linked.members = [member({ linkId: "l1", label: "ada" }), member({ linkId: "l2", label: "bo" })];
+  Object.assign(agentsChannels, {
+    ready: true,
+    header: <button type="button">Link agent or channel</button>,
+    body: <div data-testid="agents-channels-body">Agents · Channels</div>,
+  });
+  renderRail([session("run-1", true)]);
+  const fleet = fleetSection();
+  expect(within(fleet).getByRole("button", { name: "Link agent or channel" })).toBeTruthy();
+  expect(within(fleet).getByTestId("agents-channels-body")).toBeTruthy();
+  expect(screen.queryByLabelText("Linked agents")).toBeNull();
+  expect(screen.getByRole("button", { name: "session run-1" })).toBeTruthy();
+  expect(fleet.textContent).toMatch(/Fleet\s*3/);
 });
 
 it("shows linked agents instead of the empty state when nothing native is running", () => {

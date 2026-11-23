@@ -298,9 +298,9 @@ def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
     assert {key: payload[key] for key in ("id", "type", "seq", "content")} == {
         "id": thread.ref, "type": "file", "seq": 0, "content": "Is this still true?",
     }
-    assert (payload["path"], payload["start_line"], payload["end_line"]) == (str(doc), 3, 3)
-    assert (payload["block"], payload["anchor"], payload["quote"]) == ("paragraph", PARAGRAPH, "why we ship")
-    assert "drifted" not in payload
+    # Minimal: a one-line pointer; anchor, quote and block come from history.
+    assert payload["at"] == f"{doc}:3"
+    assert not payload.keys() & {"path", "start_line", "end_line", "block", "anchor", "quote", "drifted"}
     assert payload["reply"].endswith(f'reply {thread.ref} "<your reply>"')
     assert payload["history"].endswith(f"history {thread.ref}")
     reply = json.dumps({"type": "message-thread", "source": "file-reader",
@@ -319,11 +319,16 @@ def test_agent_reads_history_and_replies_on_a_file_comment(doc, store):
     observe(doc)
     history = cli(store["home"], "history", thread.ref)
     assert history.returncode == 0, history.stderr
-    (line,) = [json.loads(text) for text in history.stdout.splitlines()]
+    context, line = [json.loads(text) for text in history.stdout.splitlines()]
+    # The whole context once, first, with the reply command.
+    assert {key: context[key] for key in ("thread", "type", "path", "start_line", "end_line", "block", "anchor")} == {
+        "thread": thread.ref, "type": "file", "path": str(doc), "start_line": 7, "end_line": 9,
+        "block": "table", "anchor": TABLE,
+    }
+    assert context["reply"].endswith(f'reply {thread.ref} "<your reply>"')
     assert line["source"] == "file-reader" and line["speaker"] == "user"
     assert line["payload"] == {
-        "id": thread.ref, "type": "file", "seq": 0, "content": "Who owns Build now?",
-        "path": str(doc), "start_line": 7, "end_line": 9, "block": "table", "anchor": TABLE,
+        "id": thread.ref, "type": "file", "seq": 0, "content": "Who owns Build now?", "at": f"{doc}:7-9",
     }
     reply = cli(store["home"], "reply", thread.ref, "Ada still does.", who="bea")
     assert reply.returncode == 0, reply.stderr

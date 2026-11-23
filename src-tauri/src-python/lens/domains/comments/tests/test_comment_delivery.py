@@ -90,7 +90,9 @@ def test_send_without_reply_door_freezes_recipients_and_returns_exact_envelope(s
     assert not (home / "comment-reply" / "credentials").exists()
 
     s["entry"] = append(s["thread"].id, 'line 1\n"line 2" \\ ✓')
+    # Later messages stay minimal: the history command only (it prints the reply command).
     expected["payload"].update(seq=1, content=s["entry"].body)
+    del expected["payload"]["reply"]
     assert _admit(_admit_args(s)).recipients[0].message == json.dumps(
         expected, ensure_ascii=False, separators=(",", ":"),
     )

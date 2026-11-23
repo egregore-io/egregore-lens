@@ -10,7 +10,7 @@ One script beside this file: `lens_command.py`. Run it with `python3 -I`. It pri
 | Command | Does |
 |---|---|
 | `ask` | Prints an `ask-user` command: 1-4 questions, 2-4 options each, shown as one card. |
-| `thread history <id>` | Shows a Lens comment thread (`T-63/TH-1`, `TH-7`). |
+| `thread history <id>` | Shows a Lens comment thread (`T-63/TH-1`, `TH-7`): first the whole context (file, lines, quoted text, reply command), then each entry. Comment messages are kept short; read this when you need more. |
 | `thread reply <id> --who <you>` | Adds your reply (text on stdin) to that thread. |
 
 Detail and every flag: `python3 -I lens_command.py <command> --help`.

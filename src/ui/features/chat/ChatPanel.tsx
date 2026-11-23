@@ -9,6 +9,7 @@
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
 import {
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,8 +21,17 @@ import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contract
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LensChatHistory } from "./lens-copilot";
+import {
+  ChatRowRevealContext,
+  INERT_CHAT_ROW_REVEAL,
+  createChatRowReveal,
+  useChatRowReveal,
+} from "./lens-copilot/revealChatRow";
 import { ChatContractProvider } from "./chatContractContext";
 import { FooterStatusBar } from "./FooterStatusBar";
+import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
+import { ChatQuoteNavigationContext, ChatQuoteTray } from "./quotes/ChatQuoteCards";
+import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import "./chat-shell.css";
 
@@ -78,6 +88,26 @@ export function ChatPanel({
   // The transcript is occluded by the app header plus any panel header slot;
   // both are measured, never assumed.
   const topOcclusionPx = chromeTopPx + headerHeightPx;
+  // Jump-to-message requests: the pane's own channel when one is provided
+  // above (interactive elements), else one owned by this panel.
+  const inheritedReveal = useChatRowReveal();
+  const [ownReveal] = useState(createChatRowReveal);
+  const rowReveal =
+    inheritedReveal === INERT_CHAT_ROW_REVEAL ? ownReveal : inheritedReveal;
+  // Quotes taken from this transcript wait above this panel's chat bar and
+  // ride its next send (through the contract, never the composer's draft).
+  const focusComposer = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      bottomChromeRef.current
+        ?.querySelector<HTMLTextAreaElement>("textarea:not([disabled])")
+        ?.focus();
+    });
+  }, []);
+  const revealRow = useCallback(
+    (rowId: string) => rowReveal.reveal(rowId),
+    [rowReveal],
+  );
+  const chatQuotes = useChatQuotes({ contract, focusComposer, revealRow });
   const footerStatusNode = footerStatus ? (
     <FooterStatusBar
       contract={footerStatus.contract}
@@ -146,7 +176,9 @@ export function ChatPanel({
   }, []);
 
   return (
-    <ChatContractProvider contract={contract}>
+    <ChatRowRevealContext.Provider value={rowReveal}>
+    <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
+    <ChatContractProvider contract={chatQuotes.quotedContract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
       style={style}
@@ -163,15 +195,22 @@ export function ChatPanel({
         </div>
       ) : null}
       {transcriptReady ? (
-        <LensChatHistory
-          assistantMarkdownComponents={assistantMarkdownComponents}
-          assistantMarkdownTransform={assistantMarkdownTransform}
-          bottomOcclusionPx={bottomOcclusionPx}
-          className="lens-chat-shell-history"
-          contract={contract}
-          surfaceId={surfaceId}
-          topOcclusionPx={topOcclusionPx}
-        />
+        <ChatQuoteMenu
+          enabled={composer != null}
+          messageText={chatQuotes.messageText}
+          onQuote={chatQuotes.addQuote}
+          quotable={chatQuotes.quotable}
+        >
+          <LensChatHistory
+            assistantMarkdownComponents={assistantMarkdownComponents}
+            assistantMarkdownTransform={assistantMarkdownTransform}
+            bottomOcclusionPx={bottomOcclusionPx}
+            className="lens-chat-shell-history"
+            contract={contract}
+            surfaceId={surfaceId}
+            topOcclusionPx={topOcclusionPx}
+          />
+        </ChatQuoteMenu>
       ) : (
         transcriptFallback ?? null
       )}
@@ -193,6 +232,14 @@ export function ChatPanel({
           className="lens-chat-shell-bottom-chrome-inner"
           data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
         >
+          {composer != null && chatQuotes.quotes.length > 0 ? (
+            <div className="lens-chat-quote-tray-seat">
+              <ChatQuoteTray
+                onRemove={chatQuotes.removeQuote}
+                quotes={chatQuotes.quotes}
+              />
+            </div>
+          ) : null}
           {composer}
           {footerStatus?.contract.placement === "below-composer"
             ? footerStatusNode
@@ -204,6 +251,8 @@ export function ChatPanel({
       ) : null}
     </PanelSurface>
     </ChatContractProvider>
+    </ChatQuoteNavigationContext.Provider>
+    </ChatRowRevealContext.Provider>
   );
 }
 

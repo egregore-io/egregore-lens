@@ -1,0 +1,196 @@
+/* Chat quotes shard: the transcript's quote menu, the quote chips above the
+   chat bar, and the quote cards a sent message opens with. */
+
+@layer lens-features {
+  /* The transcript wrapper that owns the right-click menu adds no box. */
+  .lens-chat-quote-scope {
+    display: contents;
+  }
+
+  .lens-chat-quote-menu svg {
+    flex-shrink: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-quote-menu [data-highlighted] svg {
+    color: var(--lens-text-primary);
+  }
+
+  /* ── Chips above the chat bar ─────────────────────────────────────── */
+
+  /* Seated in the composer's own inline padding and column width, so the
+     chips line up with the chat bar card below them. */
+  .lens-chat-quote-tray-seat {
+    padding: 0 var(--lens-space-6);
+  }
+
+  .lens-chat-quote-tray {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    width: calc(100% - 2.75rem);
+    max-width: 42rem;
+    margin-inline: auto;
+  }
+
+  .lens-chat-quote-chip {
+    display: flex;
+    min-width: 0;
+    height: var(--lens-space-7);
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    border-left: 2px solid var(--lens-md-accent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 92%, transparent);
+    padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-chat-quote-chip-author {
+    flex-shrink: 0;
+    max-width: 30%;
+    overflow: hidden;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-chat-quote-chip-text {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    color: var(--lens-text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-chat-quote-chip-remove {
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-chat-quote-chip-remove:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-quote-chip-remove:focus-visible {
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 1px;
+  }
+
+  .lens-chat-quote-avatar {
+    display: inline-flex;
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lens-radius-full);
+    background: color-mix(in srgb, var(--lens-md-accent) 24%, transparent);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .lens-chat-quote-avatar[data-author-kind="human"] {
+    background: var(--lens-bg-tertiary);
+  }
+
+  /* ── Quote cards in a sent message ─────────────────────────────────── */
+
+  .lens-chat-quotes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-2);
+    white-space: normal;
+  }
+
+  .lens-chat-quote {
+    min-width: 0;
+    border-left: 2px solid var(--lens-md-accent);
+    padding: 1px 0 1px var(--lens-space-3);
+  }
+
+  .lens-chat-quote-cite {
+    display: flex;
+    min-width: 0;
+    margin-bottom: 2px;
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-chat-quote-cite-link,
+  .lens-chat-quote-cite-static {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-quote-cite-link {
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-chat-quote-cite-link:hover .lens-chat-quote-author {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .lens-chat-quote-cite-link:focus-visible {
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 2px;
+  }
+
+  .lens-chat-quote-author {
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-chat-quote-meta {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .lens-chat-quote-meta::before {
+    content: "·";
+    margin-right: var(--lens-space-1);
+  }
+
+  .lens-chat-quote-text {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+  }
+}

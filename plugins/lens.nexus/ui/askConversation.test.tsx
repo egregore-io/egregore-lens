@@ -84,3 +84,42 @@ it("takes a live transcript ask through the ordinary prompt of that exact agent"
   plugin.deactivate?.();
   expect(isSpecialChatRenderKind(NEXUS_INTERACTIVE_ELEMENT_KIND)).toBe(false);
 });
+
+it("docks an ask-user command sent in a channel and posts the answers to that channel", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const envelope = JSON.stringify({ type: "ask-user", source: "trisha", payload: { id: "ask_channel", questions: [{
+    id: "ship", header: "Ship", question: "Ship tonight?", options: [{ label: "Yes" }, { label: "Wait" }],
+  }] } });
+  const invoke = vi.fn(async (verb: string) => {
+    switch (verb) {
+      case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://gateway" };
+      case "members": return { members: [{ name: "trisha", agentId: "a_one", sessionId: "s_one", agent: "claude", presence: "online" }] };
+      case "threads": return { threads: [{ name: "general", members: ["Earl Tan", "trisha"], lastAt: 1 }] };
+      case "thread_history": return { entries: [{ from: "trisha", when: 1, summary: null, body: envelope }] };
+      case "thread_metadata": return { metadata: {} };
+      case "post": return { ok: true };
+      default: return {};
+    }
+  });
+  const surfaces = new Map<string, SurfaceRender>();
+  const ctx = {
+    manifest: { id: "lens.nexus", version: "0.0.1" },
+    backend: { invoke },
+    surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
+    commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
+    plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, events: { on: () => () => {} },
+    storage: { get: (key: string, fallback: unknown) => key === "identity" ? { name: "Earl Tan" } : fallback, set: vi.fn() },
+    chatPlane: createChatPlaneContract(), fail: vi.fn(),
+  } as unknown as PluginContext;
+  await plugin.activate(ctx);
+  const Conversation = surfaces.get("nexus-conversation")!;
+  render(<Conversation params={{ mode: "thread", target: "general" }} active updateParams={() => {}} />);
+  const dock = within(await screen.findByRole("region", { name: "Pinned interactive elements" }));
+  expect(dock.getByText("1 question from trisha")).toBeTruthy();
+  fireEvent.click(dock.getByRole("radio", { name: /Wait/ }));
+  fireEvent.click(dock.getByRole("button", { name: "Send answers" }));
+  await waitFor(() => expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1));
+  const [, posted] = invoke.mock.calls.find(([verb]) => verb === "post")! as unknown as [string, { thread: string; message: string }];
+  expect(posted.thread).toBe("general");
+  expect(parseAskUserMarker(posted.message)).toMatchObject({ kind: "answers", setId: "ask_channel", answers: { ship: "Wait" } });
+});

@@ -1041,7 +1041,8 @@ export function makeConversation(
             // A synthetic agent-viewpoint DM has no authenticated human composer.
             composer={mode === "dm" && viewAs ? undefined : (
               <>
-                {mode === "session" && <InteractiveElementDock />}
+                {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
+                <InteractiveElementDock />
                 <Composer />
               </>
             )}

@@ -11,6 +11,26 @@ export function shouldVirtualizeTurns(
   return scrollElement != null && turnCount > VIRTUALIZE_THRESHOLD;
 }
 
+/**
+ * Turns safe to mount on the non-virtualized branch.
+ *
+ * On initial mount `scrollElement` is still null until the ref callback fires
+ * synchronously during commit. When `turns.length > VIRTUALIZE_THRESHOLD`,
+ * falling through to a flat render would synchronously mount every turn in the
+ * transcript only to tear them all down on the immediate virtualized commit.
+ * Returning an empty placeholder lets the scroll container attach first so
+ * virtualization takes over before paint without freezing the main thread.
+ */
+export function flatTurnsToRender<T>(
+  turns: readonly T[],
+  scrollElement: HTMLElement | null,
+): readonly T[] {
+  if (scrollElement == null && turns.length > VIRTUALIZE_THRESHOLD) {
+    return [];
+  }
+  return turns;
+}
+
 /** Scroll state follows the rendered chat projection, not just runtime session id. */
 export function chatScrollThreadKey({
   chatId,

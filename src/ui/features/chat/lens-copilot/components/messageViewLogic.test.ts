@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   VIRTUALIZE_THRESHOLD,
   chatScrollThreadKey,
+  flatTurnsToRender,
   isNearBottom,
   measureRenderedVirtualRows,
   scheduleSettledLayoutMeasure,
@@ -16,6 +17,17 @@ describe("shouldVirtualizeTurns", () => {
     expect(shouldVirtualizeTurns(VIRTUALIZE_THRESHOLD + 1, fakeEl)).toBe(true);
     expect(shouldVirtualizeTurns(VIRTUALIZE_THRESHOLD, fakeEl)).toBe(false);
     expect(shouldVirtualizeTurns(1000, null)).toBe(false);
+  });
+});
+
+describe("flatTurnsToRender", () => {
+  it("defers large transcripts while the scroll element is not attached yet", () => {
+    const small = Array.from({ length: VIRTUALIZE_THRESHOLD }, (_, i) => i);
+    const large = Array.from({ length: VIRTUALIZE_THRESHOLD + 1 }, (_, i) => i);
+    expect(flatTurnsToRender(small, null)).toBe(small);
+    expect(flatTurnsToRender(small, fakeEl)).toBe(small);
+    expect(flatTurnsToRender(large, null)).toEqual([]);
+    expect(flatTurnsToRender(large, fakeEl)).toBe(large);
   });
 });
 

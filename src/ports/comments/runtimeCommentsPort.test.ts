@@ -691,5 +691,56 @@ describe("comments port: mapping stored rows (continued)", () => {
     expect(port.subjectKey({ ...fileSubject, projectId: undefined } as CommentSubjectInput)).toBe(
       ":docs/plan.md",
     );
+    expect(port.subjectKey({ kind: "file", path: "/repo/docs/plan.md" })).toBe("/repo/docs/plan.md");
+  });
+});
+
+describe("comments port: file-reader comments", () => {
+  const path = "/repo/docs/plan.md";
+  const placement = {
+    startLine: 9,
+    endLine: 13,
+    block: "table" as const,
+    anchor: "| Step | Owner |\n| ---- | ----- |",
+    quote: "Owner",
+  };
+
+  it("opens a file thread with only the stored placement fields and reads where it is now", async () => {
+    const thread = await port.openThread({ kind: "file", path, placement });
+    expect(wire("comments.thread_open")).toEqual([{
+      subject: { kind: "file", v: 1, path, startLine: 9, endLine: 13, block: "table",
+        anchor: placement.anchor, quote: "Owner" },
+    }]);
+    expect(thread.location).toEqual({
+      path, block: "table", anchor: placement.anchor, quote: "Owner",
+      startLine: 9, endLine: 13, placedStartLine: 9, placedEndLine: 13,
+      state: "placed", changeAlias: null,
+    });
+    const page = await port.listThreads({ kind: "file", path });
+    expect(wire("comments.threads_list").at(-1)).toMatchObject({ subject: { kind: "file", path } });
+    expect(page.threads.map(({ thread: listed }) => listed.location?.startLine)).toEqual([9]);
+  });
+
+  it("refuses a file thread without the lines it is about, before any call", async () => {
+    await expect(port.openThread({ kind: "file", path })).rejects.toMatchObject({ code: "invalid" });
+    expect(wire("comments.thread_open")).toEqual([]);
+  });
+
+  it("maps a moved anchor and a change entry into view types", async () => {
+    const opened = await port.openThread({ kind: "file", path, placement });
+    const stored = backend.comments.threads.get(opened.id)!;
+    stored.file_anchor = {
+      start_line: 12, end_line: 16, state: "drifted", change_id: "c1", change_ref: "FC-3", updated_at: 5,
+    };
+    const [{ thread }] = (await port.listThreads({ kind: "file", path })).threads;
+    expect(thread.location).toMatchObject({
+      startLine: 12, endLine: 16, placedStartLine: 9, placedEndLine: 13, state: "drifted", changeAlias: "FC-3",
+    });
+    expect(await port.observeFile(path)).toEqual({
+      path, tracked: true, exists: true, changed: false, projectId: null, change: null,
+    });
+    expect(wire("comments.file_observe")).toEqual([{ path }]);
+    await port.listFileChanges(path, { olderThan: 4, limit: 500 });
+    expect(wire("comments.file_changes_list")).toEqual([{ path, before: 4, limit: 100 }]);
   });
 });

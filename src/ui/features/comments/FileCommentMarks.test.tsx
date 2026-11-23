@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+// The reader's comment margin: a counted mark beside a block with comments,
+// an add mark on every other block, and both open the panel at the right
+// lines (crit's placement). jsdom has no layout, so positions are not tested
+// here; the running app is.
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CommentThreadView } from "@/ports/comments/CommentsPort";
+import { FileCommentMarks } from "./FileCommentMarks";
+import type { FileCommentMark } from "./useFileComments";
+
+const PATH = "/repo/docs/plan.md";
+const CONTENTS = ["# Plan", "", "Why we ship.", "", "| A | B |", "| - | - |", "| 1 | 2 |"].join("\n");
+
+function thread(alias: string, startLine: number, state: CommentThreadView["state"] = "open"): CommentThreadView {
+  return {
+    id: alias.toLowerCase(), alias, state, title: null, subjectAlias: null, entryCount: 1, createdAt: 1, closedAt: null,
+    location: {
+      path: PATH, block: "table", anchor: "| A | B |", startLine, endLine: startLine + 2,
+      placedStartLine: startLine, placedEndLine: startLine + 2, state: "placed", changeAlias: null,
+    },
+  };
+}
+
+function Doc() {
+  return (
+    <div>
+      <h1 data-source-start="1" data-source-end="1" data-block-kind="heading">Plan</h1>
+      <p data-source-start="3" data-source-end="3" data-block-kind="paragraph">Why we ship.</p>
+      <div data-source-start="5" data-source-end="7" data-block-kind="table"><table /></div>
+    </div>
+  );
+}
+
+afterEach(cleanup);
+
+describe("file comment margin", () => {
+  it("shows a counted mark for a commented block and add marks elsewhere", () => {
+    const marks: FileCommentMark[] = [
+      { thread: thread("TH-1", 5), latest: null },
+      { thread: thread("TH-2", 6), latest: null },
+      { thread: thread("TH-3", 5, "closed"), latest: null },
+    ];
+    render(
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={marks} focus={null} onFocus={() => undefined}>
+        <Doc />
+      </FileCommentMarks>,
+    );
+    const mark = screen.getByRole("button", { name: /^2 comments on this table \(L5–7\)/ });
+    expect(mark.textContent).toBe("2");
+    expect(screen.getByRole("button", { name: "Comment on this heading (L1)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Comment on this paragraph (L3)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Comment on this table/ })).toBeNull();
+  });
+
+  it("opens the panel on a block's lines, or on the mark's first open thread", () => {
+    const onFocus = vi.fn();
+    render(
+      <FileCommentMarks
+        path={PATH}
+        contents={CONTENTS}
+        marks={[{ thread: thread("TH-4", 5), latest: null }]}
+        focus={null}
+        onFocus={onFocus}
+      >
+        <Doc />
+      </FileCommentMarks>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this paragraph (L3)" }));
+    expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: "block",
+      path: PATH,
+      block: { start: 3, end: 3, kind: "paragraph" },
+      placement: { startLine: 3, endLine: 3, block: "paragraph", anchor: "Why we ship." },
+      threadAlias: undefined,
+    }));
+    fireEvent.click(screen.getByRole("button", { name: /^1 comment on this table/ }));
+    expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
+      block: { start: 5, end: 7, kind: "table" },
+      threadAlias: "TH-4",
+    }));
+  });
+
+  it("offers no add marks when comments are read-only", () => {
+    render(
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={() => undefined} readOnly>
+        <Doc />
+      </FileCommentMarks>,
+    );
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+});

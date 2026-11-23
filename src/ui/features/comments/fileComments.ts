@@ -1,0 +1,163 @@
+// File-reader comments (crit's model): where a new comment is placed, and
+// which rendered block an existing comment belongs to now.
+//
+// A source-mapped renderer marks each rendered top-level block with the
+// source lines it came from (`data-source-start`/`data-source-end`, 1-based
+// inclusive) and what it is (`data-block-kind`). Comments are placed on
+// those lines; nothing here reads a file.
+import type {
+  CommentFileBlockKind,
+  CommentFilePlacement,
+  CommentThreadView,
+} from "@/ports/comments/CommentsPort";
+
+export const SOURCE_START_ATTRIBUTE = "data-source-start";
+export const SOURCE_END_ATTRIBUTE = "data-source-end";
+export const BLOCK_KIND_ATTRIBUTE = "data-block-kind";
+export const SOURCE_BLOCK_SELECTOR = `[${SOURCE_START_ATTRIBUTE}]`;
+
+/** Stored bounds (the backend allows a little more). */
+export const ANCHOR_MAX_CHARS = 5000;
+export const QUOTE_MAX_CHARS = 1000;
+
+const BLOCK_KINDS = new Set<CommentFileBlockKind>([
+  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+]);
+
+/** One rendered block's source lines. */
+export type SourceBlock = { start: number; end: number; kind: CommentFileBlockKind };
+
+export type FileCommentFocus =
+  | {
+      kind: "block";
+      path: string;
+      block: SourceBlock;
+      /** The rendered blocks at the time, so threads map to blocks the same way. */
+      blocks: readonly SourceBlock[];
+      /** Where a new comment goes: the block, or a highlight inside it. */
+      placement: CommentFilePlacement;
+      /** Expand this thread when the panel opens. */
+      threadAlias?: string;
+    }
+  | { kind: "changes"; path: string; changeAlias?: string };
+
+export function blockKey(block: Pick<SourceBlock, "start" | "end">): string {
+  return `${block.start}-${block.end}`;
+}
+
+export function sourceLines(contents: string): string[] {
+  return contents.replace(/\r\n?/g, "\n").split("\n");
+}
+
+/** A rendered block element's source span, or null when it carries none. */
+export function readSourceBlock(element: Element): SourceBlock | null {
+  const start = Number(element.getAttribute(SOURCE_START_ATTRIBUTE));
+  const end = Number(element.getAttribute(SOURCE_END_ATTRIBUTE));
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return null;
+  const kind = element.getAttribute(BLOCK_KIND_ATTRIBUTE) as CommentFileBlockKind | null;
+  return { start, end, kind: kind && BLOCK_KINDS.has(kind) ? kind : "block" };
+}
+
+/** Lines `start`..`end` as one anchor, cut on a line boundary to fit. */
+export function anchorText(lines: readonly string[], start: number, end: number): string {
+  let out = "";
+  for (const line of lines.slice(start - 1, end)) {
+    const next = out ? `${out}\n${line}` : line;
+    if (next.length > ANCHOR_MAX_CHARS) return out || line.slice(0, ANCHOR_MAX_CHARS);
+    out = next;
+  }
+  return out;
+}
+
+/** A comment on a whole block. */
+export function blockPlacement(lines: readonly string[], block: SourceBlock): CommentFilePlacement {
+  const anchor = anchorText(lines, block.start, block.end);
+  return {
+    startLine: block.start,
+    endLine: block.end,
+    block: block.kind,
+    anchor: anchor.trim() ? anchor : `(${block.kind})`,
+  };
+}
+
+const MARKUP = /!?\[|\]\([^)]*\)|[*_`~|]|^\s*(?:#{1,6}\s|>\s?|[-+*]\s|\d+[.)]\s)/g;
+
+/** A source line as it reads when rendered, roughly: markup characters removed. */
+function plain(line: string): string {
+  return line.replace(MARKUP, "");
+}
+
+function normalise(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * A highlight: the block's lines that hold the selected words (crit stores
+ * the lines and the exact quote). Rendered text drops markup, so the search
+ * runs on the lines with markup characters removed; when the words cannot be
+ * placed on lines, the comment covers the whole block, still with its quote.
+ */
+export function selectionPlacement(
+  lines: readonly string[],
+  block: SourceBlock,
+  selected: string,
+): CommentFilePlacement {
+  const quote = selected.trim().slice(0, QUOTE_MAX_CHARS);
+  const whole = { ...blockPlacement(lines, block), ...(quote ? { quote } : {}) };
+  const needle = normalise(quote);
+  if (!needle) return whole;
+  // Each block line's normalised plain text, joined by spaces, with the line
+  // each character came from.
+  let haystack = "";
+  const lineOf: number[] = [];
+  for (let line = block.start; line <= block.end; line += 1) {
+    const text = normalise(plain(lines[line - 1] ?? ""));
+    if (!text) continue;
+    if (haystack) {
+      haystack += " ";
+      lineOf.push(line);
+    }
+    haystack += text;
+    for (let index = 0; index < text.length; index += 1) lineOf.push(line);
+  }
+  const found = haystack.indexOf(needle);
+  if (found < 0) return whole;
+  const startLine = lineOf[found] ?? block.start;
+  const endLine = lineOf[found + needle.length - 1] ?? startLine;
+  return {
+    startLine,
+    endLine,
+    block: block.kind,
+    anchor: anchorText(lines, startLine, endLine) || whole.anchor,
+    quote,
+  };
+}
+
+/** The rendered block a source line belongs to now: its own, else the next, else the last. */
+export function blockForLine<T extends Pick<SourceBlock, "start" | "end">>(
+  blocks: readonly T[],
+  line: number,
+): T | null {
+  let next: T | null = null;
+  for (const block of blocks) {
+    if (block.start <= line && line <= block.end) return block;
+    if (block.start > line && (next === null || block.start < next.start)) next = block;
+  }
+  return next ?? blocks.at(-1) ?? null;
+}
+
+/** The thread belongs to `block` (where its comment is now). */
+export function threadInBlock(
+  thread: CommentThreadView,
+  block: Pick<SourceBlock, "start" | "end">,
+  blocks: readonly Pick<SourceBlock, "start" | "end">[],
+): boolean {
+  const location = thread.location;
+  if (!location) return false;
+  const home = blockForLine(blocks, location.startLine);
+  return home !== null && home.start === block.start && home.end === block.end;
+}
+
+export function lineLabel(start: number, end: number): string {
+  return start === end ? `L${start}` : `L${start}–${end}`;
+}

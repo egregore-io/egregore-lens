@@ -24,6 +24,8 @@ import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar } from "./FileEditBar";
+import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
+import { FileCommentMarks, type FileReaderComments } from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -72,6 +74,7 @@ export function FileViewer({
   canEditFile = false,
   onSaveFile,
   userActionSessionId,
+  fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
   openPaths: readonly string[];
@@ -110,6 +113,8 @@ export function FileViewer({
   canEditFile?: boolean;
   onSaveFile?: SaveWorkspaceFile;
   userActionSessionId?: string | null;
+  /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
+  fileComments?: FileReaderComments | null;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
   const displayedFile = versionPreview?.file ?? file;
@@ -190,7 +195,12 @@ export function FileViewer({
             fileType === "html" ? (
               <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
             ) : (
-              <MarkdownFilePreview contents={displayedFile.contents} />
+              <MarkdownFilePreview
+                contents={displayedFile.contents}
+                comments={
+                  !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
+                }
+              />
             )
           ) : (
             <Suspense
@@ -576,7 +586,28 @@ function FileVersionCompare({
   );
 }
 
-function MarkdownFilePreview({ contents }: { contents: string }) {
+function MarkdownFilePreview({
+  contents,
+  comments,
+}: {
+  contents: string;
+  comments?: FileReaderComments | null;
+}) {
+  if (comments) {
+    return (
+      <FileCommentMarks
+        path={comments.path}
+        contents={contents}
+        marks={comments.marks}
+        focus={comments.focus}
+        onFocus={comments.onFocus}
+        readOnly={comments.readOnly}
+        scrollClassName="markdown-file-preview markdown-body"
+      >
+        <SourceMappedMarkdown contents={contents} />
+      </FileCommentMarks>
+    );
+  }
   return (
     <div className="markdown-file-preview markdown-body">
       <StreamdownMarkdown content={contents} plugins={{ math: katexMathPlugin }} />

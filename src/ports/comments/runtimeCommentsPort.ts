@@ -11,6 +11,7 @@ import {
   type CommentEntry,
   type CommentEntryPreview,
   type CommentEntryRecipient,
+  type CommentFileChange,
   type CommentRecipientIdentity,
   type CommentSubject,
   type CommentSubjectFilter,
@@ -24,6 +25,9 @@ import {
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentFileBlockKind,
+  type CommentFileChangeView,
+  type CommentFileLocationView,
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
@@ -47,6 +51,7 @@ const ENTRY_LIMIT_MAX = 100;
 const THREAD_LIMIT_MAX = 50;
 const ENTRIES_PAGE_MAX = 200;
 const TASK_SUMMARIES_MAX = 200;
+const FILE_CHANGES_MAX = 100;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
@@ -130,7 +135,7 @@ async function readTaskCommentThreads(runtime: CommentsRuntime, taskIds: readonl
 }
 
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads">> {
+  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads" | "observeFile" | "listFileChanges">> {
   return {
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
@@ -224,6 +229,30 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             : { state: receipt.state, detail: receipt.detail },
         );
       }),
+    observeFile: (path) =>
+      call(async () => {
+        const result = await runtime.observeFile(path);
+        return {
+          path: result.path,
+          tracked: Boolean(result.tracked),
+          exists: Boolean(result.exists),
+          changed: Boolean(result.changed),
+          projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+          change: result.change ? fileChangeView(result.change) : null,
+        };
+      }),
+    listFileChanges: (path, options = {}) =>
+      call(async () => {
+        const result = await runtime.listFileChanges(path, {
+          before: options.olderThan,
+          limit: clamp(options.limit, FILE_CHANGES_MAX),
+        });
+        return {
+          path: result.path,
+          changes: result.changes.map(fileChangeView),
+          olderChanges: result.before,
+        };
+      }),
     subscribe: (listener) => subscribeToChanges(runtime, listener),
   };
 }
@@ -238,13 +267,14 @@ export function useRuntimeCommentsPort(): CommentsPort | null {
 }
 
 function subjectKey(subject: CommentSubjectInput): string {
-  return subject.kind === "task"
-    ? subject.taskId
-    : `${subject.projectId ?? ""}:${subject.path}`;
+  if (subject.kind === "task") return subject.taskId;
+  if (subject.kind === "file") return subject.path;
+  return `${subject.projectId ?? ""}:${subject.path}`;
 }
 
 function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
   if (subject.kind === "task") return { kind: "task", taskId: subject.taskId };
+  if (subject.kind === "file") return { kind: "file", path: subject.path };
   return subject.projectId === undefined
     ? { kind: "file_range", path: subject.path }
     : { kind: "file_range", projectId: subject.projectId, path: subject.path };
@@ -252,6 +282,20 @@ function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
 
 function wireSubject(subject: CommentSubjectInput): CommentSubject {
   if (subject.kind === "task") return { kind: "task", v: 1, taskId: subject.taskId };
+  if (subject.kind === "file") {
+    const placement = subject.placement;
+    if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");
+    return {
+      ...definedOnly({ quote: placement.quote, projectId: subject.projectId }),
+      kind: "file",
+      v: 1,
+      path: subject.path,
+      startLine: placement.startLine,
+      endLine: placement.endLine,
+      block: placement.block,
+      anchor: placement.anchor,
+    };
+  }
   // Only the stored fields, and only those given: the backend refuses unknown
   // fields, so display-only hints never reach it.
   const { kind: _kind, range, ...rest } = subject;
@@ -272,7 +316,7 @@ function definedOnly<T extends object>(value: T): T {
 }
 
 function threadView(thread: CommentThread): CommentThreadView {
-  return {
+  const view: CommentThreadView = {
     id: thread.id,
     alias: thread.ref,
     state: thread.state === "closed" ? "closed" : "open",
@@ -281,6 +325,66 @@ function threadView(thread: CommentThread): CommentThreadView {
     entryCount: typeof thread.entry_count === "number" ? thread.entry_count : 0,
     createdAt: thread.created_at,
     closedAt: thread.closed_at ?? null,
+  };
+  const location = thread.subject_kind === "file" ? fileLocationView(thread) : null;
+  return location ? { ...view, location } : view;
+}
+
+const FILE_BLOCKS = new Set<CommentFileBlockKind>([
+  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+]);
+
+function lineNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+/** A file thread's placement (its subject) and where it is now (its anchor row). */
+function fileLocationView(thread: CommentThread): CommentFileLocationView | null {
+  const subject = thread.subject as Record<string, unknown>;
+  const path = typeof subject.path === "string" ? subject.path : null;
+  const placedStart = lineNumber(subject.startLine);
+  const placedEnd = lineNumber(subject.endLine);
+  const anchor = typeof subject.anchor === "string" ? subject.anchor : null;
+  if (!path || placedStart === null || placedEnd === null || anchor === null) return null;
+  const block = typeof subject.block === "string" && FILE_BLOCKS.has(subject.block as CommentFileBlockKind)
+    ? (subject.block as CommentFileBlockKind)
+    : "block";
+  const now = thread.file_anchor ?? null;
+  const startLine = lineNumber(now?.start_line) ?? placedStart;
+  const endLine = Math.max(startLine, lineNumber(now?.end_line) ?? placedEnd);
+  const state = now?.state === "edited" || now?.state === "drifted" ? now.state : "placed";
+  return {
+    path,
+    block,
+    anchor,
+    ...(typeof subject.quote === "string" && subject.quote ? { quote: subject.quote } : {}),
+    startLine,
+    endLine,
+    placedStartLine: placedStart,
+    placedEndLine: placedEnd,
+    state,
+    changeAlias: typeof now?.change_ref === "string" ? now.change_ref : null,
+  };
+}
+
+function fileChangeView(change: CommentFileChange): CommentFileChangeView {
+  return {
+    id: change.id,
+    alias: change.ref,
+    path: change.path,
+    changedAt: change.changed_at,
+    author: typeof change.author === "string" && change.author ? change.author : null,
+    added: change.added,
+    removed: change.removed,
+    diff: String(change.diff ?? ""),
+    truncated: Boolean(change.truncated),
+    moved: (Array.isArray(change.moved) ? change.moved : []).map((item) => ({
+      threadId: item.thread_id,
+      threadAlias: item.thread_ref,
+      state: item.state === "edited" || item.state === "drifted" ? item.state : "placed",
+      fromLines: [item.from_start, item.from_end],
+      toLines: [item.to_start, item.to_end],
+    })),
   };
 }
 

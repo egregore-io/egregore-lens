@@ -14,6 +14,10 @@ export type StreamdownMarkdownProps = {
   components?: AssistantMarkdownComponents;
   content: string;
   plugins?: ComponentProps<typeof Streamdown>["plugins"];
+  /** `false` for complete documents: no incomplete-markdown repair, so blocks are the source verbatim. */
+  parseIncompleteMarkdown?: boolean;
+  /** Wraps each rendered block (a file reader maps blocks to source lines). */
+  BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
@@ -42,6 +46,8 @@ export default function StreamdownMarkdown({
   components,
   content,
   plugins,
+  parseIncompleteMarkdown,
+  BlockComponent,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
   return (
@@ -49,6 +55,8 @@ export default function StreamdownMarkdown({
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
+      {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
+      {...(BlockComponent ? { BlockComponent } : {})}
     >
       {markdownContent}
     </Streamdown>

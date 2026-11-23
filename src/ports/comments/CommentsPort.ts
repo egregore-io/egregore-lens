@@ -18,13 +18,104 @@ export type CommentRange = {
   endColumn?: number;
 };
 
+/** What a file-reader comment points at. */
+export type CommentFileBlockKind =
+  | "paragraph"
+  | "heading"
+  | "list"
+  | "table"
+  | "code"
+  | "image"
+  | "blockquote"
+  | "html"
+  | "rule"
+  | "math"
+  | "block";
+
+/**
+ * Where a new file comment is placed (crit's model): 1-based inclusive
+ * source lines, the full source text of those lines (`anchor`) and, for a
+ * highlight, the exact selected words (`quote`).
+ */
+export type CommentFilePlacement = {
+  startLine: number;
+  endLine: number;
+  block: CommentFileBlockKind;
+  anchor: string;
+  quote?: string;
+};
+
+/**
+ * A file comment as it is now. `placed`: its anchor text is at these lines;
+ * `edited`: a rewritten version of it is; `drifted`: it is gone or heavily
+ * rewritten (the lines are only near where it was, `anchor` is the original).
+ */
+export type CommentFileLocationView = CommentFilePlacement & {
+  path: string;
+  state: "placed" | "edited" | "drifted";
+  /** Where it was placed. */
+  placedStartLine: number;
+  placedEndLine: number;
+  /** `FC-<n>`: the change that last edited or drifted it. */
+  changeAlias: string | null;
+};
+
+/** One comment a file change moved, edited or drifted. */
+export type CommentFileMovedView = {
+  threadId: string;
+  threadAlias: string;
+  state: CommentFileLocationView["state"];
+  fromLines: [number, number];
+  toLines: [number, number];
+};
+
+/** One observed change of a commented file. `author` only when actually known. */
+export type CommentFileChangeView = {
+  id: string;
+  /** `FC-<n>`. */
+  alias: string;
+  path: string;
+  changedAt: number;
+  author: string | null;
+  added: number;
+  removed: number;
+  /** Unified hunks of the affected lines, bounded. */
+  diff: string;
+  truncated: boolean;
+  moved: CommentFileMovedView[];
+};
+
+export type CommentFileObservationView = {
+  path: string;
+  /** The file has comment threads. */
+  tracked: boolean;
+  exists: boolean;
+  changed: boolean;
+  /** The project whose folder holds the file, when one does. */
+  projectId: string | null;
+  change: CommentFileChangeView | null;
+};
+
+export type CommentFileChangesPageView = {
+  path: string;
+  changes: CommentFileChangeView[];
+  olderChanges: number | null;
+};
+
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
  * A `file_range` is a captured reference: showing it never reads or opens the
- * file.
+ * file. A `file` subject is keyed by its absolute path; opening a thread on
+ * it needs a `placement`.
  */
 export type CommentSubjectInput =
+  | {
+      kind: "file";
+      path: string;
+      projectId?: string;
+      placement?: CommentFilePlacement;
+    }
   | {
       kind: "task";
       taskId: string;
@@ -156,6 +247,8 @@ export type CommentThreadView = {
   entryCount: number;
   createdAt: number;
   closedAt: number | null;
+  /** File-reader comments: what it points at and where it is now. */
+  location?: CommentFileLocationView | null;
 };
 
 /** A cursor to pass back for the next older page, or `null` when none is older. */
@@ -268,6 +361,16 @@ export interface CommentsPort {
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
+  /**
+   * File reader: compare a commented file on disk with its baseline; a change
+   * relocates its comments by anchor text and records one change entry.
+   */
+  observeFile?(path: string): Promise<CommentFileObservationView>;
+  /** File reader: a commented file's change entries, newest first. */
+  listFileChanges?(
+    path: string,
+    options?: { olderThan?: number; limit?: number },
+  ): Promise<CommentFileChangesPageView>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }

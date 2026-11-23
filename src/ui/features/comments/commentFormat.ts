@@ -137,7 +137,8 @@ export function subjectNoun(subject: CommentSubjectInput): string {
 }
 
 export function unavailableText(subject: CommentSubjectInput): string {
-  return subject.kind === "task"
-    ? "This task is no longer available. Its comments are read-only."
+  if (subject.kind === "task") return "This task is no longer available. Its comments are read-only.";
+  return subject.kind === "file"
+    ? "This file's comments are read-only right now."
     : "This file range is not available. Its comments are read-only.";
 }

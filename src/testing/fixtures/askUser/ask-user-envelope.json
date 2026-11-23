@@ -1,0 +1,25 @@
+{
+  "comment": "The ask-user Lens command as the agent script prints it (plugins/lens.nexus/skills/lens-commands/lens_command.py ask --source trisha --id ask_fixture1 --file <input>). The Python test checks the script still prints exactly this line; the TypeScript tests check Lens draws the same card from it as from the lens_ask_user tool call with the same input.",
+  "source": "trisha",
+  "id": "ask_fixture1",
+  "input": {
+    "questions": [
+      {
+        "header": "Deploy",
+        "question": "Ship the Control Center phase 1 candidate to Earl's window tonight?",
+        "options": [
+          { "label": "Yes (Recommended)", "description": "Tests are green and the screenshots look right" },
+          { "label": "Wait for review", "description": "Let Bob review the shared workbench change first" }
+        ]
+      },
+      {
+        "id": "next",
+        "header": "Next",
+        "question": "Which command types should phase 2 add first?",
+        "multiSelect": true,
+        "options": [{ "label": "File a report" }, { "label": "Record a decision" }, { "label": "Update a ticket" }]
+      }
+    ]
+  },
+  "envelope": "{\"type\":\"ask-user\",\"source\":\"trisha\",\"payload\":{\"id\":\"ask_fixture1\",\"questions\":[{\"header\":\"Deploy\",\"question\":\"Ship the Control Center phase 1 candidate to Earl's window tonight?\",\"options\":[{\"label\":\"Yes (Recommended)\",\"description\":\"Tests are green and the screenshots look right\"},{\"label\":\"Wait for review\",\"description\":\"Let Bob review the shared workbench change first\"}]},{\"id\":\"next\",\"header\":\"Next\",\"question\":\"Which command types should phase 2 add first?\",\"multiSelect\":true,\"options\":[{\"label\":\"File a report\"},{\"label\":\"Record a decision\"},{\"label\":\"Update a ticket\"}]}]}}"
+}

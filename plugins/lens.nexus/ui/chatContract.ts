@@ -318,7 +318,8 @@ export function buildNexusChatContract(options: {
   const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
   for (const row of options.rows) {
-    const interactive = options.mode === "session" ? options.interactive?.rowRoles.get(row.key) : undefined;
+    // Any conversation: the projection decides per mode what it draws.
+    const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole);

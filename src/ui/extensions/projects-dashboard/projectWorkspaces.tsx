@@ -64,7 +64,7 @@ function isReadOnlyTrust(level: string): boolean {
 /**
  * One linked repo or folder: its kind by icon (named), its name (never the
  * whole path: the path is in the copy button's tooltip), copy path, a
- * read-only mark when it applies, and detach: one row of the Repos widget.
+ * read-only mark when it applies, and detach: one row of the Folders widget.
  */
 export function WorkspaceChip({
   workspace,
@@ -106,8 +106,8 @@ export function WorkspaceChip({
 
 
 /**
- * The inside of the Overview's Repos widget (C44): the project's linked
- * repos and folders, one row each, and "Link repo": a typed or pasted full
+ * The inside of the Overview's Folders widget (C44): the project's linked
+ * repos and folders, one row each, and "Link folder": a typed or pasted full
  * path (Enter links, Escape cancels) or Browse, both through the one host
  * link. The widget frame draws the heading and the count.
  */
@@ -215,13 +215,13 @@ export function ProjectReposPanel({
 
   const empty = workspaces.length === 0;
   const collapsed = empty && !open;
-  const emptyMessage = linkedWorkspaces ? "No repos or folders linked." : "Repo data unavailable.";
+  const emptyMessage = linkedWorkspaces ? "No folders linked." : "Folder data unavailable.";
   const linkButton = (
     <Button
       ref={linkButtonRef}
       size={empty ? "icon-xs" : "xs"}
-      aria-label="Link repo"
-      title="Link repo"
+      aria-label="Link folder"
+      title="Link a folder: a repo, docs or media"
       variant="ghost"
       className="lens-projects-repos-link"
       onClick={() => {
@@ -230,23 +230,23 @@ export function ProjectReposPanel({
       }}
     >
       <Plus aria-hidden="true" className="lens-projects-button-icon" />
-      {!empty && "Link repo"}
+      {!empty && "Link folder"}
     </Button>
   );
   return (
     <TooltipProvider>
       <OverviewWidgetFrame
         widgetId="repos"
-        title="Repos"
+        title="Folders"
         count={linkedWorkspaces
           ? { text: String(workspaces.length), name: `${workspaces.length} linked` }
-          : { text: "—", name: "Repos unavailable" }}
+          : { text: "—", name: "Folders unavailable" }}
         emptyMessage={collapsed ? emptyMessage : undefined}
         controls={collapsed ? <>{linkButton}{control}</> : control}
       >
         <div className="lens-projects-repos">
           {!empty ? (
-            <ul className="lens-projects-repo-list" aria-label="Linked repos and folders">
+            <ul className="lens-projects-repo-list" aria-label="Linked folders">
               {workspaces.map((workspace) => (
                 <li
                   key={workspace.id}
@@ -270,7 +270,7 @@ export function ProjectReposPanel({
           {open ? (
             <form
               className="lens-projects-repos-form"
-              aria-label="Link a repo or folder"
+              aria-label="Link a folder"
               onSubmit={(event) => void submit(event)}
               onKeyDown={(event) => {
                 if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -283,7 +283,7 @@ export function ProjectReposPanel({
                 aria-label="Folder path"
                 aria-invalid={problem ? true : undefined}
                 aria-describedby={problem ? errorId : undefined}
-                placeholder="/absolute/path/to/repo"
+                placeholder="/absolute/path/to/folder"
                 spellCheck={false}
                 autoComplete="off"
                 value={path}

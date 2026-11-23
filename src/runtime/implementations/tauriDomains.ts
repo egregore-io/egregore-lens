@@ -397,6 +397,15 @@ export interface ProjectDocSummary {
   path: string;
   wikilinks: string[];
   metadata: Record<string, unknown>;
+  /** The header's date, depends_on and related (absent from older backends). */
+  date?: string | null;
+  depends_on?: string[];
+  related?: string[];
+  /** Every header key as written, in order; a list value is an array. */
+  header?: Record<string, string | string[]>;
+  /** Ticked and total Markdown task boxes in the body. */
+  checklist_done?: number;
+  checklist_total?: number;
 }
 
 export interface ProjectDoc extends ProjectDocSummary {

@@ -214,6 +214,9 @@ def _project_status_digest_payload(project_id: str) -> ProjectStatusDigestResult
                 "open_comments": int(plan.metadata.get("open_comments") or 0)
                 if isinstance(plan.metadata, dict)
                 else 0,
+                # Progress from the plan's task boxes, beside its written status.
+                "checklist_done": plan.checklist_done,
+                "checklist_total": plan.checklist_total,
             }
             for plan in plans[:8]
         ],

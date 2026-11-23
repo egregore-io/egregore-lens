@@ -692,6 +692,32 @@ test("openSurface dedupes extension surfaces by extension surface id and refresh
   });
 });
 
+test("openSurface keeps one tab per subject when the open names its dedupe params", () => {
+  const { state, ids } = mkStateWithRight();
+  const doc = (slug: string) => ({
+    extensionId: "lens.projects",
+    extensionSurfaceId: "project-document",
+    kind: "extension" as const,
+    params: { projectId: "alpha", kind: "plans", slug },
+    dedupeParams: ["projectId", "kind", "slug"],
+    placement: "tab" as const,
+    regionAffinity: "right" as const,
+    title: slug,
+  });
+  const first = openSurface(state, doc("roadmap"), ids);
+  const second = openSurface(first.state, doc("launch"), ids);
+  // A second document is a second tab; the first keeps its document.
+  assert.notEqual(second.surfaceId, first.surfaceId);
+  assert.equal(second.state.surfaces[first.surfaceId].params?.slug, "roadmap");
+  assert.equal(second.state.surfaces[second.surfaceId].params?.slug, "launch");
+  // The same document again focuses its tab rather than adding another.
+  const again = openSurface(second.state, doc("roadmap"), ids);
+  assert.equal(again.surfaceId, first.surfaceId);
+  assert.equal(again.state.activeSurfaceId, first.surfaceId);
+  assert.equal(Object.keys(again.state.surfaces).length, Object.keys(second.state.surfaces).length);
+  assert.equal("dedupeParams" in again.state.surfaces[first.surfaceId], false);
+});
+
 test("openSurface with an exclusive claim takes over the whole region", () => {
   const { state, ids } = mkStateWithRight();
   assert.ok(leaves(state.regions.right.tree).length >= 1, "right starts populated");

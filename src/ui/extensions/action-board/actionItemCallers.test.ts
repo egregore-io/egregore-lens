@@ -32,7 +32,8 @@ const ALLOWED_FILES = new Set([
 
 /** Writers with no legal seam to the store (see header). Shrink only. */
 const STOPPED_CALLERS: Record<string, readonly string[]> = {
-  "src/ui/extensions/project-wiki/ProjectWikiSurface.tsx": [
+  // The plan-comment sync moved with the document view into its own tab.
+  "src/ui/extensions/project-wiki/ProjectDocumentView.tsx": [
     "createActionItem",
     "listActionItems",
     "updateActionItem",

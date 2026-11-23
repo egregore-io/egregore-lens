@@ -68,6 +68,7 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
+import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
@@ -100,6 +101,10 @@ type DashboardWidgetEntry = {
   widget: ProjectDashboardWidgetContribution;
 };
 const dashboardStorage = createExtensionStorage("projects-dashboard");
+/** The per-project surface's name (it was the project dashboard and the wiki). */
+export const CONTROL_CENTER_TITLE = "Control Center";
+/** The Control Center's documents panel (plans, docs, reports). */
+export const DOCUMENTS_TITLE = "Documents";
 const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
 type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
 
@@ -136,6 +141,12 @@ export function ProjectsDashboardSurface({
     },
     [navigation],
   );
+  // One project's page is its Control Center; without a project it is the Projects list.
+  const surfaceTitle = projectId ? CONTROL_CENTER_TITLE : "Projects";
+  const { updateParams: updateContractParams } = contract.actions;
+  useEffect(() => {
+    if (contract.title !== surfaceTitle) updateContractParams({}, { title: surfaceTitle });
+  }, [contract.title, surfaceTitle, updateContractParams]);
   const scope: DashboardScope = projectId
     ? { kind: "project", projectId }
     : { kind: "home" };
@@ -859,7 +870,7 @@ function ProjectDashboardTabs({
     },
   };
   return (
-    <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
+    <div className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
       {tabs.map((tab, index) => (
         <button
           key={tab}
@@ -1048,6 +1059,12 @@ function openProjectWikiSurface({
   /** A plan to show (a tracker row of the Overview); none opens the plans list. */
   slug?: string;
 }): string | null {
+  // A plan opens in a tab of its own, beside the Control Center.
+  if (slug && contract.capabilities.layout.available) {
+    return contract.capabilities.layout.openSurface(
+      projectDocumentOpenInput({ projectId, kind: "plans", slug }),
+    );
+  }
   const params: PaneParams = { projectId, kind: "plans", ...(slug ? { slug } : {}) };
   const input: SurfaceOpenInput = {
     kind: "extension",
@@ -1056,7 +1073,7 @@ function openProjectWikiSurface({
     params,
     placement: "tab",
     regionAffinity: "right",
-    title: "Project Wiki",
+    title: DOCUMENTS_TITLE,
   };
   if (contract.capabilities.layout.available) {
     return contract.capabilities.layout.openSurface(input);
@@ -1064,7 +1081,7 @@ function openProjectWikiSurface({
   return fallbackOpenSurface(extensionId, "project-wiki", params, {
     chrome: "inspector",
     slot: "right",
-    title: "Project Wiki",
+    title: DOCUMENTS_TITLE,
   });
 }
 
@@ -1186,13 +1203,13 @@ function ProjectHero({
     return () => observer.disconnect();
   }, [syncShortcutVisibility]);
   const shortcuts = [
-    { label: "Project Wiki", Icon: BookOpen, open: onOpenProjectWiki },
+    { label: DOCUMENTS_TITLE, Icon: BookOpen, open: onOpenProjectWiki },
     {
       label: "Coding mode", Icon: Code2, open: onOpenCodingMode,
       disabled: !codingModeAvailable,
       title: codingModeAvailable
         ? "Open Coding Mode for this project"
-        : "Attach a repo or folder before opening Coding Mode",
+        : "Link a folder before opening Coding Mode",
     },
   ];
 

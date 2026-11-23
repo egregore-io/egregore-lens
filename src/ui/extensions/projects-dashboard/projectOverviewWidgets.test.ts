@@ -21,7 +21,7 @@ describe("project Overview widgets", () => {
     expect(projectOverviewSlotWidgets("rail").map((widget) => widget.title)).toEqual([
       "Needs you",
       "Agents and channels",
-      "Repos",
+      "Folders",
       "Metrics",
     ]);
   });

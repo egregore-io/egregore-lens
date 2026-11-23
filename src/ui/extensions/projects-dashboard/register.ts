@@ -1,5 +1,6 @@
 import { FolderKanban } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
+import { ProjectDocumentSurface } from "../project-wiki/ProjectDocumentSurface";
 import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
 import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
@@ -11,7 +12,7 @@ export const PROJECTS_EXTENSION_META: ExtensionMeta = {
   id: "lens.projects",
   name: "Projects",
   description:
-    "Dashboard surfaces for project nerve centers, active work, sessions, and repo context.",
+    "The Projects list and each project's Control Center: its nerve center, active work, sessions and folders.",
   status: "installed",
   Icon: FolderKanban,
 };
@@ -22,7 +23,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     id: "projects-dashboard",
     label: "Projects",
     description:
-      "Home and project-detail dashboards over Lens project metadata and runtime links.",
+      "The Projects list and each project's Control Center over Lens project metadata and runtime links.",
     preferredChrome: "main",
     preferredSlot: "main",
     headerInset: "offset",
@@ -34,19 +35,30 @@ export function registerProjectsExtension(host: ExtensionHost): void {
   });
   host.surfaces.register({
     id: "project-wiki",
-    label: "Project Wiki",
+    label: "Documents",
     description:
-      "Right-region plans, docs, and reports wiki over the project nerve center.",
+      "The Control Center's documents: plans, docs and reports in the project nerve center.",
     listed: false,
     preferredChrome: "inspector",
     preferredSlot: "right",
     Render: ProjectWikiSurface,
   });
   host.surfaces.register({
+    id: "project-document",
+    label: "Document",
+    description:
+      "One Control Center document (a plan, doc or report) in its own tab.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    restorableParams: ["projectId", "kind", "slug"],
+    Render: ProjectDocumentSurface,
+  });
+  host.surfaces.register({
     id: "project-coding-files",
     label: "Files",
     description:
-      "Coding Mode left rail: selected repository picker and file filter tree.",
+      "Coding Mode left rail: selected folder picker and file filter tree.",
     listed: false,
     preferredChrome: "rail",
     preferredSlot: "left",

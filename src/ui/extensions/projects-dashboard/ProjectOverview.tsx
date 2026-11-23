@@ -58,6 +58,7 @@ import {
   type FolderLinkOutcome,
 } from "./projectWorkspaces";
 import { useProjectDependency } from "./useProjectDependency";
+import { ProgressTracker } from "../project-wiki/ProjectDocumentHeader";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
 type DashboardSessionCapability = ExtensionSurfaceRenderProps["contract"]["capabilities"]["session"];
@@ -533,6 +534,8 @@ export type ProjectTracker = Readonly<{
   title: string;
   status: string;
   openComments: number;
+  /** Ticked of total task boxes, when the plan has any. */
+  progress: { done: number; total: number } | null;
 }>;
 
 /**
@@ -545,13 +548,19 @@ export function projectTrackers(digest: ProjectStatusDigestResult | null): Proje
   const trackers: ProjectTracker[] = [];
   for (const doc of docs) {
     if (!doc || typeof doc !== "object") continue;
-    const { kind, slug, title, status, open_comments: openComments } = doc as Record<string, unknown>;
+    const {
+      kind, slug, title, status, open_comments: openComments,
+      checklist_done: done, checklist_total: total,
+    } = doc as Record<string, unknown>;
     if (kind !== "plans" || typeof slug !== "string" || !slug.trim()) continue;
     trackers.push({
       slug,
       title: typeof title === "string" && title.trim() ? title : slug,
       status: typeof status === "string" ? status : "",
       openComments: typeof openComments === "number" && openComments > 0 ? Math.floor(openComments) : 0,
+      progress: typeof total === "number" && total > 0
+        ? { done: typeof done === "number" ? Math.min(Math.max(0, done), total) : 0, total }
+        : null,
     });
   }
   return trackers;
@@ -582,7 +591,7 @@ function TrackersWidget({
             <button
               type="button"
               className="lens-projects-tracker-row"
-              title={`Open ${tracker.title} in the Project Wiki`}
+              title={`Open ${tracker.title}`}
               onClick={() => onOpenPlan(tracker.slug)}
             >
               <FileText aria-hidden="true" className="lens-projects-row-glyph" />
@@ -598,6 +607,7 @@ function TrackersWidget({
                 </span>
               ) : null}
               {tracker.status ? <span className="lens-projects-stage-chip">{tracker.status}</span> : null}
+              <ProgressTracker progress={tracker.progress} />
             </button>
           </li>
         ))}

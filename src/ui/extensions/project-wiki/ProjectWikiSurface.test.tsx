@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProjectDoc,
@@ -48,7 +48,13 @@ const {
   updateActionItemMock: vi.fn(),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
+const openTaskTabMock = vi.fn();
+
+vi.mock("@/ui/extensions/host", async () => ({
+  ...(await import("@/ui/features/references/references")),
+  MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
+    React.createElement("a", { href, "data-testid": "path-link" }, children),
+  useOpenTaskTab: () => openTaskTabMock,
   AssistantMarkdown: ({ content }: { content: string }) =>
     React.createElement("div", { "data-testid": "markdown" }, content),
   addProjectPlanComment: addProjectPlanCommentMock,
@@ -97,7 +103,23 @@ vi.mock("@/ui/extensions/host", () => ({
   useOpenExtensionSurface: () => vi.fn(),
 }));
 
+import { ProjectDocumentSurface } from "./ProjectDocumentSurface";
 import { ProjectWikiSurface } from "./ProjectWikiSurface";
+
+const openSurfaceMock = vi.fn(() => "surface-doc");
+const updateParamsMock = vi.fn();
+const updateContractParamsMock = vi.fn();
+
+function contractWith(params: Record<string, unknown> | undefined, surfaceId: string) {
+  return {
+    bus: { publish: vi.fn() },
+    identity: { surfaceId },
+    params,
+    title: "Document",
+    actions: { updateParams: updateContractParamsMock },
+    capabilities: { layout: { available: true, openSurface: openSurfaceMock } },
+  } as never;
+}
 
 const summary: ProjectDocSummary = {
   project_id: "project-1",
@@ -172,20 +194,40 @@ function renderWiki({
   return render(
     <ProjectWikiSurface
       chat={null as never}
-      contract={{
-        bus: { publish: vi.fn() },
-        identity: { surfaceId: "project-wiki:test" },
-        params: contractParams,
-      } as never}
+      contract={contractWith(contractParams, "project-wiki:test")}
       extension={{ id: "lens.projects" } as never}
       pane={{
-        params: paneParams ?? { projectId: "project-1", kind: "plans", slug: "roadmap" },
+        params: paneParams ?? { projectId: "project-1", kind: "plans" },
       } as never}
       surface={{ id: "project-wiki" } as never}
-      updateParams={vi.fn()}
+      updateParams={updateParamsMock}
     />,
   );
 }
+
+function renderDocument(params: Record<string, unknown> = { projectId: "project-1", kind: "plans", slug: "roadmap" }) {
+  return render(
+    <ProjectDocumentSurface
+      chat={null as never}
+      contract={contractWith(params, "project-document:test")}
+      extension={{ id: "lens.projects" } as never}
+      pane={{ params } as never}
+      surface={{ id: "project-document" } as never}
+      updateParams={updateParamsMock}
+    />,
+  );
+}
+
+const roadmapTab = {
+  kind: "extension",
+  extensionId: "lens.projects",
+  extensionSurfaceId: "project-document",
+  params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+  dedupeParams: ["projectId", "kind", "slug"],
+  placement: "tab",
+  regionAffinity: "right",
+  title: "Roadmap",
+};
 
 describe("ProjectWikiSurface silent-failure surfacing", () => {
   afterEach(() => {
@@ -234,15 +276,103 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
+  it("opens a document in a tab of its own and keeps the index", async () => {
+    renderWiki();
+    fireEvent.click(await screen.findByRole("button", { name: /Roadmap/ }));
+
+    expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
+    // The panel is still the index: nothing replaced it.
+    expect(screen.getByRole("searchbox", { name: "Search documents" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Roadmap/ })).toBeTruthy();
+    expect(readProjectDocMock).not.toHaveBeenCalled();
+  });
+
+  it("turns an opener's document request into a tab and stays the index", async () => {
+    renderWiki({ paneParams: { projectId: "project-1", kind: "plans", slug: "roadmap" } });
+
+    await waitFor(() => expect(openSurfaceMock).toHaveBeenCalled());
+    expect(openSurfaceMock).toHaveBeenCalledWith({ ...roadmapTab, title: "roadmap" });
+    expect(updateParamsMock).toHaveBeenCalledWith({ projectId: "project-1", kind: "plans", slug: "" });
+    expect(await screen.findByRole("button", { name: /Roadmap/ })).toBeTruthy();
+  });
+
+  it("reads the header as chips, its task boxes as progress and its headings as an outline", async () => {
+    const nerve = { ...summary, slug: "01-nerve-center", title: "Phase 1 — Nerve Center" };
+    listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({
+      project_id: "project-1",
+      kind,
+      docs: kind === "plans" ? [summary, nerve] : [],
+    }));
+    readProjectDocMock.mockResolvedValue({
+      ...doc,
+      date: "2026-11-23",
+      depends_on: ["01-nerve-center", "02-missing"],
+      related: ["T-119"],
+      header: { status: "draft", date: "2026-11-23", supersedes: "wiki-panel" },
+      checklist_done: 2,
+      checklist_total: 3,
+      body: "# Roadmap\n\nIntro\n\n## Context\n\ntext\n\n## Tasks\n\n- [x] a\n- [x] b\n- [ ] c\n",
+    });
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    // Written status, and beside it the progress its boxes give.
+    expect(screen.getByRole("img", { name: "2 of 3 tasks ticked" })).toBeTruthy();
+    expect(screen.getByTitle("date: 2026-11-23")).toBeTruthy();
+    expect(screen.getByTitle("related: T-119")).toBeTruthy();
+    expect(screen.getByText("supersedes").parentElement?.textContent).toBe("supersedes wiki-panel");
+    // A document it depends on opens in its own tab; one not written yet stays plain.
+    fireEvent.click(await screen.findByRole("button", { name: /Phase 1 — Nerve Center/ }));
+    expect(openSurfaceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionSurfaceId: "project-document",
+        params: { projectId: "project-1", kind: "plans", slug: "01-nerve-center" },
+      }),
+    );
+    expect(screen.getByTitle("depends on: 02-missing (not written yet)")).toBeTruthy();
+    // The outline lists the sections; the title is not repeated in the body.
+    expect(screen.getByRole("button", { name: "Context" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
+    expect(screen.getByTestId("markdown").textContent).not.toContain("# Roadmap");
+    expect(screen.getByTestId("markdown").textContent).toContain("Intro");
+  });
+
+  it("makes tickets and paths live: in the related line and in the text", async () => {
+    readProjectDocMock.mockResolvedValue({
+      ...doc,
+      related: ["T-119", "/home/earl/notes/recap.md", "roadmap"],
+      body: "Follows T-24 and `/home/earl/src/app.ts`; see TR-3 later.",
+    });
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    fireEvent.click(screen.getByRole("button", { name: "T-119" }));
+    expect(openTaskTabMock).toHaveBeenCalledWith("T-119");
+    expect(screen.getByTestId("path-link").getAttribute("href")).toBe("/home/earl/notes/recap.md");
+    // A related document opens in its own tab.
+    fireEvent.click(within(screen.getByTitle("related: roadmap")).getByRole("button", { name: "Roadmap" }));
+    expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
+    // The text the renderer gets: tickets and path code spans as links; other kinds left alone.
+    expect(screen.getByTestId("markdown").textContent).toBe(
+      "Follows [T-24](#lens-ref:ticket:T-24) and [`/home/earl/src/app.ts`](/home/earl/src/app.ts); see TR-3 later.",
+    );
+  });
+
+  it("names the document's tab by its title", async () => {
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    await waitFor(() =>
+      expect(updateContractParamsMock).toHaveBeenCalledWith({}, { title: "Roadmap" }),
+    );
+  });
+
   it("preserves reply drafts and surfaces failed plan-comment replies", async () => {
     replyProjectPlanCommentMock.mockRejectedValueOnce(new Error("reply bridge down"));
 
-    renderWiki();
+    renderDocument();
 
     await screen.findByPlaceholderText("Reply");
-    await waitFor(() => {
-      expect(readProjectDocMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-    });
     await waitFor(() => {
       expect(screen.queryByText("Loading document...")).toBeNull();
     });
@@ -273,33 +403,12 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
-  it("uses current contract params so stale pane params do not drop an open doc to the index", async () => {
-    renderWiki({
-      contractParams: { projectId: "project-1", kind: "plans", slug: "roadmap" },
-      paneParams: { projectId: "project-1", kind: "plans" },
-    });
+  it("reads its document from the contract's params", async () => {
+    renderDocument({ projectId: "project-1", kind: "plans", slug: "roadmap" });
 
     await screen.findByRole("heading", { name: "Roadmap" });
     await screen.findByPlaceholderText("Reply");
-    expect(screen.queryByText("No plans written yet.")).toBeNull();
-  });
-
-  it("routes Expand through canonical navigation instead of direct open plus record", async () => {
-    renderWiki();
-
-    await screen.findByRole("heading", { name: "Roadmap" });
-    await waitFor(() => {
-      expect(screen.queryByText("Loading document...")).toBeNull();
-    });
-    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
-
-    expect(toMock).toHaveBeenCalledWith({
-      kind: "extension-surface",
-      extensionId: "lens.projects",
-      extensionSurfaceId: "project-wiki",
-      params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
-      title: "Roadmap",
-    });
+    expect(readProjectDocMock).toHaveBeenCalledWith("project-1", "plans", "roadmap");
   });
 
   it("matches the Projects wiki rail with an explicit page search", async () => {
@@ -309,17 +418,17 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     });
 
     expect(await screen.findByText("Roadmap")).toBeTruthy();
-    const search = screen.getByRole("searchbox", { name: "Search wiki pages" });
+    const search = screen.getByRole("searchbox", { name: "Search documents" });
     fireEvent.change(search, { target: { value: "missing page" } });
 
     expect(screen.queryByText("Roadmap")).toBeNull();
-    expect(screen.getByText("No pages match this search.")).toBeTruthy();
+    expect(screen.getByText("No documents match this search.")).toBeTruthy();
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {
     listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
 
-    renderWiki();
+    renderDocument();
 
     await waitFor(() => {
       expect(listActionItemsMock).toHaveBeenCalled();

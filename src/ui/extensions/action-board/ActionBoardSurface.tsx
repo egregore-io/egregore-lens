@@ -788,16 +788,19 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
 export function ActionBoardTaskSurface({ contract, pane }: ExtensionSurfaceRenderProps) {
   const binding = pane.chatBinding;
   const target = taskDiscussionRefs(binding?.target);
+  // A task opened from a reference has no thread; params and binding agree on that too.
+  const paramsThread = contract.params.threadRef || undefined;
   if (binding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !target ||
-      target.taskRef !== contract.params.taskRef || target.threadRef !== contract.params.threadRef) {
+      target.taskRef !== contract.params.taskRef || target.threadRef !== paramsThread) {
     return <p role="alert">Task discussion unavailable.</p>;
   }
-  return <BoundTaskDetail key={target.taskRef + "/" + target.threadRef} {...target} contract={contract} />;
+  return <BoundTaskDetail key={target.taskRef + "/" + (target.threadRef ?? "")} {...target} contract={contract} />;
 }
 
 function BoundTaskDetail({ taskRef, threadRef, contract }: {
   taskRef: string;
-  threadRef: string;
+  /** The comment thread to select; none when the task was opened by reference. */
+  threadRef?: string;
   contract: ExtensionSurfaceRenderProps["contract"];
 }) {
   const { task, loaded } = useActionBoardTask(taskRef);

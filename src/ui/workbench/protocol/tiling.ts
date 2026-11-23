@@ -245,6 +245,13 @@ export type SurfaceOpenInput = {
   extensionId?: string;
   extensionSurfaceId?: string;
   params?: Record<string, unknown>;
+  /**
+   * Per-open: an open surface of the same kind (and extension surface) only
+   * counts as this one when these params are equal too, so one surface kind
+   * can hold several tabs (one per document) instead of one retargeted tab.
+   * Never stored on the surface.
+   */
+  dedupeParams?: readonly string[];
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
   /** How the user exits this surface when it exclusively claims a region or

@@ -25,6 +25,8 @@ import {
   stripNexusAttachmentBlock,
   type NexusAttachmentRef,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
+import { ChatMessageQuotes } from "../quotes/ChatQuoteCards";
+import { parseQuotedMessage, type ParsedChatQuote } from "../quotes/chatQuotes";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -107,7 +109,10 @@ function ChatTurnImpl({
     xmlKind: route.xmlKind,
   });
   const attachmentRefs = parseNexusAttachmentRefs(content);
-  const visibleContent = stripNexusAttachmentBlock(content);
+  // Quote blocks a message opens with render as quote cards, not Markdown.
+  const { quotes, body: visibleContent } = parseQuotedMessage(
+    stripNexusAttachmentBlock(content),
+  );
   const renderedContent = assistantMarkdownTransform
     ? assistantMarkdownTransform(visibleContent)
     : visibleContent;
@@ -130,6 +135,7 @@ function ChatTurnImpl({
       <ChatMessageItem layout="bubble-end" author={author}>
         <UserBubble
           content={visibleContent}
+          quotes={quotes}
           nexusAttachmentRefs={attachmentRefs}
           mediaRefs={imageMediaRefsFromMetadata(metadata)}
           timestamp={timestamp}
@@ -166,6 +172,7 @@ function ChatTurnImpl({
         data-terminal-status={terminalStatus ?? undefined}
         className="u-stack u-gap-1"
       >
+      <ChatMessageQuotes quotes={quotes} />
       <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
 	          <StreamingAssistantText
@@ -233,6 +240,7 @@ function StreamingAssistantText({
 
 function UserBubble({
   content,
+  quotes,
   nexusAttachmentRefs,
   mediaRefs,
   timestamp,
@@ -243,6 +251,7 @@ function UserBubble({
   onEdit,
 }: {
   content: string;
+  quotes: readonly ParsedChatQuote[];
   nexusAttachmentRefs: readonly NexusAttachmentRef[];
   mediaRefs: ChatImageMediaRef[];
   timestamp?: number | null;
@@ -259,6 +268,7 @@ function UserBubble({
       }`}
     >
       <div className="lens-chat-user-bubble">
+        <ChatMessageQuotes quotes={quotes} />
         {content ? <div className="lens-chat-user-text">{content}</div> : null}
         <NexusAttachmentCards attachments={nexusAttachmentRefs} />
         {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}

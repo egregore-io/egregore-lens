@@ -2862,4 +2862,245 @@ describe("NexusSessionStreamStore", () => {
     expect(snapshot.rows.has("m0")).toBe(false);
     expect(snapshot.rows.has("new-19")).toBe(true);
   });
+
+  it("matches single-apply semantics in applyBatch while keeping prior and post snapshots immutable", () => {
+    const batched = new NexusSessionStreamStore();
+    const single = new NexusSessionStreamStore();
+    const initial = {
+      session: "otto",
+      op: "upsert" as const,
+      sourceEventId: "ev-init",
+      row: { ...partialRow, id: "init", messageId: "init", text: "seed", when: 0 },
+    };
+    batched.apply(initial);
+    single.apply(initial);
+
+    const beforeBatched = batched.getSnapshot("otto");
+    const beforeRowsSize = beforeBatched.rows.size;
+    const beforeRevsSize = beforeBatched.rowRevisions.size;
+    const beforeSeenSize = beforeBatched.seenSourceEvents.size;
+
+    const mutations = [];
+    for (let i = 0; i < 400; i += 1) {
+      const id = `batch-${i}`;
+      mutations.push(
+        {
+          session: "otto",
+          op: "upsert" as const,
+          sourceEventId: `ev-${i}-start`,
+          row: {
+            ...partialRow,
+            id,
+            messageId: id,
+            sourceSeq: i * 3 + 1,
+            when: i + 1,
+            text: "",
+          },
+        },
+        {
+          session: "otto",
+          op: "append_text" as const,
+          rowId: id,
+          delta: `hello-${i}`,
+          sourceEventId: `ev-${i}-delta`,
+          sourceSeq: i * 3 + 2,
+        },
+        {
+          session: "otto",
+          op: "settle" as const,
+          rowId: id,
+          sourceEventId: `ev-${i}-end`,
+        },
+      );
+    }
+    mutations.push({
+      session: "otto",
+      op: "remove" as const,
+      rowId: "batch-0",
+      sourceEventId: "ev-remove-0",
+    });
+
+    const notifications = vi.fn();
+    batched.subscribe(notifications);
+    batched.applyBatch(mutations);
+    for (const m of mutations) single.apply(m);
+
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(beforeBatched.rows.size).toBe(beforeRowsSize);
+    expect(beforeBatched.rowRevisions.size).toBe(beforeRevsSize);
+    expect(beforeBatched.seenSourceEvents.size).toBe(beforeSeenSize);
+
+    const afterBatched = batched.getSnapshot("otto");
+    const afterSingle = single.getSnapshot("otto");
+    expect(afterBatched.revision).toBe(afterSingle.revision);
+    expect([...afterBatched.rows.entries()]).toEqual([...afterSingle.rows.entries()]);
+    expect([...afterBatched.rowRevisions.entries()]).toEqual([
+      ...afterSingle.rowRevisions.entries(),
+    ]);
+    expect([...afterBatched.openRowIds]).toEqual([...afterSingle.openRowIds]);
+    expect([...afterBatched.seenSourceEvents]).toEqual([
+      ...afterSingle.seenSourceEvents,
+    ]);
+
+    const postCount = afterBatched.rows.size;
+    batched.apply({
+      session: "otto",
+      op: "upsert",
+      sourceEventId: "ev-post",
+      row: { ...partialRow, id: "post", messageId: "post", text: "after", when: 999 },
+    });
+    expect(afterBatched.rows.size).toBe(postCount);
+    expect(batched.getSnapshot("otto").rows.size).toBe(postCount + 1);
+  });
+
+  it("does not record sourceEventId for early-rejected mutations during applyBatch", () => {
+    const store = new NexusSessionStreamStore();
+    store.applyBatch([
+      {
+        session: "otto",
+        op: "upsert",
+        sourceEventId: "ev-prime",
+        row: { ...partialRow, id: "m1", messageId: "m1", text: "prime", when: 1 },
+      },
+      // Missing clientMessageId -> rejected early; must NOT pollute seenSourceEvents.
+      {
+        session: "otto",
+        op: "input_ack",
+        sourceEventId: "ev-b",
+      },
+      // Corrected ACK carrying the same sourceEventId must be accepted.
+      {
+        session: "otto",
+        op: "input_ack",
+        sourceEventId: "ev-b",
+        clientMessageId: "cm-1",
+      },
+    ]);
+
+    expect(store.getSnapshot("otto").inputResults.get("cm-1")).toEqual({
+      ok: true,
+    });
+  });
+
+  it("retires canonical provenance on remove-then-reupsert inside the same applyBatch", () => {
+    const store = new NexusSessionStreamStore();
+    const rowA = { ...partialRow, id: "A", messageId: "A", text: "same text", when: 1 };
+    const pageMeta = {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      afterCursor: null,
+      headRootId: "root-1",
+      headRevision: 1,
+    };
+    store.seed("otto", [rowA], false, 0, pageMeta, true);
+
+    store.applyBatch([
+      { session: "otto", op: "remove", rowId: "A" },
+      { session: "otto", op: "upsert", row: rowA },
+    ]);
+
+    store.seed("otto", [], false, store.getSnapshot("otto").revision, pageMeta, true);
+    expect(store.getSnapshot("otto").rows.get("A")).toEqual(
+      expect.objectContaining({ id: "A", text: "same text" }),
+    );
+  });
+
+  it("retires canonical provenance on trimRows eviction-then-reupsert inside the same applyBatch", () => {
+    const store = new NexusSessionStreamStore();
+    const seededRows = Array.from({ length: SESSION_STREAM_ROW_LIMIT }, (_, i) => ({
+      ...partialRow,
+      id: `c-${i}`,
+      messageId: `c-${i}`,
+      text: `canonical-${i}`,
+      when: i + 1,
+    }));
+    const pageMeta = {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      afterCursor: null,
+      headRootId: "root-1",
+      headRevision: 1,
+    };
+    store.seed("otto", seededRows, false, 0, pageMeta, true);
+
+    // Pushing one extra row evicts c-0; re-upserting c-0 live in the same batch
+    // must treat c-0 as uncommitted live state rather than canonical.
+    store.applyBatch([
+      {
+        session: "otto",
+        op: "upsert",
+        row: {
+          ...partialRow,
+          id: "live-overflow",
+          messageId: "live-overflow",
+          text: "overflow",
+          when: SESSION_STREAM_ROW_LIMIT + 1,
+        },
+      },
+      { session: "otto", op: "upsert", row: seededRows[0] },
+    ]);
+
+    store.seed("otto", [], false, store.getSnapshot("otto").revision, pageMeta, true);
+    expect(store.getSnapshot("otto").rows.get("c-0")).toEqual(
+      expect.objectContaining({ id: "c-0", text: "canonical-0" }),
+    );
+  });
+
+  it("seals callback-held snapshots across nested applyBatch inside onQueueTerminal", () => {
+    let callbackSnapshot: ReturnType<NexusSessionStreamStore["getSnapshot"]> | null =
+      null;
+    let callbackTextAtCapture: string | undefined;
+    const store = new NexusSessionStreamStore(undefined, (laneKey) => {
+      store.applyBatch([
+        {
+          session: laneKey,
+          op: "upsert",
+          row: { ...partialRow, id: "nested", messageId: "nested", text: "start", when: 2 },
+        },
+      ]);
+      callbackSnapshot = store.getSnapshot(laneKey);
+      callbackTextAtCapture = callbackSnapshot.rows.get("nested")?.text;
+    });
+    store.bindRuntimeSession("otto", "s_otto");
+
+    store.applyBatch([
+      {
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "queue_snapshot",
+        queueSequence: 1,
+        queueRevision: 1,
+        correlationCurrent: true,
+        commands: [
+          {
+            commandId: "cmd-1",
+            clientMessageId: "cm-1",
+            sessionId: "s_otto",
+            text: "hi",
+            state: "completed",
+            sequence: 1,
+            revision: 1,
+            createdAt: 1,
+            correlationOwned: true,
+          },
+        ],
+      },
+      {
+        session: "otto",
+        op: "append_text",
+        rowId: "nested",
+        delta: " + outer",
+      },
+    ]);
+
+    expect(callbackSnapshot).not.toBeNull();
+    expect(callbackTextAtCapture).toBe("start");
+    expect(callbackSnapshot!.rows.get("nested")?.text).toBe("start");
+    expect(store.getSnapshot("otto").rows.get("nested")?.text).toBe("start + outer");
+    expect(store.getSnapshot("otto").revision).toBeGreaterThan(
+      callbackSnapshot!.revision,
+    );
+  });
 });

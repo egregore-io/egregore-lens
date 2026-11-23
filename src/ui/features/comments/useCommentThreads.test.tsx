@@ -170,16 +170,16 @@ describe("useCommentThreads: busy covers the whole operation", () => {
       .mockResolvedValueOnce({ ...thread, id: "t3", alias: "TH-3" });
     vi.mocked(a.port.appendComment).mockReturnValue(appended.promise);
     render(<CommentThreads port={a.port} subject={subjectA} />);
-    fireEvent.click(await screen.findByRole("button", { name: "New thread" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "First comment of a new thread" }), {
+    fireEvent.click(await screen.findByRole("button", { name: "New comment thread" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "First comment of a new comment thread" }), {
       target: { value: "body" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send first comment of a new comment thread" }));
     await waitFor(() => expect(a.port.appendComment).toHaveBeenCalledTimes(1));
-    const send = screen.getByRole("button", { name: "Send first comment of a new thread" }) as HTMLButtonElement;
+    const send = screen.getByRole("button", { name: "Send first comment of a new comment thread" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     fireEvent.click(send);
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "First comment of a new thread" }), {
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "First comment of a new comment thread" }), {
       key: "Enter",
       ctrlKey: true,
     });

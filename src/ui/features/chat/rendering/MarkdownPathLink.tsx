@@ -259,6 +259,11 @@ function linkifyPlainTextLocalPaths(text: string): string {
   });
 }
 
+/** An absolute local path Lens links (a file a reader can open), by the same rule as bare paths. */
+export function isLinkableLocalPath(candidate: string): boolean {
+  return shouldLinkifyBareLocalPath(candidate);
+}
+
 function shouldLinkifyBareLocalPath(candidate: string): boolean {
   if (!parseLocalFileLink({ href: candidate, text: candidate })) return false;
   return /^(?:\/home|\/tmp|\/var|\/etc|\/mnt|\/opt|\/usr|\/workspace|\/repo)\//.test(

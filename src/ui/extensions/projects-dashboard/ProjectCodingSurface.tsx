@@ -204,14 +204,14 @@ export function ProjectCodingSurface({
         params,
         placement: "tab",
         regionAffinity: "right",
-        title: "Project Wiki",
+        title: "Documents",
       });
       return;
     }
     openExtensionSurface(extension.id, "project-wiki", params, {
       chrome: "inspector",
       slot: "right",
-      title: "Project Wiki",
+      title: "Documents",
     });
   }, [contract.capabilities.layout, extension.id, openExtensionSurface, projectId]);
   const dirty = activeTabKind === "file"
@@ -905,12 +905,12 @@ export function ProjectCodingSurface({
               <Code2 className="lens-project-coding-editor-icon" />
               <h2>{loading ? "Loading plan" : "No editable plan yet"}</h2>
               <p>
-                Create or sync a Project Wiki plan to open it as the first
+                Write a plan in the project's Documents to open it as the first
                 Coding Mode tab.
               </p>
               <Button size="sm" variant="outline" onClick={openProjectWiki}>
                 <BookOpen className="lens-projects-button-icon" />
-                Open Project Wiki
+                Open Documents
               </Button>
             </div>
           )}

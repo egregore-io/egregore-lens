@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from lens.domains.comments.summary_types import TaskDiscussionSummaries
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     CommentEntriesListArgs,
@@ -11,14 +12,19 @@ from lens.schemas import (
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
     CommentEntryAppendArgs,
+    CommentFileChangesListArgs,
+    CommentFileChangesListResult,
+    CommentFileObserveArgs,
+    CommentFileObserveResult,
+    CommentLatestEntry,
     CommentReceipt,
     CommentReceiptArgs,
     CommentRecipientAddArgs,
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentReplyStatus,
     CommentTaskSummariesArgs,
-    CommentTaskSummariesResult,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadRecipient,
@@ -35,13 +41,25 @@ class CommentsService(CommandService):
     """Typed-subject comment threads. No verb edits or deletes a comment or
     writes a relayed or agent-authored comment. ``entry_admit`` admits a saved
     comment for delivery under the host's own authority and ``receipt_record``
-    records returned evidence; the backend itself sends nothing. Agent replies
-    arrive only through the local reply door (``reply_ingress``)."""
+    records returned evidence. The agent reply script appends directly to
+    the same store read by this service."""
 
     name = "comments"
 
     @register_command
-    async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> CommentTaskSummariesResult:
+    async def latest_entry_id(self, app_handle: "AppHandle") -> CommentLatestEntry:
+        """wire: comments.latest_entry_id"""
+        from lens.domains.comments.threads import latest_entry_id
+        return CommentLatestEntry(id=latest_entry_id())
+
+    @register_command
+    async def reply_status(self, app_handle: "AppHandle") -> CommentReplyStatus:
+        """wire: comments.reply_status"""
+        from lens.domains.comments.reply_ingress import reply_status
+        return reply_status()
+
+    @register_command
+    async def task_summaries(self, body: CommentTaskSummariesArgs, app_handle: "AppHandle") -> TaskDiscussionSummaries:
         """wire: comments.task_summaries"""
         from lens.domains.comments.threads import comment_task_summaries
         return comment_task_summaries(body)
@@ -111,3 +129,17 @@ class CommentsService(CommandService):
         """wire: comments.receipt_record (the provider's returned evidence)"""
         from lens.domains.comments.delivery import comment_receipt_record_impl
         return await comment_receipt_record_impl(body, app_handle)
+
+    @register_command
+    async def file_observe(self, body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:
+        """wire: comments.file_observe (the one verb that reads a commented file)"""
+        from lens.domains.comments.file_threads import comment_file_observe_impl
+        return await comment_file_observe_impl(body, app_handle)
+
+    @register_command
+    async def file_changes_list(
+        self, body: CommentFileChangesListArgs, app_handle: "AppHandle",
+    ) -> CommentFileChangesListResult:
+        """wire: comments.file_changes_list"""
+        from lens.domains.comments.file_threads import comment_file_changes_list_impl
+        return await comment_file_changes_list_impl(body, app_handle)

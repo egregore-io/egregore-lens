@@ -290,4 +290,39 @@ describe("LensMessageView autoscroll", () => {
 
     await waitFor(() => expect(geometry.scrollTop).toBe(350));
   });
+
+  it("never mounts all turns unvirtualized on first render when above the virtualization threshold", () => {
+    vi.useFakeTimers();
+    try {
+      const manyRows: Array<ChatMessage & { kind: "message" }> = Array.from(
+        { length: 200 },
+        (_, index) => ({
+          id: `m-${index}`,
+          kind: "message",
+          role: "assistant",
+          content: `Turn ${index}`,
+          timestamp: index + 1,
+        }),
+      );
+      const transform = vi.fn((content: string) => content);
+      const view = render(
+        <LensMessageView
+          assistantMarkdownTransform={transform}
+          viewModel={viewModel({
+            chatId: "large-chat",
+            messages: manyRows,
+            rows: manyRows,
+          })}
+        />,
+      );
+      expect(transform.mock.calls.length).toBeLessThan(manyRows.length);
+      expect(document.querySelectorAll(".lens-copilot__turn").length).toBeLessThan(
+        manyRows.length,
+      );
+      view.unmount();
+      vi.runOnlyPendingTimers();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

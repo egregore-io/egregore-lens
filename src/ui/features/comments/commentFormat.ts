@@ -8,10 +8,12 @@ import type {
 // read-only states, one constant each, so wording is a one-line change.
 
 /** The quiet marker for a user comment with no recorded receipt. */
-export const NOT_SENT_MARKER = "Saved here. Not sent to an agent yet.";
+export const NOT_SENT_MARKER = "not sent";
+export const NOT_SENT_TOOLTIP = "Saved here. Not sent to an agent yet.";
 
 /** Accessible name and tooltip of the verified relay icon. */
 export const RELAY_PROVENANCE_LABEL = "Sent by the agent over Nexus";
+export const SCRIPT_PROVENANCE_LABEL = "Posted with the comment thread reply script";
 
 /** Tooltip and popover title of the local reply command icon. */
 export const REPLY_DOOR_TOOLTIP = "Answered with the Lens reply command";
@@ -75,14 +77,14 @@ export function sendingWords(label: string): string {
 
 /**
  * One delivery record, in words: the recipient, the receipt's own words, then
- * the receipt (the bus message id) or the reason it was not sent.
+ * the bus message id for an accepted receipt. Diagnostics live in Details.
  */
-export function deliveryLine(recipient: CommentDeliveryView): string {
-  const words = `${recipient.recipientLabel}: ${deliveryWords(recipient.state)}`;
+export function deliveryLine(recipient: CommentDeliveryView, displayLabel: string): string {
+  const words = `${displayLabel}: ${deliveryWords(recipient.state)}`;
   if (recipient.state === "accepted_by_bus") {
     return recipient.messageId ? `${words} · ${recipient.messageId}` : words;
   }
-  return recipient.detail ? `${words} · ${recipient.detail}` : words;
+  return words;
 }
 
 /** Accessible name of the local reply command icon: the full phrase. */
@@ -105,9 +107,8 @@ export function lineRangeLabel(range: CommentRange): string {
 export function deliveryWords(state: CommentDeliveryView["state"]): string {
   switch (state) {
     case "accepted_by_bus":
-      return "Accepted by the bus";
+      return "Sent";
     case "failed":
-      return "Not sent: failed";
     case "not_sent":
       return "Not sent";
     case "unknown":
@@ -136,7 +137,8 @@ export function subjectNoun(subject: CommentSubjectInput): string {
 }
 
 export function unavailableText(subject: CommentSubjectInput): string {
-  return subject.kind === "task"
-    ? "This task is no longer available. Its comments are read-only."
+  if (subject.kind === "task") return "This task is no longer available. Its comments are read-only.";
+  return subject.kind === "file"
+    ? "This file's comments are read-only right now."
     : "This file range is not available. Its comments are read-only.";
 }

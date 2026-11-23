@@ -67,7 +67,7 @@ describe("comments port: wire arguments", () => {
     const taskIds = ["a1", ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
     const summaries = await port.listTaskSummaries([...taskIds, "a1"]);
     expect(summaries).toEqual([{
-      taskId: "a1", count: 3,
+      taskId: "a1", state: "open", count: 3,
       latest: { id: expect.any(String), createdAt: expect.any(Number), preview: "Review complete",
         author: { kind: "reply_door", id: "prism", label: "Prism" } },
     }]);
@@ -75,6 +75,81 @@ describe("comments port: wire arguments", () => {
       { task_ids: taskIds.slice(0, 200) }, { task_ids: taskIds.slice(200) },
     ]);
     expect(wire("comments.threads_list")).toHaveLength(0);
+    await port.closeThread(thread.id);
+    expect((await port.listTaskSummaries(["a1"]))[0].state).toBe("closed");
+  });
+
+  it("reads previews in one task batch, paging only tasks with several comment threads, including moved tasks", async () => {
+    const first = await port.openThread(taskSubject);
+    const body = "🪁".repeat(170);
+    await port.appendComment(first.id, "First question");
+    const reply = backend.comments.relayEntry(first.id, {
+      body, author: { type: "agent", id: "prism", label: "Prism" },
+    });
+    await port.closeThread(first.id);
+    const second = await port.openThread(taskSubject);
+    for (let i = 0; i < 50; i++) await port.openThread(taskSubject);
+    await port.openThread(fileSubject);
+
+    backend.table.set("moved", storedTask({ id: "moved", ref: "T-9", title: "Moved", egregoreProjectId: "p2" }));
+    const only = await port.openThread({ kind: "task", taskId: "moved" });
+    await port.appendComment(only.id, "Before moving");
+    backend.table.set("moved", storedTask({ id: "moved", ref: "T-9", title: "Moved", egregoreProjectId: "p1" }));
+    const rows = await port.listTaskCommentThreads(["a1", "moved", "no-discussion", "a1"]);
+
+    expect(rows).toHaveLength(53);
+    expect(rows).toContainEqual({
+      taskId: "a1", threadId: first.id, state: "closed", count: 2, createdAt: first.createdAt,
+      latest: { id: reply.id, preview: "🪁".repeat(160), createdAt: reply.created_at,
+        author: { id: "prism", label: "Prism", kind: "agent" } },
+    });
+    expect(rows).toContainEqual({
+      taskId: "a1", threadId: second.id, state: "open", count: 0, createdAt: second.createdAt, latest: null,
+    });
+    expect(rows.find((row) => row.taskId === "moved")).toMatchObject({
+      threadId: only.id, state: "open", count: 1, createdAt: only.createdAt, latest: { preview: "Before moving" },
+    });
+    expect(wire("comments.task_summaries")).toEqual([{ task_ids: ["a1", "moved", "no-discussion"] }]);
+    expect(wire("comments.threads_list")).toEqual([
+      { subject: { kind: "task", taskId: "a1" }, entry_limit: 1, thread_limit: 50 },
+      { subject: { kind: "task", taskId: "a1" }, entry_limit: 1, thread_limit: 50, threads_before: 3 },
+    ]);
+  });
+
+  it("refuses a non-advancing older-page cursor", async () => {
+    await port.openThread(taskSubject);
+    await port.openThread(taskSubject);
+    const runtime = domainCommentsRuntime();
+    const repeating = createRuntimeCommentsPort({ ...runtime, listThreads: async () => ({ threads: [], threads_before: 4 }) });
+    await expect(repeating.listTaskCommentThreads(["a1"])).rejects.toThrow(/cursor/i);
+  });
+
+  it("recovers a legacy task mark's state by its displayed entry and stays quiet when the entry is superseded", async () => {
+    await port.openThread(taskSubject);
+    const discussion = await port.openThread(taskSubject);
+    const reply = backend.comments.relayEntry(discussion.id, {
+      body: "Ready for review", author: { type: "agent", id: "prism", label: "Prism" },
+    });
+    await port.closeThread(discussion.id);
+    const runtime = domainCommentsRuntime();
+    // The pre-state wire returned only these three fields. Hold this snapshot
+    // while a later author appends between the batch and subject reads.
+    const { summaries } = await runtime.listTaskSummaries(["a1"]);
+    const legacy = createRuntimeCommentsPort({
+      ...runtime,
+      listTaskSummaries: async () => ({ summaries: summaries.map(({ task_id, count, latest }) => ({ task_id, count, latest })) }),
+    });
+    const displayed = {
+      taskId: "a1", count: 1, latest: {
+        id: reply.id, preview: "Ready for review", createdAt: reply.created_at,
+        author: { kind: "agent", id: "prism", label: "Prism" },
+      },
+    };
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "closed" }]);
+    await port.reopenThread(discussion.id);
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "open" }]);
+    await port.appendComment(discussion.id, "Reviewed");
+    expect(await legacy.listTaskSummaries(["a1"])).toEqual([{ ...displayed, state: "unknown" }]);
   });
 
   it("lists a task's threads by its key fields only, with bounded limits", async () => {
@@ -172,6 +247,19 @@ describe("comments port: wire arguments", () => {
 });
 
 describe("comments port: mapping stored rows", () => {
+  it("preserves the script speaker's name on both the entry and the discussion mark", async () => {
+    const thread = await port.openThread(taskSubject);
+    backend.comments.storeEntry(thread.id, {
+      kind: "reply", source: "local_script", body: "Checked",
+      author: { type: "agent", id: "triage", label: "triage" },
+    });
+    const [page] = (await port.listThreads(taskSubject)).threads;
+    const author = { kind: "agent", id: "triage", label: "triage" };
+    expect(page.entries[0]).toMatchObject({ provenance: "script", author, delivery: [] });
+    const [summary] = await port.listTaskSummaries(["a1"]);
+    expect(summary.latest?.author).toEqual(author);
+  });
+
   it("maps threads and entries into the UI's types with their aliases", async () => {
     const opened = await port.openThread(taskSubject);
     expect(opened).toMatchObject({
@@ -229,7 +317,7 @@ describe("comments port: mapping stored rows", () => {
     });
     backend.comments.replyDoorEntry(thread.id, {
       body: "No label captured",
-      author: { type: "agent", id: "bravo", label: "" },
+      author: { type: "agent", id: "a_unlabelled", label: "" },
       replyTo: asked.id,
       capabilityId: "capability-secret-2",
     });
@@ -237,7 +325,7 @@ describe("comments port: mapping stored rows", () => {
     expect(page.entries.map((entry) => [entry.body, entry.author, entry.provenance])).toEqual([
       ["Can you check the totals?", { kind: "user", label: "User" }, "local"],
       ["Checked", { kind: "reply_door", label: "Prism", id: "prism" }, "reply_door"],
-      ["No label captured", { kind: "reply_door", label: "bravo", id: "bravo" }, "reply_door"],
+      ["No label captured", { kind: "reply_door", label: "Agent", id: "a_unlabelled" }, "reply_door"],
     ]);
     // The capability id is a provenance reference, never view data.
     expect(JSON.stringify(page)).not.toContain("capability-secret");
@@ -430,6 +518,7 @@ describe("comments port: mapping stored rows", () => {
         threadRecipientId: added.id,
         recipientLabel: "triage",
         targetId: "a_triage",
+        recipient: coordinator,
         state: "accepted_by_bus",
         detail: "",
         messageId: "m_42",
@@ -446,7 +535,7 @@ const coordinator = {
 };
 
 describe("comments port: the send side", () => {
-  it("admits a comment for explicit recipients and maps the message, readiness and receipt state", async () => {
+  it("admits a comment for explicit recipients and maps the message and receipt state", async () => {
     const thread = await port.openThread(taskSubject);
     const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Check the redirect");
@@ -465,31 +554,35 @@ describe("comments port: the send side", () => {
     expect(recipient).toMatchObject({
       label: "triage",
       recipient: coordinator,
-      replyReady: true,
-      replyProblem: null,
       deliveryState: null,
     });
-    expect(recipient.message).toContain("Check the redirect");
-    expect(recipient.message).toContain("lens_reply.py");
+    expect(JSON.parse(recipient.message)).toEqual({
+      type: "message-thread",
+      source: "action-board",
+      payload: {
+        id: "T-4/TH-1", type: "task", seq: 0, content: "Check the redirect",
+        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-4/TH-1 "<your reply>"',
+        history: "python3 -I /test/lens_thread.py --home /test/data history T-4/TH-1",
+      },
+    });
     // No wire field and no capability id or secret crosses the port.
     expect(Object.keys(recipient).sort()).toEqual(
-      ["deliveryState", "label", "message", "recipient", "replyProblem", "replyReady", "snapshotId"].sort(),
+      ["deliveryState", "label", "message", "recipient", "snapshotId"].sort(),
     );
   });
 
-  it("says why a frozen admission cannot be answered, and never calls it ready", async () => {
+  it("returns the same message and snapshot when admission is replayed", async () => {
     const thread = await port.openThread(taskSubject);
     const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Check the redirect");
     const first = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
-    backend.comments.revokeCapabilities(entry.id);
+    backend.comments.stopReplyDoor();
 
     const again = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
 
     expect(again.replayed).toBe(true);
     expect(again.recipients[0].snapshotId).toBe(first.recipients[0].snapshotId);
-    expect(again.recipients[0].replyReady).toBe(false);
-    expect(again.recipients[0].replyProblem).toMatch(/withdrawn/);
+    expect(again.recipients[0].message).toBe(first.recipients[0].message);
   });
 
   it("records receipts with only the fields of their state", async () => {
@@ -512,19 +605,13 @@ describe("comments port: the send side", () => {
     ]);
   });
 
-  it("keeps the backend's words when admission is refused", async () => {
+  it("admits a comment with no reply listener", async () => {
+    backend.comments.stopReplyDoor();
     const thread = await port.openThread(taskSubject);
     const added = await port.addRecipient(thread.id, coordinator);
     const entry = await port.appendComment(thread.id, "Ping");
-    backend.comments.stopReplyDoor();
-
-    const refused = await port
-      .admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }])
-      .catch((error: unknown) => error);
-
-    expect(refused).toBeInstanceOf(CommentsPortError);
-    expect((refused as CommentsPortError).message).toMatch(/reply door is not running/);
-    expect((refused as CommentsPortError).code).toBe("failed");
+    const result = await port.admitForDelivery(entry.id, [{ threadRecipientId: added.id, label: "triage" }]);
+    expect(result.recipients[0].message).toContain('"content":"Ping"');
   });
 });
 
@@ -604,5 +691,56 @@ describe("comments port: mapping stored rows (continued)", () => {
     expect(port.subjectKey({ ...fileSubject, projectId: undefined } as CommentSubjectInput)).toBe(
       ":docs/plan.md",
     );
+    expect(port.subjectKey({ kind: "file", path: "/repo/docs/plan.md" })).toBe("/repo/docs/plan.md");
+  });
+});
+
+describe("comments port: file-reader comments", () => {
+  const path = "/repo/docs/plan.md";
+  const placement = {
+    startLine: 9,
+    endLine: 13,
+    block: "table" as const,
+    anchor: "| Step | Owner |\n| ---- | ----- |",
+    quote: "Owner",
+  };
+
+  it("opens a file thread with only the stored placement fields and reads where it is now", async () => {
+    const thread = await port.openThread({ kind: "file", path, placement });
+    expect(wire("comments.thread_open")).toEqual([{
+      subject: { kind: "file", v: 1, path, startLine: 9, endLine: 13, block: "table",
+        anchor: placement.anchor, quote: "Owner" },
+    }]);
+    expect(thread.location).toEqual({
+      path, block: "table", anchor: placement.anchor, quote: "Owner",
+      startLine: 9, endLine: 13, placedStartLine: 9, placedEndLine: 13,
+      state: "placed", changeAlias: null,
+    });
+    const page = await port.listThreads({ kind: "file", path });
+    expect(wire("comments.threads_list").at(-1)).toMatchObject({ subject: { kind: "file", path } });
+    expect(page.threads.map(({ thread: listed }) => listed.location?.startLine)).toEqual([9]);
+  });
+
+  it("refuses a file thread without the lines it is about, before any call", async () => {
+    await expect(port.openThread({ kind: "file", path })).rejects.toMatchObject({ code: "invalid" });
+    expect(wire("comments.thread_open")).toEqual([]);
+  });
+
+  it("maps a moved anchor and a change entry into view types", async () => {
+    const opened = await port.openThread({ kind: "file", path, placement });
+    const stored = backend.comments.threads.get(opened.id)!;
+    stored.file_anchor = {
+      start_line: 12, end_line: 16, state: "drifted", change_id: "c1", change_ref: "FC-3", updated_at: 5,
+    };
+    const [{ thread }] = (await port.listThreads({ kind: "file", path })).threads;
+    expect(thread.location).toMatchObject({
+      startLine: 12, endLine: 16, placedStartLine: 9, placedEndLine: 13, state: "drifted", changeAlias: "FC-3",
+    });
+    expect(await port.observeFile(path)).toEqual({
+      path, tracked: true, exists: true, changed: false, projectId: null, change: null,
+    });
+    expect(wire("comments.file_observe")).toEqual([{ path }]);
+    await port.listFileChanges(path, { olderThan: 4, limit: 500 });
+    expect(wire("comments.file_changes_list")).toEqual([{ path, before: 4, limit: 100 }]);
   });
 });

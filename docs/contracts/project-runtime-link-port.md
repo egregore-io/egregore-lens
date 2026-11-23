@@ -75,7 +75,7 @@ manifest:
 
 ```json
 { "id": "nexus", "contract": "lens.project-nexus", "version": 1,
-  "title": "Agents and threads", "goToLabel": "Open",
+  "title": "Agents and channels", "goToLabel": "Open",
   "runtimeLinks": { "write": ["nexus-agent", "nexus-thread"] } }
 ```
 
@@ -512,15 +512,17 @@ types in this note.
   keeps names unique and does not expose its internal thread id), so a
   thread link is `{kind: "nexus-thread", source, targetId: <exact name>,
   metadata: {label: <name>}}`.
-  - **Link control.** "Choose a thread" lists the store's current threads
-    by name (the existing store read; no new poller), sorted, leaving out
-    threads already linked to this project on the connected Gateway; a
-    filter appears above eight. "Link thread" re-reads the store at the
-    click, applies the same raw source checks as agents, refuses a thread no
-    longer listed, and makes one `add` call that is never retried. Unlink
-    follows the agent rules (stamped rows only). The Gateway-level reasons
-    (checking, not connected, unusable source) are shown once by the agent
-    control and only disable the thread control.
+  - **Link control.** The header button “Link an agent or channel” opens a
+    searchable picker with Agents and Channels sections. Each header shows its
+    matching count and stays above its own scrolling rows. Both sections start
+    open and remember their folds locally. Searching opens the results and
+    leaves an empty line and zero count for a section without matches.
+    Up and Down move through eligible rows across sections. Enter or the
+    horizontal arrows operate a focused header. Each section sorts by name.
+    Links already on this project and Gateway are checked and
+    disabled. Choosing a row closes the picker and makes one scoped `add`
+    call after rechecking the Gateway and target. Gateway failures disable
+    the button with the reason on hover.
   - **Resolution.** On the same source only, to the one listed thread whose
     name equals `target_id` exactly (never a near or case-folded name).
     Otherwise unavailable: "Linked on another Gateway", "Not on this
@@ -528,7 +530,7 @@ types in this note.
     A null source stays unresolved. The resolved row is a keyboard-reachable
     button that opens the link by ID from either its name or its member count.
     The name uses the available width and has a full-name tooltip. Unlink is
-    a separate named icon button. An unresolved or unavailable row shows the
+    in the row’s actions menu. An unresolved or unavailable row shows the
     reason on hover and offers no open action.
   - **Open.** `nexus-side-chat` with `{mode: "thread", target: <name>,
     gatewayUrl, projectId}`, the title `conversationTitle("thread", <name>)`
@@ -706,13 +708,13 @@ links that providers declare as Fleet members (for example linked agents).
   another Gateway during the read. It returns `null` when it has no backend
   door.
 
-## Comment delivery (operator send to a linked agent)
+## Comment delivery
 
-The send half of comment threads ([C39](./comment-threads.md),
-[C40](./comment-threads-ui.md)): a provider that links agents also delivers
-a Lens comment to one of them, as the operator, and answers with a receipt.
-It is a provider port on the existing project integration seam; nothing new
-is declared in the manifest.
+Action Board sends a comment to a linked agent through the existing project
+integration. The provider receives the complete C39 envelope as the body of
+an ordinary operator message and returns the bus receipt. The provider
+transports the body verbatim. The C39 encoder owns its contents.
+[C39](./comment-threads.md) · [C40](./comment-threads-ui.md)
 
 - **Binding.** `ProjectIntegrationBinding.commentDelivery?: {send(input)}`
   with `input = {link, message, idempotencyKey}` (frozen plain data) and a
@@ -753,6 +755,17 @@ is declared in the manifest.
   5xx or an acknowledgement without a message id is `unknown`. No Nexus
   daemon or Gateway change: the route, `agentId` addressing and idempotency
   keys are the Gateway's documented REST write path.
+
+The recipient runs the command embedded in the C39 envelope to post a reply
+directly to the Lens thread store. Nexus handles the outgoing DM only.
+
+The bundled Action Board names its independent task surface in
+`ProjectIntegrationContribution.taskDiscussionSurfaceId`. This host-only
+field lets the workbench accept a qualified open for that surface with
+`taskRef` and `threadRef` through the existing extension-open capability.
+The host constructs the local discussion binding for that pair. Its identity
+and reply destination survive changes to the selected board task, project
+or agent. See the [comment tile and task tab contract](./comment-threads-ui.md#sending-to-an-agent).
 
 ## Decisions source (Needs you)
 
@@ -852,8 +865,8 @@ listens to the change event itself.
   plain-text context, every option with its description and the
   recommendation (scrollable above 20rem). The card's `actions` grid area
   is empty: no write affordance of any kind. States: loading (status),
-  confirmed zero (one quiet line "Nothing needs you" and an info button
-  saying decisions cannot arrive yet), failed (alert "Couldn't read
+  confirmed zero (a single "Needs you 0" heading with "Nothing needs you"
+  and the reason decisions cannot arrive yet on hover), failed (alert "Couldn't read
   decisions." with Retry), stale (rows and the last total kept, dimmed),
   unavailable (alert "Decisions are not available in this window.").
   "+N more" is `openTotal` minus the rows of the same snapshot, plain text
@@ -876,8 +889,10 @@ through the port; Projects still imports no Action Board code.
   the same `useProjectDependency` readiness as its Overview panel and
   mounts `ProjectView` inside a `RegionErrorBoundary` (reset per project);
   without a ready contribution or a `ProjectView` it says "The Action Board
-  is not available in this window." The tab is one bounded box (the board
-  scrolls inside it, as on the surface; the page scrolls around it).
+  is not available in this window." The project page owns vertical scrolling when the columns fit. A board wider
+  than its slot scrolls on both axes within the visible height, with sticky
+  headers and a reachable horizontal scrollbar. The tab includes every card.
+  Track tabs stay on one horizontal line.
 - **Go to.** When the contribution has a `ProjectView`, the Overview
   panel's "Go to Action Board" selects the tab and hands it the panel's
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
@@ -887,13 +902,19 @@ through the port; Projects still imports no Action Board code.
   a card's title is a real disclosure button ("Open <title>" / "Close
   <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
   the task INSIDE the panel: the same detail panel as the tab (details and
-  comment threads over the same comments port), below the cards, in one
-  bounded box (`lens-project-action-panel-open`: the cards and the detail
-  scroll inside it) that returns to its size on close. One task at a time;
-  a second click, the detail's Close or Escape closes it (an Escape a
+  comment threads over the same comments port), in place under the row or
+  card that opened it: part of that row's own item (a card's own card),
+  directly after the row (the card's head), full width, later rows pushed
+  down; never after the list or in an overlay. The row is the block's
+  header (a caret turns; the region is labelled by the row's title); the
+  block's height animates open and closed (rows 0fr to 1fr,
+  `--lens-duration-standard`; none under `prefers-reduced-motion`), and once
+  open the nearest scroller keeps a visible row and the start of its detail
+  in place. When needed it reveals the first detail line while keeping the row in view. One task at a time;
+  a second click or Escape closes it (an Escape a
   control already consumed is left alone, by the panel and by the bento);
-  focus moves into the detail and back to the card. The card's status
-  select moves the task without opening it. The open task is the panel's
+  focus moves into the detail and back to the card. The card’s status
+  chip opens its keyboard-accessible move menu independently of disclosure. The open task is the panel's
   own in-memory state per project ([C37](./action-board-store.md) "Board
   instances"); while open it is also the panel's selection, so Go to opens
   the same task in the tab. Nothing here changes the tab or navigates;
@@ -915,21 +936,27 @@ through the port; Projects still imports no Action Board code.
   and calls `openProjectView()`, which selects the tab with no selection.
   The calendar itself stays on the tab: it is a month grid at least 928px
   wide with six rows of cells at least 128px high and an Unscheduled
-  column, and its items are not disclosure buttons. Board is four columns
-  (Staged, Doing, Blocked, Done), each with a stage dot (grey; red only for
-  Blocked) and its count hard right, kept apart by column rules and each
-  scrolling on its own inside a bounded box; a card is the assignee's
-  avatar (the kernel identicon of the assignee, else a neutral person
-  glyph with no word on screen), the title (a red dot before it on a
-  Blocked card), the age with a small clock, a tracker key only when there
-  is one, and the quiet status select. List is the same anatomy in rows,
-  grouped by stage in the board's order (a group label with its dot and
-  count, no stage word per row), the age hard right, for every task of the
-  panel, scrolling inside it; the collapsed form keeps a stage word per
-  row. A card's or row's description is its stage, assignee and age. Tasks
-  with threads show the shared discussion mark from the batched comments
-  summary (C40), with count, last speaker and unread state. Cards and rows
-  expand in place to the same read-only task detail in every view. The view is the panel's own
+  column, and its items are not disclosure buttons. Board packs whole columns into horizontal snap positions.
+  Empty stages occupy a labelled 2rem strip and expand as drop targets.
+  Occupied stages share the remaining width at each position, budgeting
+  11rem per stage. An edge fade indicates additional columns.
+  Below 28rem of widget width, the Overview uses List and the Board button
+  explains its disabled state. Widening the widget restores the saved choice.
+  Overview previews three tasks per status in either view. “+N more” expands
+  that status in place. The board and expanded list have a 30rem height cap.
+  The panel and project tab
+  group their lists in the same workflow order as their columns. Backlog, Todo, In Progress, In Review,
+  Blocked and Done each have their own column and count. Cancelled tasks are
+  excluded from these projections. Each card has a dot-only status chip named for the task and its current
+  status, a copyable task ref when present, a two-line title with the full
+  title on hover, and an optional one-line description. Its metadata groups the assigned
+  person's avatar, a non-default priority mark, the shared discussion mark
+  (C40) and age. List rows reserve a fixed width for the ref ahead of the
+  title and align the metadata at the right. An unassigned task has no avatar.
+  The collapsed summary includes the status beside each row. List rows and
+  board cards expand in place with the task’s controls beneath the header.
+  The copyable ref stays in the row. Its expanded header carries the status chip and Edit.
+  The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read
   validated, Board on any other value or an unreadable storage, kept for
@@ -949,10 +976,15 @@ The Overview is a widget dashboard (the owner's chosen prototype C, "focus
 their order; a contributed widget draws only its inside through this port,
 and Projects still imports no Action Board or Nexus code.
 
+- **Project header.** New session is the primary action. Project Wiki and
+  Coding mode are secondary. More project actions contains All projects,
+  Edit (when available) and Concierge. At header widths of 44rem or less,
+  the menu also contains the two secondary actions. The Nerve center path
+  copy and Open folder share a left-aligned footer group.
 - **Widgets** (`projectOverviewWidgets.ts`, all shown by default), in
   reading and focus order by slot: `top` the stat strip; `main` the Action
-  Board; `rail` Needs you, Agents and threads, Repos and Metrics; `below`
-  Trackers and Activity. The header, the tab strip and the Nerve center
+  Board, `below` Trackers and Activity, then `rail` Needs you, Agents and
+  channels, Repos and Metrics. The header, the tab strip and the Nerve center
   footer are not widgets.
 - **Edit mode.** An "Edit widgets" button at the end of the tab row (the
   Overview tab only) toggles it ("Done editing" while on); it is view state,
@@ -978,52 +1010,61 @@ and Projects still imports no Action Board or Nexus code.
   and Activity underneath the main column. Drag the separator or use its
   left and right arrow keys to resize the rail between 256 and 560px.
   Double-click restores the 416px default. At 56rem of Overview width or
-  less the rail drops below the main area and the separator disappears.
+  less the rail follows the full main column, including Trackers and
+  Activity, and the separator disappears. The page reserves its scrollbar
+  gutter so branch expansion preserves both column edges.
   The compact widgets sit side by side where they fit, without horizontal
-  scrolling. Agents stack above Threads when their widget is narrower than
-  32rem. Each widget places its heading and count on the left and its controls
-  on the right. Thin rules separate adjacent rail widgets.
+  scrolling. Agents stack above Channels at every rail width. Each widget
+  places its heading and count on the left and its controls on the right.
+  Main and rail headers share their top edge, line height and heading style.
+  Thin rules separate adjacent rail widgets. Empty host widgets keep a
+  single header with a mark, hover explanation and any available controls.
+  A dash denotes unavailable data, a zero denotes a confirmed empty state.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the
   content. The Action Board renders `expanded` in the main slot (its view
-  switch and Go to in the header); Agents and threads renders `summary` in
-  the rail. Selection, Go to, runtime link writers and the open seat are
-  unchanged. A host that passes `onToggle` keeps the expand control and
-  the Escape collapse.
-- **Stat strip.** One row: Running sessions, Open actions, Draft plans,
-  Actions total, each label hard left and number hard right, zero and
-  unknown (a dash) muted. Running is the project detail's running sessions
-  (the active session's in-flight state included, concierge excluded);
-  open and total come from the official `actionItems` source (not done
-  and not cancelled; not cancelled), so they match the board's columns;
-  draft plans from the status digest. It replaces the header's digest
-  sentence and the NOW block, which printed the same sentence twice; the
-  project's purpose is the name's hover and the Edit form.
+  switch and Go to in the header); Agents and channels renders `summary` in
+  the rail with an icon-only Open button named for its destination. A host
+  that passes `onToggle` keeps the expand control and the Escape collapse.
+- **Stat strip.** Running sessions, Open actions, Draft plans and Actions
+  total form a left-aligned, borderless row. Each bold value precedes its
+  label. Zero and unknown (a dash) use the secondary text token. The remove
+  button's space is reserved in both edit states. Open and total exclude
+  cancelled actions from the official `actionItems` source, and open
+  excludes completed actions. Draft plans comes from the project status
+  digest. Running uses the digest's project total and the fleet's observed
+  running sessions, including the active session's in-flight state and
+  excluding the concierge.
 - **Trackers.** The project's plans as the status digest already reads them
   (kind `plans`, at most eight; slug, title, status, open comment count),
   one row each (document glyph, title, a comment glyph and count only when
   above zero, the status as a chip); a row opens the Project Wiki at that
-  plan (`{projectId, kind: "plans", slug}`). None: one quiet line "No
-  trackers". On a project switch, the Overview shows plans only when the
+  plan (`{projectId, kind: "plans", slug}`). An empty heading shows zero
+  with "No trackers" on hover. On a project switch, the Overview shows plans only when the
   digest belongs to that project. The same project-ID check applies to
-  detail data, including Activity sessions and links passed to providers.
+  detail data and links passed to providers.
 - **Activity.** Who is working now: the project's sessions that are
   running or waiting on their model (never idle ones), as the Fleet
   projects them (`buildProjectFleetSummary`), each an avatar (the kernel
   identicon of the agent label), the agent, what it works on (the session
   title, else its repo and profile), a subagent glyph for a child or worker
-  session, and since when; a row opens its session. None: one quiet line
-  "No agents working". The surface re-reads the project detail (its one
-  sequenced reader) on the window event `lens:sessions-refresh`, which the
-  global AG-UI bridge raises for `sessions.changed`.
+  session, and since when. A row opens its session. The session catalog
+  supplies membership with populated project detail as a fallback. The
+  status digest and active lane supply liveness. Confirmed inactivity
+  shows zero with "No agents working" on hover. Session and project
+  refresh events re-read the current visit's catalog, detail and digest.
 - **Needs you** in the rail reuses the Decisions tab's pieces
   (`NeedsYouAdornment`, `NeedsYouBody`) from the same owner; in the rail
   the alias sits beside a title of up to two lines with the options under
-  it, the age stays on the tab.
-- **Metrics** lists Tokens (24h), Tool calls and Context budget, each a
-  muted dash: none is reported for a project yet, and nothing is drawn as
-  a chart without data.
+  it, the age stays on the tab. Both views use the same single-line empty
+  heading for a confirmed zero.
+- **Metrics.** While project telemetry is unavailable, the rail shows a
+  single dash with the three unreported metrics on hover. The Metrics tab
+  retains the individual metrics. Its 24-hour token label counts the same
+  non-archived sessions for this project as the sidebar, using
+  `runtime.sessions.list()`. A failed or pending catalog read omits the
+  denominator.
 
 ## Not covered
 

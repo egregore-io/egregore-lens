@@ -87,7 +87,7 @@ export function ProjectGroup({
           <button
             type="button"
             className="lens-rail-project-open"
-            title="Open project dashboard"
+            title="Open Control Center"
             onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
           >
             <span

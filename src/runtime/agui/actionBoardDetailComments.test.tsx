@@ -169,21 +169,23 @@ describe("Action Board task detail: comment threads", () => {
     await act(async () => {
       await domain.appendComment(thread.id, { kind: "note", body: "From another window" });
     });
-    await preview("From another window");
+    expect(screen.queryByRole("region", { name: "Task comments" })).toBeNull();
     expect(title().value).toBe("Plan the release well");
     expect(screen.getByText("Unsaved")).toBeTruthy();
     expect(backend.table.get("a1")?.title).toBe("Plan release");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await preview("From another window");
   });
 
   it("saves a comment here without sending it anywhere", async () => {
     install();
     await renderDetailWithPanel();
-    const box = await within(panel()).findByRole("textbox", { name: "Start a thread" });
+    const box = await within(panel()).findByRole("textbox", { name: "Start a comment thread" });
     const before = backend.state.calls.length;
     fireEvent.change(box, { target: { value: "Check the totals" } });
     fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     await expandPreview("Check the totals");
-    expect(within(panel()).getByText("Saved here. Not sent to an agent yet.")).toBeTruthy();
+    expect(within(panel()).getByTitle("Saved here. Not sent to an agent yet.")).toBeTruthy();
     const commands = backend.state.calls.slice(before).map((call) => call.command);
     expect(commands).toContain("comments.entry_append");
     expect(commands.filter((command) => /send|admit|relay|receipt|deliver|chat\./.test(command))).toEqual([]);
@@ -264,7 +266,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
           id: "nexus",
           contract: "lens.project-nexus",
           version: 1,
-          title: "Agents and threads",
+          title: "Agents and channels",
           goToLabel: "Open",
           fleetDeclaration: { kinds: ["nexus-agent"], label: "Nexus agent" },
           ...binding,
@@ -306,13 +308,13 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     installWithLinks({ hasManager: true });
     await renderDetailWithPanel();
     await within(panel()).findByPlaceholderText("Comment or ask triage about this");
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please coordinate the review." },
     });
     fireEvent.click(await within(panel()).findByRole("button", { name: "Send to triage" }));
     await expandPreview("Please coordinate the review.");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    expect(await within(entry).findByText("triage: Accepted by the bus · m_pm")).toBeTruthy();
+    expect(await within(entry).findByTitle("triage: Sent · m_pm")).toBeTruthy();
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toEqual([[
       "dm_agent", expect.objectContaining({
         agentId: AGENT_LINK.target_id, expectedGatewayUrl: GATEWAY, message: expect.stringContaining("Please coordinate the review."),
@@ -336,14 +338,14 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     // The target is explicit and visible before sending: the assignee's agent.
     await within(panel()).findByPlaceholderText("Comment or ask triage about this");
 
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), {
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
     });
     fireEvent.click(within(panel()).getByRole("button", { name: "Send to triage" }));
 
     await expandPreview("Can you check the query string?");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    await waitFor(() => expect(within(entry).getByText("triage: Accepted by the bus · m_77")).toBeTruthy());
+    await waitFor(() => expect(within(entry).getByTitle("triage: Sent · m_77")).toBeTruthy());
     const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
     expect(dms).toHaveLength(1);
     const sent = dms[0][1] as Record<string, string>;
@@ -353,20 +355,28 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
       expectedGatewayUrl: GATEWAY,
       idempotencyKey: "lens-comment:snap-1",
     });
-    expect(sent.message.split("\n")[0]).toBe("[lens] Comment on T-1 · Plan release");
-    expect(sent.message).toContain("Can you check the query string?");
-    expect(sent.message).toContain("lens_reply.py");
-
-    // The agent answers with the reply command: the reply shows in the thread.
-    const [requestId] = [...backend.comments.capabilities.keys()];
-    act(() => {
-      backend.comments.doorReply(requestId, "Checked: the redirect drops it.");
+    expect(JSON.parse(sent.message)).toEqual({
+      type: "message-thread",
+      source: "action-board",
+      payload: {
+        id: "T-1/TH-1", type: "task", seq: 0, content: "Can you check the query string?",
+        reply: 'python3 -I /test/lens_thread.py --home /test/data reply T-1/TH-1 "<your reply>"',
+        history: "python3 -I /test/lens_thread.py --home /test/data history T-1/TH-1",
+      },
     });
+
+    backend.comments.storeEntry("thread-1", {
+      kind: "reply", source: "local_script", author: { type: "agent", id: "triage", label: "triage" },
+      body: "Checked: the redirect drops it.",
+    });
+    // A direct write has no renderer event. Returning to the board polls the store.
+    fireEvent(document, new Event("visibilitychange"));
     const reply = await within(panel()).findByRole("listitem", { name: "Comment TH-1#2" });
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
-    expect(within(reply).getByRole("button", { name: "Reply for triage via Lens reply command" })).toBeTruthy();
+    expect(within(reply).getByRole("button", { name: "Posted with the comment thread reply script" })).toBeTruthy();
+    expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1);
     const summary = (await preview("Checked: the redirect drops it.")).closest("summary")!;
-    expect(within(summary).getByTitle("Reply for triage via Lens reply command").textContent).toBe("triage");
+    expect(within(summary).getByText("triage")).toBeTruthy();
   });
 
   it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {
@@ -388,13 +398,13 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
 
     fireEvent.change(picker, { target: { value: "link-triage" } });
     fireEvent.keyDown(picker, { key: "Escape" });
-    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a thread" }), { target: { value: "Ping" } });
+    fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
     fireEvent.click(within(panel()).getByRole("button", { name: "Send to triage" }));
 
     await expandPreview("Ping");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
     await waitFor(() =>
-      expect(within(entry).getByText("triage: Not sent: failed · Nexus refused the message (404): unknown agent")).toBeTruthy(),
+      expect(within(entry).getByTitle("Nexus refused the message (404): unknown agent")).toBeTruthy(),
     );
     expect(invoke.mock.calls.filter((call) => call[0] === "dm_agent")).toHaveLength(1);
   });

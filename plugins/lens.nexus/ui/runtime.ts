@@ -2803,7 +2803,7 @@ export class NexusUi {
           authority,
         )
       ) {
-        this.sessionModels.replaceCatalog(binding, null);
+        this.sessionModels.replaceCatalog(binding, null, error instanceof Error ? error.message : String(error));
       }
       throw error;
     }

@@ -194,7 +194,7 @@ export function ProjectCodingFilesSurface({
       />
       <div className="lens-project-coding-repo-picker">
         <label className="lens-project-coding-label">
-          <span>Repository</span>
+          <span>Folder</span>
           <select
             className="lens-project-coding-select"
             value={selectedResource?.id ?? ""}

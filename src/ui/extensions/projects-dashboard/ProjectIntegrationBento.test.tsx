@@ -86,7 +86,10 @@ describe("ProjectIntegrationBento", () => {
     expect(onToggle).toHaveBeenCalledOnce();
     expect(onNavigate).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Go to Action Board" }));
+    const goTo = screen.getByRole("button", { name: "Go to Action Board" });
+    expect(goTo.title).toBe("Go to Action Board");
+    expect(goTo.querySelector(".lens-project-integration-goto-label")?.textContent).toBe(goTo.title);
+    fireEvent.click(goTo);
     expect(onNavigate).toHaveBeenCalledWith({
       extensionId: "lens.action-board",
       surfaceId: "action-board",
@@ -279,13 +282,13 @@ describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
         selectedId={null}
         onSelect={() => undefined}
         onNavigate={() => undefined}
-        headerEnd={<button type="button">Remove Agents and threads widget</button>}
+        headerEnd={<button type="button">Remove Agents and channels widget</button>}
       />,
     );
-    const region = screen.getByRole("region", { name: "Agents and threads" });
+    const region = screen.getByRole("region", { name: "Agents and channels" });
     expect(region.textContent).toContain("lens.nexus adds this view.");
     const header = region.querySelector("header")!;
-    expect(within(header).getByRole("button", { name: "Remove Agents and threads widget" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Remove Agents and channels widget" })).toBeTruthy();
   });
 });
 
@@ -298,7 +301,7 @@ describe("ProjectIntegrationBento runtime link door and open seat", () => {
     id: "nexus",
     contract: "lens.project-nexus",
     version: 1,
-    title: "Agents and threads",
+    title: "Agents and channels",
     goToLabel: "Open",
     runtimeLinkWrite: { kinds: ["nexus-thread"] },
     Render: () => null,
@@ -556,7 +559,9 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     return { ...view, open, onSelect, onNavigate, onGoTo, onToggle };
   }
 
-  const detail = () => screen.queryByRole("region", { name: "Task detail" });
+  // The open task's region, named by its row (the task's title).
+  const TASK_REGION = { name: /^(Wire it|Ship it)$/ };
+  const detail = () => screen.queryByRole("region", TASK_REGION);
   const panelRoot = () => screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-panel")!;
 
   it.each([
@@ -583,7 +588,7 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
       expect(title.getAttribute("aria-expanded")).toBe("true");
       expect(title.getAttribute("aria-controls")).toBe(region.id);
       expect(screen.getByRole("button", { name: "Close Ship it" })).toBe(title);
-      // Focus moves into the detail; the open card is marked; the panel is a bounded box.
+      // Focus moves into the detail; the open card is marked; so is the panel.
       expect(region.contains(document.activeElement)).toBe(true);
       expect(title.closest("[data-selected]")?.getAttribute("data-selected")).toBe("true");
       expect(panelRoot().classList.contains("lens-project-action-panel-open")).toBe(true);
@@ -599,7 +604,7 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     const { onToggle } = renderCards("expanded");
     fireEvent.click(screen.getByRole("button", { name: "Open Wire it" }));
     fireEvent.click(screen.getByRole("button", { name: "Open Ship it" }));
-    expect(screen.getAllByRole("region", { name: "Task detail" })).toHaveLength(1);
+    expect(screen.getAllByRole("region", TASK_REGION)).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Open Wire it" }).getAttribute("aria-expanded")).toBe("false");
     const ship = screen.getByRole("button", { name: "Close Ship it" });
     expect(detail()!.id).toBe(ship.getAttribute("aria-controls"));
@@ -633,11 +638,11 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 
-  it("keeps the card's status select apart from the expand; the title comes first in tab order", () => {
+  it("keeps the card's status chip apart from the expand; the title comes first in tab order", () => {
     const { onSelect } = renderCards("expanded");
     const title = screen.getByRole("button", { name: "Open Wire it" }) as HTMLButtonElement;
-    const select = screen.getByRole("combobox", { name: "Move Wire it" }) as HTMLSelectElement;
-    // A real button (Enter and Space activate it natively), then the select.
+    const chip = screen.getByRole("button", { name: "Change status of Wire it: Todo" });
+    // A real button (Enter and Space activate it natively), then the chip.
     expect(title.tagName).toBe("BUTTON");
     expect(title.type).toBe("button");
     expect(title.disabled).toBe(false);
@@ -645,16 +650,14 @@ describe("ProjectIntegrationBento: Action Board cards expand in place", () => {
     const card = title.closest("article")!;
     expect(Array.from(card.querySelectorAll("button, select, a[href], input, textarea, [tabindex]"))).toEqual([
       title,
-      select,
+      chip,
     ]);
     title.focus();
     expect(document.activeElement).toBe(title);
 
-    select.focus();
-    fireEvent.keyDown(select, { key: "Enter" });
-    fireEvent.keyDown(select, { key: " " });
-    fireEvent.change(select, { target: { value: "done" } });
-    fireEvent.click(select);
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
     expect(detail()).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -711,6 +714,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
 
   const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
   const pressed = (name: string) => header().getByRole("button", { name }).getAttribute("aria-pressed");
+  const workflowLabels = ["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Done"];
   const columns = () => screen.queryAllByRole("heading", { level: 4 }).map((node) => node.textContent);
 
   it("is supplied by the contribution as host-only header controls", () => {
@@ -729,14 +733,14 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     ]);
     expect(pressed("Board view")).toBe("true");
     expect(pressed("List view")).toBe("false");
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
     expect(header().queryByRole("button", { name: "Calendar view" })).toBeNull();
 
     fireEvent.click(header().getByRole("button", { name: "List view" }));
     expect(pressed("List view")).toBe("true");
     expect(pressed("Board view")).toBe("false");
     expect(columns()).toEqual([]);
-    // Every task of the panel, done included, in the compact rows with their own scroller.
+    // Every task of the panel, done included, appears in the compact list.
     const list = screen.getByTestId("project-integration-bento").querySelector(".lens-project-action-list")!;
     expect(list).toBeTruthy();
     expect(within(list as HTMLElement).getAllByRole("button").map((node) => node.getAttribute("aria-label"))).toEqual([
@@ -746,7 +750,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     ]);
 
     fireEvent.click(header().getByRole("button", { name: "Board view" }));
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
   });
 
   it("offers Calendar as a link to the Action Board tab: it opens the tab in its Calendar view, never the panel's", () => {
@@ -808,13 +812,13 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     renderPanel("expanded");
     fireEvent.click(header().getByRole("button", { name: "List view" }));
     fireEvent.click(screen.getByRole("button", { name: "Open Shipped" }));
-    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Shipped" })).toBeTruthy();
     fireEvent.click(header().getByRole("button", { name: "Board view" }));
-    expect(screen.getByRole("region", { name: "Task detail" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Shipped" })).toBeTruthy();
     const card = screen.getByRole("button", { name: "Close Shipped" });
     expect(card.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(card);
-    expect(screen.queryByRole("region", { name: "Task detail" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Shipped" })).toBeNull();
   });
 
   it("stores the view as the panel's own, so it is back on the next visit, in every project's panel", () => {
@@ -843,7 +847,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
       const shown = renderPanel("expanded");
       expect(pressed("Board view")).toBe("true");
       expect(pressed("List view")).toBe("false");
-      expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+      expect(columns()).toEqual(workflowLabels);
       shown.unmount();
     }
     window.localStorage.setItem(PANEL_VIEW_KEY, "list");
@@ -852,7 +856,7 @@ describe("ProjectIntegrationBento: the Action Board panel's views", () => {
     });
     renderPanel("expanded");
     expect(pressed("Board view")).toBe("true");
-    expect(columns()).toEqual(["Staged", "Doing", "Blocked", "Done"]);
+    expect(columns()).toEqual(workflowLabels);
   });
 
   it("keeps a choice the storage refused for this session and logs it", () => {

@@ -18,13 +18,104 @@ export type CommentRange = {
   endColumn?: number;
 };
 
+/** What a file-reader comment points at. */
+export type CommentFileBlockKind =
+  | "paragraph"
+  | "heading"
+  | "list"
+  | "table"
+  | "code"
+  | "image"
+  | "blockquote"
+  | "html"
+  | "rule"
+  | "math"
+  | "block";
+
+/**
+ * Where a new file comment is placed (crit's model): 1-based inclusive
+ * source lines, the full source text of those lines (`anchor`) and, for a
+ * highlight, the exact selected words (`quote`).
+ */
+export type CommentFilePlacement = {
+  startLine: number;
+  endLine: number;
+  block: CommentFileBlockKind;
+  anchor: string;
+  quote?: string;
+};
+
+/**
+ * A file comment as it is now. `placed`: its anchor text is at these lines;
+ * `edited`: a rewritten version of it is; `drifted`: it is gone or heavily
+ * rewritten (the lines are only near where it was, `anchor` is the original).
+ */
+export type CommentFileLocationView = CommentFilePlacement & {
+  path: string;
+  state: "placed" | "edited" | "drifted";
+  /** Where it was placed. */
+  placedStartLine: number;
+  placedEndLine: number;
+  /** `FC-<n>`: the change that last edited or drifted it. */
+  changeAlias: string | null;
+};
+
+/** One comment a file change moved, edited or drifted. */
+export type CommentFileMovedView = {
+  threadId: string;
+  threadAlias: string;
+  state: CommentFileLocationView["state"];
+  fromLines: [number, number];
+  toLines: [number, number];
+};
+
+/** One observed change of a commented file. `author` only when actually known. */
+export type CommentFileChangeView = {
+  id: string;
+  /** `FC-<n>`. */
+  alias: string;
+  path: string;
+  changedAt: number;
+  author: string | null;
+  added: number;
+  removed: number;
+  /** Unified hunks of the affected lines, bounded. */
+  diff: string;
+  truncated: boolean;
+  moved: CommentFileMovedView[];
+};
+
+export type CommentFileObservationView = {
+  path: string;
+  /** The file has comment threads. */
+  tracked: boolean;
+  exists: boolean;
+  changed: boolean;
+  /** The project whose folder holds the file, when one does. */
+  projectId: string | null;
+  change: CommentFileChangeView | null;
+};
+
+export type CommentFileChangesPageView = {
+  path: string;
+  changes: CommentFileChangeView[];
+  olderChanges: number | null;
+};
+
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
  * A `file_range` is a captured reference: showing it never reads or opens the
- * file.
+ * file. A `file` subject is keyed by its absolute path; opening a thread on
+ * it needs a `placement`.
  */
 export type CommentSubjectInput =
+  | {
+      kind: "file";
+      path: string;
+      projectId?: string;
+      placement?: CommentFilePlacement;
+    }
   | {
       kind: "task";
       taskId: string;
@@ -55,9 +146,11 @@ export type CommentDeliveryView = {
   snapshotId: string;
   /** The thread recipient it was admitted for, or `null` (a mention, or legacy). */
   threadRecipientId: string | null;
-  /** The frozen label, else the target id. */
+  /** The original admission label for replay. Older records can carry a raw id. */
   recipientLabel: string;
   targetId: string;
+  /** Exact identity for resolving a display name on historical unlabelled receipts. */
+  recipient?: CommentRecipientInput;
   /** The latest recorded receipt, or `null` when none was recorded. Never "delivered". */
   state: CommentReceiptStateView | null;
   detail: string;
@@ -70,13 +163,9 @@ export type CommentAdmittedRecipientView = {
   snapshotId: string;
   recipient: CommentRecipientInput;
   label: string;
-  /** True only while the reply key can answer. Send `message` only then. */
-  replyReady: boolean;
-  /** Why the reply key cannot answer, in plain words; `null` when ready. */
-  replyProblem: string | null;
   /** The latest receipt state, so an accepted message is never sent again. */
   deliveryState: CommentReceiptStateView | null;
-  /** Plain text: the subject, the comment and the exact reply command. */
+  /** The complete, serialized discussion message. */
   message: string;
 };
 
@@ -97,7 +186,7 @@ export type CommentReceiptInputView =
 /**
  * Who a comment is from, as its stored provenance shows (C40 mapping rule):
  * - `user`: typed here; the only kind that is the user's.
- * - `agent`: verified relay ingress (relay ids and an agent author).
+ * - `agent`: a relayed comment or an agent named by the local reply script.
  * - `reply_door`: a reply the local reply command delivered for a captured
  *   recipient, with its stored evidence. Possession of the comment's reply
  *   key, not authenticated authorship.
@@ -106,8 +195,7 @@ export type CommentReceiptInputView =
  */
 export type CommentAuthorKind = "user" | "agent" | "reply_door" | "unrecognised";
 
-/** One to one with `CommentAuthorKind`: `local` is `user`, `relay` is `agent`. */
-export type CommentProvenance = "local" | "relay" | "reply_door" | "unrecognised";
+export type CommentProvenance = "local" | "relay" | "script" | "reply_door" | "unrecognised";
 
 export type CommentEntryView = {
   id: string;
@@ -116,9 +204,8 @@ export type CommentEntryView = {
   number: number;
   threadId: string;
   /**
-   * `label` is the stored author label (for `reply_door`, the captured
-   * recipient's label, or its id). For `unrecognised` it is empty: no stored
-   * label is exposed.
+   * Recognised agent authors use the stored name when available and "Agent"
+   * otherwise. Unrecognised authors have an empty label.
    *
    * `id` is the stored author id, present only on recognised agent rows
    * (`agent`, `reply_door`) that have one. It is display seed material for an
@@ -136,8 +223,17 @@ export type CommentEntryView = {
 export type TaskDiscussionSummary = {
   taskId: string;
   count: number;
+  /** State of the latest entry's comment thread, or unknown if a legacy lookup raced an append. */
+  state?: CommentThreadView["state"] | "unknown";
   /** Null if all of this task's threads are empty. */
   latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
+};
+
+/** One comment thread on a current project task, including empty discussions. */
+export type ProjectTaskCommentThread = TaskDiscussionSummary & {
+  threadId: string;
+  state: CommentThreadView["state"];
+  createdAt: number;
 };
 
 export type CommentThreadView = {
@@ -151,6 +247,8 @@ export type CommentThreadView = {
   entryCount: number;
   createdAt: number;
   closedAt: number | null;
+  /** File-reader comments: what it points at and where it is now. */
+  location?: CommentFileLocationView | null;
 };
 
 /** A cursor to pass back for the next older page, or `null` when none is older. */
@@ -226,6 +324,7 @@ export class CommentsPortError extends Error {
 export interface CommentsPort {
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
+  listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(
@@ -262,6 +361,16 @@ export interface CommentsPort {
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
+  /**
+   * File reader: compare a commented file on disk with its baseline; a change
+   * relocates its comments by anchor text and records one change entry.
+   */
+  observeFile?(path: string): Promise<CommentFileObservationView>;
+  /** File reader: a commented file's change entries, newest first. */
+  listFileChanges?(
+    path: string,
+    options?: { olderThan?: number; limit?: number },
+  ): Promise<CommentFileChangesPageView>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }

@@ -188,6 +188,8 @@ export interface LensActionItemsRuntime {
 
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
+  getReplyStatus: typeof Domain.getCommentReplyStatus;
+  latestEntryId: typeof Domain.latestCommentEntryId;
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
@@ -202,6 +204,10 @@ export interface LensCommentsRuntime {
   admit: typeof Domain.admitComment;
   /** Record a provider's returned evidence for one snapshot recipient. */
   recordReceipt: typeof Domain.recordCommentReceipt;
+  /** File reader: compare a commented file with its baseline (relocate, log the change). */
+  observeFile: typeof Domain.observeCommentFile;
+  /** File reader: a commented file's change entries, newest first. */
+  listFileChanges: typeof Domain.listCommentFileChanges;
 }
 
 export interface LensProfilesRuntime {

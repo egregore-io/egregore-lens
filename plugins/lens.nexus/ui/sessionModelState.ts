@@ -1,3 +1,5 @@
+import { parseAcpModelCatalog, type AcpModelCatalog } from "./acpModelCatalog";
+
 export type SessionModelBinding = Readonly<{
   gateway: string;
   agentId: string;
@@ -99,10 +101,14 @@ export type NexusTerminalCommandReceipt = Readonly<{
 
 export type SessionModelSnapshot = Readonly<{
   catalog: SessionModelCatalog | null;
+  acpCatalog?: AcpModelCatalog;
+  catalogError?: string;
   desired: DesiredSessionModelSelection | null;
   reportedActive: AppliedSessionModel | null;
   retryDraft: RetrySessionModelPrompt | null;
 }>;
+
+export const INVALID_SESSION_MODEL_CATALOG = "Nexus returned an invalid exact-session model catalog";
 
 export const EMPTY_SESSION_MODEL_SNAPSHOT: SessionModelSnapshot = Object.freeze(
   {
@@ -172,12 +178,26 @@ export class NexusSessionModelState {
   replaceCatalog(
     binding: SessionModelBinding,
     value: unknown,
-  ): value is SessionModelCatalog {
+    loadError?: string,
+  ): boolean {
     const current = this.getSnapshot(binding);
-    const catalog = parseSessionModelCatalog(value, binding);
+    const payload = record(value);
+    const versioned = payload !== null && "version" in payload;
+    if (versioned && validBinding(binding)) {
+      const acpCatalog = parseAcpModelCatalog(payload, binding);
+      if (acpCatalog) {
+        this.commit(binding, {
+          catalog: null, acpCatalog, desired: null,
+          reportedActive: current.reportedActive, retryDraft: current.retryDraft,
+        });
+        return true;
+      }
+    }
+    const catalog = versioned ? null : parseSessionModelCatalog(value, binding);
     if (!catalog) {
       this.commit(binding, {
         catalog: null,
+        catalogError: loadError || INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -191,6 +211,7 @@ export class NexusSessionModelState {
     ) {
       this.commit(binding, {
         catalog: null,
+        catalogError: INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -212,6 +233,7 @@ export class NexusSessionModelState {
       );
       this.commit(binding, {
         catalog: null,
+        catalogError: INVALID_SESSION_MODEL_CATALOG,
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,

@@ -30,6 +30,7 @@ NEXUS_COMMANDS = {
     "delete_agent",
     "delete_thread",
     "dm",
+    "dm_agent",
     "dm_history",
     "evict_agent",
     "interrupt",
@@ -531,3 +532,20 @@ def test_pact_provision_hands_the_kernels_engine(tmp_path):
     import pactree
 
     assert host.pact is pactree
+
+
+@pytest.mark.asyncio
+async def test_project_message_ingress_stamps_the_declared_provider_and_fleet_kind(monkeypatch):
+    from unittest.mock import AsyncMock
+    from lens.domains.comments import delivery
+
+    host = BackendHost(load_manifest(REPO_PLUGINS / "lens.nexus"))
+    filed = AsyncMock(return_value=True)
+    monkeypatch.setattr(delivery, "file_thread_reply", filed, raising=False)
+    evidence = dict(source="http://gateway", sender_id="a_sender", message_id="msg",
+                    body="message", app_handle=object())
+    assert await host.receive_project_message("nexus", kind="nexus-agent", **evidence)
+    filed.assert_awaited_once_with(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", **evidence)
+    assert not await host.receive_project_message("other", kind="nexus-agent", **evidence)
+    assert not await host.receive_project_message("nexus", kind="other", **evidence)
+    assert filed.await_count == 1

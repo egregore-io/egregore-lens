@@ -149,6 +149,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       listDecisionEvents: domain.listActionDecisionEvents,
     },
     comments: {
+      getReplyStatus: domain.getCommentReplyStatus,
+      latestEntryId: domain.latestCommentEntryId,
       listThreads: domain.listCommentThreads,
       listTaskSummaries: domain.listCommentTaskSummaries,
       listEntries: domain.listCommentEntries,
@@ -161,6 +163,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       removeRecipient: domain.removeCommentRecipient,
       admit: domain.admitComment,
       recordReceipt: domain.recordCommentReceipt,
+      observeFile: domain.observeCommentFile,
+      listFileChanges: domain.listCommentFileChanges,
     },
     profiles: {
       list: domain.listProfiles,

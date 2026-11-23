@@ -14,4 +14,13 @@ describe("LensChatHistory", () => {
     expect(html).toContain("hi from Lens");
     expect(html).not.toContain("data-copilotkit");
   });
+
+  it("marks each message row with its row id, for quoting a selection", () => {
+    const html = renderToStaticMarkup(
+      <LensChatHistory contract={createStaticLensCopilotContract()} />,
+    );
+
+    expect(html).toContain('data-chat-row-id="u1"');
+    expect(html).toContain('data-chat-row-id="a1"');
+  });
 });

@@ -120,20 +120,13 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    const select = await screen.findByRole("combobox", { name: "Move Move me" });
-    fireEvent.change(select, { target: { value: "doing" } });
+    const chip = await screen.findByRole("button", { name: "Change status of Move me: Todo" });
+    fireEvent.keyDown(chip, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "In Review" }));
 
-    await waitFor(() =>
-      expect(
-        (
-          screen.getByRole("combobox", {
-            name: "Move Move me",
-          }) as HTMLSelectElement
-        ).value,
-      ).toBe("blocked"),
-    );
+    expect(await screen.findByRole("button", { name: "Change status of Move me: Blocked" })).toBeTruthy();
     expect(storeMocks.update).toHaveBeenCalledWith("a1", {
-      status: "in_progress",
+      status: "in_review",
     });
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(storeMocks.refresh).toHaveBeenCalledTimes(2);
@@ -157,8 +150,9 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    const select = await screen.findByRole("combobox", { name: "Move Move me" });
-    fireEvent.change(select, { target: { value: "done" } });
+    const chip = await screen.findByRole("button", { name: "Change status of Move me: Todo" });
+    fireEvent.keyDown(chip, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
 
     await waitFor(() =>
       expect(hostMocks.surfaceUserActionError).toHaveBeenCalledWith(failure, {
@@ -168,9 +162,7 @@ describe("Action Board project integration persistence", () => {
         details: { actionId: "a1", projectId: "project-7", stage: "done" },
       }),
     );
-    expect(
-      (screen.getByRole("combobox", { name: "Move Move me" }) as HTMLSelectElement).value,
-    ).toBe("staged");
+    expect(screen.getByRole("button", { name: "Change status of Move me: Todo" })).toBeTruthy();
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
   });
 });

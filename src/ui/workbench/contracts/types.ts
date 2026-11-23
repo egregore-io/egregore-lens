@@ -601,6 +601,14 @@ export type ChatProfileAddOnCapability = {
   /** Existing provider/harness artwork key. Display only: model ids and
    * selection authority remain unchanged. Omitted preserves qualified-id logos. */
   activeModelBrand?: string;
+  /** Closed model chip for this chat. Labels and titles are display text.
+   * A warning must be safe to show to the user. */
+  presentation?: {
+    label?: string;
+    title: string;
+    readOnly: boolean;
+    catalogWarning?: string;
+  };
   /** Optional future-submit choice. Undefined preserves legacy/global
    * behavior; null means this chat has no desired next-turn choice. */
   desiredModel?: ModelSelection | null;

@@ -19,7 +19,10 @@ import {
 } from "./ProjectNexusIntegration";
 import nexusManifest from "../lens-plugin.json";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
 
 const GATEWAY = "http://127.0.0.1:7777";
 const OTHER_GATEWAY = "http://localhost:7777";
@@ -72,14 +75,14 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  it("places Agents before Threads in the responsive column layout", () => {
-    render(view());
-    const sections = screen.getByRole("region", { name: "Linked threads" }).closest(".nx-project-columns");
-    expect(sections?.closest(".nx-project")).toBeTruthy();
-    expect(Array.from(sections!.children, (section) => section.getAttribute("aria-label"))).toEqual([
-      "Linked agents",
-      "Linked threads",
+  it("lists linked agents followed by channels, with channel terminology throughout", () => {
+    render(view({ runtimeLinkActions: fakeActions() }));
+    expect(screen.getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual([
+      "Linked agents", "Linked channels",
     ]);
+    expect(document.body.textContent).toContain("No channels linked");
+    expect(document.body.textContent).not.toMatch(/thread/i);
+    expect(screen.queryByLabelText(/thread/i)).toBeNull();
   });
 
   it("omits real threads without an authoritative nexus-thread runtime link", () => {
@@ -124,10 +127,10 @@ describe("Nexus project integration: threads", () => {
       expect(row.title).toContain("#thread-one");
       const count = within(row).getByText("1");
       expect(count.querySelector("svg")).toBeTruthy();
-      const unlink = screen.getByRole("button", { name: "Unlink #thread-one" });
-      expect(row.contains(unlink)).toBe(false);
-      expect(unlink.querySelector("svg")).toBeTruthy();
-      expect(unlink.textContent).toBe("");
+      const menu = screen.getByRole("button", { name: "Actions for #thread-one" });
+      expect(row.contains(menu)).toBe(false);
+      expect(menu.querySelector("svg")).toBeTruthy();
+      expect(menu.textContent).toBe("");
       fireEvent.click(row);
       expect(onSelect).toHaveBeenCalledWith("link-thread-one");
       expect(ui.conversationRows).not.toHaveBeenCalled();
@@ -199,39 +202,116 @@ describe("Nexus project integration: threads", () => {
     expect(screen.getByText("#far-thread")).toBeTruthy();
     expect(screen.getByText("Linked on another Gateway")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^#far-thread/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Unlink #far-thread" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Actions for #far-thread" })).toBeTruthy();
   });
 });
 
 describe("Nexus project integration: linking threads", () => {
-  it("offers the connected Gateway's threads by name, sorted, without the ones already linked here", () => {
-    render(
-      view({
-        ui: fakeUi({
-          threads: [
-            { name: "zeta", members: [], lastAt: 1 },
-            { name: "alpha", members: [], lastAt: 2 },
-            { name: "linked", members: [], lastAt: 3 },
-          ],
-        }),
-        runtimeLinks: [
-          runtimeLink("nexus-thread", "linked"),
-          // Linked on ANOTHER Gateway: still offered here.
-          runtimeLink("nexus-thread", "zeta", { id: "link-zeta-b", source: OTHER_GATEWAY }),
+  it("keeps both section headers above their own rows and remembers each disclosure on reopen", () => {
+    const ui = fakeUi({
+      members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })],
+      threads: [{ name: "release", members: [], lastAt: 1 }],
+    });
+    render(view({ ui, runtimeLinkActions: fakeActions() }));
+    openPicker();
+    const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name} 1$`) });
+    for (const name of ["Agents", "Channels"]) {
+      const button = header(name);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      const rows = document.getElementById(button.getAttribute("aria-controls")!);
+      expect(rows?.classList.contains("nx-project-picker-rows")).toBe(true);
+      expect(rows?.contains(button)).toBe(false);
+    }
+    fireEvent.click(header("Agents"));
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("option", { name: "Alpha" })).toBeNull();
+    expect(screen.getByRole("option", { name: "#release" })).toBeTruthy();
+    fireEvent.keyDown(header("Agents"), { key: "Escape" });
+    openPicker();
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.change(pickerInput(), { target: { value: "ad" } });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("option", { name: "Alpha" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Channels 0" })).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Channels" })).getByText("No matches")).toBeTruthy();
+    fireEvent.change(pickerInput(), { target: { value: "" } });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(header("Agents"), { key: "ArrowRight" });
+    expect(header("Agents").getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(header("Channels"), { key: "ArrowLeft" });
+    expect(header("Channels").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(header("Channels"), { key: "Enter" });
+    expect(header("Channels").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("moves from the last eligible agent to the first eligible channel with the arrow keys", () => {
+    render(view({
+      ui: fakeUi({
+        members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })],
+        threads: [
+          { name: "linked", members: [], lastAt: 1 },
+          { name: "release", members: [], lastAt: 2 },
         ],
-        runtimeLinkActions: fakeActions(),
       }),
-    );
-    const picker = screen.getByRole("combobox", { name: "Thread to link" });
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((option) => [(option as HTMLOptionElement).value, option.textContent]),
-    ).toEqual([
-      ["", "Choose a thread"],
-      ["alpha", "#alpha"],
-      ["zeta", "#zeta"],
+      runtimeLinks: [runtimeLink("nexus-thread", "linked")],
+      runtimeLinkActions: fakeActions(),
+    }));
+    openPicker();
+    const input = pickerInput();
+    const activeLabel = () => document.getElementById(input.getAttribute("aria-activedescendant")!)?.getAttribute("aria-label");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Alpha");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("#release");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(activeLabel()).toBe("Alpha");
+  });
+
+  it("opens one searchable picker with both groups and checked, disabled local links", () => {
+    const actions = fakeActions();
+    render(view({
+      ui: fakeUi({
+        members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })],
+        threads: [
+          { name: "zeta", members: [], lastAt: 1 },
+          { name: "alpha", members: ["alpha"], lastAt: 2 },
+          { name: "linked", members: [], lastAt: 3 },
+        ],
+      }),
+      runtimeLinks: [
+        agentLink("a_alpha"), runtimeLink("nexus-thread", "linked"),
+        runtimeLink("nexus-thread", "zeta", { id: "link-zeta-b", source: OTHER_GATEWAY }),
+      ],
+      runtimeLinkActions: actions,
+    }));
+    expect(document.querySelector("select")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    openPicker();
+    expect(document.querySelector("select")).toBeNull();
+    const list = screen.getByRole("dialog", { name: "Link an agent or channel" });
+    expect(within(list).getAllByRole("group")).toEqual([
+      within(list).getByRole("group", { name: "Agents" }),
+      within(list).getByRole("group", { name: "Channels" }),
     ]);
+    expect(pickerInput()).toBe(document.activeElement);
+    const channels = within(list).getByRole("group", { name: "Channels" });
+    expect(within(channels).getAllByRole("option")).toEqual(
+      ["#alpha", "#linked", "#zeta"].map(name => within(channels).getByRole("option", { name })),
+    );
+    for (const name of [/ada/, /#linked/]) {
+      const option = within(list).getByRole("option", { name });
+      expect(option.getAttribute("aria-disabled")).toBe("true");
+      expect(option.getAttribute("aria-selected") === "true" || option.getAttribute("aria-checked") === "true").toBe(true);
+      fireEvent.click(option);
+    }
+    expect(within(list).getByRole("option", { name: "alpha" }).querySelector(".nx-identicon")).toBeTruthy();
+    expect(within(list).getByRole("option", { name: "alpha" }).querySelector(".nx-project-presence")).toBeTruthy();
+    expect(within(channels).getByRole("option", { name: "#alpha" }).textContent).toContain("1");
+    expect(actions.add).not.toHaveBeenCalled();
+    expect(within(channels).getByRole("option", { name: /#zeta/ }).getAttribute("aria-disabled")).not.toBe("true");
+    expect(document.body.textContent).not.toMatch(/thread/i);
+    expect(screen.queryByLabelText(/thread/i)).toBeNull();
   });
 
   it("links the chosen thread by its exact name and the exact Gateway URL, with the name as its label", async () => {
@@ -246,37 +326,56 @@ describe("Nexus project integration: linking threads", () => {
       metadata: { label: "unlinked-thread" },
     });
     expect(await screen.findByText("Linked #unlinked-thread.")).toBeTruthy();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("re-reads the store at the click: a thread gone since is not linked", async () => {
     const harness = mutableUi();
     const actions = fakeActions();
     render(view({ ui: harness.ui, runtimeLinkActions: actions }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Thread to link" }), {
-      target: { value: "unlinked-thread" },
-    });
+    openPicker();
+    const option = screen.getByRole("option", { name: /#unlinked-thread/ });
     harness.setThreadsQuietly([{ name: "thread-one", members: [], lastAt: 1 }]);
-    fireEvent.click(screen.getByRole("button", { name: "Link thread" }));
-    expect(await screen.findByText("That thread is no longer on this Gateway; nothing was saved.")).toBeTruthy();
+    fireEvent.click(option);
+    expect(await screen.findByText("That channel is no longer on this Gateway; nothing was saved.")).toBeTruthy();
     expect(actions.add).not.toHaveBeenCalled();
   });
 
-  it("shows a filter only for a long list, and filters by name", () => {
-    const many = Array.from({ length: 12 }, (_, index) => ({
-      name: index % 2 === 0 ? `ops-${index}` : `release-${index}`,
-      members: [],
-      lastAt: index,
+  it("filters by name, supports arrow keys and Enter, and dismisses with Escape", async () => {
+    const actions = fakeActions();
+    render(view({
+      ui: fakeUi({
+        members: [member({ name: "operator", agentId: "a_op", sessionId: "s_op" })],
+        threads: [
+          { name: "ops-a", members: [], lastAt: 1 },
+          { name: "ops-b", members: [], lastAt: 2 },
+          { name: "release", members: [], lastAt: 3 },
+        ],
+      }),
+      runtimeLinkActions: actions,
     }));
-    const { rerender } = render(view({ ui: fakeUi({ threads: many.slice(0, 3) }), runtimeLinkActions: fakeActions() }));
-    expect(screen.queryByRole("searchbox", { name: "Filter threads" })).toBeNull();
-
-    rerender(view({ ui: fakeUi({ threads: many }), runtimeLinkActions: fakeActions() }));
-    fireEvent.change(screen.getByRole("searchbox", { name: "Filter threads" }), { target: { value: "REL" } });
-    const offered = within(screen.getByRole("combobox", { name: "Thread to link" }))
-      .getAllByRole("option")
-      .slice(1)
-      .map((option) => (option as HTMLOptionElement).value);
-    expect(offered).toEqual(["release-1", "release-11", "release-3", "release-5", "release-7", "release-9"]);
+    openPicker();
+    const input = pickerInput();
+    fireEvent.change(input, { target: { value: "OPS" } });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.queryByRole("option", { name: /release|operator/ })).toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(actions.add).not.toHaveBeenCalled();
+    openPicker();
+    const reopened = pickerInput();
+    fireEvent.change(reopened, { target: { value: "OPS" } });
+    fireEvent.keyDown(reopened, { key: "ArrowDown" });
+    const afterDown = reopened.getAttribute("aria-activedescendant");
+    fireEvent.keyDown(reopened, { key: "ArrowUp" });
+    const afterUp = reopened.getAttribute("aria-activedescendant");
+    expect(afterUp).toBeTruthy();
+    expect(afterUp).not.toEqual(afterDown);
+    const activeName = document.getElementById(afterUp!)?.getAttribute("aria-label");
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    await waitFor(() => expect(actions.add).toHaveBeenCalledTimes(1));
+    expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({ targetId: activeName?.slice(1) }));
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("refuses a decorated source before calling add, with no second copy of the reason", async () => {
@@ -287,30 +386,17 @@ describe("Nexus project integration: linking threads", () => {
         runtimeLinkActions: actions,
       }),
     );
-    // The agent control above already says why; the thread control does not repeat it.
-    expect(screen.getAllByText(/can't be saved as a link source/)).toHaveLength(1);
-    const button = screen.getByRole("button", { name: "Link thread" }) as HTMLButtonElement;
+    const button = linkButton();
+    expect(button.closest("[title]")?.getAttribute("title")).toMatch(/can't be saved as a link source/);
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     await act(async () => {});
     expect(actions.add).not.toHaveBeenCalled();
   });
 
-  it("says so when every thread on this Gateway is already linked", () => {
-    render(
-      view({
-        ui: fakeUi({ threads: [{ name: "thread-one", members: [], lastAt: 1 }] }),
-        runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
-        runtimeLinkActions: fakeActions(),
-      }),
-    );
-    expect(screen.getByText("No other threads on this Gateway.")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Link thread" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
   it.each<[RuntimeLinkResult, string]>([
-    [refusal("owner_conflict"), "This thread is already linked to this project from somewhere else; nothing was changed."],
-    [refusal("kind_not_declared"), "This panel is not allowed to link threads; nothing was saved."],
+    [refusal("owner_conflict"), "This channel is already linked to this project from somewhere else; nothing was changed."],
+    [refusal("kind_not_declared"), "This panel is not allowed to link channels; nothing was saved."],
     [refusal("unknown"), "Outcome unknown, not retried."],
   ])("words the %s refusal for threads and never retries", async (result, text) => {
     const actions = fakeActions({ add: result });
@@ -324,15 +410,10 @@ describe("Nexus project integration: linking threads", () => {
   it("unlinks a thread by its link id", async () => {
     const actions = fakeActions();
     render(view({ runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], runtimeLinkActions: actions }));
-    fireEvent.click(screen.getByRole("button", { name: "Unlink #thread-one" }));
+    openActions("#thread-one");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink" }));
     await waitFor(() => expect(actions.remove).toHaveBeenCalledWith({ id: "link-thread-one" }));
     expect(actions.remove).toHaveBeenCalledTimes(1);
-  });
-
-  it("has no thread control when the host gives no writer", () => {
-    render(view());
-    expect(screen.queryByRole("combobox", { name: "Thread to link" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Link thread" })).toBeNull();
   });
 });
 
@@ -353,16 +434,11 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: fakeActions(),
       }),
     );
-    const picker = screen.getByRole("combobox", { name: "Agent to link" });
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((option) => [(option as HTMLOptionElement).value, option.textContent]),
-    ).toEqual([
-      ["", "Choose an agent"],
-      ["a_alpha", "alpha"],
-      ["a_bo", "bo"],
-    ]);
+    openPicker();
+    const options = within(screen.getByRole("group", { name: "Agents" })).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]?.textContent).toContain("alpha");
+    expect(options[1]?.textContent).toContain("bo");
   });
 
   it("tells two agents with the same name apart in the picker", () => {
@@ -377,11 +453,10 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: fakeActions(),
       }),
     );
-    const labels = within(screen.getByRole("combobox", { name: "Agent to link" }))
-      .getAllByRole("option")
-      .slice(1)
-      .map((option) => option.textContent);
-    expect(labels).toEqual(["alpha (a_alpha_one)", "alpha (a_alpha_two)"]);
+    openPicker();
+    const group = within(screen.getByRole("group", { name: "Agents" }));
+    expect(group.getByRole("option", { name: /ada \(a_ada_one\)/ })).toBeTruthy();
+    expect(group.getByRole("option", { name: /ada \(a_ada_two\)/ })).toBeTruthy();
   });
 
   it("links the chosen agent by its Gateway identity and the exact Gateway URL", async () => {
@@ -392,7 +467,7 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: actions,
       }),
     );
-    linkAgent("a_alpha");
+    linkAgent("alpha");
     await waitFor(() => expect(actions.add).toHaveBeenCalledTimes(1));
     expect(actions.add).toHaveBeenCalledWith({
       kind: "nexus-agent",
@@ -400,6 +475,19 @@ describe("Nexus project integration: linking agents", () => {
       targetId: "a_alpha",
       metadata: { label: "alpha" },
     });
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("refuses an option captured before the connected Gateway changed", async () => {
+    const actions = fakeActions();
+    const harness = mutableUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] });
+    render(view({ runtimeLinkActions: actions, ui: harness.ui }));
+    openPicker();
+    const option = screen.getByRole("option", { name: "alpha" });
+    harness.setGatewayQuietly(OTHER_GATEWAY);
+    fireEvent.click(option);
+    await screen.findByRole("alert");
+    expect(actions.add).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -425,8 +513,8 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: actions,
       }),
     );
-    expect(screen.getByText(/can't be saved as a link source/)).toBeTruthy();
-    const button = screen.getByRole("button", { name: "Link agent" }) as HTMLButtonElement;
+    const button = linkButton();
+    expect(button.closest("[title]")?.getAttribute("title")).toMatch(/can't be saved as a link source/);
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     await act(async () => {});
@@ -460,7 +548,7 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: actions,
       }),
     );
-    linkAgent("a_alpha");
+    linkAgent("alpha");
     expect(await screen.findByText(text)).toBeTruthy();
     await act(async () => {});
     expect(actions.add).toHaveBeenCalledTimes(1);
@@ -468,8 +556,7 @@ describe("Nexus project integration: linking agents", () => {
 
   it("has no link control when the host gives no writer", () => {
     render(view({ ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s1" })] }) }));
-    expect(screen.queryByRole("combobox", { name: "Agent to link" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Link agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Link an agent or channel" })).toBeNull();
   });
 
   it("disables the link control with a reason when no Gateway is connected", () => {
@@ -479,10 +566,11 @@ describe("Nexus project integration: linking agents", () => {
         runtimeLinkActions: fakeActions(),
       }),
     );
-    expect(screen.getByText("Connect to a Nexus Gateway to link agents.")).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: "Link agent" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    const button = linkButton();
+    expect(button.disabled).toBe(true);
+    expect(button.closest("[title]")?.getAttribute("title")).toMatch(/connect.*gateway/i);
+    fireEvent.click(button);
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 });
 
@@ -532,7 +620,7 @@ describe("Nexus project integration: linked agents", () => {
       }),
     );
     expect(screen.getByText("Unresolved source — relink required")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /unlink/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for alpha" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^ada/ })).toBeNull();
   });
 
@@ -545,8 +633,8 @@ describe("Nexus project integration: linked agents", () => {
       }),
     );
     expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
-    expect(screen.getByText("Linked outside this panel")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /unlink/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /^ada/ }).title).toContain("Linked outside this panel");
+    expect(screen.queryByRole("button", { name: "Actions for alpha" })).toBeNull();
   });
 
   it("removes its own link by id and explains a not_found refusal", async () => {
@@ -558,7 +646,8 @@ describe("Nexus project integration: linked agents", () => {
         runtimeLinkActions: actions,
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Unlink alpha" }));
+    openActions("alpha");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink" }));
     expect(
       await screen.findByText("This link was not created here and can't be removed from this panel."),
     ).toBeTruthy();
@@ -611,7 +700,7 @@ describe("Nexus project integration: compact rows", () => {
     expect(visibleText(ray)).toBe("ray");
   });
 
-  it("keeps a link's reason, a link made elsewhere and Unlink as glyphs with names, not inline words", () => {
+  it("puts actions in an icon menu and unavailable link reasons on the row hover", () => {
     render(
       view({
         ui: fakeUi({ members: [member({ name: "alpha", agentId: "a_alpha", sessionId: "s_alpha" })] }),
@@ -623,18 +712,18 @@ describe("Nexus project integration: compact rows", () => {
         runtimeLinkActions: fakeActions(),
       }),
     );
-    const unlink = screen.getByRole("button", { name: "Unlink alpha" });
-    expect(visibleText(unlink)).toBe("");
-    expect(unlink.querySelector("svg")).toBeTruthy();
+    const menu = screen.getByRole("button", { name: "Actions for alpha" });
+    expect(visibleText(menu)).toBe("");
+    expect(menu.querySelector("svg")).toBeTruthy();
     const gone = screen.getByText("gone").closest(".nx-project-link-main")!;
     expect(gone.getAttribute("title")).toBe("Not on this Gateway");
     expect(visibleText(gone)).toBe("gone");
-    const note = document.querySelector(".nx-project-link-note")!;
-    expect(note.getAttribute("title")).toBe("Linked outside this panel");
-    expect(visibleText(note)).toBe("");
+    const external = screen.getByText("ext").closest(".nx-project-link-main")!;
+    expect(external.getAttribute("title")).toContain("Linked outside this panel");
+    expect(visibleText(external)).toBe("ext");
   });
 
-  it("says no agent or thread is linked in one quiet line each, and keeps why linking is off behind hover", () => {
+  it("says no agent or channel is linked in one quiet line each, and keeps why linking is off behind hover", () => {
     render(
       view({
         ui: fakeUi({ status: { configured: true, connected: false } as NexusStatus }),
@@ -642,12 +731,10 @@ describe("Nexus project integration: compact rows", () => {
       }),
     );
     expect(screen.getByText("No agents linked")).toBeTruthy();
-    expect(screen.getByText("No threads linked")).toBeTruthy();
-    const button = screen.getByRole("button", { name: "Link agent" });
-    const reason = document.getElementById(button.getAttribute("aria-describedby")!)!;
-    expect(reason.textContent).toBe("Connect to a Nexus Gateway to link agents.");
-    expect(reason.classList.contains("nx-project-sr")).toBe(true);
-    expect(button.closest("[title]")?.getAttribute("title")).toBe("Connect to a Nexus Gateway to link agents.");
+    expect(screen.getByText("No channels linked")).toBeTruthy();
+    const button = linkButton();
+    expect(button.closest("[title]")?.getAttribute("title")).toMatch(/connect.*gateway/i);
+    expect(visibleText(document.body)).not.toMatch(/connect.*gateway/i);
   });
 });
 
@@ -986,7 +1073,7 @@ describe("Nexus project integration: manifest entry", () => {
         id: "nexus",
         contract: "lens.project-nexus",
         version: 1,
-        title: "Agents and threads",
+        title: "Agents and channels",
         goToLabel: "Open",
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
         projectManagerKind: "nexus-agent",
@@ -1069,6 +1156,9 @@ function mutableUi(overrides: Partial<NexusSnapshot> = {}) {
     setThreadsQuietly(threads: NexusThread[]) {
       snapshot = { ...snapshot, threads };
     },
+    setGatewayQuietly(gatewayUrl: string) {
+      snapshot = { ...snapshot, status: { ...snapshot.status!, gatewayUrl } };
+    },
     bumpConversation(key: string) {
       commit({
         ...snapshot,
@@ -1122,18 +1212,31 @@ function view(
   );
 }
 
-function linkAgent(agentId: string) {
-  fireEvent.change(screen.getByRole("combobox", { name: "Agent to link" }), {
-    target: { value: agentId },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Link agent" }));
+function linkButton() {
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Link an agent or channel" });
+}
+
+function openPicker() {
+  fireEvent.click(linkButton());
+}
+
+function pickerInput() {
+  return screen.queryByRole("searchbox") ?? screen.getByRole("combobox");
+}
+
+function linkAgent(name: string) {
+  openPicker();
+  fireEvent.click(within(screen.getByRole("group", { name: "Agents" })).getByRole("option", { name: new RegExp(name) }));
 }
 
 function linkThread(name: string) {
-  fireEvent.change(screen.getByRole("combobox", { name: "Thread to link" }), {
-    target: { value: name },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Link thread" }));
+  openPicker();
+  fireEvent.click(within(screen.getByRole("group", { name: "Channels" })).getByRole("option", { name: new RegExp(name) }));
+}
+
+function openActions(label: string) {
+  const trigger = screen.getByRole("button", { name: `Actions for ${label}` });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
 }
 
 function runtimeLink(

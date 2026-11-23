@@ -3830,7 +3830,7 @@ class TopicEventReader:
                     if self._stop.is_set():
                         return
                     if message.type == aiohttp.WSMsgType.TEXT:
-                        self._consume(message.data)
+                        await self._consume(message.data)
                     elif message.type in (
                         aiohttp.WSMsgType.CLOSED,
                         aiohttp.WSMsgType.CLOSE,
@@ -3847,7 +3847,7 @@ class TopicEventReader:
                     )
                 self.live = False
 
-    def _consume(self, payload: str) -> None:
+    async def _consume(self, payload: str) -> None:
         try:
             frame = json.loads(payload)
         except json.JSONDecodeError:
@@ -3864,7 +3864,7 @@ class TopicEventReader:
         ):
             self._after_seq[topic] = seq
         try:
-            self._emit(event)
+            await self._emit(event)
         except Exception:  # noqa: BLE001 — a dead host bridge must not kill the reader
             logger.exception("topic event emit failed")
 

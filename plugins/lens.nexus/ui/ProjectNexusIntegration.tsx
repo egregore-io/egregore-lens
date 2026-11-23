@@ -1,5 +1,9 @@
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
-import { Link2, Plus, Users, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
+import { Button, Input } from "@/ui/design/primitives/controls";
+import { IconButton } from "@/ui/design/primitives/controls/IconButton";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
+import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type {
   ProjectAgentWorkdir,
   ProjectCommentDeliveryInput,
@@ -11,7 +15,6 @@ import type {
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
-  RuntimeLinkResult,
 } from "./plugin-api";
 import {
   harnessKind,
@@ -25,6 +28,9 @@ import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { Identicon } from "./identicon";
+import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+
+export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
 
 // Project runtime links (contract C35, docs/contracts/project-runtime-link-port.md).
 //
@@ -46,15 +52,8 @@ import { Identicon } from "./identicon";
 // A null source (legacy row) is "unresolved": shown, never matched by name,
 // never opened, never removed from here.
 
-export const NEXUS_AGENT_LINK_KIND = "nexus-agent";
-export const NEXUS_THREAD_LINK_KIND = "nexus-thread";
 const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_INTEGRATION_ID = "nexus";
-const SOURCE_MAX = 512;
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-// Unicode category Cc: U+0000-U+001F and U+007F-U+009F.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-
 export type ProjectThreadMessage = {
   key: string;
   author: string;
@@ -100,31 +99,6 @@ export type ProjectNexusLinkEntry = {
 
 const UNRESOLVED_COPY = "Unresolved source — relink required";
 
-/**
- * Checks a Gateway URL as a NEW link source, on the raw string, without
- * parsing it into another string (C35 Amendments 2 and 7.6). Returns the
- * problem, or null when the exact string may be stored.
- */
-export function gatewaySourceProblem(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.trim().length === 0) return "the address is empty";
-  // Storage counts Unicode code points, not UTF-16 units.
-  if (Array.from(raw).length > SOURCE_MAX) return `the address is longer than ${SOURCE_MAX} characters`;
-  if (CONTROL.test(raw)) return "the address contains control characters";
-  if (/\s/.test(raw)) return "the address contains whitespace";
-  if (raw.includes("?")) return "the address carries a query";
-  if (raw.includes("#")) return "the address carries a fragment";
-  const scheme = /^(https?):\/\//i.exec(raw);
-  if (!scheme) return "the address is not an http(s) URL";
-  const rest = raw.slice(scheme[0].length);
-  const slash = rest.indexOf("/");
-  const authority = slash === -1 ? rest : rest.slice(0, slash);
-  if (authority.includes("@")) return "the address carries user credentials";
-  const hostPort = /^(\[[^\]]+\]|[^:]+)(:\d{1,5})?$/.exec(authority);
-  if (!hostPort) return "the address has no host";
-  if (!LOOPBACK_HOSTS.has(hostPort[1]!.toLowerCase())) return "the address is not a local Gateway";
-  return null;
-}
-
 function isNexusLinkKind(kind: string): boolean {
   return kind === NEXUS_AGENT_LINK_KIND || kind === NEXUS_THREAD_LINK_KIND;
 }
@@ -161,7 +135,7 @@ export function resolveNexusLink(
   if (link.kind === NEXUS_THREAD_LINK_KIND) {
     const matches = snapshot.threads.filter((thread) => thread.name === link.target_id);
     if (matches.length === 0) return { state: "unavailable", reason: "Not on this Gateway" };
-    if (matches.length > 1) return { state: "unavailable", reason: "More than one thread of this name" };
+    if (matches.length > 1) return { state: "unavailable", reason: "More than one channel of this name" };
     return { state: "resolved", kind: NEXUS_THREAD_LINK_KIND, thread: matches[0]!, gatewayUrl };
   }
   return { state: "unavailable", reason: "Not a Nexus link" };
@@ -441,8 +415,6 @@ export function createProjectNexusIntegrationBinding(
   };
 }
 
-type Notice = { tone: "status" | "alert"; text: string };
-
 export function ProjectNexusIntegrationView({
   ui,
   mode,
@@ -459,135 +431,88 @@ export function ProjectNexusIntegrationView({
   );
   const { agents, threads } = projectNexusLinks(runtimeLinks, snapshot, projectId);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [threadNotice, setThreadNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
-  // The thread section has its own in-flight state, so an agent write never
-  // relabels the thread control (and the other way round).
-  const [threadPending, setThreadPending] = useState(false);
+  const { HeaderAction, projectManager } = useProjectWidgetSlots();
+  const source = snapshot.status?.gatewayUrl;
 
   useEffect(() => {
     if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
   }, [snapshot.loading, snapshot.status, ui]);
 
-
   const remove = async (link: ProjectIntegrationRuntimeLink, label: string) => {
     if (!runtimeLinkActions || pending) return;
     setPending(true);
     setNotice(null);
-    // One call per click; an unknown outcome is reported, never retried.
-    const result = await runtimeLinkActions.remove({ id: link.id });
-    setPending(false);
-    setNotice(result.status === "committed" ? null : refusalNotice(result, "remove", label));
+    try {
+      const result = await runtimeLinkActions.remove({ id: link.id });
+      if (result.status !== "committed") {
+        const noun = link.kind === NEXUS_AGENT_LINK_KIND ? "agent" : "channel";
+        setNotice(refusalNotice(result, "remove", label, noun));
+      }
+    } catch {
+      setNotice({ tone: "alert", text: "Outcome unknown, not retried." });
+    } finally {
+      setPending(false);
+    }
   };
 
-  const removeThread = async (link: ProjectIntegrationRuntimeLink, label: string) => {
-    if (!runtimeLinkActions || threadPending) return;
-    setThreadPending(true);
-    setThreadNotice(null);
-    // One call per click; an unknown outcome is reported, never retried.
-    const result = await runtimeLinkActions.remove({ id: link.id });
-    setThreadPending(false);
-    setThreadNotice(
-      result.status === "committed" ? null : refusalNotice(result, "remove", label, "thread"),
-    );
-  };
+  const rowProps = ({ link, resolution }: ProjectNexusLinkEntry) => ({
+    link,
+    resolution,
+    selected: selectedId === link.id,
+    onSelect,
+    pending,
+    onRemove: runtimeLinkActions && removableHere(link)
+      ? (label: string) => void remove(link, label)
+      : undefined,
+  });
 
   return (
     <div className="nx-project" data-mode={mode}>
-      <div className="nx-project-columns">
-        <section className="nx-project-section" aria-label="Linked agents">
-          <span className="nx-project-section-title">Agents</span>
-          {agents.length === 0 ? (
-            <div className="nx-project-empty">No agents linked</div>
-          ) : (
-            <ul className="nx-project-link-list">
-              {agents.map(({ link, resolution }) => (
-                <LinkedAgentRow
-                  key={link.id}
-                  link={link}
-                  resolution={resolution}
-                  selected={selectedId === link.id}
-                  onSelect={onSelect}
-                  onRemove={
-                    runtimeLinkActions && removableHere(link)
-                      ? (label) => void remove(link, label)
-                      : undefined
-                  }
-                  pending={pending}
-                />
-              ))}
-            </ul>
-          )}
-          {runtimeLinkActions ? (
-            <LinkAgentControl
-              actions={runtimeLinkActions}
-              linkedAgentIds={agents
-                .filter(({ link }) => link.source !== null)
-                .filter(({ link }) => link.source === snapshot.status?.gatewayUrl)
-                .map(({ link }) => link.target_id)}
-              pending={pending}
-              setPending={setPending}
-              setNotice={setNotice}
-              snapshot={snapshot}
-              ui={ui}
-            />
-          ) : null}
-          {notice ? (
-            <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>
-              {notice.text}
-            </div>
-          ) : null}
-        </section>
-        <section className="nx-project-section" aria-label="Linked threads">
-          <span className="nx-project-section-title">Threads</span>
-          {threads.length === 0 ? (
-            <div className="nx-project-empty">No threads linked</div>
-          ) : (
-            // Selecting a resolved row asks the host to open the thread as its
-            // own right-panel tab (C35 side target); the panel reads no history.
-            <ul className="nx-project-link-list">
-              {threads.map(({ link, resolution }) => (
-                <LinkedThreadRow
-                  key={link.id}
-                  link={link}
-                  resolution={resolution}
-                  selected={selectedId === link.id}
-                  onSelect={onSelect}
-                  onRemove={
-                    runtimeLinkActions && removableHere(link)
-                      ? (label) => void removeThread(link, label)
-                      : undefined
-                  }
-                  pending={threadPending}
-                />
-              ))}
-            </ul>
-          )}
-          {runtimeLinkActions ? (
-            <LinkThreadControl
-              actions={runtimeLinkActions}
-              linkedThreadNames={threads
-                .filter(({ link }) => link.source !== null)
-                .filter(({ link }) => link.source === snapshot.status?.gatewayUrl)
-                .map(({ link }) => link.target_id)}
-              pending={threadPending}
-              setPending={setThreadPending}
-              setNotice={setThreadNotice}
-              snapshot={snapshot}
-              ui={ui}
-            />
-          ) : null}
-          {threadNotice ? (
-            <div className="nx-project-notice" data-tone={threadNotice.tone} role={threadNotice.tone}>
-              {threadNotice.text}
-            </div>
-          ) : null}
-        </section>
-      </div>
+      {runtimeLinkActions && (
+        <HeaderAction>
+          <ProjectNexusLinkPicker
+            actions={runtimeLinkActions}
+            linkedAgentIds={agents.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
+            linkedThreadNames={threads.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
+            pending={pending}
+            setPending={setPending}
+            setNotice={setNotice}
+            snapshot={snapshot}
+            ui={ui}
+          />
+        </HeaderAction>
+      )}
+      <section className="nx-project-section" aria-label="Linked agents">
+        {agents.length > 0 ? <>
+          <h3 className="nx-project-section-title">Agents</h3>
+          <ul className="nx-project-link-list">
+            {agents.map(entry => (
+              <LinkedAgentRow
+                key={entry.link.id}
+                {...rowProps(entry)}
+                isManager={projectManager?.linkId === entry.link.id}
+                menuItem={projectManager?.menuItems.get(entry.link.id)}
+              />
+            ))}
+          </ul>
+        </> : <div className="nx-project-empty">No agents linked</div>}
+        {projectManager?.status}
+      </section>
+      <section className="nx-project-section" aria-label="Linked channels">
+        {threads.length > 0 ? <>
+          <h3 className="nx-project-section-title">Channels</h3>
+          <ul className="nx-project-link-list">
+            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
+          </ul>
+        </> : <div className="nx-project-empty">No channels linked</div>}
+      </section>
+      {notice && (
+        <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
+      )}
     </div>
   );
 }
-
 function resolutionText(resolution: NexusLinkResolution): string {
   if (resolution.state === "unresolved") return UNRESOLVED_COPY;
   if (resolution.state === "unavailable") return resolution.reason;
@@ -612,477 +537,93 @@ function storedLabel(link: ProjectIntegrationRuntimeLink): string {
   return typeof label === "string" && label.trim() ? label : "Linked agent";
 }
 
-function LinkedOutsideNote() {
-  return (
-    <span className="nx-project-link-note" title="Linked outside this panel">
-      <Link2 aria-hidden="true" className="nx-project-glyph" />
-      <span className="nx-project-sr">Linked outside this panel</span>
-    </span>
-  );
-}
-
-function UnlinkButton({ label, pending, onRemove }: {
-  label: string;
-  pending: boolean;
-  onRemove: (label: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="nx-project-link-remove"
-      aria-label={`Unlink ${label}`}
-      title={`Unlink ${label}`}
-      disabled={pending}
-      onClick={() => onRemove(label)}
-    >
-      <X aria-hidden="true" className="nx-project-glyph" />
-    </button>
-  );
-}
-
-function LinkedAgentRow({
-  link,
-  resolution,
-  selected,
-  onSelect,
-  onRemove,
-  pending,
-}: {
-  link: ProjectIntegrationRuntimeLink;
-  resolution: NexusLinkResolution;
+type LinkRowProps = ProjectNexusLinkEntry & {
   selected: boolean;
   onSelect(id: string): void;
-  onRemove?: (label: string) => void;
   pending: boolean;
+  onRemove?: (label: string) => void;
+};
+
+function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
+  isManager: boolean;
+  menuItem?: ReactNode;
 }) {
-  const resolved =
-    resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
-      ? resolution.member
-      : null;
-  // A resolved row shows the CURRENT name; the stored label is only for
-  // rows that cannot be resolved.
-  const label = resolved ? resolved.name : storedLabel(link);
+  const { link, resolution } = props;
+  const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
+    ? resolution.member : null;
+  const label = member?.name ?? storedLabel(link);
+  const presence = member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
+  return (
+    <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager}>
+      <Identicon name={label} className="nx-project-avatar" />
+      <span className="nx-project-link-name">{label}</span>
+      {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+      <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
+    </LinkRow>
+  );
+}
+
+function LinkedThreadRow(props: LinkRowProps) {
+  const { link, resolution } = props;
+  const thread = resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
+    ? resolution.thread : null;
+  const stored = link.metadata?.label;
+  const label = `#${thread?.name ?? (typeof stored === "string" && stored.trim() ? stored : link.target_id)}`;
+  return (
+    <LinkRow {...props} label={label}>
+      <span className="nx-project-link-name">{label}</span>
+      {thread && (
+        <span className="nx-project-member-count" aria-hidden="true">
+          <Users className="nx-project-glyph" />
+          {thread.members.length}
+        </span>
+      )}
+    </LinkRow>
+  );
+}
+
+function LinkRow({ link, resolution, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
+  LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean }
+) {
   const stateText = resolutionText(resolution);
   const external = link.source !== null && link.provider_id === null;
-  // An agent is its avatar, name and presence dot; words (the presence, a
-  // reason it cannot be opened, "linked outside this panel") are the hover
-  // and a visually hidden label, never inline text.
-  const presence = resolved ? (isLivePresence(resolved.presence) ? "online" : "offline") : resolution.state;
+  const description = [stateText, isManager && "Project manager", external && "Linked outside this panel"]
+    .filter(Boolean).join(", ");
+  const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${description}` : description;
+  const content = <>
+    {children}
+    <span className="nx-project-sr">{stateText}</span>
+    {external && <span className="nx-project-sr">Linked outside this panel</span>}
+  </>;
   return (
     <li className="nx-project-link-row">
-      {resolved ? (
+      {resolution.state === "resolved" ? (
         <button
-          type="button"
-          className="nx-project-link-main"
-          aria-pressed={selected}
-          aria-label={`${label}, ${stateText}`}
-          title={stateText}
-          onClick={() => onSelect(link.id)}
+          type="button" className="nx-project-link-main" aria-pressed={selected}
+          aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
         >
-          <Identicon name={label} className="nx-project-avatar" />
-          <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
-          <span className="nx-project-link-state nx-project-sr" data-state={presence}>
-            {stateText}
-          </span>
+          {content}
         </button>
       ) : (
-        <div className="nx-project-link-main nx-project-link-unavailable" title={stateText}>
-          <Identicon name={label} className="nx-project-avatar" />
-          <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-presence" data-state={resolution.state} aria-hidden="true" />
-          <span className="nx-project-link-state nx-project-sr" data-state={resolution.state}>
-            {stateText}
-          </span>
-        </div>
+        <div className="nx-project-link-main nx-project-link-unavailable" title={title}>{content}</div>
       )}
-      {external && <LinkedOutsideNote />}
-      {onRemove && <UnlinkButton label={label} pending={pending} onRemove={onRemove} />}
+      {(menuItem || onRemove) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton variant="ghost" size="icon-xs" aria-label={`Actions for ${label}`} title={`Actions for ${label}`}>
+              <Ellipsis aria-hidden="true" className="nx-project-glyph" />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {menuItem}
+            {onRemove && (
+              <DropdownMenuItem disabled={pending} onSelect={() => onRemove(label)}>Unlink</DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </li>
   );
-}
-
-type AgentOption = { agentId: string; label: string };
-
-function agentOptions(
-  snapshot: NexusSnapshot,
-  exclude: ReadonlySet<string>,
-): AgentOption[] {
-  // Only members carrying the durable Gateway identity are linkable; an id is
-  // never derived from a name or a session id.
-  const byAgent = new Map<string, NexusMember>();
-  for (const member of visibleMembers(snapshot.members)) {
-    const agentId = member.agentId;
-    if (typeof agentId !== "string" || agentId.trim().length === 0) continue;
-    if (exclude.has(agentId) || byAgent.has(agentId)) continue;
-    byAgent.set(agentId, member);
-  }
-  const members = [...byAgent.entries()].sort(([, a], [, b]) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-  );
-  const nameCounts = new Map<string, number>();
-  for (const [, member] of members) {
-    nameCounts.set(member.name, (nameCounts.get(member.name) ?? 0) + 1);
-  }
-  return members.map(([agentId, member]) => ({
-    agentId,
-    label: (nameCounts.get(member.name) ?? 0) > 1 ? `${member.name} (${agentId})` : member.name,
-  }));
-}
-
-function LinkAgentControl({
-  actions,
-  linkedAgentIds,
-  pending,
-  setPending,
-  setNotice,
-  snapshot,
-  ui,
-}: {
-  actions: ProjectRuntimeLinkActions;
-  linkedAgentIds: readonly string[];
-  pending: boolean;
-  setPending(pending: boolean): void;
-  setNotice(notice: Notice | null): void;
-  snapshot: NexusSnapshot;
-  ui: ProjectNexusUi;
-}) {
-  const [choice, setChoice] = useState("");
-  const reasonId = useId();
-  const linked = useMemo(() => new Set(linkedAgentIds), [linkedAgentIds]);
-  const options = agentOptions(snapshot, linked);
-  const status = snapshot.status;
-  const connected = status?.connected === true;
-  const sourceProblem = connected ? gatewaySourceProblem(status?.gatewayUrl) : null;
-  const disabledReason = !status
-    ? "Checking the Nexus Gateway…"
-    : !connected
-      ? "Connect to a Nexus Gateway to link agents."
-      : sourceProblem
-        ? `This Gateway address can't be saved as a link source: ${sourceProblem}.`
-        : options.length === 0
-          ? "No other agents with a Gateway identity are on this Gateway."
-          : null;
-  const selected = options.some((option) => option.agentId === choice) ? choice : "";
-
-  const link = async () => {
-    if (pending || disabledReason || !selected) return;
-    // Re-read the store at the click: the source and the label are the
-    // CURRENT ones, and the raw source is checked again before any call.
-    const current = ui.store.getSnapshot();
-    const source = current.status?.connected ? current.status.gatewayUrl : null;
-    const problem = gatewaySourceProblem(source);
-    const member = visibleMembers(current.members).find((m) => m.agentId === selected);
-    if (problem || typeof source !== "string") {
-      setNotice({
-        tone: "alert",
-        text: `This Gateway address can't be saved as a link source: ${problem ?? "Nexus is not connected"}.`,
-      });
-      return;
-    }
-    if (!member) {
-      setNotice({ tone: "alert", text: "That agent is no longer on this Gateway; nothing was saved." });
-      return;
-    }
-    setPending(true);
-    setNotice(null);
-    // One call per click. An unknown outcome is reported, never retried.
-    const result = await actions.add({
-      kind: NEXUS_AGENT_LINK_KIND,
-      source,
-      targetId: selected,
-      metadata: { label: member.name },
-    });
-    setPending(false);
-    if (result.status === "committed") {
-      setChoice("");
-      setNotice({ tone: "status", text: `Linked ${member.name}.` });
-      return;
-    }
-    setNotice(refusalNotice(result, "add", member.name));
-  };
-
-  // Why linking is unavailable is the row's hover and the button's
-  // description (a visually hidden line), not a visible sentence.
-  return (
-    <div className="nx-project-link-agent">
-      <div className="nx-project-link-agent-row" title={disabledReason ?? undefined}>
-        {/* Nothing to choose while linking is off: the picker shows only when it can be used. */}
-        {disabledReason ? null : (
-          <select
-            aria-label="Agent to link"
-            className="nx-project-link-agent-select"
-            disabled={pending}
-            value={selected}
-            onChange={(event) => setChoice(event.target.value)}
-          >
-            <option value="">Choose an agent</option>
-            {options.map((option) => (
-              <option key={option.agentId} value={option.agentId}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        )}
-        <button
-          type="button"
-          className="nx-project-link-agent-button"
-          disabled={Boolean(disabledReason) || pending || !selected}
-          aria-describedby={disabledReason ? reasonId : undefined}
-          onClick={() => void link()}
-        >
-          <Plus aria-hidden="true" className="nx-project-glyph" />
-          {pending ? "Linking…" : "Link agent"}
-        </button>
-      </div>
-      {disabledReason ? (
-        <div id={reasonId} className="nx-project-link-agent-reason nx-project-sr">
-          {disabledReason}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function storedThreadLabel(link: ProjectIntegrationRuntimeLink): string {
-  // The thread's name is its display title; a row made outside this panel
-  // may carry no label, and then the stored name is shown.
-  const label = link.metadata?.label;
-  return typeof label === "string" && label.trim() ? label : link.target_id;
-}
-
-function LinkedThreadRow({
-  link,
-  resolution,
-  selected,
-  onSelect,
-  onRemove,
-  pending,
-}: {
-  link: ProjectIntegrationRuntimeLink;
-  resolution: NexusLinkResolution;
-  selected: boolean;
-  onSelect(id: string): void;
-  onRemove?: (label: string) => void;
-  pending: boolean;
-}) {
-  const resolved =
-    resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
-      ? resolution.thread
-      : null;
-  const label = `#${resolved ? resolved.name : storedThreadLabel(link)}`;
-  const stateText = resolutionText(resolution);
-  const external = link.source !== null && link.provider_id === null;
-  return (
-    <li className="nx-project-link-row">
-      {resolved ? (
-        <button
-          type="button"
-          className="nx-project-link-main"
-          aria-pressed={selected}
-          aria-label={`${label}, ${stateText}`}
-          title={`${label}, ${stateText}`}
-          onClick={() => onSelect(link.id)}
-        >
-          <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-member-count" aria-hidden="true">
-            <Users className="nx-project-glyph" />
-            {resolved.members.length}
-          </span>
-          {external && <LinkedOutsideNote />}
-        </button>
-      ) : (
-        <div className="nx-project-link-main nx-project-link-unavailable" title={`${label}, ${stateText}`}>
-          <span className="nx-project-link-name">{label}</span>
-          <span className="nx-project-presence" data-state={resolution.state} aria-hidden="true" />
-          <span className="nx-project-link-state nx-project-sr">
-            {stateText}
-          </span>
-          {external && <LinkedOutsideNote />}
-        </div>
-      )}
-      {onRemove && <UnlinkButton label={label} pending={pending} onRemove={onRemove} />}
-    </li>
-  );
-}
-
-/** The picker filter appears only above this many threads. */
-const THREAD_FILTER_THRESHOLD = 8;
-
-function threadOptions(snapshot: NexusSnapshot, exclude: ReadonlySet<string>): string[] {
-  // Names only: the name is the thread's only Gateway identifier, and the
-  // Gateway keeps names unique.
-  const names = new Set<string>();
-  for (const thread of snapshot.threads) {
-    if (typeof thread.name !== "string" || thread.name.trim().length === 0) continue;
-    if (!exclude.has(thread.name)) names.add(thread.name);
-  }
-  return [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-}
-
-function LinkThreadControl({
-  actions,
-  linkedThreadNames,
-  pending,
-  setPending,
-  setNotice,
-  snapshot,
-  ui,
-}: {
-  actions: ProjectRuntimeLinkActions;
-  linkedThreadNames: readonly string[];
-  pending: boolean;
-  setPending(pending: boolean): void;
-  setNotice(notice: Notice | null): void;
-  snapshot: NexusSnapshot;
-  ui: ProjectNexusUi;
-}) {
-  const [choice, setChoice] = useState("");
-  const [filter, setFilter] = useState("");
-  const linked = useMemo(() => new Set(linkedThreadNames), [linkedThreadNames]);
-  const all = threadOptions(snapshot, linked);
-  const filtering = all.length > THREAD_FILTER_THRESHOLD;
-  const needle = filtering ? filter.trim().toLocaleLowerCase() : "";
-  const options = needle ? all.filter((name) => name.toLocaleLowerCase().includes(needle)) : all;
-  const status = snapshot.status;
-  const connected = status?.connected === true;
-  const sourceProblem = connected ? gatewaySourceProblem(status?.gatewayUrl) : null;
-  // The Gateway-level reasons are already shown once by the agent control
-  // above; here they only disable the control (and explain on hover).
-  const gatewayReason = !status
-    ? "Checking the Nexus Gateway…"
-    : !connected
-      ? "Connect to a Nexus Gateway to link threads."
-      : sourceProblem
-        ? `This Gateway address can't be saved as a link source: ${sourceProblem}.`
-        : null;
-  const listReason =
-    gatewayReason === null && all.length === 0 ? "No other threads on this Gateway." : null;
-  const disabled = Boolean(gatewayReason || listReason);
-  const selected = options.includes(choice) ? choice : "";
-
-  const link = async () => {
-    if (pending || disabled || !selected) return;
-    // Re-read the store at the click: the source and the thread are the
-    // CURRENT ones, and the raw source is checked again before any call.
-    const current = ui.store.getSnapshot();
-    const source = current.status?.connected ? current.status.gatewayUrl : null;
-    const problem = gatewaySourceProblem(source);
-    if (problem || typeof source !== "string") {
-      setNotice({
-        tone: "alert",
-        text: `This Gateway address can't be saved as a link source: ${problem ?? "Nexus is not connected"}.`,
-      });
-      return;
-    }
-    if (!current.threads.some((thread) => thread.name === selected)) {
-      setNotice({ tone: "alert", text: "That thread is no longer on this Gateway; nothing was saved." });
-      return;
-    }
-    setPending(true);
-    setNotice(null);
-    // One call per click. An unknown outcome is reported, never retried.
-    const result = await actions.add({
-      kind: NEXUS_THREAD_LINK_KIND,
-      source,
-      targetId: selected,
-      metadata: { label: selected },
-    });
-    setPending(false);
-    if (result.status === "committed") {
-      setChoice("");
-      setFilter("");
-      setNotice({ tone: "status", text: `Linked #${selected}.` });
-      return;
-    }
-    setNotice(refusalNotice(result, "add", `#${selected}`, "thread"));
-  };
-
-  return (
-    <div className="nx-project-link-agent" title={gatewayReason ?? undefined}>
-      {filtering ? (
-        <input
-          type="search"
-          aria-label="Filter threads"
-          placeholder="Filter"
-          className="nx-project-link-agent-select"
-          disabled={disabled || pending}
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
-      ) : null}
-      <div className="nx-project-link-agent-row">
-        <select
-          aria-label="Thread to link"
-          className="nx-project-link-agent-select"
-          disabled={disabled || pending}
-          value={selected}
-          onChange={(event) => setChoice(event.target.value)}
-        >
-          <option value="">Choose a thread</option>
-          {options.map((name) => (
-            <option key={name} value={name}>
-              {`#${name}`}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="nx-project-link-agent-button"
-          disabled={disabled || pending || !selected}
-          onClick={() => void link()}
-        >
-          {pending ? "Linking…" : "Link thread"}
-        </button>
-      </div>
-      {listReason ? <div className="nx-project-link-agent-reason">{listReason}</div> : null}
-    </div>
-  );
-}
-
-function refusalNotice(
-  result: Exclude<RuntimeLinkResult, { status: "committed" }>,
-  op: "add" | "remove",
-  label: string,
-  noun: "agent" | "thread" = "agent",
-): Notice {
-  const nothing = op === "add" ? "nothing was saved" : "nothing was removed";
-  switch (result.code) {
-    case "owner_conflict":
-      return {
-        tone: "alert",
-        text: `This ${noun} is already linked to this project from somewhere else; nothing was changed.`,
-      };
-    case "not_found":
-      return {
-        tone: "alert",
-        text: "This link was not created here and can't be removed from this panel.",
-      };
-    case "invalid":
-      return { tone: "alert", text: `Projects refused the link as invalid; ${nothing}.` };
-    case "unavailable":
-      return { tone: "alert", text: `Projects is unavailable; ${nothing}.` };
-    case "kind_not_declared":
-      return { tone: "alert", text: `This panel is not allowed to link ${noun}s; ${nothing}.` };
-    case "retired":
-      return result.committed
-        ? {
-            tone: "status",
-            text:
-              op === "add"
-                ? "The link was saved, but this view closed before the result returned."
-                : `${label} was unlinked, but this view closed before the result returned.`,
-          }
-        : {
-            tone: "alert",
-            text:
-              op === "add"
-                ? "This view closed before the link was sent; nothing was saved."
-                : "This view closed before the request was sent; nothing was removed.",
-          };
-    case "unknown":
-      return { tone: "alert", text: "Outcome unknown, not retried." };
-  }
 }
 
 function nexusSessionProvenance(
@@ -1094,5 +635,273 @@ function nexusSessionProvenance(
     members
       .map((member) => member.sessionId)
       .filter((sessionId) => requested.has(sessionId)),
+  );
+}
+
+type PickerProps = {
+  actions: ProjectRuntimeLinkActions;
+  linkedAgentIds: readonly string[];
+  linkedThreadNames: readonly string[];
+  pending: boolean;
+  setPending(pending: boolean): void;
+  setNotice(notice: Notice | null): void;
+  snapshot: NexusSnapshot;
+  ui: ProjectNexusUi;
+};
+
+type Choice = {
+  targetId: string;
+  label: string;
+  linked: boolean;
+} & (
+  | { kind: typeof NEXUS_AGENT_LINK_KIND; member: NexusMember }
+  | { kind: typeof NEXUS_THREAD_LINK_KIND; channel: NexusThread }
+);
+
+function pickerChoices({ snapshot, linkedAgentIds, linkedThreadNames }: PickerProps): Choice[] {
+  const members = new Map<string, NexusMember>();
+  const counts = new Map<string, number>();
+  for (const member of visibleMembers(snapshot.members)) {
+    const id = member.agentId;
+    if (typeof id !== "string" || !id.trim() || members.has(id)) continue;
+    members.set(id, member);
+    counts.set(member.name, (counts.get(member.name) ?? 0) + 1);
+  }
+  const channels = new Map<string, NexusThread>();
+  for (const channel of snapshot.threads) {
+    if (typeof channel.name === "string" && channel.name.trim()) channels.set(channel.name, channel);
+  }
+  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+  const agents = new Set(linkedAgentIds);
+  const threads = new Set(linkedThreadNames);
+  return [
+    ...[...members].sort(([, a], [, b]) => byName(a.name, b.name)).map(([targetId, member]): Choice => ({
+      kind: NEXUS_AGENT_LINK_KIND, targetId, member, linked: agents.has(targetId),
+      label: counts.get(member.name)! > 1 ? `${member.name} (${targetId})` : member.name,
+    })),
+    ...[...channels].sort(([a], [b]) => byName(a, b)).map(([targetId, channel]): Choice => ({
+      kind: NEXUS_THREAD_LINK_KIND, targetId, channel, linked: threads.has(targetId), label: `#${targetId}`,
+    })),
+  ];
+}
+
+const triggerLabel = "Link an agent or channel";
+
+function ProjectNexusLinkPicker(props: PickerProps) {
+  const { actions, pending, setPending, setNotice, snapshot, ui } = props;
+  const [openedSource, setOpenedSource] = useState<string | null>(null);
+  const { status } = snapshot;
+  const source = status?.connected ? status.gatewayUrl : null;
+  const sourceProblem = gatewaySourceProblem(source);
+  const reason = !status ? "Checking the Nexus Gateway…"
+    : !status.connected ? "Connect to a Nexus Gateway to link agents or channels."
+    : sourceProblem ? `This Gateway address can't be saved as a link source: ${sourceProblem}.`
+    : null;
+  const open = openedSource !== null && openedSource === source && !reason;
+  const reasonId = useId();
+
+  useEffect(() => {
+    if (!open) setOpenedSource(null);
+  }, [open]);
+
+  async function link(choice: Choice) {
+    if (pending || choice.linked || !open) return;
+    setOpenedSource(null);
+    const current = ui.store.getSnapshot();
+    const currentSource = current.status?.connected ? current.status.gatewayUrl : null;
+    const problem = gatewaySourceProblem(currentSource);
+    if (typeof currentSource !== "string" || problem) {
+      setNotice({ tone: "alert", text: `This Gateway address can't be saved as a link source: ${problem ?? "Nexus is not connected"}.` });
+      return;
+    }
+    if (currentSource !== openedSource) {
+      setNotice({ tone: "alert", text: "The Gateway changed; nothing was saved." });
+      return;
+    }
+    const agent = choice.kind === NEXUS_AGENT_LINK_KIND;
+    const noun = agent ? "agent" : "channel";
+    const item = agent
+      ? visibleMembers(current.members).find(member => member.agentId === choice.targetId)
+      : current.threads.find(channel => channel.name === choice.targetId);
+    if (!item) {
+      setNotice({ tone: "alert", text: `That ${noun} is no longer on this Gateway; nothing was saved.` });
+      return;
+    }
+    setPending(true);
+    setNotice(null);
+    const label = agent ? item.name : `#${item.name}`;
+    try {
+      const result = await actions.add({
+        kind: choice.kind, source: currentSource, targetId: choice.targetId, metadata: { label: item.name },
+      });
+      setNotice(result.status === "committed"
+        ? { tone: "status", text: `Linked ${label}.` }
+        : refusalNotice(result, "add", label, noun));
+    } catch {
+      setNotice({ tone: "alert", text: "Outcome unknown, not retried." });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Popover open={open} onOpenChange={next => setOpenedSource(next && !reason && !pending ? source ?? null : null)}>
+      <span title={reason ?? triggerLabel}>
+        <PopoverTrigger asChild>
+          <Button size="icon-xs" variant="ghost"
+            aria-label={triggerLabel} aria-describedby={reason ? reasonId : undefined}
+            disabled={Boolean(reason)} aria-disabled={Boolean(reason) || pending} title={reason ?? triggerLabel}>
+            <Plus className="nx-project-glyph" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        {reason && <span id={reasonId} className="nx-project-sr">{reason}</span>}
+      </span>
+      {open && (
+        <PopoverContent side="right" align="end" collisionPadding={8} className="nx-project-picker" aria-label={triggerLabel}>
+          <PickerList choices={pickerChoices(props)} onChoose={choice => void link(choice)} />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+function choiceKey(choice: Choice) {
+  return `${choice.kind}:${choice.targetId}`;
+}
+
+const pickerSections = [
+  { kind: NEXUS_AGENT_LINK_KIND, name: "Agents" },
+  { kind: NEXUS_THREAD_LINK_KIND, name: "Channels" },
+] as const;
+type FoldedSections = Partial<Record<Choice["kind"], boolean>>;
+const foldPreference = "lens.nexus.project-link-picker.folded";
+
+function readFoldedSections(): FoldedSections {
+  try {
+    const saved = JSON.parse(localStorage.getItem(foldPreference) ?? "{}");
+    return {
+      [NEXUS_AGENT_LINK_KIND]: saved?.[NEXUS_AGENT_LINK_KIND] === true,
+      [NEXUS_THREAD_LINK_KIND]: saved?.[NEXUS_THREAD_LINK_KIND] === true,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function PickerList({ choices, onChoose }: { choices: Choice[]; onChoose(choice: Choice): void }) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const activeOption = useRef<HTMLButtonElement>(null);
+  const [folded, setFolded] = useState<FoldedSections>(readFoldedSections);
+  const [searchFolded, setSearchFolded] = useState<FoldedSections>({});
+  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const needle = query.trim().toLocaleLowerCase();
+  const collapsed = needle ? searchFolded : folded;
+  const matches = choices.filter(choice => choice.label.toLocaleLowerCase().includes(needle));
+  const enabled = matches.filter(choice => !choice.linked && !collapsed[choice.kind]);
+  const active = enabled.find(choice => choiceKey(choice) === activeKey) ?? (needle ? enabled[0] : undefined);
+  const activeId = active ? `${id}-option-${matches.indexOf(active)}` : undefined;
+
+  useEffect(() => {
+    const option = activeOption.current;
+    const scroller = option?.parentElement;
+    if (!option || !scroller) return;
+    const row = option.getBoundingClientRect();
+    const bounds = scroller.getBoundingClientRect();
+    if (row.bottom > bounds.bottom) scroller.scrollTop += row.bottom - bounds.bottom;
+    else if (row.top < bounds.top) scroller.scrollTop += row.top - bounds.top;
+  }, [activeId, active]);
+
+  function setSectionFolded(kind: Choice["kind"], next: boolean) {
+    const updated = { ...collapsed, [kind]: next };
+    if (needle) {
+      setSearchFolded(updated);
+    } else {
+      setFolded(updated);
+      try { localStorage.setItem(foldPreference, JSON.stringify(updated)); } catch { /* The picker still works in memory. */ }
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent, headerKind?: Choice["kind"]) {
+    if (event.nativeEvent.isComposing) return;
+    if (headerKind && ["ArrowLeft", "ArrowRight", "Enter"].includes(event.key)) {
+      event.preventDefault();
+      setSectionFolded(headerKind, event.key === "Enter" ? !collapsed[headerKind] : event.key === "ArrowLeft");
+      return;
+    }
+    if (!enabled.length) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onChoose(active ?? enabled[0]!);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      let next = down ? 0 : enabled.length - 1;
+      if (headerKind) {
+        const before = headerKind === NEXUS_THREAD_LINK_KIND
+          ? enabled.filter(choice => choice.kind === NEXUS_AGENT_LINK_KIND).length : 0;
+        next = down ? before : before - 1;
+      } else if (active) {
+        next = enabled.indexOf(active) + (down ? 1 : -1);
+      }
+      setActiveKey(choiceKey(enabled[(next + enabled.length) % enabled.length]!));
+      input.current?.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <>
+      <Input ref={input} type="search" role="combobox" aria-label="Search agents and channels"
+        placeholder="Search agents and channels" className="nx-project-picker-search" aria-autocomplete="list"
+        aria-controls={pickerSections.map(({ kind }) => `${id}-${kind}`).join(" ")}
+        aria-expanded="true" aria-activedescendant={activeId} value={query}
+        onChange={event => { setQuery(event.target.value); setActiveKey(null); setSearchFolded({}); }}
+        onKeyDown={event => onKeyDown(event)} />
+      <div className="nx-project-picker-list">
+        {pickerSections.map(({ kind, name }) => {
+          const rows = matches.filter(choice => choice.kind === kind);
+          const expanded = !collapsed[kind];
+          const rowsId = `${id}-${kind}`;
+          return (
+            <div key={kind} role="group" aria-label={name} className="nx-project-picker-group">
+              <Button variant="ghost" size="xs" className="nx-project-picker-header nx-project-section-title"
+                aria-expanded={expanded} aria-controls={rowsId} onClick={() => setSectionFolded(kind, expanded)}
+                onKeyDown={event => onKeyDown(event, kind)}>
+                <ChevronDown className="nx-project-glyph nx-signal-caret" data-open={expanded} aria-hidden="true" />
+                {name} <span data-count="">{rows.length}</span>
+              </Button>
+              <div id={rowsId} role="listbox" aria-label={name} className="nx-project-picker-rows" hidden={!expanded}>
+                {rows.map(choice => {
+                  const isActive = choice === active;
+                  const description = choice.kind === NEXUS_AGENT_LINK_KIND ? choice.member.presence
+                    : `${choice.channel.members.length} ${choice.channel.members.length === 1 ? "member" : "members"}`;
+                  return (
+                    <button type="button" role="option" key={choice.targetId}
+                      id={isActive ? activeId : undefined} ref={isActive ? activeOption : undefined}
+                      aria-label={choice.label} aria-description={description} title={`${choice.label}, ${description}`}
+                      className="nx-project-picker-option" data-active={isActive} aria-selected={choice.linked}
+                      disabled={choice.linked} aria-disabled={choice.linked} tabIndex={-1}
+                      onMouseDown={event => event.preventDefault()} onClick={() => onChoose(choice)}>
+                      {choice.kind === NEXUS_AGENT_LINK_KIND
+                        ? <Identicon name={choice.member.name} className="nx-project-avatar" />
+                        : <MessageSquare aria-hidden="true" className="nx-project-glyph" />}
+                      <span className="nx-project-link-name">
+                        {choice.kind === NEXUS_THREAD_LINK_KIND ? choice.channel.name : choice.label}
+                      </span>
+                      {choice.kind === NEXUS_AGENT_LINK_KIND
+                        ? <span className="nx-project-presence" data-state={isLivePresence(choice.member.presence) ? "online" : choice.member.presence} aria-hidden="true" />
+                        : <span className="nx-project-member-count" aria-hidden="true"><Users className="nx-project-glyph" />{choice.channel.members.length}</span>}
+                      {choice.linked && <Check className="nx-project-glyph" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                {rows.length === 0 && <div className="nx-project-empty">{needle ? "No matches" : `No ${name.toLowerCase()}`}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }

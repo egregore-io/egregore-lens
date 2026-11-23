@@ -165,6 +165,8 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
 /** The real `comments` runtime bindings over the same fake backend. */
 export function domainCommentsRuntime(): LensCommentsRuntime {
   return {
+    getReplyStatus: domain.getCommentReplyStatus,
+    latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,
     listTaskSummaries: domain.listCommentTaskSummaries,
     listEntries: domain.listCommentEntries,
@@ -177,6 +179,8 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     removeRecipient: domain.removeCommentRecipient,
     admit: domain.admitComment,
     recordReceipt: domain.recordCommentReceipt,
+    observeFile: domain.observeCommentFile,
+    listFileChanges: domain.listCommentFileChanges,
   };
 }
 

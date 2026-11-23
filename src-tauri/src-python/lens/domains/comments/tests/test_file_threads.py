@@ -1,0 +1,343 @@
+"""File-reader comment threads: the ``file`` subject, anchors that follow the
+text when the file changes (crit's model), the change log, the agent envelope
+and the agent's history/reply script."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixture
+    _FakeHandle,
+    append,
+    identity,
+    link,
+    project,
+    run,
+    store,
+    thread_recipients,
+)
+from lens.domains.comments.tests.test_lens_thread import cli
+
+DOC = """# Release plan
+
+The first paragraph explains why we ship.
+
+| Step | Owner |
+| ---- | ----- |
+| Build | Alpha |
+
+```sh
+make release
+```
+"""
+TABLE = "| Step | Owner |\n| ---- | ----- |\n| Build | Alpha |"
+PARAGRAPH = "The first paragraph explains why we ship."
+
+
+def file_subject(path: Path, start: int, end: int, anchor: str, block: str, **extra: Any) -> dict[str, Any]:
+    return {"kind": "file", "v": 1, "path": str(path), "startLine": start, "endLine": end,
+            "block": block, "anchor": anchor, **extra}
+
+
+def open_file_thread(subject: dict[str, Any], recipients: list[dict[str, str]] | None = None) -> Any:
+    from lens.domains.comments.threads import comment_thread_open_impl
+    from lens.schemas import CommentThreadOpenArgs
+
+    return run(comment_thread_open_impl(
+        CommentThreadOpenArgs(subject=subject, recipients=recipients or []), _FakeHandle()))
+
+
+def list_file_threads(path: Path) -> list[Any]:
+    from lens.domains.comments.threads import comment_threads_list_impl
+    from lens.schemas import CommentThreadsListArgs
+
+    body = CommentThreadsListArgs(subject={"kind": "file", "path": str(path)})
+    return [page.thread for page in run(comment_threads_list_impl(body, _FakeHandle())).threads]
+
+
+def observe(path: Path) -> Any:
+    from lens.domains.comments.file_threads import comment_file_observe_impl
+    from lens.schemas import CommentFileObserveArgs
+
+    return run(comment_file_observe_impl(CommentFileObserveArgs(path=str(path)), _FakeHandle()))
+
+
+def changes(path: Path) -> list[Any]:
+    from lens.domains.comments.file_threads import comment_file_changes_list_impl
+    from lens.schemas import CommentFileChangesListArgs
+
+    return run(comment_file_changes_list_impl(CommentFileChangesListArgs(path=str(path)), _FakeHandle())).changes
+
+
+def write(path: Path, text: str, mtime: int) -> None:
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(mtime, mtime))
+
+
+def anchor_of(path: Path, thread_id: str) -> Any:
+    return next(t for t in list_file_threads(path) if t.id == thread_id).file_anchor
+
+
+@pytest.fixture
+def doc(store, monkeypatch) -> Path:
+    monkeypatch.setattr("lens.domains.comments.file_threads.emit_change", _record(store))
+    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *_args: None)
+    folder = store["tmp"] / "repo"
+    (folder / "docs").mkdir(parents=True)
+    path = folder / "docs" / "plan.md"
+    write(path, DOC, 1_000_000_000)
+    return path
+
+
+def _record(store):
+    def record(_handle: Any, name: str, payload: dict[str, Any]) -> None:
+        store["events"].append((name, payload))
+    return record
+
+
+def link_folder(project_id: str, folder: Path) -> None:
+    from lens.domains.projects.folders import link_project_folder_impl
+    from lens.schemas import LinkProjectFolderArgs
+
+    run(link_project_folder_impl(LinkProjectFolderArgs(project_id=project_id, path=str(folder)), _FakeHandle()))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"path": "docs/plan.md"}, "must be absolute"),
+        ({"path": "/repo/../etc/passwd"}, "must be normalised"),
+        ({"path": "/repo//plan.md"}, "must be normalised"),
+        ({"block": "sidebar"}, "invalid file block kind"),
+        ({"anchor": "   "}, "file anchor cannot be empty"),
+        ({"startLine": 4, "endLine": 3}, "endLine must not be before startLine"),
+        ({"quote": ""}, "file quote cannot be empty"),
+        ({"range": {"startLine": 1, "endLine": 1}}, "unknown fields: range"),
+    ],
+)
+def test_file_subject_is_strict(store, change, message):
+    subject = file_subject(Path("/repo/plan.md"), 3, 3, PARAGRAPH, "paragraph")
+    subject.update(change)
+    with pytest.raises(RuntimeError, match=message):
+        open_file_thread(subject)
+
+
+def test_a_file_thread_belongs_to_the_project_whose_folder_holds_the_file(doc):
+    owner = project("Release")
+    project("Other")
+    link_folder(owner.id, doc.parent.parent)
+    thread = open_file_thread(file_subject(doc, 5, 7, TABLE, "table"))
+    assert thread.subject_kind == "file" and thread.subject_key == str(doc)
+    assert thread.project_id == owner.id
+    assert thread.subject_ref is None
+    anchor = thread.file_anchor
+    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == (5, 7, "placed", None)
+    elsewhere = open_file_thread(file_subject(Path("/elsewhere/notes.md"), 1, 1, "Notes", "paragraph"))
+    assert elsewhere.project_id is None
+    (listed,) = list_file_threads(doc)
+    assert listed.id == thread.id and listed.file_anchor == anchor
+
+
+def add_recipient(thread_id: str, recipient: dict[str, str]) -> Any:
+    from lens.domains.comments.threads import comment_recipient_add_impl
+    from lens.schemas import CommentRecipientAddArgs
+
+    return run(comment_recipient_add_impl(
+        CommentRecipientAddArgs(thread_id=thread_id, recipient=recipient), _FakeHandle()))
+
+
+def admit_to(entry_id: str, recipient_id: str) -> Any:
+    from lens.domains.comments.delivery import comment_entry_admit_impl
+    from lens.schemas import CommentEntryAdmitArgs
+
+    return run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry_id, recipients=[{"thread_recipient_id": recipient_id, "label": "pm"}]), _FakeHandle()))
+
+
+def project_of(path: Path, thread_id: str) -> str | None:
+    return next(t for t in list_file_threads(path) if t.id == thread_id).project_id
+
+
+def test_a_file_outside_every_folder_is_sent_to_the_project_the_reader_names(doc):
+    active = project("Active")
+    link(active.id, "a_pm")
+    # The reader names the window's active project for a file in no linked folder.
+    named = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph", projectId=active.id))
+    assert named.project_id == active.id
+    entry = append(named.id, "Is this still true?", kind="note")
+    recipient = add_recipient(named.id, identity(active.id, "a_pm"))
+    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+
+
+def test_a_project_less_file_thread_takes_its_first_recipients_project_once(doc):
+    active = project("Active")
+    other = project("Other")
+    link(active.id, "a_pm")
+    link(other.id, "a_other")
+    # Saved while there was no project to ask: no project yet, nothing to send to.
+    saved = open_file_thread(file_subject(doc, 5, 7, TABLE, "table"))
+    assert saved.project_id is None
+    entry = append(saved.id, "Who owns Build?", kind="note")
+    recipient = add_recipient(saved.id, identity(active.id, "a_pm"))
+    assert project_of(doc, saved.id) == active.id
+    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+    # Captured once: a later recipient of another project never moves it.
+    add_recipient(saved.id, identity(other.id, "a_other"))
+    assert project_of(doc, saved.id) == active.id
+
+
+def test_a_file_thread_with_a_project_keeps_it_when_another_projects_agent_is_added(doc):
+    owner = project("Release")
+    other = project("Other")
+    link_folder(owner.id, doc.parent.parent)
+    link(other.id, "a_other")
+    thread = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph"))
+    add_recipient(thread.id, identity(other.id, "a_other"))
+    assert project_of(doc, thread.id) == owner.id
+
+
+def test_a_task_thread_without_a_project_never_takes_one_from_a_recipient(store):
+    from lens.domains.comments.tests.test_comment_admission import open_thread, task
+
+    active = project("Active")
+    link(active.id, "a_pm")
+    thread = open_thread(task().id)
+    assert thread.project_id is None
+    add_recipient(thread.id, identity(active.id, "a_pm"))
+    from lens.domains.comments.threads import _comment_read, _require_thread
+
+    with _comment_read() as conn:
+        assert _require_thread(conn, thread.id).project_id is None
+
+
+def test_observing_an_uncommented_file_never_reads_or_remembers_it(doc, store):
+    result = observe(doc)
+    assert (result.tracked, result.changed, result.change) == (False, False, None)
+    with sqlite3.connect(store["db"]) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_comment_baselines").fetchone() == (0,)
+
+
+def test_change_relocates_by_anchor_text_drifts_rewritten_text_and_logs_one_entry(doc, store):
+    table = open_file_thread(file_subject(doc, 5, 7, TABLE, "table"))
+    para = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph", quote="why we ship"))
+    code = open_file_thread(file_subject(doc, 9, 11, "```sh\nmake release\n```", "code"))
+    first = observe(doc)
+    assert (first.tracked, first.exists, first.changed, first.change) == (True, True, False, None)
+    assert changes(doc) == []
+
+    edited = ("# Release plan\n\nA new opening line.\n\nAnother new line.\n\n"
+              "Completely different sentence about nothing.\n\n" + DOC.split("\n\n", 2)[2])
+    write(doc, edited, 2_000_000_000)
+    store["events"].clear()
+    second = observe(doc)
+    assert second.changed is True
+    change = second.change
+    assert change.ref == "FC-1" and change.path == str(doc)
+    assert change.changed_at == 2_000_000_000 // 1_000_000
+    assert change.author is None
+    assert (change.added, change.removed) == (5, 1)
+    assert f"-{PARAGRAPH}" in change.diff.splitlines()
+    assert "+Completely different sentence about nothing." in change.diff.splitlines()
+
+    moved = {item.thread_ref: item for item in change.moved}
+    assert set(moved) == {table.ref, para.ref, code.ref}
+    assert (moved[table.ref].state, moved[table.ref].to_start, moved[table.ref].to_end) == ("placed", 9, 11)
+    assert moved[para.ref].state == "drifted"
+
+    table_anchor = anchor_of(doc, table.id)
+    assert (table_anchor.start_line, table_anchor.end_line, table_anchor.state) == (9, 11, "placed")
+    assert table_anchor.change_ref is None
+    drifted = anchor_of(doc, para.id)
+    assert drifted.state == "drifted" and drifted.change_ref == "FC-1" and drifted.change_id == change.id
+    code_anchor = anchor_of(doc, code.id)
+    assert (code_anchor.start_line, code_anchor.end_line, code_anchor.state) == (13, 15, "placed")
+    # Never dropped: the original placement is still the subject.
+    (para_now,) = [t for t in list_file_threads(doc) if t.id == para.id]
+    assert para_now.subject["anchor"] == PARAGRAPH and para_now.subject["startLine"] == 3
+    assert len(list_file_threads(doc)) == 3
+    assert store["events"] == [("comment_threads_changed", {
+        "threadId": None, "subjectKind": "file", "subjectKey": str(doc), "change": "file_changed",
+    })]
+
+    unchanged = observe(doc)
+    assert (unchanged.changed, unchanged.change) == (False, None)
+    (logged,) = changes(doc)
+    assert logged == change
+
+
+def test_a_rewrite_that_keeps_most_words_is_found_and_linked_as_edited(doc):
+    para = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph"))
+    observe(doc)
+    write(doc, DOC.replace(PARAGRAPH, "The first paragraph explains why we ship today."), 3_000_000_000)
+    change = observe(doc).change
+    anchor = anchor_of(doc, para.id)
+    assert (anchor.start_line, anchor.state, anchor.change_ref) == (3, "edited", change.ref)
+
+
+def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
+    from lens.domains.comments.delivery import _parse_reply, comment_entry_admit_impl
+    from lens.schemas import CommentEntryAdmitArgs
+
+    owner = project("Release")
+    link_folder(owner.id, doc.parent.parent)
+    link(owner.id, "a_beacon")
+    thread = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph", quote="why we ship"),
+                              [identity(owner.id, "a_beacon")])
+    entry = append(thread.id, "Is this still true?", kind="note")
+    (recipient,) = thread_recipients(thread.id)
+    result = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry.id, recipients=[{"thread_recipient_id": recipient.id, "label": "beacon"}]), _FakeHandle()))
+    message = json.loads(result.recipients[0].message)
+    assert message["type"] == "message-thread" and message["source"] == "file-reader"
+    payload = message["payload"]
+    assert {key: payload[key] for key in ("id", "type", "seq", "content")} == {
+        "id": thread.ref, "type": "file", "seq": 0, "content": "Is this still true?",
+    }
+    # Minimal: a one-line pointer; anchor, quote and block come from history.
+    assert payload["at"] == f"{doc}:3"
+    assert not payload.keys() & {"path", "start_line", "end_line", "block", "anchor", "quote", "drifted"}
+    assert payload["reply"].endswith(f'reply {thread.ref} "<your reply>"')
+    assert payload["history"].endswith(f"history {thread.ref}")
+    reply = json.dumps({"type": "message-thread", "source": "file-reader",
+                        "payload": {"id": thread.ref, "type": "file", "content": "Yes.", "path": str(doc)}})
+    assert _parse_reply(reply) == (thread.ref, "file", "Yes.")
+    wrong = json.dumps({"type": "message-thread", "source": "action-board",
+                        "payload": {"id": thread.ref, "type": "file", "content": "Yes."}})
+    assert _parse_reply(wrong) is None
+
+
+def test_agent_reads_history_and_replies_on_a_file_comment(doc, store):
+    thread = open_file_thread(file_subject(doc, 5, 7, TABLE, "table"))
+    append(thread.id, "Who owns Build now?", kind="note")
+    observe(doc)
+    write(doc, "Intro.\n\n" + DOC.replace(PARAGRAPH, "Nothing like it at all, honestly."), 4_000_000_000)
+    observe(doc)
+    history = cli(store["home"], "history", thread.ref)
+    assert history.returncode == 0, history.stderr
+    context, line = [json.loads(text) for text in history.stdout.splitlines()]
+    # The whole context once, first, with the reply command.
+    assert {key: context[key] for key in ("thread", "type", "path", "start_line", "end_line", "block", "anchor")} == {
+        "thread": thread.ref, "type": "file", "path": str(doc), "start_line": 7, "end_line": 9,
+        "block": "table", "anchor": TABLE,
+    }
+    assert context["reply"].endswith(f'reply {thread.ref} "<your reply>"')
+    assert line["source"] == "file-reader" and line["speaker"] == "user"
+    assert line["payload"] == {
+        "id": thread.ref, "type": "file", "seq": 0, "content": "Who owns Build now?", "at": f"{doc}:7-9",
+    }
+    reply = cli(store["home"], "reply", thread.ref, "Alpha still does.", who="beacon")
+    assert reply.returncode == 0, reply.stderr
+    assert reply.stdout.strip() == f"Replied on {thread.ref}."
+    assert cli(store["home"], "history", "TH-99").returncode == 1
+    from lens.domains.comments.tests.test_comment_threads import _close, _entries
+
+    entries = _entries(thread.id).entries
+    assert [(e.kind, e.author.id, e.body) for e in entries][-1] == ("reply", "beacon", "Alpha still does.")
+    _close(thread.id)
+    closed = cli(store["home"], "reply", thread.ref, "Late.", who="beacon")
+    assert closed.returncode == 1 and "closed" in closed.stderr

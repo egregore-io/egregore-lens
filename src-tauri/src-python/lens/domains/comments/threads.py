@@ -12,16 +12,13 @@ Rules:
   or deletes one, and a storage trigger refuses ``UPDATE``.
 - The local append verb records only comments typed in this Lens:
   ``note``/``ask`` (and ``system``), user-authored, ``source == "local_user"``.
-  Agent ``reply`` comments are a relay storage shape (``source == "relay"``
-  with the provider message ids); no local verb writes one.
+  Agent ``reply`` comments use the relay storage shape. The board script
+  has its own local provider namespace, exposed to readers as ``local_script``.
 - Recipients are an explicit selection stored on the thread (a caller may
   copy a default in at open; never a live alias). Removal is a tombstone.
-- Delivery is not built. Its storage shape: at send admission a comment's
-  recipients are frozen into a deduplicated snapshot (with agent/session
-  evidence); later recipient changes never rewrite it and never cause
-  earlier comments to be sent. Each snapshot row has its own append-only
+- Admission freezes each comment's deduplicated recipients and their agent/session
+  evidence. Later recipient changes never rewrite earlier snapshots. Each snapshot row has its own append-only
   receipts (``not_sent``, ``accepted_by_bus``, ``failed``, ``unknown``).
-  The admission and receipt writers are not wire verbs.
 - Storing or listing a thread never reads a file, sends a message or edits
   anything. A thread's subject and project never change, so moving a task
   never touches its threads.
@@ -34,14 +31,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
 from lens.domains.comments.subjects import subject_filter, validate_subject
+from lens.domains.comments.summary_types import OnlyCommentThread, TaskDiscussionSummaries, TaskDiscussionSummary
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -50,6 +49,7 @@ from lens.domains.projects.action_board_rules import (
     single_line_text,
 )
 from lens.domains.comments.availability import require_available
+from lens.domains.comments.file_threads import insert_anchor, project_for_path, with_file_anchors
 from lens.domains.comments.metadata import canonical_json, parse_stored as parse_stored_metadata
 from lens.domains.comments.metadata import validate_v1 as validate_metadata
 from lens.domains.projects.action_items import _read_connection, _write_transaction
@@ -72,8 +72,6 @@ from lens.schemas import (
     CommentRecipientsListResult,
     CommentRelayRef,
     CommentTaskSummariesArgs,
-    CommentTaskSummariesResult,
-    CommentTaskSummary,
     CommentThread,
     CommentThreadOpenArgs,
     CommentThreadPage,
@@ -83,6 +81,7 @@ from lens.schemas import (
     CommentThreadStateArgs,
 )
 from lens.stores.ref_counters import allocate_ref_number
+from lens.stores.comment_replies import SCRIPT_PROVIDER_ID
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -291,6 +290,16 @@ def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRe
     return out
 
 
+def _provenance(
+    entry_id: str, source: str, provider_id: str | None, message_id: str | None,
+) -> tuple[str, CommentRelayRef | None]:
+    if source == "relay" and provider_id == SCRIPT_PROVIDER_ID and message_id == entry_id:
+        return "local_script", None
+    if provider_id is not None and message_id is not None:
+        return source, CommentRelayRef(provider_id=provider_id, message_id=message_id)
+    return source, None
+
+
 def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> list[CommentEntry]:
     snapshots = _snapshots(conn, [str(row[0]) for row in rows])
     entries = []
@@ -300,6 +309,7 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
             source, relay_provider_id, relay_message_id, body, created_at,
             metadata_json, reply_to_entry_id, reply_capability_id,
         ) = row
+        source, relay = _provenance(entry_id, source, relay_provider_id, relay_message_id)
         entries.append(
             CommentEntry(
                 id=str(entry_id),
@@ -309,11 +319,7 @@ def _entries_from_rows(conn: Any, rows: list[Any], thread: CommentThread) -> lis
                 kind=str(kind),
                 author=CommentAuthor(type=str(author_type), id=str(author_id), label=str(author_label)),
                 source=str(source),
-                relay=(
-                    CommentRelayRef(provider_id=str(relay_provider_id), message_id=str(relay_message_id))
-                    if relay_provider_id is not None and relay_message_id is not None
-                    else None
-                ),
+                relay=relay,
                 body=str(body),
                 created_at=_project_ms(created_at),
                 metadata=parse_stored_metadata(metadata_json),
@@ -330,7 +336,10 @@ def _read_thread(conn: Any, thread_id: str) -> CommentThread | None:
         f"SELECT {_THREAD_COLUMNS} FROM comment_threads t WHERE t.id = ?",
         (thread_id,),
     ).fetchone()
-    return None if row is None else _thread_from_row(row)
+    if row is None:
+        return None
+    thread = _thread_from_row(row)
+    return with_file_anchors(conn, [thread])[0] if thread.subject_kind == "file" else thread
 
 
 def _require_thread(conn: Any, thread_id: str) -> CommentThread:
@@ -472,7 +481,18 @@ def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, 
 # Reads
 # ---------------------------------------------------------------------------
 
-def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummariesResult:
+def latest_entry_id() -> str | None:
+    """A single rowid-index seek, skipping store initialization on each poll."""
+    from lens.stores.scaffold_cache import UI_CACHE_DB_PATH
+
+    uri = UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+        require_available(conn)
+        row = conn.execute("SELECT id FROM comment_entries ORDER BY rowid DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
+def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSummaries:
     ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
     marks = ", ".join("?" for _ in ids)
     # Count on the (thread_id, number) index, then fetch only the last appended
@@ -481,32 +501,44 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> CommentTaskSummari
         rows = conn.execute(
             f"""
             WITH totals AS (
-                SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row
+                SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row,
+                       MAX(t.state = 'open') AS has_open,
+                       CASE WHEN MIN(t.ref_number) = MAX(t.ref_number) THEN MIN(t.ref_number) END AS only_ref
                 FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
                 WHERE t.subject_kind = 'task' AND t.subject_key IN ({marks})
                 GROUP BY t.subject_key
             )
-            SELECT totals.subject_key, totals.count, e.id, substr(e.body, 1, 160), e.created_at,
+            SELECT totals.subject_key, totals.count,
+                   COALESCE(t.state, CASE WHEN totals.has_open THEN 'open' ELSE 'closed' END),
+                   single_thread.id, single_thread.created_at,
+                   e.id, substr(e.body, 1, 160), e.created_at,
                    e.kind, e.author_type, e.author_id, e.author_label, e.source,
                    e.relay_provider_id, e.relay_message_id, e.reply_to_entry_id, e.reply_capability_id
             FROM totals LEFT JOIN comment_entries e ON e.rowid = totals.last_row
+            LEFT JOIN comment_threads t ON t.id = e.thread_id
+            LEFT JOIN comment_threads single_thread ON single_thread.ref_number = totals.only_ref
             """,
             ids,
         ).fetchall()
     summaries = []
-    for (task_id, count, entry_id, preview, created_at, kind, author_type, author_id, label,
-         source, provider_id, message_id, reply_to, capability_id) in rows:
+    for (task_id, count, state, thread_id, thread_created_at, entry_id, preview, created_at,
+         kind, author_type, author_id, label, source, provider_id, message_id, reply_to, capability_id) in rows:
         latest = None
         if entry_id is not None:
+            source, relay = _provenance(entry_id, source, provider_id, message_id)
             latest = CommentEntryPreview(
                 id=entry_id, preview=preview, created_at=_project_ms(created_at), kind=kind,
                 author=CommentAuthor(type=author_type, id=author_id, label=label), source=source,
-                relay=CommentRelayRef(provider_id=provider_id, message_id=message_id)
-                if provider_id is not None and message_id is not None else None,
+                relay=relay,
                 reply_to_entry_id=reply_to, reply_capability_id=capability_id,
             )
-        summaries.append(CommentTaskSummary(task_id=task_id, count=count, latest=latest))
-    return CommentTaskSummariesResult(summaries=summaries)
+        only_thread = None if thread_id is None else OnlyCommentThread(
+            id=thread_id, created_at=_project_ms(thread_created_at),
+        )
+        summaries.append(TaskDiscussionSummary(
+            task_id=task_id, count=count, state=state, only_thread=only_thread, latest=latest,
+        ))
+    return TaskDiscussionSummaries(summaries=summaries)
 
 
 async def comment_threads_list_impl(
@@ -539,7 +571,7 @@ async def comment_threads_list_impl(
             (*params, before, before, thread_limit + 1),
         ).fetchall()
         more = len(rows) > thread_limit
-        threads = [_thread_from_row(row) for row in rows[:thread_limit]]
+        threads = with_file_anchors(conn, [_thread_from_row(row) for row in rows[:thread_limit]])
         pages = []
         for thread in threads:
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
@@ -616,6 +648,9 @@ async def comment_thread_open_impl(
         elif project_id is not None:
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
                 raise RuntimeError(f"project not found: {project_id}")
+        elif subject.kind == "file":
+            # The project whose folder holds the file, so its agents can be asked.
+            project_id = project_for_path(conn, subject.key)
         thread_id = uuid.uuid4().hex
         conn.execute(
             """
@@ -638,6 +673,8 @@ async def comment_thread_open_impl(
         )
         for identity in identities:
             _insert_recipient(conn, thread_id, identity, now)
+        if subject.kind == "file":
+            insert_anchor(conn, thread_id, subject.value, now)
         thread = _require_thread(conn, thread_id)
     emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "opened"))
     return thread
@@ -650,12 +687,11 @@ async def comment_entry_append_impl(
     """Append a locally typed, user-authored comment.
 
     ``note``/``ask`` need an open thread; ``system`` may go on a closed one.
-    ``reply`` is refused: replies arrive only through a relay. Appending
-    sends nothing.
+    Agent replies use the board script. Appending sends nothing.
     """
     thread_id = entity_id(body.thread_id, "thread id")
     if body.kind == "reply":
-        raise RuntimeError("reply comments come only from a relay; append accepts note, ask or system")
+        raise RuntimeError("use the thread script for agent replies")
     if body.kind not in _LOCAL_KINDS:
         raise RuntimeError("invalid comment kind: must be note, ask or system")
     text = multiline_text(body.body, "comment body", max_len=_BODY_MAX)
@@ -718,6 +754,24 @@ async def comment_thread_reopen_impl(body: CommentThreadStateArgs, app_handle: "
     return await _set_state(body, app_handle, state="open", change="reopened")
 
 
+def _adopt_recipient_project(conn: Any, thread: CommentThread, project_id: str) -> None:
+    """A ``file`` thread with no project takes its first recipient's project.
+
+    A file in no linked folder has no project when its thread opens; the
+    reader then offers the active project's agents. The first recipient added
+    captures that project (only an existing one) as the thread's, once: it is
+    never changed afterwards, and a task thread never takes one this way.
+    """
+    if thread.subject_kind != "file" or thread.project_id is not None:
+        return
+    if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+        return
+    conn.execute(
+        "UPDATE comment_threads SET project_id = ? WHERE id = ? AND project_id IS NULL",
+        (project_id, thread.id),
+    )
+
+
 async def comment_recipient_add_impl(
     body: CommentRecipientAddArgs,
     app_handle: "AppHandle",
@@ -731,6 +785,7 @@ async def comment_recipient_add_impl(
     identity = _recipient_identity(body.recipient)
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(
             f"""
@@ -852,28 +907,12 @@ def _admission_request(
     return request, default_parts, mention_parts
 
 
-async def admit_comment_for_delivery(
-    body: CommentAdmissionArgs,
-    authority: Any,
-    app_handle: "AppHandle",
-) -> CommentAdmissionResult:
-    """Freeze a comment's recipient snapshot and mint one reply capability per
-    recipient. Sends nothing.
-
-    ``authority`` is a host-constructed ``AdmissionAuthority`` (never built
-    from wire data). The normalised request (entry, thread, authority,
-    defaults with their thread-recipient rows and labels, mentions with their
-    ordinals, all evidence) is digested; an identical repeat returns the
-    frozen result with no side effects, anything else is refused as frozen.
-    A comment with snapshot rows but no admission row (admitted before v2) is
-    historical and never given capabilities. New issuance requires an open
-    thread, active defaults, mentions matching a runtime link of the thread's
-    captured project (link id recorded), and 1 to 32 recipients after merging
-    by identity (a default also mentioned keeps the default's label).
-    """
+def freeze_comment_recipients(
+    conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
+) -> tuple[CommentThread, bool]:
+    """Freeze a snapshot in the caller's transaction; identical requests replay it."""
     from lens.domains.comments.authority import check_authority
 
-    caps = capabilities()
     entry_id = entity_id(body.entry_id, "comment id")
     if len(body.recipients) > _ADMISSION_MAX or len(body.mentions) > _ADMISSION_MAX:
         raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
@@ -898,48 +937,55 @@ async def admit_comment_for_delivery(
             _optional_evidence(item.agent_id, "agent_id"),
             _optional_evidence(item.session_id, "session_id"),
         )
+    entry = conn.execute(
+        "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
+        (entry_id,),
+    ).fetchone()
+    if entry is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
+        raise RuntimeError("only local note and ask comments are delivered")
+    check_authority(conn, authority)
+    thread = _require_thread(conn, str(entry[1]))
+    request, default_parts, mention_parts = _admission_request(
+        conn, entry, thread, defaults, mention_evidence, authority
+    )
+    digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
+    existing = conn.execute(
+        "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    if existing is not None:
+        if str(existing[0]) != digest:
+            raise CommentAdmissionRefused(
+                "frozen", "comment already admitted; its recipient snapshot is frozen"
+            )
+        return thread, True
+    if conn.execute(
+        "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+    ).fetchone() is not None:
+        raise CommentAdmissionRefused(
+            "historical", "historical recipient snapshot has no recorded admission request"
+        )
+    _store_admission(conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials)
+    return thread, False
+
+
+async def admit_comment_for_delivery(
+    body: CommentAdmissionArgs, authority: Any, app_handle: "AppHandle",
+) -> CommentAdmissionResult:
+    """Legacy capability-bearing admission, retained for the local reply door."""
+    caps = capabilities()
     caps.reconcile_once()
     written: list[str] = []
-    replayed = False
     try:
         with _comment_write() as conn:
-            entry = conn.execute(
-                "SELECT id, thread_id, kind, metadata_json, source FROM comment_entries WHERE id = ?",
-                (entry_id,),
-            ).fetchone()
-            if entry is None:
-                raise RuntimeError(f"comment not found: {entry_id}")
-            if str(entry[2]) not in _DELIVERABLE_KINDS or str(entry[4]) != "local_user":
-                raise RuntimeError("only local note and ask comments are delivered")
-            check_authority(conn, authority)
-            thread = _require_thread(conn, str(entry[1]))
-            request, default_parts, mention_parts = _admission_request(
-                conn, entry, thread, defaults, mention_evidence, authority
-            )
-            digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
-            existing = conn.execute(
-                "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
-            ).fetchone()
-            if existing is not None:
-                if str(existing[0]) != digest:
-                    raise CommentAdmissionRefused(
-                        "frozen", "comment already admitted; its recipient snapshot is frozen"
-                    )
-                replayed = True
-            else:
-                if conn.execute(
-                    "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
-                ).fetchone() is not None:
-                    raise CommentAdmissionRefused(
-                        "historical", "comment was admitted before reply capabilities existed; it is historical"
-                    )
-                _issue(conn, thread, entry_id, digest, authority, default_parts, mention_parts, written)
-            result = caps.admission_result(conn, entry_id, replayed=replayed)
+            thread, replayed = freeze_comment_recipients(conn, body, authority, legacy_credentials=written)
+            result = caps.admission_result(conn, body.entry_id.strip(), replayed=replayed)
     except BaseException:
         caps._discard_files_after_rollback(written)
         raise
     if not replayed:
-        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=entry_id))
+        emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "admitted", entryId=result.entry_id))
     return result
 
 
@@ -959,7 +1005,7 @@ def _current_link(conn: Any, identity: list[str]) -> str | None:
     return str(rows[0][0]) if len(rows) == 1 else None
 
 
-def _issue(
+def _store_admission(
     conn: Any,
     thread: CommentThread,
     entry_id: str,
@@ -967,20 +1013,17 @@ def _issue(
     authority: Any,
     default_parts: list[dict[str, Any]],
     mention_parts: list[dict[str, Any]],
-    written: list[str],
+    legacy_credentials: list[str] | None,
 ) -> None:
-    """New issuance inside the admission transaction. Every credential file
-    written is appended to ``written`` (discarded if the transaction fails).
+    """Store the admission and its frozen recipient rows.
 
     Every recipient resolves to a CURRENT runtime link of the thread's
     captured project, in this same transaction, and the link row id is
     recorded: a default needs a thread with a project and an identity of that
     project; any default or mention that does not resolve exactly refuses the
-    whole admission before anything is minted or written. This runs only for
-    new issuance: a replay is decided earlier, from the request digest, which
-    does not include the resolved link ids.
+    whole admission. A replay is decided earlier from the request digest,
+    which does not include the resolved link ids.
     """
-    caps = capabilities()
     if thread.state != "open":
         raise RuntimeError(f"comment thread is closed: {thread.id}")
     effective: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -1008,7 +1051,7 @@ def _issue(
     if len(effective) > _ADMISSION_MAX:
         raise RuntimeError(f"admission takes at most {_ADMISSION_MAX} recipients")
     now = time.time()
-    now_ms = caps._now_ms()
+    now_ms = int(now * 1000) if legacy_credentials is None else capabilities()._now_ms()
     conn.execute(
         """
         INSERT INTO comment_entry_admissions (entry_id, admission_version, thread_id, store_identity_id,
@@ -1033,7 +1076,8 @@ def _issue(
              part["label"]),
         )
         issued.append((snapshot_id, identity, part))
-    caps.mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, written)
+    if legacy_credentials is not None:
+        capabilities().mint_capabilities(conn, thread.id, entry_id, authority, issued, now_ms, legacy_credentials)
 
 
 async def record_comment_receipt(

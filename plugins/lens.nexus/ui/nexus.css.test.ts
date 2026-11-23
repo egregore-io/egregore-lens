@@ -19,13 +19,21 @@ describe("nexus pane scroll contract", () => {
   });
 });
 
-describe("Agents and threads widget", () => {
-  it("stacks its sections until the widget itself has room for two columns", () => {
-    expect(cssRule(".nx-project")).toMatch(/container:\s*nexus-project\s*\/\s*inline-size/);
-    expect(cssRule(".nx-project-columns")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/);
-    expect(css).toMatch(
-      /@container nexus-project \(min-width: 32rem\)\s*\{\s*\.nx-project-columns\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) minmax\(0, 1fr\)/,
+describe("Agents and channels widget", () => {
+  it("bounds each picker's row list independently and keeps its disclosure outside the scroll area", () => {
+    expect(cssRule(".nx-project-picker-list")).not.toMatch(/overflow-y:\s*(auto|scroll)/);
+    expect(cssRule(".nx-project-picker-rows")).toMatch(/overflow-y:\s*auto/);
+    expect(cssRule(".nx-project-picker-rows")).toMatch(/max-height:/);
+    expect(cssRule(".nx-project-picker-header")).toMatch(/flex:\s*none/);
+    expect(cssRule(".nx-project-picker-group + .nx-project-picker-group")).toMatch(/border-top:/);
+  });
+
+  it("keeps a single stack across rail widths", () => {
+    const layouts = [...css.matchAll(/\.nx-project\s*\{([^}]*)\}/g)];
+    const columns = layouts.flatMap(([, body]) =>
+      [...body!.matchAll(/grid-template-columns:\s*([^;]+);/g)].map(match => match[1]),
     );
+    expect(columns).toEqual(["minmax(0, 1fr)"]);
   });
 });
 
@@ -61,11 +69,12 @@ describe("threads rail and header chrome styles", () => {
     expect(rule).toMatch(/z-index:\s*420/);
   });
 
-  it("centers header extras while passing pointer events through", () => {
-    const rule = cssRule(".lens-app-header .nxw-hdr-extras");
+  it("keeps header extras in the header's own flow beside the title, never over the side panel", () => {
+    const extras = cssRule(".nxw-hdr-extras");
 
-    expect(rule).toMatch(/position:\s*absolute/);
-    expect(rule).toMatch(/left:\s*50%/);
-    expect(rule).toMatch(/pointer-events:\s*none/);
+    expect(css).not.toMatch(/\.nxw-hdr-extras\s*\{[^}]*position:\s*absolute/);
+    expect(extras).toMatch(/order:\s*-1/);
+    expect(extras).toMatch(/white-space:\s*nowrap/);
+    expect(cssRule(".lens-app-header .lens-header-right-zone > .nxw-hdr-extras")).toMatch(/pointer-events:\s*none/);
   });
 });

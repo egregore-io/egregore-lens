@@ -39,7 +39,8 @@ desired choice, and reported active choice. State is never migrated by name.
 
 For each exact key Lens may store:
 
-- `catalog`: latest target-returned catalog and revision;
+- `catalog`: validated July configured-prompt catalog, or `null`;
+- `acpCatalog`: display projection from a valid v1 catalog, when supplied;
 - `desired`: the user's current choice for a future submit;
 - `reportedActive`: the last selection reported in a completed Nexus receipt
   from native acknowledgement.
@@ -48,6 +49,119 @@ Lens does not persist a server-side selection revision or infer native active
 state from the requested value.
 
 ## Catalog and picker
+
+### Closed model chip
+
+`ChatProfileAddOnCapability` accepts an optional provider-neutral field:
+
+```ts
+presentation?: { label?: string; title: string; readOnly: boolean; catalogWarning?: string };
+```
+
+`ModelChip` displays the supplied human label and keeps the opaque ID for
+selection. The provider's title describes the evidence. When the next-turn
+choice differs, the title identifies both that choice and the available
+current evidence. Only a response-reported observation from the bound live
+runtime supports “Running”. Configuration, turn selection, and an applied
+receipt each describe a different fact.
+
+A response or turn observation identifies the model. If the same runtime's
+catalog also supplies effort for that model, the title describes the effort
+in a separate sentence as configured. A friendly name for an observation
+must come from the observed runtime. A receipt name must also match the
+receipt's catalog revision and adapter generation. When the catalog cannot
+be matched to the owner, the chip uses the opaque model ID. A next-turn
+choice uses the same label in the chip and its title.
+
+`readOnly` renders a label with the supplied title and no dropdown or
+switch action. A failed catalog read preserves any independently known
+model label. The closed chip shows a warning icon whose safe, provider-supplied
+reason is available on hover and keyboard focus. The warning belongs to the
+current owner and clears on recovery. Loading and an absent model report
+do not by themselves produce warnings. Providers omitting `presentation`
+retain their existing chip and picker behavior.
+
+If a catalog fetch fails transiently, the chip stays read-only with a
+warning. It has no retry action and stays that way until another catalog
+fetch succeeds.
+
+### Installed Gateway v1
+
+`GET /api/v1/sessions/:sessionId/models?agentId=:agentId` checks the exact
+agent and session, then projects the native ACP configuration. At Nexus
+`4afeb8506232`, the route is in `gateway/src/routes/api/v1/$.ts:276` and
+the projection is called at line 300. The source types and projection are
+in `gateway/src/server/acp/session.ts:33` and `:47`. The response contains
+the following fields. Only `models` can be omitted at the top level.
+
+| Field | Wire value |
+| --- | --- |
+| `version` | Integer literal `1`. |
+| `binding` | Object with required nonempty strings `agentId`, `runtimeId`, `sessionId`. There is no adapter generation. |
+| `backend` | `acp`, `headed`, or `unsupported`. |
+| `revision` | Integer from 0 through 9007199254740991, inclusive. |
+| `availability` | `available` when a model selector exists or native `models` is truthy, otherwise `unsupported`. |
+| `reason` | `null` when available. Otherwise `headed_config_unsupported` for a headed backend or `native_model_catalog_unavailable`. |
+| `configOptions` | Raw native configuration array. Defaults to `[]` when the native session has no such array. |
+| `selectors` | Objects from `configOptions` with `category === "model"`, in native order. |
+| `configured` | One object per selector. `configId` copies its `id` and `value` copies its `currentValue`. Missing native keys are omitted on the wire. Explicit nulls survive. |
+| `models` | Optional native JSON passed through verbatim, including explicit `null`. The legacy native object carries `currentModelId` and `availableModels[]` with `modelId`, `name` and optional description. |
+| `reportedActive` | Always `null`. Configured values alone cannot identify the model that produced a response. |
+| `methods` | String array of offered native methods. An empty array offers no way to switch through this Gateway. |
+
+Native options have a string `id` and `name`, plus optional nullable
+`category`, `description`, and `_meta`. A `type: "select"` carries a
+string `currentValue` and an `options` array. Entries have `value` and
+`name`, with optional nullable `description` and `_meta`. Grouped entries
+have `group`, `name`, `options`, and optional nullable `_meta`. Boolean
+options carry `type: "boolean"` and a boolean `currentValue`. A reasoning
+selector's choices and current effort live in `configOptions`. ACP defines
+`thought_level` for this category. Gateway and Core fixtures also use the
+category-less IDs `reasoning` and `effort`.
+
+Native definitions and fixtures in the same Nexus revision:
+
+- `core/crates/nexus-contracts/schema/acp-v1/schema.json:2964` (option),
+  `:3065` (effort), `:3081` (choices), `:3132` (groups), `:3170` (select),
+  and `:3193` (boolean).
+- `gateway/src/routes/api/v1/sessionAcp.test.ts:10` and `:76` (grouped
+  models, configured choice, and reasoning). Lens uses this source for
+  `plugins/lens.nexus/tests/fixtures/session-model-catalog-acp.json`.
+- `core/crates/nexus-agent/tests/acp_session_config.rs:1192` (effort) and
+  `core/crates/nexus/tests/fixtures/model_reporting/native.json:156`
+  (legacy native models).
+
+The only model-changing method is `session/set_config_option`, using the
+native config ID and value. `session/set_mode` changes mode and
+`session/cancel` cancels. Legacy native models are read-only. The Gateway
+requires configure authority for a setter. See `docs/rest-api.md:128`,
+`:147`, and `:162` in Nexus.
+
+At this pin Lens stores `catalog: null` for v1. Its `setModel` consumes
+only a selectable July catalog. The v1 chip therefore stays read-only
+even when the Gateway advertises a setter and choices. It never opens the
+workspace picker as a fallback.
+
+The readable catalog can name an observed model even with an empty
+`methods` array. Lens uses an unambiguous name from the model selectors or
+legacy native models and falls back to the observed ID if names conflict.
+
+Headed Claude inherits the default native state with revision 0, null native
+session, and no methods. Its model projection has empty configuration arrays
+and omits `models`. A current model name or effort for this session needs a
+separate daemon report. See `core/crates/nexus/src/daemon/pty_supervisor.rs:1523`,
+`core/crates/nexus-pty/src/lib.rs:108`, and the headed case in
+`gateway/src/routes/api/v1/sessionAcp.test.ts:125`.
+
+### Unversioned configured-prompt catalog
+
+Lens continues to accept the July shape with its top-level binding, adapter
+generation and catalog revision. Only this shape supplies the authority for
+the frozen prompt below. An explicit unknown version is a catalog read error.
+A changed payload under the same runtime, adapter generation and revision
+invalidates that catalog. Replays of the rejected generation retain the
+fixed invalid-catalog warning. A valid new revision restores the catalog
+and clears the warning.
 
 - `ChatProfileAddOnCapability.listModelGroups()` supplies a session-scoped
   catalog to the existing `ModelChip`.

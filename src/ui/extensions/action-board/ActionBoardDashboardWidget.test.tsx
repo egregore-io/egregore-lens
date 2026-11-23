@@ -83,6 +83,12 @@ function renderWidget(actions: PersistedActionItem[]) {
 }
 
 describe("Action Board dashboard widget", () => {
+  it("uses the stored status label even while an action waits on the user", () => {
+    const item = { ...action({ status: "in_progress" }), metadata: { waiting_on: "user" } };
+    renderWidget([item]);
+    expect(screen.getByText("In Progress", { selector: ".lens-projects-stage-chip" })).toBeTruthy();
+  });
+
   it("marks an action done through the Action Board store", async () => {
     storeMocks.update.mockResolvedValue(action({ status: "done" }));
     renderWidget([action({})]);

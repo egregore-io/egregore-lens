@@ -21,6 +21,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 | Port call | Runtime call (C39) |
 |---|---|
 | `listTaskSummaries(taskIds)` | `comments.listTaskSummaries(taskIds)`, in batches of up to 200 distinct IDs |
+| `listTaskCommentThreads(taskIds)` | The same task summary read. For tasks with multiple comment threads or an older summary without a thread identity, page `comments.listThreads` by task subject, requesting one entry per comment thread. |
 | `listThreads(subject, {entryLimit?, threadLimit?, olderThan?})` | `comments.listThreads({subject: key fields}, {entry_limit, thread_limit, threads_before})` |
 | `listEntries(threadId, {olderThan?, limit?})` | `comments.listEntries(thread_id, {before, limit})` |
 | `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?})` (no recipients) |
@@ -44,20 +45,26 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   the backend; undefined optional fields are not sent.
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
-- Each task summary carries `{taskId, count, latest}`. The latest entry
+- Each task summary carries `{taskId, count, state, latest}`. The latest entry
   has `{id, createdAt, preview, author}` using the same author mapping as a
   full entry. An empty thread has no latest entry. A task without threads
   is omitted. Cards refresh summaries through the existing change event.
-  Legacy thread-only ports may omit this read.
-- Mapping rules: an entry's provenance has four explicit cases, and only the
+  For older summaries without state, the adapter reads the comment threads
+  on the task. If the displayed entry has changed between reads, its mark
+  stays quiet until a refresh establishes its state. Legacy thread-only
+  ports may omit the summary read.
+- Mapping rules: an entry's provenance has five explicit cases, and only the
   first is the user's.
   - `local_user`: the user (`author.kind` `user`, provenance `local`).
   - `relay` with its relay ids (provider and message) and an agent author: a
     verified agent (`agent`, `relay`).
+  - `local_script`: an agent-authored reply posted directly to the thread store.
+    The view carries the supplied speaker name and ID (`agent`, `script`).
   - `local_reply_door` with its stored evidence (a `reply_capability_id` and
     a `reply_to_entry_id`, no relay ids, an agent-authored `reply` with a
     label or id): a reply for that captured recipient (`reply_door`; the
-    label is the captured author label, else its id).
+    display name is the captured author label, or “Agent” when the label is
+    missing or repeats the agent ID). Relay authors follow the same name rule.
   - Anything else (an unknown or missing source, a relay without its ids or
     agent author, malformed or incomplete door evidence): `unrecognised`,
     never falling through to the user or to a verified agent. Its view
@@ -77,23 +84,21 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   receipt state outside `not_sent`, `accepted_by_bus`, `failed`, `unknown`
   maps to `unknown`; a missing receipt stays `null`. There is no `delivered`
   state. A delivery view is `{snapshotId, threadRecipientId, recipientLabel
-  (the frozen label, else the target id), targetId, state, detail,
+  (the original label used for replay), recipient (exact identity), targetId, state, detail,
   messageId}` (`messageId` is the latest receipt's bus message id, else
   `null`).
+  For a historical receipt whose label is missing or repeats a link kind
+  or target ID, the thread uses the linked agent's display name. When
+  that name is unavailable, it shows the stored link label or “Agent”.
 - The send side (both optional, so a read-only or legacy port can omit them
   and then offers no agent send; the runtime adapter is a
   `DeliveringCommentsPort` with both). `admitForDelivery` sends the explicit
   thread recipients and their labels only and maps the result to
   `{entryId, entryAlias, replayed, recipients: [{snapshotId, recipient,
-  label, replyReady, replyProblem, deliveryState, message}]}`: `replyReady`
-  is the backend's `reply_ready` (missing or malformed is never ready),
-  `replyProblem` says why not in plain words (withdrawn, already replied,
-  not available in this profile, expired), and neither the request id, the
-  capability state nor any credential is in the view (the request id is in
-  the message, which is what is sent). `recordReceipt` sends only the
-  receipt's own fields: `{state: "accepted_by_bus", providerId, messageId}`
-  or `{state: "failed" | "unknown", detail}`. A refusal because the reply
-  door is not running is `failed` with the backend's words.
+  label, deliveryState, message}]}`. The host sends the admitted message
+  verbatim through the selected provider. `recordReceipt` carries the
+  provider's result, either `{state: "accepted_by_bus", providerId, messageId}`
+  or `{state: "failed" | "unknown", detail}`.
 - Every call rejects with `CommentsPortError {code, message}`: `message` is
   the backend's own words without the transport prefixes, `code` is
   `store_unavailable | not_found | thread_closed | invalid | unavailable |
@@ -109,7 +114,7 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 
 ## Change event
 
-The backend emits `comment_threads_changed` after every committed thread
+The backend emits `comment_threads_changed` after each in-process thread
 write, and with `change: "subject_deleted"` when a task is deleted with its
 threads (C39). It is sent only as an AG-UI `CUSTOM` event on the global
 `agui` channel, the same path as `action_items_changed` (C38):
@@ -121,6 +126,11 @@ threads (C39). It is sent only as an AG-UI `CUSTOM` event on the global
 `src/lib/protocol.ts`) with the payload as `detail` → `CommentsPort.subscribe`
 listeners, as `{threadId, subjectKind, subjectKey, change}` (`null` for a
 missing field).
+
+Mounted subscriptions share one check of `comments.latest_entry_id` every three
+seconds per runtime while the document is visible. The first sample and a changed
+ID refresh the open thread and task summaries through their existing reads.
+Visibility restoration checks immediately. The final unsubscribe stops the watcher.
 
 ## Shared UI behaviour
 
@@ -141,31 +151,33 @@ It must behave as follows; each line is tested.
    comment alias `TH-<n>#<m>`. Comment bodies render as plain text, never as
    HTML or markdown.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
-   Close thread, Reopen and New thread. A closed thread has no composer; if
+   Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the
    refusal is shown and the text is kept.
 4. Append acknowledgement is not delivery. After a successful append the UI
    says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
    sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the
-   row shows the send). A user comment with no delivery record shows "Saved
-   here. Not sent to an agent yet." A recorded receipt shows its own state;
+   row shows the send). A user comment with no delivery record shows a muted
+   icon and "not sent", with "Saved here. Not sent to an agent yet." on hover.
+   A recorded receipt shows its own state;
    `unknown` (or any unrecognised state) is never presented as sent; only a
    recorded `accepted_by_bus` receipt is. These delivery states stay as
    visible words, never folded into an icon.
-5. Recipients are shown read-only, as the thread's selection ("Selected for
-   this thread"), and only when the thread has some. They are never shown as
-   proof of delivery. The only choice of recipient is the target picker of
-   "Sending to an agent" (below).
+5. Each selected recipient has a read-only chip with an Identicon seeded by
+   the target ID and the linked agent's Fleet name. An unavailable name falls
+   back to the exact project link's stored label, then “Agent”. The target ID
+   is available in the chip's hover title. Link kinds and raw agent IDs stay
+   out of visible labels. The target picker changes who receives a send.
 6. No pending send and no automatic replay: reopening a thread sends nothing
    and queues nothing; a send happens only on the person's Send (with a
    target shown) or on a comment's own send or Retry button. Nothing in the
    UI calls a relay verb.
-7. Provenance is shown by the port's four cases and nothing else, visually:
+7. Provenance is shown by the port's five cases and nothing else, visually:
    every comment shows an avatar and a name, then at most one provenance
    icon, then its time and alias. No provenance phrase or explanation is
    inline in the row.
    - Avatars are decorative beside the name. The user: a neutral user glyph
-     and the stored name. A verified relay agent and a door reply: the shared
+     and the stored name. Script, relay and door replies use the shared
      identicon (`Identicon` from `@/ui/design/primitives`, never a plugin
      import) seeded from the view's stored author `id`, else the label.
      That id is not qualified by source, so marks can collide across
@@ -182,8 +194,8 @@ It must behave as follows; each line is tested.
      provenance note (possession of the comment's reply key and local-user
      access in this profile, not which process or agent wrote it); an
      unrecognised source has a warning icon named "Unrecognised source"
-     (tooltip the same). Agent rows appear only for verified relay ingress;
-     the UI has no way to create one. A door reply is never shown as the
+     (tooltip the same). A script reply shows a terminal glyph labelled
+     "Posted with the thread reply script" beside the supplied speaker name. A door reply is never shown as the
      user, never as a relay, never as verified or authenticated, has no
      delivery marker, and never shows the capability id.
    - Each icon is a native button: its tooltip shows on a deliberate hover
@@ -303,8 +315,8 @@ It must behave as follows; each line is tested.
 
       While latched, the new-thread and
       reply composers, Send,
-      Close/Reopen, New thread, the "Start a thread" empty state, "Show
-      older threads" and "Show earlier comments" are hidden (the panel has
+      Close/Reopen, New comment thread, the "Start a comment thread" empty state, "Show
+      older comment threads" and "Show earlier comments" are hidden (the panel has
       no recipient actions), and the hook itself refuses append, start,
       close, reopen and older pages, so a retained callback writes nothing.
       A new thread's first comment re-checks the latch when the open
@@ -345,9 +357,8 @@ It must behave as follows; each line is tested.
 ## Sending to an agent
 
 The person sends a saved comment to one of the subject's linked agents; the
-agent receives a plain message with the subject, the comment and the exact
-reply command (C39 `comments.entry_admit`), and its reply shows in the same
-thread as a door reply (rule 7). Core comments code never imports a
+agent receives the C39 message-thread envelope in an ordinary DM. The agent runs the embedded script command to post a reply directly to
+that discussion (rule 7). Core comments code never imports a
 provider: the host passes a `CommentDelivery`
 (`src/ports/comments/CommentDeliveryPort.ts`):
 
@@ -362,6 +373,8 @@ provider: the host passes a `CommentDelivery`
 - `projectManagerLinkId`: the C41 designation's row id when its project,
   kind, source and target id match a current delivery target, else `null`.
 - `unavailableReason`: why there is nothing to send to, else `null`.
+- `storedRecipientLabel(recipient)` (optional) reads the exact link's saved
+  label, including when its delivery provider is unavailable.
 - `send(target, {text, key})` → `{status: "accepted", providerId,
   messageId}` | `{status: "refused" | "unknown", reason}`.
 
@@ -369,7 +382,7 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
 
 1. Offered only with a `delivery` and a port that admits (`admitForDelivery`
    and `recordReceipt`), and only on an open thread while comments are
-   writable.
+   writable. Sending is independent of the legacy reply listener and credentials.
 2. The target is explicit and visible before every send. The full panel
    places its "Send to" picker beside Send. The compact presentation names
    the target on Send and opens the same picker from Change recipient.
@@ -395,26 +408,47 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    answer as the receipt (`accepted` → `accepted_by_bus` with the provider
    id and message id; `refused` → `failed` with the reason; `unknown` or any
    unreadable answer → `unknown`). An admission replayed after acceptance is
-   not resent. No current target for the admitted identity (unlinked) or a
-   reply key that is not ready (`replyProblem`: withdrawn, already replied,
-   unavailable, expired) is recorded `failed` with that reason, and nothing
-   is sent.
-5. The row: "Sending to triage…" (status) while out; then one line per
-   recipient, "triage: Accepted by the bus · m_42" (the receipt), "triage:
-   Not sent: failed · <reason>", "triage: Delivery unknown · <reason>" or
-   "triage: No receipt yet" (admitted, send interrupted). A failed, unknown or
-   receipt-less record offers Retry ("Send TH-1#2 to triage again"): the same
-   admission replays (same snapshot, same message, same key, so the bus never
-   delivers it twice). A refused admission (the reply door not running,
-   frozen, the thread closed) shows "Not sent." with the backend's words
-   under the comment; nothing was sent. A receipt that cannot be recorded
-   after an accepted send says "The provider accepted it (<id>), but Lens
-   could not save the receipt, so it is not shown as sent."; the row stays
-   unsent.
+   not resent. When the admitted identity has been unlinked, the UI records
+   the failure and keeps the saved comment.
+5. The row shows “Sending to triage…” during the send. An accepted receipt
+   shows “triage: Accepted by the bus · m_42”. A refused admission or failed
+   send shows a warning icon, “Not sent” and Retry on the affected comment.
+   Unknown delivery keeps its own “Delivery unknown” state. The reason is
+   available in the hover title and expandable Details. Retry uses the same
+   saved comment and original recipient even if the picker has changed.
+   Once admitted, it reuses the frozen snapshot, message and idempotency key.
+   An interrupted send with no receipt offers Retry. A receipt-write failure
+   shows “Receipt unavailable” and preserves the provider outcome in Details.
 6. The store-unavailable latch holds: a latched owner sends nothing (checked
    in the hook), any refusal during a send latches it, and the send and
    retry buttons are hidden while read-only.
-7. Delivery records show on the user's comments only; a door reply has none.
+7. Delivery records appear on the user's outgoing comments. Direct replies
+   show the script speaker and local provenance.
+   Historical local reply-door rows keep their original provenance.
+
+In Nexus chat, an inbound Action Board comment uses the shared Nexus signal
+tile. Its header shows the Nexus mark, the kind “comment”, the Gateway
+sender’s avatar and name, and the task and comment-thread refs. The body
+renders `payload.content` as Markdown. A short comment starts expanded.
+The disclosure and the task chip are separate keyboard controls. The
+envelope and its agent-facing commands stay out of the tile. Malformed or
+unrelated text follows the ordinary message path.
+
+Opening the task chip preserves the originating chat and its draft. The
+task and comment-thread refs together identify the destination. Opening
+the same pair again focuses the existing task view. The tab title uses the
+persisted task’s ref and title. Its detail opens in read mode with the
+addressed comment thread expanded, the comment box and the usual Edit
+action. The task tab has its own selection, independent of the global board
+and project tabs.
+
+The destination uses a workbench side tab. A task discussion has a local
+conversation identity under C13 and opens without selecting a runtime
+session. The right panel is the usual destination. When selecting a sibling
+tab would unmount the right-panel chat that contains the chip, the workbench
+opens the discussion in the bottom panel so both stay visible.
+When the source chat is maximized, its overlay covers both tiled panels.
+The same task surface opens above it as a floating pane.
 
 Host: the Action Board task detail passes `useProjectCommentDelivery({
 projectId: the stored task's project, assigneeId: the stored assignee id})`,
@@ -440,7 +474,7 @@ this window.", "No agent is linked to this project yet."
   drafts surviving refresh and never crossing threads, subjects or panels;
   Ctrl+Enter, saved-not-sent wording and zero send/admit/relay calls; closed
   thread refusal shown with the text kept; reopen sends nothing; New thread
-  after close and focus; plain-text bodies; relay-only agent rows; selection
+  after close and focus; plain-text bodies; script and relay agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list. Visual rows: avatar and name for every kind (the
@@ -500,11 +534,10 @@ this window.", "No agent is linked to this project yet."
   presence words, no picker and the quiet reason without targets; sending
   then the receipt, with the exact wire calls, message and key; a refusal
   with its reason and Retry replaying the same admission, message and key;
-  an unconfirmed or malformed answer recorded `unknown`; the reply door not
-  running (nothing sent, comment saved); a withdrawn reply key never sent;
-  an accepted send whose receipt cannot be saved, never shown as sent; the
-  latch (nothing sent, actions hidden); the agent's door reply in the same
-  thread with its provenance; no send or retry on a closed thread.
+  an unconfirmed or malformed answer recorded `unknown`; sending with the
+  reply listener absent and without credentials; an accepted send whose
+  receipt cannot be saved; the read-only latch; relay and historical door
+  provenance; no send or retry on a closed thread.
 - `src/stores/extensions/commentDelivery.test.tsx`: the host composition
   (targets by Fleet kind, owner stamp and source; Fleet names, stored-label
   fallback; exact-id assignee only; the three reasons and no runtime; the
@@ -546,14 +579,14 @@ this window.", "No agent is linked to this project yet."
   over a real `NexusUi` with only its backend invoke faked: an unassigned
   task sent to its PM, the assignee's agent preselected by exact id,
   the `nexus.dm_agent` arguments (agent id,
-  name, the link's Gateway, the key, the message's first line, comment and
-  reply command), the receipt, then the agent's door reply in the thread; an
+  name, the link's Gateway, the key and the complete message envelope), the
+  receipt, then the agent's reply in the thread; an
   assignee that only names the agent not preselected, and a Nexus refusal
   shown with its words.
 
 - `src/ports/comments/runtimeCommentsPort.test.ts`: wire arguments of every
   port call through the real bindings to a fake Electron backend; mapping of
-  aliases, relay authorship and receipts; the four provenance cases (door
+  aliases, relay authorship and receipts; the five provenance cases (script authors retain their chosen names, door
   replies with their label, malformed door evidence, unknown sources and
   relays without evidence as unrecognised); the stored author id only on
   recognised agent rows (none on the user's rows, none without a stored id,
@@ -570,21 +603,36 @@ this window.", "No agent is linked to this project yet."
 
 - The shared panel's `discussion` presentation uses the host's task heading
   and description. Each thread initially shows a “Discuss · N” disclosure,
-  last speaker and a single-line preview. Expanding it shows the thread's
-  entries, provenance, receipts, paging and lifecycle controls in place.
-  One composer is available even while history is folded. It replies to the
-  selected open thread, initially the newest open thread, or starts a thread
-  when all are closed. Reply and New thread select a different composer,
-  each with its own draft. The send button names the recipient or says
+  last speaker and a single-line preview. A “Close comment thread” icon on
+  that line calls `closeThread`. A closed comment thread shows a muted Closed
+  mark and a Reopen button that calls `reopenThread`. History, provenance,
+  receipts and paging stay available through the disclosure. The composer
+  can reply to an open comment thread while history is folded. Closing the
+  last open comment thread hides the composer. Reopen restores its draft.
+  New comment thread explicitly starts a separate discussion.
+  The send button names the recipient or says
   “Save comment”. Change recipient opens the existing picker. Both presentations
   use the same target resolution, delivery, refusal and receipt handling.
 - Task cards use the batched summaries above. The mark shows the count,
   last speaker's avatar and a plain-text preview on hover. An incoming
-  reply has the waiting-on-you accent. Reply-door authors retain their muted
-  avatar and provenance label. The reader's local profile remembers
+  reply on an open comment thread has the waiting-on-you accent. A closed
+  comment thread uses the quiet mark even for an unseen agent reply.
+  Reply-door authors retain their muted avatar and provenance label. The reader's local profile remembers
   entry IDs shown in a focused, visible detail. A later entry gets the new
   accent until seen. If storage is unavailable, the current window keeps
   read state in memory.
+- The project page labels its tab **Threads**. The filter defaults to Open.
+  The tab names the open count for assistive technology. Its badge counts
+  individual open comment threads on current tasks, including moved tasks.
+  Open, Closed and All filter the rows independently of the badge. Rows
+  sort by latest message time, or by creation time for an empty comment
+  thread. Each shows the task ref and title, a one-line preview, last
+  speaker’s avatar, message count and age. A reply from an agent on an
+  open comment thread carries the waiting-on-you mark.
+  The badge and list share one subscription through
+  `TaskDiscussionSummaries.useProject`. Selecting a row opens that task
+  in the project’s Action Board tab with
+  the chosen comment thread expanded, including older paged history.
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
   `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
   (not the unsaved draft), panel label "Task comments". Selecting another
@@ -610,15 +658,56 @@ this window.", "No agent is linked to this project yet."
   integration or plugin module (also guarded in `commentsBoundary.test.ts`,
   which now also lists the send-side wire names among those only the
   adapter may name).
+- The Files reader (`src/ui/features/explorer`, door
+  `@/ui/features/comments/fileReader`), rendered Markdown only. Subject
+  `{kind: "file", path, placement?}` keyed by the absolute path; a new thread
+  needs `placement` (`startLine`, `endLine`, `block`, `anchor`, `quote?`).
+  Thread views carry `location` (placement plus where it is now: `state`
+  `placed`/`edited`/`drifted`, `changeAlias`). `SourceMappedMarkdown` wraps
+  each rendered top-level block in a plain element with `data-source-start`,
+  `data-source-end` and `data-block-kind`; `FileCommentMarks` draws, in the
+  reader's right gutter (absolutely placed, never moving the document), a
+  counted mark beside each block with comments (avatar of an agent's last
+  word, warning tone when drifted or edited) and an add mark on the block
+  under the pointer. Words selected inside one block show a Comment button
+  beside the selection; it places a highlight comment on the lines holding
+  the words (markup characters ignored; the whole block when they cannot be
+  placed) with the exact `quote`. Open, located comments with a quote stay
+  highlighted (CSS Custom Highlight API, no element added); clicking the
+  highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
+  pane: the block's threads through `CommentThreads` (`presentation:
+  "discussion"`, `marks`, `threadFilter` to that block, `scope` per block), a
+  line per drifted or edited comment with its original anchor (a warning or
+  pencil mark; the word is its hover and spoken text). `marks` density
+  (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that
+  repeat a mark into it, keeping each as hover and screen-reader text: the
+  folded summary is a count pill, the last author's avatar and two lines of
+  its text; the thread head drops Open and the count; the user's name folds
+  into the avatar and the comment alias into the time's hover; Not sent,
+  Retry and Details become a warning, retry and info mark; an unsent
+  comment's send shows the target's identicon; Send shows a send mark and the
+  target's name; the saved line is spoken only. Below a 44rem `file-viewer`
+  container (the side panel) the panel reflows under the document, both full
+  width, the panel growing up to 45% of the height. `useFileComments`
+  lists the file's threads and calls `observeFile` on open, after a thread
+  opens and every 3 s while visible with comments; a change reloads the shown
+  text. Delivery is the project whose linked folder holds the file
+  (`useProjectCommentDelivery`); once `observeFile` has said the file is in
+  no project folder, the window's active project (the projects rail's
+  `activeProjectIdForRail`: the main surface's project, or its chat
+  session's), with its manager preselected, and a new thread's subject then
+  names that project (`projectId`); with neither, comments are saved here
+  only. `FileChangeLog` (the same side pane, opened from the
+  reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
+  lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
+  chip per comment the change moved, edited or drifted that opens it.
 
 ## Known limits
 
-- Verified by TypeScript tests through a fake Electron backend in jsdom;
-  not in the running app or over Tauri. Sending is not verified against a
-  running Lens, Gateway or agent: the message an agent receives, the reply
-  command run by a real agent, and Nexus's handling of an offline agent's DM
-  are covered by tests of each side only (C39 Python, C35 provider and
-  plugin backend). Visual review (the rows at 117,
+- The mounted thread, board marks and compact tile have jsdom coverage.
+  The outgoing Nexus message was verified live before the command fields
+  were added. A real agent running the embedded command against an open
+  desktop board still needs end-to-end verification. Visual review (the rows at 117,
   216 and 314 px panels, the rings on the info button and the heading),
   real keyboard and mouse use (Send's focus loss on disable, the second
   Escape reaching the host) and real screen-reader output (one name per

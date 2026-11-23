@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+// The file reader host picks whose agents a file's comments go to: the
+// project whose linked folder holds the file, else the window's active
+// project once the backend has said the file is in none.
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CommentsPort } from "@/ports/comments/CommentsPort";
+import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
+import { fileCommentProjectId, useFileReaderComments } from "./useFileReaderComments";
+
+const PATH = "/home/user/Downloads/temp/recap.md";
+
+const hoisted = vi.hoisted(() => ({
+  port: null as unknown,
+  layout: { state: { regions: { main: { activeSurfaceId: null as string | null } }, surfaces: {} as Record<string, unknown> } },
+  session: { sessionId: null as string | null, activeSessionMeta: null as unknown },
+  deliveryFor: [] as Array<string | null>,
+  panelProps: [] as unknown[],
+}));
+
+vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
+  useRuntimeCommentsPort: () => hoisted.port,
+}));
+
+vi.mock("@/stores/extensions/commentDelivery", () => ({
+  useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => {
+    hoisted.deliveryFor.push(projectId);
+    return { projectId, targets: [], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null };
+  },
+}));
+
+vi.mock("@/stores/workbench/layout", () => ({
+  useLayoutPort: () => hoisted.layout,
+}));
+
+vi.mock("@/stores/session/sessions", () => ({
+  useSessionStore: () => hoisted.session,
+}));
+
+vi.mock("@/ui/features/comments/fileReader", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/features/comments/fileReader")>()),
+  FileCommentPanel: (props: FileCommentPanelProps) => {
+    hoisted.panelProps.push(props);
+    return null;
+  },
+}));
+
+function portWith(projectId: string | null, observed: Promise<void> = Promise.resolve()): CommentsPort {
+  return {
+    listThreads: vi.fn(async () => ({ threads: [], olderThreads: null })),
+    observeFile: vi.fn(async (path: string) => {
+      await observed;
+      return { path, tracked: false, exists: true, changed: false, projectId, change: null };
+    }),
+    subscribe: vi.fn(() => () => undefined),
+  } as unknown as CommentsPort;
+}
+
+function mainSurface(surface: Record<string, unknown>) {
+  hoisted.layout.state.regions.main.activeSurfaceId = "main";
+  hoisted.layout.state.surfaces = { main: { id: "main", ...surface } };
+}
+
+const file = { path: PATH, contents: "# Recap\n\nText\n", lines: 3, tokens: 3, size_bytes: 15, truncated: false, binary: false };
+
+function renderReader() {
+  return renderHook(() => useFileReaderComments({ file, historical: false, refreshFile: async () => undefined }));
+}
+
+function openPanel(result: ReturnType<typeof renderReader>["result"]) {
+  act(() => {
+    result.current.margin?.onFocus({
+      kind: "place",
+      path: PATH,
+      block: { start: 3, end: 3, kind: "paragraph" },
+      blocks: [{ start: 3, end: 3, kind: "paragraph" }],
+      placement: { startLine: 3, endLine: 3, block: "paragraph", anchor: "Text" },
+    });
+  });
+  render(<>{result.current.panel}</>);
+  return hoisted.panelProps.at(-1) as FileCommentPanelProps;
+}
+
+beforeEach(() => {
+  hoisted.layout.state.regions.main.activeSurfaceId = null;
+  hoisted.layout.state.surfaces = {};
+  hoisted.session.sessionId = null;
+  hoisted.session.activeSessionMeta = null;
+  hoisted.deliveryFor.length = 0;
+  hoisted.panelProps.length = 0;
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("file comment recipients", () => {
+  it("uses the active project's agents for a file outside every linked folder", async () => {
+    hoisted.port = portWith(null);
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result } = renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-active"));
+    const props = openPanel(result);
+    expect((props.delivery as unknown as { projectId: string }).projectId).toBe("p-active");
+    // A new thread names that project, so the backend can admit its agents.
+    expect(props.projectId).toBe("p-active");
+  });
+
+  it("follows the chat session shown in the main region", async () => {
+    hoisted.port = portWith(null);
+    hoisted.session.sessionId = "s-1";
+    hoisted.session.activeSessionMeta = { id: "s-1", project_id: "p-chat", updated_at: 1 };
+    mainSurface({ kind: "chat", sessionId: "s-1" });
+    renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-chat"));
+  });
+
+  it("keeps the file's own project when a linked folder holds it", async () => {
+    hoisted.port = portWith("p-file");
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result } = renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
+    expect(hoisted.deliveryFor).not.toContain("p-active");
+    // The folder's project is the backend's to find: the subject names none.
+    expect(openPanel(result).projectId).toBeNull();
+  });
+
+  it("offers no agent before the file's project is known", async () => {
+    let release = () => undefined as void;
+    hoisted.port = portWith("p-file", new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result } = renderReader();
+    await waitFor(() => expect(hoisted.port && (hoisted.port as CommentsPort).observeFile).toHaveBeenCalled());
+    expect(openPanel(result).delivery).toBeNull();
+    expect(hoisted.deliveryFor).not.toContain("p-active");
+    await act(async () => release());
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
+  });
+
+  it("saves only when the file is in no project and no project is active", async () => {
+    hoisted.port = portWith(null);
+    const { result } = renderReader();
+    await waitFor(() => expect((hoisted.port as CommentsPort).observeFile).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(openPanel(result).delivery).toBeNull();
+  });
+});
+
+describe("fileCommentProjectId", () => {
+  it("prefers the file's project, then the active one once settled", () => {
+    expect(fileCommentProjectId({ fileProjectId: "f", settled: false, activeProjectId: "a" })).toBe("f");
+    expect(fileCommentProjectId({ fileProjectId: null, settled: false, activeProjectId: "a" })).toBeNull();
+    expect(fileCommentProjectId({ fileProjectId: null, settled: true, activeProjectId: "a" })).toBe("a");
+    expect(fileCommentProjectId({ fileProjectId: null, settled: true, activeProjectId: null })).toBeNull();
+  });
+});

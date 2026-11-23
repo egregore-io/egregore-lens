@@ -11,7 +11,7 @@ import type {
   ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type { ChatInput, ChatMediaAttachment } from "@/ports/chat/ChatPort";
+import type { ChatInput, ChatMediaAttachment, ReasoningEffort } from "@/ports/chat/ChatPort";
 import type { ProviderGroup, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
@@ -21,10 +21,11 @@ import type {
 } from "./runtime";
 import { deriveNexusConversationIdentity } from "./runtime";
 export { deriveNexusConversationIdentity };
-import type {
-  DesiredSessionModelSelection,
-  SessionModelCatalog,
-  SessionModelSnapshot,
+import {
+  INVALID_SESSION_MODEL_CATALOG,
+  type DesiredSessionModelSelection,
+  type SessionModelCatalog,
+  type SessionModelSnapshot,
 } from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -32,8 +33,14 @@ import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
-import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
+import {
+  NEXUS_RECORDING_EVIDENCE_KIND,
+  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+  type RecordingEvidence,
+  type RecordingEvidenceRunMetadata,
+} from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 
@@ -315,8 +322,43 @@ export function buildNexusChatContract(options: {
   const messages: ChatPlaneMessage[] = [];
   const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
+  const identity =
+    options.identity ??
+    deriveNexusConversationIdentity({
+      mode: options.mode,
+      target: options.target,
+    });
+  if (!identity) {
+    throw new Error("Nexus conversation identity is unavailable");
+  }
+  // Saved evidence stays in the transcript's messages unchanged, but is drawn
+  // as one collapsed line per run of consecutive evidence rows.
+  let openRun: RecordingEvidenceRunMetadata | null = null;
   for (const row of options.rows) {
-    const interactive = options.mode === "session" ? options.interactive?.rowRoles.get(row.key) : undefined;
+    if (row.evidence) {
+      openGroup = null;
+      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
+      messages.push(message);
+      const record = { id: message.id, content: message.content, metadata: message.metadata ?? {} };
+      if (openRun) {
+        openRun.records.push(record);
+      } else {
+        openRun = { key: `${identity.chatId}\u0000${row.key}`, records: [record] };
+        rows.push({
+          id: `nexus-evidence-run:${row.key}`,
+          role: "system",
+          content: "",
+          timestamp: row.when,
+          kind: "message" as const,
+          renderKind: NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+          metadata: { source: "nexus-recording-evidence", evidenceRun: openRun },
+        });
+      }
+      continue;
+    }
+    openRun = null;
+    // Any conversation: the projection decides per mode what it draws.
+    const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole);
@@ -350,12 +392,23 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
+    const discussion = !row.evidence && row.channel !== "reasoning" ? parseTaskDiscussion(row.body) : null;
     const message = toChatMessage(
-      row,
+      discussion ? { ...row, body: discussion.content, summary: summarizeBody(discussion.content) } : row,
       options.mode,
       options.target,
       options.surfaceRole ?? "main",
     );
+    if (discussion) {
+      const { taskRef, threadRef } = discussion;
+      const projected = {
+        ...message, renderKind: NEXUS_SIGNAL_KIND,
+        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef, sender: row.author } },
+      };
+      messages.push(projected);
+      rows.push({ ...projected, kind: "message" });
+      continue;
+    }
     messages.push(message);
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
     // only the turns that carry <nexus …> bus blocks to the D5 signal tile
@@ -394,15 +447,6 @@ export function buildNexusChatContract(options: {
         ...(options.membersCount ? { membersCount: options.membersCount } : {}),
       },
     });
-  }
-  const identity =
-    options.identity ??
-    deriveNexusConversationIdentity({
-      mode: options.mode,
-      target: options.target,
-    });
-  if (!identity) {
-    throw new Error("Nexus conversation identity is unavailable");
   }
   return options.chatPlane.buildConversation({
     identity: {
@@ -492,27 +536,83 @@ export function createNexusSessionModelProfile(options: {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
   const reported = composerReportedModel(options.runtimeSnapshot);
-  const reportedActive = options.runtimeSnapshot === undefined
-    ? options.snapshot.reportedActive : reported;
+  const catalog = options.snapshot.acpCatalog;
+  const configured = catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot)
+    ? catalog.current : null;
+  const receipt = options.runtimeSnapshot === undefined ? options.snapshot.reportedActive : null;
+  const activeId = reported?.modelId ?? configured?.id ?? receipt?.modelId;
+  const reportCatalog = reported && options.runtimeSnapshot?.runtime?.runtimeId === catalog?.runtimeId
+    ? catalog : undefined;
+  const matchesConfigured = configured && configured.id === activeId && (!reported || !!reportCatalog);
+  const effort = matchesConfigured ? catalog?.effort : null;
   const desired = options.snapshot.desired;
+  const julyCatalog = options.snapshot.catalog;
+  const readOnly = julyCatalog?.availability !== "selectable";
+  const catalogError = options.snapshot.catalogError;
+  // Only the local validation diagnostic has known safe contents. Transport
+  // errors can include URLs, credentials or whole response bodies.
+  const catalogWarning = catalogError === undefined ? undefined
+    : catalogError === INVALID_SESSION_MODEL_CATALOG
+      ? "The session returned an invalid model catalog."
+      : "The session model catalog request failed.";
+  const binding = options.runtimeSnapshot?.report.binding;
+  const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
+    && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
+    ? julyCatalog : null;
+  const receiptCatalog = julyCatalog && receipt?.runtimeId === julyCatalog.runtimeId
+    && receipt.catalogRevision === julyCatalog.catalogRevision && receipt.adapterGeneration === julyCatalog.adapterGeneration
+    ? julyCatalog : null;
+  const currentLabel = reported
+    ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
+      ?? julyModelLabel(boundCatalog, reported.modelId)
+    : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
+  // Desired state carries the catalog revision but no runtime or adapter identity.
+  const desiredCatalog = boundCatalog ?? receiptCatalog;
+  const desiredLabel = desired && julyModelLabel(
+    desired.catalogRevision === desiredCatalog?.catalogRevision ? desiredCatalog : null, desired.modelId,
+  );
+  let currentTitle: string;
+  if (reported && currentLabel) currentTitle = reported.title(currentLabel);
+  else if (configured) currentTitle = `Configured ${configured.label}.`;
+  else if (currentLabel) currentTitle = `Acknowledged ${currentLabel}.`;
+  else if (desired) currentTitle = "No model is reported as running.";
+  else currentTitle = readOnly ? "No model reported." : "No model selected.";
+  if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
+  const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
+  let actionTitle: string;
+  if (catalogWarning) actionTitle = catalogWarning;
+  else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
+  else if (readOnly) actionTitle = catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
+  else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
   const refresh = async () => {
     await options.refreshCatalog();
   };
   return {
-    activeModel: reportedActive
-      ? { provider: reportedActive.modelId, reasoningEffort: "auto" }
+    presentation: {
+      label: desiredLabel ?? currentLabel ?? undefined,
+      title: `${selectedTitle}${currentTitle} ${actionTitle}`,
+      readOnly,
+      ...(catalogWarning && { catalogWarning }),
+    },
+    activeModel: activeId
+      ? { provider: activeId, reasoningEffort: profileEffort(effort?.id) }
       : null,
     ...(reported ? {
-      activeModelDescription: reported.description,
+      activeModelDescription: effort ? `${reported.description} · configured effort is ${effort.label}` : reported.description,
       activeModelBrand: reported.brand,
+    } : configured ? {
+      activeModelDescription: [configured.label, "configured", effort?.label].filter(Boolean).join(" · "),
     } : {}),
     desiredModel: desired
       ? { provider: desired.modelId, reasoningEffort: "auto" }
       : null,
     activeProfile: null,
     apiMode: "stream",
-    listModelGroups: async () =>
-      sessionModelGroups((await options.refreshCatalog()).catalog),
+    listModelGroups: async () => {
+      const snapshot = await options.refreshCatalog();
+      if (snapshot.catalogError) throw new Error(snapshot.catalogError);
+      return sessionModelGroups(snapshot.catalog);
+    },
     refreshProfiles: refresh,
     setApiMode() {
       throw new Error("Nexus session model routing does not change API mode");
@@ -543,17 +643,46 @@ export function createNexusSessionModelProfile(options: {
   };
 }
 
+function julyModelLabel(catalog: SessionModelCatalog | null, id: string): string {
+  return catalog?.models?.find(model => model.id === id)?.displayName ?? id;
+}
+
+function catalogRuntimeCurrent(runtimeId: string, snapshot: RuntimeSnapshotState | null | undefined): boolean {
+  if (snapshot?.closed || snapshot?.phase === "disconnected") return false;
+  // The runtime report stream and exact-session catalog are independent reads.
+  // Only a complete live roster can establish that this runtime has retired.
+  if (snapshot?.phase !== "ready") return true;
+  const runtime = snapshot.runtimes
+    ? snapshot.runtimes.find(row => row.runtimeId === runtimeId)
+    : snapshot.runtime;
+  return runtime?.runtimeId === runtimeId && runtime.active && runtime.presence !== "offline" && runtime.stoppedAt == null;
+}
+
+function profileEffort(value: string | undefined): ReasoningEffort {
+  switch (value) {
+    case "none": case "minimal": case "low": case "medium": case "high": case "xhigh":
+      return value;
+    default:
+      return "auto";
+  }
+}
+
 function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined) {
-  if (!snapshot || snapshot.phase !== "ready" || snapshot.report.invalid) return null;
+  if (!snapshot || snapshot.phase !== "ready" || snapshot.closed || snapshot.report.invalid) return null;
   const runtime = snapshot.runtime;
   const binding = snapshot.report.binding;
   const report = runtime?.modelReport;
   if (!runtime || runtime.agentId !== binding.agentId || runtime.runtimeId !== binding.runtimeId
     || !runtime.active || runtime.presence === "offline" || runtime.stoppedAt != null || !report?.observerActive) return null;
-  for (const [slot, description] of [[report.responseReported, "response"], [report.turnSelected, "turn selection"], [report.configured, "configured"]] as const) {
+  for (const [slot, description, title] of [
+    [report.responseReported, "response", (label: string) => `Running ${label} (response-reported).`],
+    [report.turnSelected, "turn selection", (label: string) => `Selected ${label} for this turn.`],
+    [report.configured, "configured", (label: string) => `Configured ${label}.`],
+  ] as const) {
     if (slot.status === "observed") return {
       modelId: slot.observation.modelId,
       description,
+      title,
       brand: slot.observation.providerId ?? runtime.harness,
     };
   }

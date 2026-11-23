@@ -397,6 +397,15 @@ export interface ProjectDocSummary {
   path: string;
   wikilinks: string[];
   metadata: Record<string, unknown>;
+  /** The header's date, depends_on and related (absent from older backends). */
+  date?: string | null;
+  depends_on?: string[];
+  related?: string[];
+  /** Every header key as written, in order; a list value is an array. */
+  header?: Record<string, string | string[]>;
+  /** Ticked and total Markdown task boxes in the body. */
+  checklist_done?: number;
+  checklist_total?: number;
 }
 
 export interface ProjectDoc extends ProjectDocSummary {
@@ -784,12 +793,102 @@ export interface CommentFileRangeSubject {
   language?: string;
 }
 
-export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject;
+/** What a file-reader comment points at. */
+export type CommentFileBlock =
+  | "paragraph"
+  | "heading"
+  | "list"
+  | "table"
+  | "code"
+  | "image"
+  | "blockquote"
+  | "html"
+  | "rule"
+  | "math"
+  | "block";
+
+/**
+ * A comment placed in the file reader (crit's model): 1-based inclusive
+ * source lines, the full source text of those lines when placed (`anchor`)
+ * and, for a highlight, the selected words (`quote`). `path` is absolute.
+ * It is the placement as captured; `CommentThread.file_anchor` is where the
+ * comment is now.
+ */
+export interface CommentFileSubject {
+  kind: "file";
+  v: 1;
+  path: string;
+  startLine: number;
+  endLine: number;
+  block: CommentFileBlock;
+  anchor: string;
+  quote?: string;
+  projectId?: string;
+}
+
+export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject | CommentFileSubject;
 
 /** The key fields that select a subject's threads. */
 export type CommentSubjectFilter =
   | { kind: "task"; taskId: string }
-  | { kind: "file_range"; projectId?: string; path: string };
+  | { kind: "file_range"; projectId?: string; path: string }
+  | { kind: "file"; path: string };
+
+/** Where a `file` thread's comment is now. */
+export interface CommentFileAnchor {
+  start_line: number;
+  end_line: number;
+  /** `placed`: the anchor text is here; `edited`: a rewrite of it is; `drifted`: it is gone. */
+  state: "placed" | "edited" | "drifted" | string;
+  change_id: string | null;
+  /** `FC-<n>`: the change that last edited or drifted it. */
+  change_ref: string | null;
+  updated_at: number;
+}
+
+/** One comment a file change moved, edited or drifted. */
+export interface CommentFileMoved {
+  thread_id: string;
+  thread_ref: string;
+  state: string;
+  from_start: number;
+  from_end: number;
+  to_start: number;
+  to_end: number;
+}
+
+/** One observed change of a commented file: when, and a short diff. */
+export interface CommentFileChange {
+  id: string;
+  /** `FC-<n>`. */
+  ref: string;
+  path: string;
+  /** The file's modification time when known, else when Lens noticed. */
+  changed_at: number;
+  recorded_at: number;
+  /** Only when actually known. */
+  author: string | null;
+  added: number;
+  removed: number;
+  diff: string;
+  truncated: boolean;
+  moved: CommentFileMoved[];
+}
+
+export interface CommentFileObserveResult {
+  path: string;
+  tracked: boolean;
+  exists: boolean;
+  changed: boolean;
+  project_id: string | null;
+  change: CommentFileChange | null;
+}
+
+export interface CommentFileChangesListResult {
+  path: string;
+  changes: CommentFileChange[];
+  before: number | null;
+}
 
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
 export interface CommentRecipientIdentity {
@@ -842,7 +941,7 @@ export interface CommentMetadata {
  * author is the capability's captured recipient. It is not broker-authenticated
  * proof of authorship.
  */
-export type CommentEntrySource = "local_user" | "relay" | "local_reply_door";
+export type CommentEntrySource = "local_user" | "relay" | "local_reply_door" | "local_script";
 
 /** `thread`: a thread recipient; `mention`: named by that comment only. */
 export type CommentSnapshotOrigin = "thread" | "mention";
@@ -874,7 +973,7 @@ export interface CommentAuthor {
 }
 
 export type CommentKind = "note" | "ask" | "reply" | "system";
-/** Kinds the local append verb accepts; `reply` arrives only through a relay. */
+/** Kinds accepted by the user-facing append verb. */
 export type CommentLocalKind = "note" | "ask" | "system";
 
 /** Append-only: body and authorship never change. */
@@ -915,6 +1014,8 @@ export interface CommentThread {
   created_at: number;
   closed_at: number | null;
   entry_count: number;
+  /** `file` subjects: where the comment is now. */
+  file_anchor?: CommentFileAnchor | null;
 }
 
 export interface CommentThreadPage {
@@ -970,7 +1071,9 @@ export interface CommentThreadsChangedPayload {
     | "admitted"
     | "receipt"
     | "reply"
-    | "subject_deleted";
+    | "subject_deleted"
+    /** A commented file changed on disk: its comments were relocated (threadId null). */
+    | "file_changed";
   entryId?: string;
   recipientId?: string;
   threadCount?: number;
@@ -1668,6 +1771,15 @@ export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<C
   return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
 }
 
+export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {
+  return invokeBackend("comments.reply_status", {});
+}
+
+export async function latestCommentEntryId(): Promise<string | null> {
+  const { id } = await invokeBackend<{ id: string | null }>("comments.latest_entry_id", {});
+  return id;
+}
+
 /** Older comments of a thread: the newest `limit` numbered below `before`. */
 export async function listCommentEntries(
   thread_id: string,
@@ -1768,21 +1880,11 @@ export interface CommentAdmitRecipient {
   label: string;
 }
 
-/**
- * One admitted recipient (`comments.entry_admit`): its reply capability state
- * and the exact plain message to send it. Never the secret, its digest or its
- * credential path. Send `message` only while `reply_ready`.
- */
+/** The serialized discussion message and its captured recipient. */
 export interface CommentDeliveryRecipient {
   snapshot_id: string;
   recipient: CommentRecipientIdentity;
   label: string;
-  request_id: string;
-  capability_state: string;
-  expires_at_ms: number;
-  credential: "present" | "unavailable" | string;
-  /** Issued, not expired and its credential present. */
-  reply_ready: boolean;
   /** The recipient's latest receipt state, or `null` when none was recorded. */
   delivery_state: CommentReceiptState | string | null;
   message: string;
@@ -1805,7 +1907,7 @@ export type CommentReceiptInput =
 /**
  * Admit a saved local comment for delivery to explicit thread recipients
  * (`comments.entry_admit`, the user's Send). The backend builds the authority
- * itself and sends nothing; it refuses while the reply door is not listening.
+ * itself. The provider sends the serialized message after admission.
  */
 export async function admitComment(
   entry_id: string,
@@ -1835,6 +1937,31 @@ export async function recordCommentReceipt(
     entry_recipient_id,
     ...definedArgs(receipt as Record<string, unknown>),
   });
+}
+
+/**
+ * Compare a commented file on disk with its baseline. A change relocates its
+ * comments by anchor text and records one change entry. A file without
+ * comment threads is never read.
+ */
+export function observeCommentFile(path: string): Promise<CommentFileObserveResult> {
+  return invokeBackend<CommentFileObserveResult>("comments.file_observe", { path });
+}
+
+/** A commented file's change entries, newest first; `before` is an `FC` number. */
+export async function listCommentFileChanges(
+  path: string,
+  options: { limit?: number; before?: number } = {},
+): Promise<CommentFileChangesListResult> {
+  const result = (await invokeBackend<CommentFileChangesListResult>("comments.file_changes_list", {
+    path,
+    ...definedArgs(options),
+  })) as Partial<CommentFileChangesListResult> | null;
+  return {
+    path: result?.path ?? path,
+    changes: Array.isArray(result?.changes) ? result.changes : [],
+    before: typeof result?.before === "number" ? result.before : null,
+  };
 }
 
 export async function updateProject(

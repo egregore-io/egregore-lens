@@ -9,6 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectManagerLinkRef, ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { CommentRecipientInput } from "@/ports/comments/CommentsPort";
+import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentDelivery,
   CommentDeliveryOutcome,
@@ -35,7 +37,6 @@ type Provider = {
   extension: RegisteredExtension;
   integration: ProjectIntegrationContribution;
   kinds: ReadonlySet<string>;
-  kindLabel: string;
 };
 
 type Owned = { link: ProjectRuntimeLink; provider: Provider };
@@ -110,17 +111,12 @@ function providerFor(link: ProjectRuntimeLink, providers: readonly Provider[]): 
   return owners.length === 1 ? owners[0] : null;
 }
 
-function storedLabel(link: ProjectRuntimeLink, fallback: string): string {
-  const label = link.metadata?.label;
-  return typeof label === "string" && label.trim() ? label : fallback;
-}
-
-function sameIdentity(link: ProjectRuntimeLink, target: CommentDeliveryTarget): boolean {
+function sameIdentity(link: ProjectRuntimeLink, recipient: CommentRecipientInput): boolean {
   return (
-    link.project_id === target.recipient.projectId &&
-    link.kind === target.recipient.kind &&
-    link.source === target.recipient.source &&
-    link.target_id === target.recipient.targetId
+    link.project_id === recipient.projectId &&
+    link.kind === recipient.kind &&
+    link.source === recipient.source &&
+    link.target_id === recipient.targetId
   );
 }
 
@@ -158,7 +154,7 @@ export function useProjectCommentDelivery({
       listRegisteredProjectIntegrations().flatMap(({ extension, integration }) => {
         const declaration = integration.fleetDeclaration;
         return declaration && integration.commentDelivery
-          ? [{ extension, integration, kinds: new Set(declaration.kinds), kindLabel: declaration.label }]
+          ? [{ extension, integration, kinds: new Set(declaration.kinds) }]
           : [];
       }),
     // The registry revision decides when to re-read the registry.
@@ -240,7 +236,8 @@ export function useProjectCommentDelivery({
         );
       }
       const row = rowsByProvider.get(provider)!.find((candidate) => candidate.linkId === link.id);
-      const label = typeof row?.label === "string" && row.label.trim() ? row.label : storedLabel(link, provider.kindLabel);
+      const label = agentDisplayName(row?.label, link.target_id, link.kind)
+        ?? agentDisplayName(link.metadata?.label, link.target_id, link.kind) ?? "Agent";
       const state: CommentDeliveryTarget["state"] =
         row?.state === "online" || row?.state === "offline" || row?.state === "unresolved" ? row.state : "unavailable";
       return {
@@ -266,7 +263,7 @@ export function useProjectCommentDelivery({
     ): Promise<CommentDeliveryOutcome> => {
       // The CURRENT link with this id and exactly this identity.
       const entry = latest.current.find(({ link }) => link.id === target.linkId);
-      if (!entry || !sameIdentity(entry.link, target)) return { status: "refused", reason: UNLINKED_REASON };
+      if (!entry || !sameIdentity(entry.link, target.recipient)) return { status: "refused", reason: UNLINKED_REASON };
       const source = entry.provider.integration.commentDelivery;
       if (!source) return { status: "refused", reason: NO_PROVIDER_REASON };
       try {
@@ -294,6 +291,10 @@ export function useProjectCommentDelivery({
     return {
       loading,
       targets,
+      storedRecipientLabel(recipient) {
+        const link = links.find((candidate) => sameIdentity(candidate, recipient));
+        return link ? agentDisplayName(link.metadata?.label, link.target_id, link.kind) : null;
+      },
       projectManagerLinkId: managerTarget?.linkId ?? null,
       assigneeLinkId: assignee.length === 1 ? assignee[0].linkId : null,
       unavailableReason: !projectId
@@ -305,5 +306,5 @@ export function useProjectCommentDelivery({
             : NO_PROVIDER_REASON,
       send,
     };
-  }, [assigneeId, loading, manager, projectId, providers.length, runtime, send, targets]);
+  }, [assigneeId, links, loading, manager, projectId, providers.length, runtime, send, targets]);
 }

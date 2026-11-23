@@ -597,8 +597,11 @@
     align-self: flex-start;
   }
 
-  .lens-comments-recipients-label {
-    color: var(--lens-text-secondary);
+  .lens-comments-recipients {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1);
   }
 
   /* Sending to an agent (C40): the target beside Send, and each comment's
@@ -630,16 +633,34 @@
     gap: var(--lens-space-1);
   }
 
+  .lens-comments-delivery-sent {
+    color: var(--lens-text-muted, inherit);
+    opacity: 0.75;
+    white-space: nowrap;
+  }
+
+  .lens-comments-delivery-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-delivery-mark[data-tone="warning"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-comments-delivery-detail {
+    flex-basis: 100%;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
   .lens-comments[data-presentation="discussion"] {
     position: relative;
     gap: var(--lens-space-2);
-  }
-
-  .lens-comments[data-presentation="discussion"] .lens-comments-new {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    z-index: 1;
   }
 
   .lens-comments[data-presentation="discussion"] .lens-comments-head:has(.lens-comments-sr-only) {
@@ -648,14 +669,37 @@
 
   .lens-comments-discussion-thread {
     display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--lens-space-2);
     min-width: 0;
   }
 
+  .lens-comments-discussion-thread > * {
+    grid-column: 1 / -1;
+  }
+
+  .lens-comments-discussion-thread > .lens-comments-preview {
+    display: grid;
+    grid-area: 1 / 1 / auto / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .lens-comments-discussion-thread > .lens-comments-preview-actions {
+    grid-area: 1 / 2;
+    display: inline-flex;
+    align-self: start;
+    gap: var(--lens-space-1);
+  }
+
   .lens-comments-preview > summary {
+    grid-column: 1;
     min-height: var(--lens-space-6);
     padding: 0;
-    padding-inline-end: var(--lens-space-8);
+  }
+
+  .lens-comments-preview::details-content {
+    display: block;
+    grid-column: 1 / -1;
   }
 
   .lens-comments-preview .lens-disclosure-label {
@@ -683,6 +727,46 @@
 
   .lens-comments[data-presentation="discussion"] .lens-comments-composer-row {
     justify-content: flex-start;
+  }
+
+  /* Marks density (a narrow side panel): a count, an avatar and icons stand
+     in for the words they repeat (those stay as hover and spoken text), and
+     a folded thread's summary wraps to two lines instead of cutting off. */
+  .lens-comments[data-density="marks"] .lens-comments-preview .lens-disclosure-label {
+    align-items: center;
+    white-space: normal;
+  }
+
+  .lens-comments-preview-count,
+  .lens-comments-preview-closed {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--lens-space-1);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-comments-preview-closed {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments[data-density="marks"] .lens-comments-preview-text {
+    display: -webkit-box;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    line-height: var(--lens-line-tight);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .lens-comments[data-density="marks"] .lens-comments-composer-row > button,
+  .lens-comments[data-density="marks"] .lens-comments-delivery-action {
+    gap: var(--lens-space-1);
   }
 
   .lens-comments-head h3.lens-comments-sr-only:focus {

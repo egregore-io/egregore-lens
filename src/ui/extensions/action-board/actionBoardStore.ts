@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type {
   ProjectActionItemsReadStatus,
@@ -61,6 +61,21 @@ export function usePersistentActionItems() {
   );
 
   return [items, setItems] as const;
+}
+
+/** Follow one persisted task by its permanent alias in the board's shared cache. */
+export function useActionBoardTask(taskRef: string) {
+  const read = useCallback(() => readActionBoardItems().find((item) => item.ref === taskRef), [taskRef]);
+  const task = useSyncExternalStore(subscribeActionBoardItems, read, read);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void refreshActionBoardItems().then(() => {
+      if (mounted) setLoaded(true);
+    });
+    return () => { mounted = false; };
+  }, []);
+  return { task, loaded };
 }
 
 export function readSelectedActionId(): string | null {
@@ -1018,8 +1033,8 @@ function notifyAll(listeners: Set<() => void>) {
   for (const listener of [...listeners]) listener();
 }
 
-function createMemoryBoardScope(): ActionBoardInstanceScope {
-  let selected: string | null = null;
+export function createMemoryBoardScope(initialSelectedId: string | null = null): ActionBoardInstanceScope {
+  let selected = initialSelectedId;
   let params: ActionBoardParams = Object.freeze({});
   const selectionListeners = new Set<() => void>();
   const paramListeners = new Set<() => void>();

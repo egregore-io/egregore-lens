@@ -1,19 +1,22 @@
 // D5 "signal tile" — Owner's picked rendering (2026-07-05) for nexus BUS
-// messages inside AGENT SESSION lanes only (threads keep ChannelMessageTurn).
+// messages inside agent session lanes and for Action Board comments.
 // A session turn carries bus traffic as <nexus from="…" kind="…"
 // [thread="…"]>body</nexus> blocks; each block renders as a tinted tile with
-// the FULL body through AssistantMarkdown (code renders for real). NO action
-// buttons — the tile is only the rendering. Non-tag remainder text renders as
-// plain markdown so nothing in the turn is swallowed.
+// its message through AssistantMarkdown. Text around the blocks keeps its
+// ordinary markdown rendering.
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
+import type { ReactNode } from "react";
+import { parseTaskDiscussion, type TaskDiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
 // (?![\w-]) so <nexus-batch> wrappers do NOT match — otherwise the batch
 // envelope swallows the first inner message and renders garbage attrs.
-const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>([\s\S]*?)<\/nexus>/g;
+// Match a JSON body with its quoted strings intact: a comment can itself
+// contain "</nexus>". Other bus messages end at the ordinary closing tag.
+const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
 
 export function hasNexusTag(content: string): boolean {
   return /<nexus(?![\w-])[^>]*>[\s\S]*?<\/nexus>/.test(content);
@@ -79,13 +82,72 @@ function sideChatTarget(
   };
 }
 
+function SignalSummary({ sender, children }: { sender: string; children: ReactNode }) {
+  return (
+    <>
+      nexus{" "}{children}
+      <span className="lens-tool-envelope-person">
+        <span className="lens-tool-envelope-dot">{sender.slice(0, 2).toUpperCase()}</span>
+        {sender}
+      </span>
+    </>
+  );
+}
+
+type OpenTaskTab = (taskRef: string, threadRef: string) => void;
+
+function DiscussionTile({ sender, message, openTask, layoutWidth }: {
+  sender: string;
+  message: TaskDiscussionMessage;
+  openTask?: OpenTaskTab;
+  layoutWidth?: number;
+}) {
+  const { taskRef, threadRef, content } = message;
+  const label = `Open task ${taskRef}, comment thread ${threadRef} in a side tab`;
+  return (
+    <SignalTileShell
+      tone="post"
+      glyph="⬡"
+      summary={
+        <SignalSummary sender={sender}>
+          <span className="nx-signal-chan">· comment</span>
+        </SignalSummary>
+      }
+      tag={
+        <>
+          {openTask ? (
+            <button
+              type="button"
+              className="nx-signal-lane-link"
+              aria-label={label}
+              title={label}
+              onClick={(event) => {
+                event.stopPropagation();
+                openTask(taskRef, threadRef);
+              }}
+            >
+              {taskRef}
+            </button>
+          ) : taskRef}
+          {" · "}{threadRef}
+        </>
+      }
+      toggleLabel={`Nexus comment from ${sender}`}
+      initiallyExpanded={content.length <= 260}
+      body={() => <AssistantMarkdown content={content} layoutWidth={layoutWidth} />}
+    />
+  );
+}
+
 function SignalTile({
   block,
   when,
   layoutWidth,
   laneOwner,
   openSideChat,
+  openTask,
 }: {
+  openTask?: OpenTaskTab;
   block: NexusBlock;
   when: string | null;
   layoutWidth?: number;
@@ -96,6 +158,10 @@ function SignalTile({
     me?: string,
   ) => void;
 }) {
+  const discussion = parseTaskDiscussion(block.body);
+  if (discussion) {
+    return <DiscussionTile sender={block.from} message={discussion} openTask={openTask} layoutWidth={layoutWidth} />;
+  }
   // Collapsed by default (Owner, 2026-11-22): the head names the sender.
   // The shell (glyph, head toggle, caret button, body) is shared with the
   // harness notice tiles.
@@ -116,8 +182,7 @@ function SignalTile({
       tag="nexus"
       toggleLabel={`Nexus message from ${block.from}`}
       summary={
-        <>
-          nexus{" "}
+        <SignalSummary sender={block.from}>
           <button
             type="button"
             className="nx-signal-chan nx-signal-lane-link"
@@ -129,11 +194,7 @@ function SignalTile({
           >
             · {lane}
           </button>
-          <span className="lens-tool-envelope-person">
-            <span className="lens-tool-envelope-dot">{initials}</span>
-            {block.from}
-          </span>
-        </>
+        </SignalSummary>
       }
       // Same envelope rows as the opened send chip (O1).
       body={() => (
@@ -175,6 +236,7 @@ export function makeNexusSignalTurn(
     target: string,
     me?: string,
   ) => void,
+  openTask?: OpenTaskTab,
 ) {
   return function NexusSignalTurn({
     content,
@@ -182,6 +244,24 @@ export function makeNexusSignalTurn(
     timestamp,
     metadata,
   }: SpecialChatRowRendererProps) {
+    const discussion = metadata?.taskDiscussion;
+    if (
+      discussion && typeof discussion === "object" &&
+      "taskRef" in discussion && typeof discussion.taskRef === "string" &&
+      "threadRef" in discussion && typeof discussion.threadRef === "string"
+    ) {
+      const sender = "sender" in discussion && typeof discussion.sender === "string" ? discussion.sender : "?";
+      return (
+        <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">
+          <DiscussionTile
+            sender={sender}
+            message={{ taskRef: discussion.taskRef, threadRef: discussion.threadRef, content }}
+            openTask={openTask}
+            layoutWidth={layoutWidth}
+          />
+        </div>
+      );
+    }
     const segments = parseSegments(content);
     const laneOwner =
       typeof metadata?.laneOwner === "string" ? metadata.laneOwner : null;
@@ -209,6 +289,7 @@ export function makeNexusSignalTurn(
               layoutWidth={layoutWidth}
               laneOwner={laneOwner}
               openSideChat={openSideChat}
+              openTask={openTask}
             />
           ),
         )}

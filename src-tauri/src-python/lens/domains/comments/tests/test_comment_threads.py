@@ -296,6 +296,8 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     assert names == {
         "comments.threads_list",
         "comments.task_summaries",
+        "comments.latest_entry_id",
+        "comments.reply_status",
         "comments.entries_list",
         "comments.thread_open",
         "comments.entry_append",
@@ -309,6 +311,11 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         # or relay verb, and no wire verb records an agent reply.
         "comments.entry_admit",
         "comments.receipt_record",
+        # File-reader comments: compare a commented file with its baseline
+        # (relocating anchors, logging the change) and page its change log.
+        # Neither edits or deletes a comment.
+        "comments.file_observe",
+        "comments.file_changes_list",
     }, "no edit, delete, relay or agent-reply wire exists"
 
 
@@ -339,6 +346,34 @@ def test_task_summaries_count_across_threads_and_only_read_latest_preview(events
     assert rows[task.id].latest.created_at == last.created_at
     with pytest.raises(pydantic.ValidationError):
         CommentTaskSummariesArgs(task_ids=["a"] * 201)
+
+
+def test_task_summary_state_follows_displayed_entry_or_any_open_empty_thread(events):
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentTaskSummariesArgs
+
+    task = _task()
+    older = _open_task(task.id)
+    args = CommentTaskSummariesArgs(task_ids=[task.id])
+
+    def mark():
+        return _run(CommentsService().task_summaries(args, _FakeHandle())).model_dump()["summaries"][0]
+
+    assert mark()["only_thread"] == {"id": older.id, "created_at": older.created_at}
+    newer = _open_task(task.id)
+    assert mark()["only_thread"] is None
+    _close(newer.id)
+    assert mark()["state"] == "open"
+    _close(older.id)
+    assert mark()["state"] == "closed"
+    _reopen(older.id)
+    latest = _append(older.id)
+    _reopen(newer.id)
+    _close(older.id)
+    closed = mark()
+    assert closed["state"] == "closed" and closed["latest"]["id"] == latest.id
+    _reopen(older.id)
+    assert mark()["state"] == "open"
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +562,7 @@ def test_comments_cannot_be_edited_in_storage(tmp_path, events):
 
 def test_local_append_cannot_record_agent_authorship_or_relay(tmp_path, events):
     thread = _open_task()
-    with pytest.raises(RuntimeError, match="reply comments come only from a relay"):
+    with pytest.raises(RuntimeError, match="use the thread script for agent replies"):
         _append(thread.id, "reply", "I am an agent")
     with pytest.raises(RuntimeError, match="invalid comment kind"):
         _append(thread.id, "decision", "x")
@@ -874,13 +909,17 @@ def test_relay_reply_shape_is_stored_and_read_honestly(tmp_path, events):
     _insert_comment(tmp_path, thread.id, 1)
     reply = _entries(thread.id).entries[0]
     assert (reply.kind, reply.author.type, reply.source, reply.relay.message_id) == ("reply", "agent", "relay", "m-1")
+    # A provider name alone cannot reclassify a pre-existing remote receipt.
+    _insert_comment(tmp_path, thread.id, 2, relay_provider_id="lens.thread-script", relay_message_id="old-message")
+    older_provider = _entries(thread.id).entries[1]
+    assert (older_provider.source, older_provider.relay.message_id) == ("relay", "old-message")
     for columns in (
         {"source": "local_user", "relay_provider_id": None, "relay_message_id": None},
         {"relay_message_id": None},
         {"relay_message_id": "m-1"},
     ):
         with pytest.raises(sqlite3.IntegrityError):
-            _insert_comment(tmp_path, thread.id, 2, **columns)
+            _insert_comment(tmp_path, thread.id, 3, **columns)
 
 
 # ---------------------------------------------------------------------------

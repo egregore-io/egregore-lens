@@ -7,6 +7,25 @@
 }
 .nx-recording-evidence__label { color: var(--lens-text-primary); }
 .nx-recording-evidence summary { cursor: pointer; }
+.nx-recording-evidence-run { display: flex; flex-direction: column; gap: var(--lens-space-2); }
+.nx-recording-evidence-run__toggle {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 6px 2px 2px;
+  border: 0; border-radius: var(--lens-radius-xs, 6px);
+  background: transparent;
+  color: var(--lens-text-muted);
+  font: var(--lens-text-tiny, 12px) / 1.4 var(--lens-font-ui);
+  cursor: pointer;
+}
+.nx-recording-evidence-run__toggle:hover { color: var(--lens-text-secondary); background: var(--lens-bg-hover); }
+.nx-recording-evidence-run__toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 45%, transparent);
+}
+.nx-recording-evidence-run__chevron { width: 13px; height: 13px; transition: transform 0.12s; }
+.nx-recording-evidence-run[data-open="true"] .nx-recording-evidence-run__chevron { transform: rotate(90deg); }
+.nx-recording-evidence-run__records { display: flex; flex-direction: column; gap: var(--lens-space-2); }
 .nx-recording-evidence pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

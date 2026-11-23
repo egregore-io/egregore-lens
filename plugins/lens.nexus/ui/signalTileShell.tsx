@@ -1,11 +1,10 @@
 // The D5 signal tile shell, shared by every tile in an agent session lane
-// (bus messages and harness notices): glyph box, summary, right-aligned
-// tag, and the caret disclosure button. Collapsed by default; the body is
-// rendered only while open, so its content costs nothing collapsed.
+// and ordinary discussion messages. A collapsed tile defers its body.
 import { useId, useState, type ReactNode } from "react";
 
 export function SignalTileShell({
   body,
+  initiallyExpanded = false,
   glyph,
   summary,
   tag,
@@ -13,14 +12,22 @@ export function SignalTileShell({
   tone,
 }: {
   body: () => ReactNode;
-  glyph: string;
+  initiallyExpanded?: boolean;
+  glyph: ReactNode;
   summary: ReactNode;
-  tag: string;
+  tag: ReactNode;
   toggleLabel: string;
   tone: "dm" | "post";
 }) {
-  const [collapsed, setCollapsed] = useState(true);
+  const [collapsed, setCollapsed] = useState(!initiallyExpanded);
   const bodyId = useId();
+  const heading = (
+    <>
+      <span className="nx-signal-glyph" aria-hidden="true">{glyph}</span>
+      <span className="nx-signal-sum">{summary}</span>
+      <span className="nx-signal-tag">{tag}</span>
+    </>
+  );
   return (
     <div className="nx-signal-tile" data-tone={tone}>
       <div
@@ -28,11 +35,7 @@ export function SignalTileShell({
         data-clickable="true"
         onClick={() => setCollapsed((previous) => !previous)}
       >
-        <span className="nx-signal-glyph" aria-hidden="true">
-          {glyph}
-        </span>
-        <span className="nx-signal-sum">{summary}</span>
-        <span className="nx-signal-tag">{tag}</span>
+        {heading}
         <button
           type="button"
           className="nx-signal-lane-link"

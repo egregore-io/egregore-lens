@@ -27,13 +27,13 @@ export function useConciergeWikiMarkdown(
           <button
             className="lens-chat-wiki-link"
             type="button"
-            title="Open project wiki link"
+            title="Open document"
             onClick={() => {
               openExtensionSurface(
                 "lens.projects",
                 "project-wiki",
                 { projectId, kind: "plans", slug: target },
-                { chrome: "inspector", slot: "right", title: "Project Wiki" },
+                { chrome: "inspector", slot: "right", title: "Documents" },
               );
             }}
           >

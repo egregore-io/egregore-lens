@@ -782,7 +782,7 @@ class NexusBackend:
         return client
 
     async def _source_client(
-        self, expected_gateway_url: str | None, *, lane: str = "thread"
+        self, expected_gateway_url: str | None
     ) -> Nexus:
         """One resolution per route. Omitted selector: the legacy ambient
         client, unchanged. With a selector: compare it once against the one
@@ -793,11 +793,11 @@ class NexusBackend:
         read or written before the comparison."""
         if expected_gateway_url is None:
             return await self._nexus()
-        client, _gateway, _auth = await self._captured_source(expected_gateway_url, lane=lane)
+        client, _gateway, _auth = await self._captured_source(expected_gateway_url)
         return client
 
     async def _captured_source(
-        self, expected_gateway_url: str, *, lane: str = "thread"
+        self, expected_gateway_url: str, *, mismatch: str = "thread gateway no longer matches the captured gateway"
     ) -> tuple[Nexus, str, NexusAuth]:
         """`_source_client` with a selector, also returning the captured
         Gateway URL and auth for callers that subscribe on that source."""
@@ -811,9 +811,7 @@ class NexusBackend:
             not scope or not isinstance(gateway, str) or not gateway
             or expected_gateway_url.rstrip("/") != gateway.rstrip("/")
         ):
-            raise PluginCommandError(
-                f"{lane} gateway no longer matches the captured gateway", kind="user"
-            )
+            raise PluginCommandError(mismatch, kind="user")
         url, bearer, cookie, csrf = scope
         auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
         client = Nexus(
@@ -858,21 +856,22 @@ class NexusBackend:
         url: str,
         app_handle: "AppHandle",
         topics: tuple[str, ...] | None = None,
-        headers: dict[str, str] | None = None,
+        auth: NexusAuth | None = None,
     ) -> None:
         """Start (or restart after a gateway move) the bus-topic reader.
 
         Best-effort: the push lane is an enhancement over the REST snapshot,
-        never a reason to fail the members read itself. `headers` is the
+        never a reason to fail the members read itself. `auth` is the
         captured authority of a source-fenced caller; otherwise the scoped
         credentials for `url` are read here. A reader is reused only for the
         same URL, topics and credentials.
         """
         desired_topics = topics or self._topics_for(url)
-        if headers is None:
-            headers = self._fleet_headers_for(
-                self._scoped_bearer(url), self._scoped_pair(url)[0]
-            )
+        if auth is None:
+            cookie, csrf = self._scoped_pair(url)
+            auth = NexusAuth(bearer=self._scoped_bearer(url), human_cookie=cookie,
+                             csrf_token=csrf, gateway=url)
+        headers = self._fleet_headers_for(auth.bearer, auth.human_cookie)
         if (
             self._fleet is not None
             and self._fleet.base_url == url
@@ -883,7 +882,7 @@ class NexusBackend:
         if self._fleet is not None:
             self._fleet.stop()
 
-        def emit(event: dict[str, Any]) -> None:
+        async def emit(event: dict[str, Any]) -> None:
             app_handle.emit(FLEET_EVENT, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
@@ -910,8 +909,7 @@ class NexusBackend:
         if (topic, gateway) not in self._source_topics:
             self._source_topics = (*self._source_topics, (topic, gateway))
         self._ensure_fleet_reader(
-            gateway, app_handle, self._topics_for(gateway),
-            self._fleet_headers_for(auth.bearer, auth.human_cookie),
+            gateway, app_handle, self._topics_for(gateway), auth,
         )
 
     # -- config ---------------------------------------------------------------
@@ -1425,14 +1423,13 @@ class NexusBackend:
         sent) or ``unknown`` (it may have been sent; the idempotency key makes
         a retry safe)."""
         try:
-            client = await self._nexus()
-            gateway = client.configured_gateway
+            client, _, _ = await self._captured_source(
+                body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
+            )
         except PluginCommandError as error:
             return _dm_refused(f"{error}; nothing was sent")
         except Exception:  # noqa: BLE001 - not connected: nothing was sent
             return _dm_refused("Nexus is not connected; nothing was sent")
-        if not isinstance(gateway, str) or body.expected_gateway_url.rstrip("/") != gateway.rstrip("/"):
-            return _dm_refused("the agent is linked on another Gateway; nothing was sent")
         try:
             sent = await client.messages.dm_agent(
                 body.agent_id,
@@ -2082,12 +2079,7 @@ class NexusBackend:
             catalog = await bound.models()
         except RuntimeError as err:
             raise PluginCommandError(str(err), kind="upstream") from err
-        payload = (
-            catalog.model_dump(by_alias=True, exclude_unset=True)
-            if hasattr(catalog, "model_dump")
-            else catalog
-        )
-        return NexusSessionModelCatalogResult.model_validate(payload)
+        return NexusSessionModelCatalogResult.model_validate(catalog)
 
     async def _session_reader(
         self,

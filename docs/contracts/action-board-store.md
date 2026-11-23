@@ -210,14 +210,18 @@ Overview panel. It shows the copyable task ref, title, editable status chip,
 plain-text description and [discussion](./comment-threads-ui.md). Commenting
 and changing status are independent of Edit. Edit opens Details, Planning,
 Links and More tabs. Save applies field changes, Cancel discards them, and
-More contains Delete with its existing thread confirmation.
+More contains Delete with its existing thread confirmation. In a project
+list or board, the row or card supplies the task title and its copyable ref. The expanded detail
+and edit form grow to their content. Edit starts at the top of the form,
+hides the discussion while retaining unsent comments, and keeps Save and
+Cancel at the visible bottom edge of the form.
 
 In Planning, a Track field offers only the tracks of the draft's project
 (active ones, and the current one if archived), allows No track, and is
 disabled with no project; choosing another project clears the track, as the
 backend does; a refused save shows the backend's message. The `T-<n>` alias
-is shown and copyable in the detail header and in list rows and board cards
-(copying never opens the row). Deleting a task that has comment threads asks
+is copyable in standalone detail headers, list rows and board cards. An inline
+expansion shares its row’s ref. Copying it keeps the row’s current open state. Deleting a task that has comment threads asks
 first (see [C38](./action-board-cache-events.md)).
 
 Loose tasks: the filter `noproject` ("No project" in the rail) lists every
@@ -253,11 +257,12 @@ an instance differs only in where its UI state lives.
   `selected` key and the pane params are never read or written, the global
   board never moves it nor it the global board, and the tab gets its state
   back when it returns within the session. Its task detail is the same
-  detail panel opened inline beside the board, bound to the tab's
-  selection; it never opens the companion, never navigates and never
+  detail panel, bound to the tab's selection. List rows and board cards
+  open it directly beneath the selected task. Calendar and tasks outside
+  the current filter retain a detail header in the tab. In all cases it never opens the companion, never navigates and never
   changes the right slot (the right panel stays the user's, side chats
   included). Escape inside it closes it unless a picker or popover already
-  consumed the key; the close button does the same. A task created on a
+  consumed the key. Activating the open row or card closes it. A task created on a
   locked board belongs to its project.
 - **Overview panel.** A card in the project page's Overview Action Board
   panel expands its task in place with the same `ActionBoardDetailPanel`
@@ -269,7 +274,8 @@ an instance differs only in where its UI state lives.
   `overview-panel:view:v1` (`readOverviewPanelView`,
   `writeOverviewPanelView`), read validated (`list` or `kanban`; any other
   value, or a storage that cannot be read, is Board) and written only by
-  the panel's switch; a write the storage refuses keeps the choice for the
+  the panel's switch. Below 28rem the widget temporarily displays List and
+  preserves that stored choice. A write the storage refuses keeps the choice for the
   session and is logged. Its subscribers are notified in memory (no window
   listener). It is never the surface's pane params nor a tab's scope, and
   neither moves it. The panel's Calendar link (C35 "Panel views") is the

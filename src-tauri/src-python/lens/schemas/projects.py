@@ -170,6 +170,15 @@ class ProjectDocSummary(BaseModel):
     path: str
     wikilinks: list[str] = []
     metadata: dict[str, Any] = {}
+    # The header as written (every key, in order; lists as lists), and the
+    # keys Lens reads beyond the five above.
+    date: str | None = None
+    depends_on: list[str] = []
+    related: list[str] = []
+    header: dict[str, Any] = {}
+    # Markdown task boxes in the body: a progress that cannot go stale.
+    checklist_done: int = 0
+    checklist_total: int = 0
 
 
 class ProjectDoc(BaseModel):
@@ -188,6 +197,12 @@ class ProjectDoc(BaseModel):
     body: str
     wikilinks: list[str] = []
     metadata: dict[str, Any] = {}
+    date: str | None = None
+    depends_on: list[str] = []
+    related: list[str] = []
+    header: dict[str, Any] = {}
+    checklist_done: int = 0
+    checklist_total: int = 0
 
 
 class ProjectDocsListArgs(BaseModel):

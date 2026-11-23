@@ -33,7 +33,7 @@ function owned(
       id: "nexus",
       contract: "lens.project-nexus",
       version: 1,
-      title: "Agents and threads",
+      title: "Agents and channels",
       goToLabel: "Open",
       runtimeLinkWrite: { kinds: ["nexus-thread"] },
       Render: () => null,

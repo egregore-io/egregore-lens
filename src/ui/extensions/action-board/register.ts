@@ -4,6 +4,7 @@ import {
   ActionBoardDetailSurface,
   ActionBoardHeaderControls,
   ActionBoardSurface,
+  ActionBoardTaskSurface,
 } from "./ActionBoardSurface";
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
 import { ActionBoardRail } from "./ActionBoardRail";
@@ -43,10 +44,22 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     // Route params read by getActionBoardRouteState: filter, project,
     // projectId, q, track, view. These identify the user's current board view
     // so Back/Forward restores the same filter/search/project/track state.
+    // A discussion deep link identifies its task by the persisted taskRef.
     // "detail" is a transient command param (consumed to open the detail
     // panel) and must NOT be restorable.
-    restorableParams: ["filter", "project", "projectId", "q", "track", "view"],
+    restorableParams: ["filter", "project", "projectId", "q", "track", "view", "taskRef"],
     Render: ActionBoardSurface,
+  });
+  host.surfaces.register({
+    id: "action-board-task",
+    label: "Action Board task",
+    description: "A task and its linked comment thread.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    regionClaim: "shared",
+    restorableParams: ["taskRef", "threadRef"],
+    Render: ActionBoardTaskSurface,
   });
   host.surfaces.register({
     id: "action-board-detail",

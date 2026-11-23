@@ -135,7 +135,7 @@ function createLocalActionBoardAssistantResult({
   const assistantMessage: RestoredMessage = {
     id: `local-assistant-${now}`,
     role: "assistant",
-    content: `Created 1 staged action. Desktop Lens will use the Action Board assistant agent for this capture.\n\n\`\`\`json\n${payload}\n\`\`\``,
+    content: `Created 1 action. Desktop Lens will use the Action Board assistant agent for this capture.\n\n\`\`\`json\n${payload}\n\`\`\``,
     timestamp: now + 1,
   };
   return {
@@ -298,7 +298,7 @@ const ACTION_BOARD_ASSISTANT_INSTRUCTIONS = `You are the Action Board capture as
 
 You are allowed to talk with the human. Be brief, concrete, and helpful.
 Your job is to turn the human's natural-language capture into Action Board items.
-If the request is ambiguous, still create the best staged item and mention what is missing.
+If the request is ambiguous, still create the best action item and mention what is missing.
 
 Every response must end with a fenced json block containing the machine-readable actions payload.
 The human-facing sentence before the json should be short.

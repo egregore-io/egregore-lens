@@ -3,10 +3,9 @@
 A comment thread hangs off a typed SUBJECT (a task, a range of a file, later
 other kinds). Its comments are append-only. Its recipients are an explicit
 selection stored on the thread. Delivery is a frozen per-comment recipient
-snapshot (admitted under the host's authority, one reply capability per
-recipient) plus append-only receipts per snapshot row; the backend never sends
-anything itself. Storing or listing a thread never reads files, sends
-messages or edits anything.
+snapshot (admitted under the host's authority) plus append-only receipts
+per snapshot row. The backend never sends anything itself. Storing or
+listing a thread never reads files, sends messages or edits anything.
 """
 
 from __future__ import annotations
@@ -14,6 +13,19 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class CommentLatestEntry(BaseModel):
+    """ID at the tail of the append-only store, or None for an empty store."""
+
+    id: str | None
+
+
+class CommentReplyStatus(BaseModel):
+    """Whether this process can receive replies for the configured data home."""
+
+    available: bool
+    reason: str
 
 
 class CommentRecipientIdentity(BaseModel):
@@ -103,7 +115,8 @@ class CommentEntry(BaseModel):
     display alias unique within this Lens data root only. ``source`` is the
     authorship provenance: ``local_user`` (typed in this Lens; always
     ``author.type == "user"``), ``relay`` (arrived through a provider;
-    carries ``relay``) or ``local_reply_door`` (a valid local reply capability
+    carries ``relay``), ``local_script`` (the named agent appended using the
+    local board script, with no bus receipt), or ``local_reply_door`` (a valid local reply capability
     presented by a same-user peer under this data home: the author is the
     capability's captured recipient, never caller-supplied, and this is not
     broker-authenticated proof of authorship). ``recipients`` is the frozen
@@ -126,6 +139,23 @@ class CommentEntry(BaseModel):
     reply_to_entry_id: str | None = None
     reply_capability_id: str | None = None
     recipients: list[CommentEntryRecipient] = []
+
+
+class CommentFileAnchor(BaseModel):
+    """Where a ``file`` thread's comment is now (its subject keeps the placement).
+
+    ``state``: ``placed`` (the anchor text is at these lines), ``edited``
+    (a rewritten version of it is) or ``drifted`` (it is gone or heavily
+    rewritten; the lines are only near where it was). ``change_ref`` is the
+    change-log entry (``FC-<n>``) that last edited or drifted it.
+    """
+
+    start_line: int
+    end_line: int
+    state: str
+    change_id: str | None = None
+    change_ref: str | None = None
+    updated_at: int
 
 
 class CommentThread(BaseModel):
@@ -151,6 +181,8 @@ class CommentThread(BaseModel):
     created_at: int
     closed_at: int | None = None
     entry_count: int = 0
+    #: ``file`` subjects only: where the comment is now.
+    file_anchor: CommentFileAnchor | None = None
 
 
 class CommentThreadPage(BaseModel):
@@ -385,23 +417,14 @@ class CommentEntryAdmitArgs(BaseModel):
 
 
 class CommentDeliveryRecipient(BaseModel):
-    """One admitted recipient: its capability state, latest receipt and the
-    exact message to send it. Never the secret, its digest or its path."""
+    """Frozen delivery target and the exact message to hand to its provider."""
 
     snapshot_id: str
     recipient: CommentRecipientIdentity
     label: str
-    request_id: str
-    capability_state: str
-    expires_at_ms: int
-    #: ``present`` or ``unavailable``: a reply cannot be accepted without it.
-    credential: str
-    #: True only while the reply key can answer: ``issued``, not expired and
-    #: its credential present. The renderer sends the message only then.
-    reply_ready: bool = False
     #: The recipient's latest receipt state, or None when none was recorded.
     delivery_state: str | None = None
-    #: Plain text: the task, the comment and the exact reply command.
+    #: The compact Action Board message-thread envelope.
     message: str
 
 
@@ -425,3 +448,71 @@ class CommentReceiptArgs(BaseModel):
     provider_id: str | None = None
     message_id: str | None = None
     detail: str = ""
+
+
+class CommentFileObserveArgs(BaseModel):
+    """``comments.file_observe``: compare a commented file on disk with its
+    baseline; on a change, relocate its comments and record one change entry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+
+
+class CommentFileMoved(BaseModel):
+    """One comment a file change moved, edited or drifted."""
+
+    thread_id: str
+    thread_ref: str
+    state: str
+    from_start: int
+    from_end: int
+    to_start: int
+    to_end: int
+
+
+class CommentFileChange(BaseModel):
+    """One observed change of a commented file: when, and a short diff.
+
+    ``changed_at`` is the file's modification time when known, else when
+    Lens noticed. ``author`` is set only when actually known (never guessed).
+    """
+
+    id: str
+    ref: str
+    path: str
+    changed_at: int
+    recorded_at: int
+    author: str | None = None
+    added: int
+    removed: int
+    diff: str
+    truncated: bool = False
+    moved: list[CommentFileMoved] = []
+
+
+class CommentFileObserveResult(BaseModel):
+    path: str
+    #: The file has comment threads (only then is it compared or remembered).
+    tracked: bool
+    exists: bool
+    changed: bool
+    #: The project whose folder holds the file, when one does.
+    project_id: str | None = None
+    change: CommentFileChange | None = None
+
+
+class CommentFileChangesListArgs(BaseModel):
+    """Change entries of one file, newest first; ``before`` is an ``FC`` number."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    limit: int = 20
+    before: int | None = None
+
+
+class CommentFileChangesListResult(BaseModel):
+    path: str
+    changes: list[CommentFileChange] = []
+    before: int | None = None

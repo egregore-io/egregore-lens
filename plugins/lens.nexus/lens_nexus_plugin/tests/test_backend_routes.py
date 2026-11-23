@@ -751,6 +751,27 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("optional_fields", [{}, {"models": None}])
+def test_models_forwards_the_native_config_projection_to_the_renderer(monkeypatch, optional_fields):
+    from lens.json_safety import to_jsonable
+
+    backend = _backend(monkeypatch)
+    fixture = Path(__file__).resolve().parents[2] / "tests/fixtures/session-model-catalog-acp.json"
+    catalog = {**json.loads(fixture.read_text()), **optional_fields}
+    gateway = "http://localhost:19999"
+
+    def receive(request):
+        assert request.method == "GET"
+        assert str(request.url) == gateway + "/api/v1/sessions/s_target/models?agentId=a_target"
+        return httpx.Response(200, json={**catalog, "futureField": True})
+
+    _mock_async_client(monkeypatch, receive)
+    args = bridge_models_module.NexusSessionModelsArgs(
+        name="target", agentId="a_target", sessionId="s_target", expectedGatewayUrl=gateway,
+    )
+    assert to_jsonable(_run(backend.models(args, object()))) == catalog
+
+
 def _session_read_fence_backend(monkeypatch):
     backend = _backend(monkeypatch)
     calls = []
@@ -831,7 +852,7 @@ def test_session_reads_accept_matching_or_omitted_gateway_once(monkeypatch, rout
     ))
     assert resolves == [True]
     if route == "models":
-        assert result.agent_id == "a_osprey"
+        assert result.model_dump()["agentId"] == "a_osprey"
         assert [call[0] for call in calls] == ["bind", "models"]
         assert calls[0][2] == {"agent_id": "a_osprey", "session_id": "s_osprey", "name": "osprey"}
     else:
@@ -927,7 +948,7 @@ def test_models_checks_real_http_request_against_captured_portable_scope(monkeyp
         assert requests == []
     else:
         result = _run(pending)
-        assert result.catalog_revision == "rev-1"
+        assert result.model_dump()["catalogRevision"] == "rev-1"
         assert len(requests) == 1
         assert str(requests[0].url) == gateway + "/api/v1/sessions/s_osprey/models?agentId=a_osprey"
         if auth_kind == "bearer":
@@ -3891,6 +3912,7 @@ class _RecordingTopicReader:
 
 def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refresh(monkeypatch, tmp_path):
     backend, state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Operator")
     _RecordingTopicReader.started = []
     monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
     real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)

@@ -1,8 +1,9 @@
-import { useId } from "react";
-import { CircleCheck, History, Info, RotateCw, Star, TriangleAlert } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { History, RotateCw, Star, TriangleAlert } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import {
   clockTime,
@@ -27,6 +28,7 @@ const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren
 export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDecisions }) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
+  if (decisions.view.state === "current" && decisions.view.openTotal === 0) return <EmptyNeedsYou />;
   return (
     <TooltipProvider>
       <HomeConsolePanel
@@ -38,6 +40,18 @@ export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDeci
         <NeedsYouBody decisions={decisions} baseId={baseId} />
       </HomeConsolePanel>
     </TooltipProvider>
+  );
+}
+
+export function EmptyNeedsYou({ controls }: { controls?: ReactNode }) {
+  return (
+    <OverviewWidgetFrame
+      widgetId="needs-you"
+      title="Needs you"
+      count={{ text: "0", name: "Nothing needs you" }}
+      emptyMessage={`Nothing needs you. ${EMPTY_REASON}`}
+      controls={controls}
+    />
   );
 }
 
@@ -124,19 +138,7 @@ export function NeedsYouBody({ decisions, baseId }: { decisions: ProjectOpenDeci
       </div>
     );
   }
-  if (view.decisions.length === 0 && view.openTotal === 0) {
-    return (
-      <p className="lens-projects-home-empty lens-projects-decisions-quiet">
-        <CircleCheck aria-hidden="true" className="lens-projects-button-icon" />
-        <span>Nothing needs you</span>
-        <Tooltip label={EMPTY_REASON}>
-          <Button variant="ghost" size="icon-xs" aria-label={EMPTY_REASON}>
-            <Info aria-hidden="true" className="lens-projects-button-icon" />
-          </Button>
-        </Tooltip>
-      </p>
-    );
-  }
+  if (view.openTotal === 0) return null;
   return (
     <>
       <ul

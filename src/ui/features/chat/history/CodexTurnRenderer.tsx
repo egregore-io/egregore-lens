@@ -1,4 +1,3 @@
-import { Fragment } from "react";
 import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
@@ -93,8 +92,14 @@ export function renderCodexTurn({
       {turn.items.map((item) => {
         switch (item.kind) {
           case "message":
+            // The row marker lets transcript features (quoting) tell which
+            // message a selection or right-click belongs to; it adds no box.
             return (
-              <Fragment key={item.key}>
+              <div
+                key={item.key}
+                className="lens-chat-row"
+                data-chat-row-id={item.item.id}
+              >
                 <ChatTurn
                   role={item.item.role}
                   content={item.item.content}
@@ -143,7 +148,7 @@ export function renderCodexTurn({
                   onUndo={() => onUndoFromMessage(item.messageOrdinal)}
                 />
                 <MessageComponents messageId={item.item.id} />
-              </Fragment>
+              </div>
             );
           case "tool-call-group":
             return (

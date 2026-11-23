@@ -263,7 +263,7 @@ describe("Action Board detail: alias and delete", () => {
       backend.state.calls.filter((call) => call.command === "projects.action_item_delete").map((call) => call.args);
     expect(deletes()).toEqual([{ id: "a1" }]);
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete task and 2 threads" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete task and 2 comment threads" }));
     await waitFor(() => expect(backend.table.has("a1")).toBe(false));
     expect(deletes()).toEqual([{ id: "a1" }, { id: "a1", delete_threads: true }]);
     expect(backend.comments.taskThreadCount("a1")).toBe(0);

@@ -21,6 +21,7 @@ import {
   Search,
   Slash,
   Square,
+  TriangleAlert,
   Wrench,
   X,
 } from "lucide-react";
@@ -35,6 +36,8 @@ import {
   DropdownMenuTrigger,
   IconButton,
   Input,
+  Tooltip,
+  TooltipProvider,
 } from "@/ui/design/primitives";
 import {
   Popover,
@@ -700,6 +703,7 @@ function ModelChip() {
   const { inFlight } = contract.core.lifecycle;
   const activeModel = profile.available ? profile.activeModel : null;
   const modelDescription = profile.available ? profile.activeModelDescription : undefined;
+  const presentation = profile.available ? profile.presentation : undefined;
   const listModelGroups =
     profile.available && typeof profile.listModelGroups === "function"
       ? profile.listModelGroups
@@ -713,7 +717,7 @@ function ModelChip() {
     desiredProvider !== null && desiredProvider !== activeProvider;
   const reasoningEffort =
     desiredModel?.reasoningEffort ?? activeModel?.reasoningEffort ?? "auto";
-  const label = provider ? formatModelLabel(provider) : "—";
+  const label = presentation?.label ?? (provider ? formatModelLabel(provider) : "—");
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
@@ -767,6 +771,31 @@ function ModelChip() {
   const modelBrand = desiredPending
     ? groups.find((group) => group.models.some((model) => model.id === provider))?.provider
     : profile.available && activeProvider ? profile.activeModelBrand : undefined;
+  const warning = presentation?.catalogWarning && (
+    <TooltipProvider>
+      <Tooltip label={presentation.catalogWarning}>
+        <span role="img" tabIndex={0} aria-label={presentation.catalogWarning}>
+          <TriangleAlert size={14} color="var(--lens-warning)" aria-hidden />
+        </span>
+      </Tooltip>
+    </TooltipProvider>
+  );
+  const modelLabel = (
+    <>
+      {provider ? <ProviderLogo providerKey={modelBrand ?? provider} size={14} />
+        : !warning && <span aria-hidden>◆</span>}
+      {(provider || presentation?.label || !warning) && <span>{label}</span>}
+    </>
+  );
+
+  if (presentation?.readOnly) {
+    return (
+      <span className="lens-composer-chip" role="group" aria-label={presentation.title} title={presentation.title}>
+        {modelLabel}
+        {warning}
+      </span>
+    );
+  }
 
   return (
     <DropdownMenu
@@ -781,7 +810,7 @@ function ModelChip() {
         <Button
           type="button"
           title={
-            desiredPending
+            presentation?.title ?? (desiredPending
               ? activeProvider
                 ? `Selected ${desiredProvider} for the next turn. Running ${activeProvider}. Click to switch model.`
                 : `Selected ${desiredProvider} for the next turn. No model is reported as running. Click to switch model.`
@@ -789,21 +818,17 @@ function ModelChip() {
                 ? modelDescription
                   ? `${activeProvider} · ${modelDescription}. Click for model choices.`
                   : `Running ${activeProvider}. Click to switch model.`
-                : "No model selected. Click to pick one."
+                : "No model selected. Click to pick one.")
           }
           variant="ghost"
           size="sm"
           className="lens-composer-control lens-composer-chip"
         >
-          {provider ? (
-            <ProviderLogo providerKey={modelBrand ?? provider} size={14} />
-          ) : (
-            <span aria-hidden>◆</span>
-          )}
-          <span>{label}</span>
+          {modelLabel}
           <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
+      {warning}
       <DropdownMenuContent align="start" className="lens-composer-model-menu">
         <div
           className="lens-composer-model-search u-relative"

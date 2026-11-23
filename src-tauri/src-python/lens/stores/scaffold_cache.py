@@ -22,6 +22,7 @@ from lens.stores.comment_threads_schema import (
     CommentStoreSchemaRefused,
     ensure_comment_threads_schema,
 )
+from lens.stores.file_comments_schema import ensure_file_comments_schema
 from lens.stores.project_manager_schema import ensure_project_manager_schema
 
 logger = logging.getLogger(__name__)
@@ -676,6 +677,7 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     # Product tables: non-rebuildable user data, not cache.
     ensure_action_board_schema(conn)
     ensure_project_manager_schema(conn)
+    ensure_file_comments_schema(conn)
     # The comment step runs LAST. Its availability decision is cached against
     # the store's schema_version, so no later step may change the schema in
     # the same open (that would re-examine and re-log the refusal on the next

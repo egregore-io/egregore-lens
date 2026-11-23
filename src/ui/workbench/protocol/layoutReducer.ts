@@ -588,6 +588,14 @@ function matchingSurface(
       ) {
         continue;
       }
+      // One tab per subject when the open asks for it (a document per tab).
+      if (
+        input.dedupeParams?.some(
+          (key) => !sameDurableValue(surface.params?.[key], input.params?.[key]),
+        )
+      ) {
+        continue;
+      }
       return surface;
     }
   }

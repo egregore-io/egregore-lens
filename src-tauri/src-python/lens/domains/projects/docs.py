@@ -153,6 +153,81 @@ def _frontmatter_values(content: str) -> dict[str, str]:
     return metadata
 
 
+def _header_scalar(value: str) -> str:
+    return value.strip().strip("\"'")
+
+
+def _header_value(raw: str) -> str | list[str]:
+    """One header value as written: an inline ``[a, b]`` list or a plain string."""
+    value = raw.strip()
+    if value.startswith("[") and value.endswith("]"):
+        return [item for item in (_header_scalar(part) for part in value[1:-1].split(",")) if item]
+    return _header_scalar(value)
+
+
+def _document_header(content: str) -> dict[str, str | list[str]]:
+    """Every key of a document's header block, in order, as written.
+
+    The header is the leading ``---`` block. A value is a string, or a list
+    when written ``[a, b]`` or as ``- item`` lines under an empty key. Keys
+    are lower-cased with ``-`` read as ``_``. Unknown keys are kept, never
+    rejected; a missing or unterminated block is an empty header.
+    """
+    text = str(content or "")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    header: dict[str, str | list[str]] = {}
+    current: str | None = None
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            return header
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- ") and current is not None and line[:1] in (" ", "\t", "-"):
+            existing = header.get(current)
+            items = existing if isinstance(existing, list) else []
+            items.append(_header_scalar(stripped[2:]))
+            header[current] = items
+            continue
+        if ":" not in stripped:
+            continue
+        key, value = stripped.split(":", 1)
+        current = key.strip().lower().replace("-", "_")
+        header[current] = _header_value(value) if value.strip() else ""
+    return {}
+
+
+_CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+def _checklist_counts(content: str) -> tuple[int, int]:
+    """Ticked and total Markdown task boxes, outside fenced code blocks."""
+    done = total = 0
+    in_fence = False
+    for line in str(content or "").splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _CHECKBOX_RE.match(line)
+        if match:
+            total += 1
+            if match.group(1) in "xX":
+                done += 1
+    return done, total
+
+
+def _header_list(header: dict[str, str | list[str]], key: str) -> list[str]:
+    value = header.get(key)
+    if isinstance(value, list):
+        return value
+    return [value] if value else []
+
+
 def _project_doc_title(body: str, slug: str) -> str:
     for line in str(body or "").splitlines():
         stripped = line.strip()
@@ -183,6 +258,9 @@ def _project_doc_summary(project_id: str, kind: str, path: Path) -> ProjectDocSu
         from lens.domains.projects.plan_comments import _project_plan_open_comment_count
         metadata["open_comments"] = _project_plan_open_comment_count(project_id, slug)
     stat = path.stat()
+    header = _document_header(content)
+    date = header.get("date")
+    done, total = _checklist_counts(body)
     return ProjectDocSummary(
         project_id=project_id,
         kind=kind,
@@ -197,6 +275,12 @@ def _project_doc_summary(project_id: str, kind: str, path: Path) -> ProjectDocSu
         path=str(path.resolve(strict=False)),
         wikilinks=_project_doc_wikilinks(content),
         metadata=metadata,
+        date=date if isinstance(date, str) and date else None,
+        depends_on=_header_list(header, "depends_on"),
+        related=_header_list(header, "related"),
+        header=header,
+        checklist_done=done,
+        checklist_total=total,
     )
 
 

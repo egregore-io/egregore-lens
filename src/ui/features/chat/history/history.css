@@ -206,6 +206,13 @@
     animation: lens-history-pulse 1.1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   }
 
+  /* A message row's marker (data-chat-row-id, CHAT_ROW_ATTRIBUTE in
+     quotes/messageSelection.ts): no box, so the turn stack's gap and the
+     row's own layout are unchanged. */
+  .lens-chat-row {
+    display: contents;
+  }
+
   /* Local copy of the tailwind pulse keyframe (animate-pulse). */
   @keyframes lens-history-pulse {
     50% {

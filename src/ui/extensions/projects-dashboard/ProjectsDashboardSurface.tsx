@@ -16,9 +16,17 @@ import {
   FolderOpen,
   LayoutGrid,
   MessageSquarePlus,
-  Pencil,
+  MoreHorizontal,
 } from "lucide-react";
-import { Button, Textarea } from "@/ui/design/primitives";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Textarea,
+} from "@/ui/design/primitives";
 import { StatusBadge } from "@/ui/design/patterns";
 import {
   createExtensionStorage,
@@ -35,6 +43,7 @@ import {
   registeredExtensionsRevision,
   requestFleetChatWindow,
   subscribeRegisteredExtensions,
+  TaskDiscussionSummaries,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
@@ -59,11 +68,13 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
+import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
+import { ProjectCommentThreads, projectCommentThreadRows } from "./ProjectCommentThreads";
 import { ProjectOverview } from "./ProjectOverview";
 import {
   PROJECT_DASHBOARD_TABS,
@@ -90,6 +101,10 @@ type DashboardWidgetEntry = {
   widget: ProjectDashboardWidgetContribution;
 };
 const dashboardStorage = createExtensionStorage("projects-dashboard");
+/** The per-project surface's name (it was the project dashboard and the wiki). */
+export const CONTROL_CENTER_TITLE = "Control Center";
+/** The Control Center's documents panel (plans, docs, reports). */
+export const DOCUMENTS_TITLE = "Documents";
 const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
 type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
 
@@ -126,6 +141,12 @@ export function ProjectsDashboardSurface({
     },
     [navigation],
   );
+  // One project's page is its Control Center; without a project it is the Projects list.
+  const surfaceTitle = projectId ? CONTROL_CENTER_TITLE : "Projects";
+  const { updateParams: updateContractParams } = contract.actions;
+  useEffect(() => {
+    if (contract.title !== surfaceTitle) updateContractParams({}, { title: surfaceTitle });
+  }, [contract.title, surfaceTitle, updateContractParams]);
   const scope: DashboardScope = projectId
     ? { kind: "project", projectId }
     : { kind: "home" };
@@ -159,23 +180,23 @@ export function ProjectsDashboardSurface({
     ({ extension: owner, integration }) =>
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
+  const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
   const [dashboardTab, setDashboardTab] =
     useState<ProjectDashboardTab>("overview");
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  // The task the Overview's Action Board panel hands to the Action Board tab
-  // ("Go to Action Board" with a selection); none when the tab is chosen.
-  const [boardOpenItemId, setBoardOpenItemId] = useState<string | null>(null);
+  // Detail handed to the Action Board by the Overview or a comment-thread row.
+  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
   const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
-    setBoardOpenItemId(null);
+    setBoardTarget(null);
     setDashboardTab(tab);
     if (tab !== "overview") setOverviewEditing(false);
   }, []);
-  const openActionBoardTab = useCallback((selectedId: string | null) => {
-    setBoardOpenItemId(selectedId);
+  const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
+    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
     setDashboardTab("action-board");
     setOverviewEditing(false);
   }, []);
@@ -193,6 +214,12 @@ export function ProjectsDashboardSurface({
     currentProjectGeneration,
     setProjectDetail,
   );
+  const runtime = useLensRuntime();
+  const [roster, setRoster] = useState<{
+    visit: ProjectVisit;
+    sessions: ProjectDetail["sessions"];
+  } | null>(null);
+  const projectSessions = roster?.visit === projectGeneration ? roster.sessions : null;
   // One owner per project visit serves both the Decisions tab's count chip
   // (read while the tab is not selected) and its panel: no second read path.
   const decisionsScope = useMemo(
@@ -206,7 +233,7 @@ export function ProjectsDashboardSurface({
     setOverviewEditing(false);
     setSelectedActionId(null);
     setSelectedThreadId(null);
-    setBoardOpenItemId(null);
+    setBoardTarget(null);
   }, [projectGeneration]);
 
   useEffect(() => {
@@ -225,6 +252,7 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     if (!actionItemsSource) {
+      setLoadedActionSource(undefined);
       setActions([]);
       setActionsUnavailable(true);
       return;
@@ -239,6 +267,7 @@ export function ProjectsDashboardSurface({
       (items) => {
         if (!cancelled) {
           setActions([...items]);
+          setLoadedActionSource(actionItemsSource);
           setActionsUnavailable(false);
         }
       },
@@ -253,56 +282,50 @@ export function ProjectsDashboardSurface({
   }, [actionItemsSource]);
 
   useEffect(() => {
-    if (scope.kind !== "project") {
+    const visit = projectGeneration;
+    if (!visit.projectId) {
       setProjectDetail(null);
       setStatusDigest(null);
       return;
     }
-    const visit = currentProjectGeneration.current;
-    const refresh = () => loadProjectDetail(scope.projectId).catch((err) => {
-      if (visit !== null && currentProjectGeneration.current === visit) {
-        setError(errorMessage(err, "Could not load project."));
+    // ProjectDetail.sessions is deferred by the host. The rail reads membership
+    // from the session catalog, including sessions with no usage observations.
+    let projectionRead = 0;
+    const refreshRoster = async (isCurrent: () => boolean) => {
+      try {
+        const { sessions } = await runtime.sessions.list();
+        if (isCurrent()) setRoster({
+          visit,
+          sessions: sessions.filter((row) => row.project_id === visit.projectId && !row.archived_at),
+        });
+      } catch {
+        if (isCurrent()) setRoster(null);
       }
-    });
-    void refresh();
+    };
+    const refresh = () => {
+      void loadProjectDetail(visit.projectId).catch((err) => {
+        if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
+      });
+      const sequence = ++projectionRead;
+      const isCurrent = () => currentProjectGeneration.current === visit && sequence === projectionRead;
+      void refreshRoster(isCurrent);
+      void projectStatusDigest(visit.projectId).then(
+        (digest) => { if (isCurrent()) setStatusDigest(digest); },
+        () => { if (isCurrent()) setStatusDigest(null); },
+      );
+    };
+    refresh();
     const changed = (event: Event) => {
-      if (projectRefreshConcerns(event, scope.projectId)) void refresh();
+      if (projectRefreshConcerns(event, visit.projectId)) refresh();
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
-    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
-  }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
-
-  // Session changes (the global AG-UI bridge re-dispatches the backend's
-  // sessions.changed as this window event) re-read the detail through the
-  // same sequenced reader, so the Overview's running count and Activity
-  // follow who is working.
-  useEffect(() => {
-    if (scope.kind !== "project") return;
-    const projectId = scope.projectId;
-    const refresh = () => {
-      loadProjectDetail(projectId).catch(() => undefined);
-    };
     window.addEventListener("lens:sessions-refresh", refresh);
-    return () => window.removeEventListener("lens:sessions-refresh", refresh);
-  }, [loadProjectDetail, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
-
-  useEffect(() => {
-    if (scope.kind !== "project") {
-      setStatusDigest(null);
-      return;
-    }
-    let cancelled = false;
-    projectStatusDigest(scope.projectId)
-      .then((digest) => {
-        if (!cancelled) setStatusDigest(digest);
-      })
-      .catch(() => {
-        if (!cancelled) setStatusDigest(null);
-      });
     return () => {
-      cancelled = true;
+      projectionRead++;
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
+      window.removeEventListener("lens:sessions-refresh", refresh);
     };
-  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+  }, [loadProjectDetail, projectGeneration, runtime]);
 
   useEffect(() => {
     let cancelled = false;
@@ -369,9 +392,16 @@ export function ProjectsDashboardSurface({
   const selectedProject =
     projectDetail?.project ?? projects.find((project) => project.id === projectId);
   const scopedActions = useMemo(() => {
-    if (scope.kind === "home") return actions;
-    return actions.filter((item) => item.egregoreProjectId === scope.projectId);
-  }, [actions, scope]);
+    if (!projectId) return actions;
+    return actions.filter((item) => item.egregoreProjectId === projectId);
+  }, [actions, projectId]);
+  const discussions = TaskDiscussionSummaries.useProject(projectId || null, scopedActions);
+  const commentsUnavailable = !actionItemsSource || actionsUnavailable ||
+    actionItemsSource.readStatus?.()?.state === "stale" || discussions.unavailable;
+  const commentRows = useMemo(() => {
+    if (!discussions.threads || commentsUnavailable || loadedActionSource !== actionItemsSource) return null;
+    return projectCommentThreadRows(discussions.threads, scopedActions);
+  }, [discussions.threads, commentsUnavailable, loadedActionSource, actionItemsSource, scopedActions]);
   const openSession = useCallback(
     (nextSessionId: string) => {
       navigation.to({ kind: "session", sessionId: nextSessionId });
@@ -453,7 +483,6 @@ export function ProjectsDashboardSurface({
         (projectDetail.resources.some(isWorkspaceResource) ||
           projectDetail.sessions.length),
     );
-  const runtime = useLensRuntime();
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const detachFolder = useCallback(
     async (resourceId: string) => {
@@ -583,6 +612,7 @@ export function ProjectsDashboardSurface({
             <ProjectDashboardTabs
               active={dashboardTab}
               decisions={openDecisions}
+              openCommentCount={commentRows?.filter(row => row.state === "open").length ?? null}
               onChange={chooseDashboardTab}
             />
             {dashboardTab === "overview" ? (
@@ -616,6 +646,7 @@ export function ProjectsDashboardSurface({
                 projectId={scope.projectId}
                 detail={projectDetail}
                 statusDigest={statusDigest}
+                sessions={projectSessions}
                 actions={scopedActions}
                 actionsUnavailable={actionsUnavailable}
                 session={contract.capabilities.session}
@@ -640,16 +671,19 @@ export function ProjectsDashboardSurface({
             ) : dashboardTab === "action-board" ? (
               <ProjectActionBoardTab
                 integrations={projectIntegrations}
-                openItemId={boardOpenItemId}
+                openItemId={boardTarget?.taskId ?? null}
+                commentThreadId={boardTarget?.threadId}
                 projectId={scope.projectId}
                 projectName={selectedProject?.name ?? "Project"}
               />
+            ) : dashboardTab === "threads" ? (
+              <ProjectCommentThreads key={scope.projectId} rows={commentRows} unavailable={commentsUnavailable} onOpen={openActionBoardTab} />
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel decisions={openDecisions} />
               </div>
             ) : (
-              <ProjectMetrics detail={projectDetail} />
+              <ProjectMetrics sessionCount={projectSessions?.length ?? null} />
             )}
           </div>
         ) : null}
@@ -819,16 +853,24 @@ function HomeWidgetProjection({
 function ProjectDashboardTabs({
   active,
   decisions,
+  openCommentCount,
   onChange,
 }: {
   active: ProjectDashboardTab;
   decisions: ProjectOpenDecisions;
+  openCommentCount: number | null;
   onChange(tab: ProjectDashboardTab): void;
 }) {
   const tabs = PROJECT_DASHBOARD_TABS;
-  const decisionsCount = decisionsTabCount(decisions.view);
+  const counts: Partial<Record<ProjectDashboardTab, ReturnType<typeof decisionsTabCount>>> = {
+    decisions: decisionsTabCount(decisions.view),
+    threads: {
+      text: String(openCommentCount ?? "?"),
+      name: openCommentCount === null ? "Comment threads, open count unknown" : `Comment threads, ${openCommentCount} open`,
+    },
+  };
   return (
-    <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
+    <div className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
       {tabs.map((tab, index) => (
         <button
           key={tab}
@@ -854,12 +896,13 @@ function ProjectDashboardTabs({
           role="tab"
           tabIndex={active === tab ? 0 : -1}
           type="button"
-          {...(tab === "decisions" ? { "aria-label": decisionsCount.name } : {})}
+          aria-label={counts[tab]?.name}
+          title={tab === "threads" ? "Project comment threads" : undefined}
         >
           {projectDashboardTabLabel(tab)}
-          {tab === "decisions" && decisionsCount.text !== null ? (
+          {counts[tab]?.text != null ? (
             <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
-              {decisionsCount.text}
+              {counts[tab].text}
             </StatusBadge>
           ) : null}
         </button>
@@ -868,15 +911,15 @@ function ProjectDashboardTabs({
   );
 }
 
-function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
-  const sessions = detail?.sessions ?? [];
+function ProjectMetrics({ sessionCount }: { sessionCount: number | null }) {
   return (
     <section className="lens-projects-metrics" aria-label="Project metrics">
       <article>
         <span>Tokens · 24h</span>
         <strong>—</strong>
         <small>
-          24-hour token usage unavailable for {sessions.length} project sessions
+          24-hour token usage unavailable{sessionCount !== null &&
+            ` for ${sessionCount} project ${sessionCount === 1 ? "session" : "sessions"}`}
         </small>
       </article>
       <article>
@@ -901,11 +944,13 @@ function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
 function ProjectActionBoardTab({
   integrations,
   openItemId,
+  commentThreadId,
   projectId,
   projectName,
 }: {
   integrations: readonly OwnedProjectIntegration[];
   openItemId: string | null;
+  commentThreadId?: string;
   projectId: string;
   projectName: string;
 }) {
@@ -918,10 +963,15 @@ function ProjectActionBoardTab({
       </div>
     );
   }
+  const board = <View projectId={projectId} projectName={projectName} openItemId={openItemId} />;
   return (
     <div className="lens-projects-board-tab">
       <RegionErrorBoundary label="Action Board" resetKey={projectId}>
-        <View projectId={projectId} projectName={projectName} openItemId={openItemId} />
+        {openItemId && commentThreadId ? (
+          <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: openItemId, threadId: commentThreadId }}>
+            {board}
+          </TaskDiscussionSummaries>
+        ) : board}
       </RegionErrorBoundary>
     </div>
   );
@@ -1009,6 +1059,12 @@ function openProjectWikiSurface({
   /** A plan to show (a tracker row of the Overview); none opens the plans list. */
   slug?: string;
 }): string | null {
+  // A plan opens in a tab of its own, beside the Control Center.
+  if (slug && contract.capabilities.layout.available) {
+    return contract.capabilities.layout.openSurface(
+      projectDocumentOpenInput({ projectId, kind: "plans", slug }),
+    );
+  }
   const params: PaneParams = { projectId, kind: "plans", ...(slug ? { slug } : {}) };
   const input: SurfaceOpenInput = {
     kind: "extension",
@@ -1017,7 +1073,7 @@ function openProjectWikiSurface({
     params,
     placement: "tab",
     regionAffinity: "right",
-    title: "Project Wiki",
+    title: DOCUMENTS_TITLE,
   };
   if (contract.capabilities.layout.available) {
     return contract.capabilities.layout.openSurface(input);
@@ -1025,7 +1081,7 @@ function openProjectWikiSurface({
   return fallbackOpenSurface(extensionId, "project-wiki", params, {
     chrome: "inspector",
     slot: "right",
-    title: "Project Wiki",
+    title: DOCUMENTS_TITLE,
   });
 }
 
@@ -1043,7 +1099,7 @@ function NerveCenterStrip({
   // never printed) and Open folder; the explanation is the label's hover and
   // the copy button's description.
   return (
-    <section className="lens-projects-nerve">
+    <footer className="lens-projects-nerve" role="group" aria-label="Nerve center">
       <span title={NERVE_CENTER_NOTE}>Nerve center</span>
       <CopyPathButton path={nerveRoot} name="nerve center" describedBy={noteId} />
       <span id={noteId} hidden>
@@ -1053,7 +1109,7 @@ function NerveCenterStrip({
         <FolderOpen className="lens-projects-button-icon" />
         Open folder
       </Button>
-    </section>
+    </footer>
   );
 }
 
@@ -1131,6 +1187,31 @@ function ProjectHero({
   const [instructions, setInstructions] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const secondaryRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  // The menu is portaled outside the header's query container. Read the
+  // shortcut group's actual display so the CSS owns the one breakpoint.
+  const syncShortcutVisibility = useCallback(() => {
+    if (secondaryRef.current) {
+      setCompact(getComputedStyle(secondaryRef.current).display === "none");
+    }
+  }, []);
+  useEffect(() => {
+    if (!secondaryRef.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncShortcutVisibility);
+    observer.observe(secondaryRef.current);
+    return () => observer.disconnect();
+  }, [syncShortcutVisibility]);
+  const shortcuts = [
+    { label: DOCUMENTS_TITLE, Icon: BookOpen, open: onOpenProjectWiki },
+    {
+      label: "Coding mode", Icon: Code2, open: onOpenCodingMode,
+      disabled: !codingModeAvailable,
+      title: codingModeAvailable
+        ? "Open Coding Mode for this project"
+        : "Link a folder before opening Coding Mode",
+    },
+  ];
 
   const beginEdit = () => {
     setPurpose(project?.purpose ?? "");
@@ -1171,86 +1252,81 @@ function ProjectHero({
       >
         {(project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
       </span>
-      <div className="u-min-w-0 u-flex-1">
-        {/* No sentence under the name: the counts are the Overview's stat
-            strip, the purpose is the name's hover and the Edit form. */}
-        <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
-          {project?.name ?? fallbackName}
-        </h1>
-        {editing ? (
-          <div className="lens-projects-hero-edit">
-            <label>
-              <span>Purpose</span>
-              <Textarea
-                value={purpose}
-                placeholder="What this project is for..."
-                onChange={(event) => setPurpose(event.target.value)}
-              />
-            </label>
-            <label>
-              <span>Instructions</span>
-              <Textarea
-                value={instructions}
-                placeholder="Standing instructions for agents on this project..."
-                onChange={(event) => setInstructions(event.target.value)}
-              />
-            </label>
-            {saveError ? (
-              <div className="lens-projects-hero-edit-error">{saveError}</div>
-            ) : null}
-            <div className="lens-projects-hero-edit-actions">
-              <Button size="sm" disabled={saving} onClick={save}>
-                {saving ? "Saving" : "Save"}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={saving}
-                onClick={() => setEditing(false)}
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </div>
+      <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
+        {project?.name ?? fallbackName}
+      </h1>
       <div className="lens-projects-hero-actions">
-        <Button size="sm" variant="outline" onClick={onHome}>
-          All projects
-        </Button>
-        {project && !editing ? (
-          <Button size="sm" variant="outline" onClick={beginEdit}>
-            <Pencil className="lens-projects-button-icon" />
-            Edit
-          </Button>
-        ) : null}
-        <Button size="sm" variant="outline" onClick={onOpenConcierge}>
-          <MessageSquarePlus className="lens-projects-button-icon" />
-          Concierge
-        </Button>
-        <Button size="sm" variant="outline" onClick={onOpenProjectWiki}>
-          <BookOpen className="lens-projects-button-icon" />
-          Project Wiki
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!codingModeAvailable}
-          title={
-            codingModeAvailable
-              ? "Open Coding Mode for this project"
-              : "Attach a repo or folder before opening Coding Mode"
-          }
-          onClick={onOpenCodingMode}
-        >
-          <Code2 className="lens-projects-button-icon" />
-          Coding mode
-        </Button>
-        <Button size="sm" onClick={onNewSession}>
-          <MessageSquarePlus className="lens-projects-button-icon" />
+        <div className="lens-projects-hero-secondary" ref={secondaryRef}>
+          {shortcuts.map(({ label, Icon, open, disabled, title }) => (
+            <Button key={label} size="sm" variant="ghost" disabled={disabled} title={title} onClick={open}>
+              <Icon aria-hidden="true" className="lens-projects-button-icon" />
+              {label}
+            </Button>
+          ))}
+        </div>
+        <Button size="sm" variant="primary" onClick={onNewSession}>
+          <MessageSquarePlus aria-hidden="true" className="lens-projects-button-icon" />
           New session
         </Button>
+        <DropdownMenu onOpenChange={(open) => { if (open) syncShortcutVisibility(); }}>
+          <DropdownMenuTrigger asChild>
+            <Button size="icon-sm" variant="ghost" aria-label="More project actions" title="More project actions">
+              <MoreHorizontal aria-hidden="true" className="lens-projects-button-icon" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {compact && (
+              <>
+                {shortcuts.map(({ label, open, disabled, title }) => (
+                  <DropdownMenuItem key={label} onSelect={open} disabled={disabled} title={title}>
+                    {label}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuItem onSelect={onHome}>All projects</DropdownMenuItem>
+            {project && !editing && <DropdownMenuItem onSelect={beginEdit}>Edit</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+      {editing ? (
+        <div className="lens-projects-hero-edit">
+          <label>
+            <span>Purpose</span>
+            <Textarea
+              value={purpose}
+              placeholder="What this project is for..."
+              onChange={(event) => setPurpose(event.target.value)}
+            />
+          </label>
+          <label>
+            <span>Instructions</span>
+            <Textarea
+              value={instructions}
+              placeholder="Standing instructions for agents on this project..."
+              onChange={(event) => setInstructions(event.target.value)}
+            />
+          </label>
+          {saveError ? (
+            <div className="lens-projects-hero-edit-error">{saveError}</div>
+          ) : null}
+          <div className="lens-projects-hero-edit-actions">
+            <Button size="sm" disabled={saving} onClick={save}>
+              {saving ? "Saving" : "Save"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => setEditing(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

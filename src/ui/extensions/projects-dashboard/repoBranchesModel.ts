@@ -314,3 +314,14 @@ export function refusalText(error: unknown): string {
     .replace(/^[A-Za-z]*Error:\s*/, "")
     .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
 }
+
+const graphemes = new Intl.Segmenter();
+
+/** Two runs shrink from their adjacent edges, preserving both ends as the rail resizes. */
+export function splitBranchName(name: string): [string, string] {
+  const slash = name.lastIndexOf("/");
+  if (slash >= 0) return [name.slice(0, slash), name.slice(slash)];
+  const characters = Array.from(graphemes.segment(name), (part) => part.segment);
+  const middle = Math.ceil(characters.length / 2);
+  return [characters.slice(0, middle).join(""), characters.slice(middle).join("")];
+}

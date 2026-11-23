@@ -2,6 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
 
 const item = {
@@ -52,5 +54,89 @@ describe("task aliases in rows", () => {
       <TickTickActionList items={[{ ...item, ref: null }]} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} />,
     );
     expect(screen.queryByRole("button", { name: /Copy task alias/ })).toBeNull();
+  });
+});
+
+describe("board card face", () => {
+  const title = "Keep the entire recording buffer available for the review";
+  const task = { ...item, title, description: "Check the buffer before closing the review." };
+
+  function board(overrides: Partial<ActionItem> = {}) {
+    const onMove = vi.fn();
+    const onSelect = vi.fn();
+    const onOpenDetail = vi.fn();
+    render(<KanbanBoard items={[{ ...task, ...overrides }]} selectedId={null}
+      onMove={onMove} onSelect={onSelect} onOpenDetail={onOpenDetail} />);
+    const card = document.querySelector<HTMLElement>(".lens-board-kanban-card")!;
+    return { card, onMove, onSelect, onOpenDetail };
+  }
+
+  it("uses one named dot-only status chip and a keyboard-opened menu, independent of the card disclosure", () => {
+    const { card, onMove, onOpenDetail } = board();
+    expect(card.querySelectorAll("button[title^='Move to']")).toHaveLength(0);
+    const status = screen.getByRole("button", { name: `Change status of ${title}: Todo` });
+    expect(status.getAttribute("title")).toContain("Todo");
+    expect(status.textContent).toBe("");
+    expect(status.querySelector(".lens-project-action-dot")).toBeTruthy();
+    expect(card.querySelector("select")).toBeNull();
+    fireEvent.keyDown(status, { key: "Enter" });
+    expect(screen.getByRole("menuitem", { name: "Cancelled" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "In Review" }));
+    expect(onMove).toHaveBeenCalledWith(item.id, "in_review");
+    expect(onOpenDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: `Open ${title}` }));
+    expect(onOpenDetail).toHaveBeenCalledWith(item.id);
+  });
+
+  it("keeps the full title and description with one meta row and no placeholder marks", () => {
+    const { card } = board({ description: "" });
+    const heading = card.querySelector(".lens-board-kanban-card-title");
+    expect(heading?.getAttribute("title")).toBe(title);
+    expect(heading?.textContent).toBe(title);
+    expect(card.querySelector(".lens-board-kanban-card-desc")).toBeNull();
+    expect(card.querySelectorAll(".lens-project-action-card-meta")).toHaveLength(1);
+    expect(card.querySelector(".lens-project-action-card-meta .lens-project-action-age")).toBeTruthy();
+    expect(card.querySelector(".lens-board-priority, .lens-project-action-avatar")).toBeNull();
+  });
+
+  it("shows the assignee's identicon and non-default priority with the age below the description", () => {
+    const { card } = board({ assignee: { type: "profile", id: "prism" }, priority: "high" });
+    expect(card.querySelector(".lens-board-kanban-card-desc")?.textContent).toBe(task.description);
+    const meta = card.querySelector(".lens-project-action-card-meta");
+    expect(meta?.querySelector("[title='prism'] svg.lens-project-action-avatar-mark")).toBeTruthy();
+    expect(meta?.querySelector("[data-priority='high']")).toBeTruthy();
+    expect(meta?.lastElementChild?.className).toBe("lens-project-action-age");
+  });
+
+  it("wraps the title to two lines and truncates the description to one", () => {
+    const css = readFileSync(resolve(__dirname, "action-board.css"), "utf8");
+    const titleRule = css.match(/\.lens-board-kanban-card-title\s*\{([^}]*)}/)?.[1];
+    const descriptionRule = css.match(/\.lens-board-kanban-card-desc\s*\{([^}]*)}/)?.[1];
+    expect(titleRule).toMatch(/-webkit-line-clamp:\s*2/);
+    expect(titleRule).not.toMatch(/white-space:\s*nowrap/);
+    expect(descriptionRule).toMatch(/white-space:\s*nowrap/);
+    expect(descriptionRule).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("keeps the open task out of an accent outline in both board views", () => {
+    const css = readFileSync(resolve(__dirname, "action-board.css"), "utf8");
+    for (const selector of [".lens-board-kanban-card", ".lens-project-action-column-cards > article"]) {
+      const selected = css.split(selector + '[data-selected="true"] {')[1]?.split("}")[0];
+      expect(selected).toContain("background:");
+      expect(selected).not.toContain("var(--lens-accent)");
+    }
+  });
+
+  it("keeps dragging the task id to a destination column", () => {
+    const { card, onMove, onSelect } = board();
+    const transfer = new Map<string, string>([["text/plain", "other-project-id"]]);
+    const dataTransfer = { effectAllowed: "", setData: vi.fn(transfer.set.bind(transfer)), getData: transfer.get.bind(transfer) };
+    fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
+    expect(onMove).not.toHaveBeenCalled();
+    fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
+    expect(dataTransfer.setData).toHaveBeenCalledWith("text/plain", item.id);
+    fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
+    expect(onMove).toHaveBeenCalledWith(item.id, "done");
+    expect(onSelect).toHaveBeenCalledWith(item.id);
   });
 });

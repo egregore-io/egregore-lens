@@ -165,11 +165,11 @@ function renderBranches({
 async function open() {
   const toggle = await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
   fireEvent.click(toggle);
-  return screen.findByRole("list", { name: "Branches of lens" });
+  return screen.findByRole("table", { name: "Branches of lens" });
 }
 
 function rowOf(list: HTMLElement, name: string): HTMLElement {
-  return within(list).getByTitle(name).closest("li")!;
+  return within(list).getByTitle(name).closest("tr")!;
 }
 
 describe("RepoBranches", () => {
@@ -178,18 +178,45 @@ describe("RepoBranches", () => {
     const toggle = await screen.findByRole("button", { name: "Branches of lens: 4 branches" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("4");
-    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
     expect(repoBranches.mock.calls).toEqual([["p1", "r-lens"]]);
     expect(workdirs).not.toHaveBeenCalled();
     expect(h.fleetCalls.every((projectId) => projectId === null)).toBe(true);
   });
 
+  it("counts the same branch, detached worktree and clone rows before and after opening", async () => {
+    const result = branchesResult();
+    const branches = Array.from({ length: 15 }, (_, index) => ({
+      ...result.branches[0]!, name: `topic-${index}`,
+    }));
+    repoBranches.mockResolvedValue(branchesResult({
+      branches,
+      worktrees: [worktree("/w/detached", { detached: true })],
+      clones: [{
+        path: "/w/clone", name: "clone", resource_id: "clone", branch: "main", commit: "abcd", detached: false, assigned: null,
+      }],
+    }));
+    renderBranches();
+    const toggle = await screen.findByRole("button", { name: "Branches of lens: 17 branches" });
+    expect(toggle.textContent).toBe("17");
+    fireEvent.click(toggle);
+    const list = await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Show all 17" }));
+    expect(within(list).getAllByRole("row").slice(1)).toHaveLength(17);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Branches of lens: 17 branches");
+    expect(toggle.textContent).toBe("17");
+  });
+
   it("opens to rows: name, HEAD mark, owner by the rule, age; agent-owned first", async () => {
     renderBranches();
     const list = await open();
+    expect(within(list).getAllByRole("columnheader").map((header) => header.getAttribute("aria-label") ?? header.textContent)).toEqual([
+      "Branch", "Ahead / behind", "Checked out in", "Owner", "Last activity",
+    ]);
     expect(repoBranches).toHaveBeenCalledTimes(2); // re-read on open
     await waitFor(() => expect(workdirs).toHaveBeenCalledWith([h.links[0], h.links[1]]));
-    const rows = within(list).getAllByRole("listitem");
+    const rows = within(list).getAllByRole("row").slice(1);
     await waitFor(() =>
       expect(within(rows[0]!).getByLabelText("Owner: bo, working in lens-falcon")).toBeTruthy(),
     );
@@ -203,14 +230,20 @@ describe("RepoBranches", () => {
     ]);
     // Detected agent: avatar + name, no Assign control.
     const contributor = rowOf(list, "agent/falcon-with-a-very-long-branch-name");
-    expect(contributor.querySelector("svg.lens-repo-branch-avatar")).toBeTruthy();
+    const cells = within(contributor).getAllByRole("cell");
+    expect(cells).toHaveLength(5);
+    expect(cells[0]?.querySelector(".lens-repo-branch-label")?.childElementCount).toBe(2);
+    expect(cells[1]?.textContent).toBe("00");
+    expect(within(cells[2]!).getByTitle(/\/w\/lens-fink/)).toBeTruthy();
+    expect(cells[2]?.textContent).toBe("lens-falcon");
+    expect(cells[3]?.querySelector("svg.lens-repo-branch-avatar")).toBeTruthy();
     expect(within(contributor).queryByRole("button", { name: /Assign an agent/ })).toBeNull();
     expect(within(contributor).getByRole("img", { name: "Linked to the project" })).toBeTruthy();
     expect(within(contributor).getByText("5m")).toBeTruthy();
     // A worktree found by `git worktree list` shows without being linked.
     const specialistRow = rowOf(list, "agent/alpha");
     expect(within(specialistRow).getByRole("img", { name: "Worktree" })).toBeTruthy();
-    expect(within(specialistRow).getByText("lens-alpha")).toBeTruthy();
+    expect(within(within(specialistRow).getAllByRole("cell")[3]!).getByText("lens-alpha")).toBeTruthy();
     expect(within(specialistRow).queryByRole("img", { name: "Linked to the project" })).toBeNull();
     expect(within(specialistRow).getByLabelText("2 ahead, 1 behind main")).toBeTruthy();
     // The current HEAD of the linked folder.
@@ -218,7 +251,10 @@ describe("RepoBranches", () => {
     expect(within(main).getByRole("img", { name: "Checked out here" })).toBeTruthy();
     expect(within(main).getByRole("img", { name: "Main checkout" })).toBeTruthy();
     // Checked out nowhere: the last commit's author, never an owner.
-    expect(within(rowOf(list, "old-idea")).getByText("last commit by Grace Hopper")).toBeTruthy();
+    const author = within(rowOf(list, "old-idea")).getByRole("img", { name: "Last commit by Grace Hopper" });
+    expect(author.querySelector("svg.lens-repo-branch-avatar")).toBeTruthy();
+    expect(within(author).getByText("by Grace")).toBeTruthy();
+    expect(author.title).toBe("Last commit by Grace Hopper");
   });
 
   it("assigns an agent to an unlinked worktree by linking it first, then shows it as assigned", async () => {
@@ -239,7 +275,7 @@ describe("RepoBranches", () => {
     await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-new", { linkId: "l-alpha", name: "alpha" }));
     expect(onLinkPath).toHaveBeenCalledWith("/w/lens-alpha");
     const specialistRow = await waitFor(() => {
-      const row = rowOf(screen.getByRole("list", { name: "Branches of lens" }), "agent/alpha");
+      const row = rowOf(screen.getByRole("table", { name: "Branches of lens" }), "agent/alpha");
       expect(within(row).getByLabelText("Owner: alpha, assigned to lens-alpha")).toBeTruthy();
       return row;
     });
@@ -266,7 +302,7 @@ describe("RepoBranches", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Clear assignment" }));
     await waitFor(() => expect(setWorkspaceOwner).toHaveBeenCalledWith("p1", "r-alpha", null));
     await waitFor(() =>
-      expect(within(rowOf(screen.getByRole("list"), "agent/alpha")).getByRole("img", { name: "Worktree" })).toBeTruthy(),
+      expect(within(rowOf(screen.getByRole("table"), "agent/alpha")).getByRole("img", { name: "Worktree" })).toBeTruthy(),
     );
   });
 
@@ -303,7 +339,9 @@ describe("RepoBranches", () => {
     const trigger = within(rowOf(list, "agent/alpha")).getByRole("button", { name: "Assign an agent to lens-alpha" });
     fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: /bo/ }));
-    expect((await within(rowOf(list, "agent/alpha")).findByRole("alert")).textContent).toBe("path does not exist: /w/lens-alpha");
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.textContent).toBe("path does not exist: /w/lens-alpha");
+    expect(rowOf(list, "agent/alpha").nextElementSibling?.contains(refusal)).toBe(true);
     expect(setWorkspaceOwner).not.toHaveBeenCalled();
   });
 
@@ -325,12 +363,38 @@ describe("RepoBranches", () => {
     expect(toggle.textContent).toContain(`${many.length}+`);
     fireEvent.click(toggle);
     expect(await screen.findByRole("note")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Branches of lens" });
+    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(8);
+    const disclosure = screen.getByRole("button", { name: `Show all ${many.length}` });
+    fireEvent.click(disclosure);
+    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(many.length);
+    expect(repoBranches).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(8);
     const filter = screen.getByRole("textbox", { name: "Filter branches of lens" });
     fireEvent.change(filter, { target: { value: "topic-1" } });
-    const list = screen.getByRole("list", { name: "Branches of lens" });
-    expect(within(list).getAllByRole("listitem").length).toBe(many.filter((b) => b.name.includes("topic-1")).length);
+    const list = screen.getByRole("table", { name: "Branches of lens" });
+    expect(within(list).getAllByRole("row").slice(1).length).toBe(many.filter((b) => b.name.includes("topic-1")).length);
     fireEvent.change(filter, { target: { value: "nothing-like-this" } });
     expect(screen.getByText("No branch matches.")).toBeTruthy();
+  });
+
+  it("keeps dates relative at every age and puts the full timestamp on hover", async () => {
+    const ages = [2, 21, 61];
+    const branches = ages.map((days) => ({
+      ...branchesResult().branches[0]!, name: `age-${days}`, committed_at: NOW - days * 86_400_000,
+    }));
+    repoBranches.mockResolvedValue(branchesResult({ branches, worktrees: [] }));
+    renderBranches();
+    fireEvent.click(await screen.findByRole("button", { name: "Branches of lens: 3 branches" }));
+    const table = await screen.findByRole("table");
+    const dates = [...table.querySelectorAll("time")];
+    expect(dates.map((date) => date.textContent)).toEqual(["2d", "3w", "2mo"]);
+    dates.forEach((date, index) => {
+      const commitTime = new Date(branches[index]!.committed_at);
+      expect(date.dateTime).toBe(commitTime.toISOString());
+      expect(date.title).toBe(commitTime.toLocaleString());
+    });
   });
 
   it("has no filter for a short list, and Refresh re-reads branches and working directories", async () => {
@@ -387,7 +451,7 @@ describe("RepoBranches", () => {
         onLinkPath={onLinkPath}
       />,
     );
-    const list = screen.getByRole("list", { name: "Linked repos and folders" });
+    const list = screen.getByRole("list", { name: "Linked folders" });
     const [repoRow, folderRow] = within(list).getAllByRole("listitem");
     expect(await within(repoRow!).findByRole("button", { name: "Branches of lens: 4 branches" })).toBeTruthy();
     expect(within(folderRow!).queryByRole("button", { name: /^Branches of/ })).toBeNull();

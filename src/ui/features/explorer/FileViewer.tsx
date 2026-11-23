@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, Pencil, Plus, Search, X } from "lucide-react";
+import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -24,6 +24,8 @@ import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar } from "./FileEditBar";
+import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
+import { FileCommentMarks, type FileReaderComments } from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -72,6 +74,7 @@ export function FileViewer({
   canEditFile = false,
   onSaveFile,
   userActionSessionId,
+  fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
   openPaths: readonly string[];
@@ -110,6 +113,8 @@ export function FileViewer({
   canEditFile?: boolean;
   onSaveFile?: SaveWorkspaceFile;
   userActionSessionId?: string | null;
+  /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
+  fileComments?: FileReaderComments | null;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
   const displayedFile = versionPreview?.file ?? file;
@@ -190,7 +195,12 @@ export function FileViewer({
             fileType === "html" ? (
               <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
             ) : (
-              <MarkdownFilePreview contents={displayedFile.contents} />
+              <MarkdownFilePreview
+                contents={displayedFile.contents}
+                comments={
+                  !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
+                }
+              />
             )
           ) : (
             <Suspense
@@ -280,6 +290,18 @@ export function FileViewer({
                 viewMode={activeMode}
                 onViewModeChange={setActiveViewMode}
               />
+            ) : null}
+            {!versionPreview && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+              <IconButton
+                aria-label="Changes to this commented file"
+                className="file-preview-mode-toggle"
+                onClick={() => fileComments.onFocus({ kind: "changes", path: file.path })}
+                title="Changes to this commented file"
+                type="button"
+                variant="ghost"
+              >
+                <History className="file-preview-mode-glyph" />
+              </IconButton>
             ) : null}
             {!versionPreview && !fileEditing.editing ? (
               <IconButton
@@ -576,7 +598,28 @@ function FileVersionCompare({
   );
 }
 
-function MarkdownFilePreview({ contents }: { contents: string }) {
+function MarkdownFilePreview({
+  contents,
+  comments,
+}: {
+  contents: string;
+  comments?: FileReaderComments | null;
+}) {
+  if (comments) {
+    return (
+      <FileCommentMarks
+        path={comments.path}
+        contents={contents}
+        marks={comments.marks}
+        focus={comments.focus}
+        onFocus={comments.onFocus}
+        readOnly={comments.readOnly}
+        scrollClassName="markdown-file-preview markdown-body"
+      >
+        <SourceMappedMarkdown markdown={contents} />
+      </FileCommentMarks>
+    );
+  }
   return (
     <div className="markdown-file-preview markdown-body">
       <StreamdownMarkdown content={contents} plugins={{ math: katexMathPlugin }} />

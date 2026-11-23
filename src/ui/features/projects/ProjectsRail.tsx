@@ -168,7 +168,7 @@ export function ProjectsRail({
           "lens.projects",
           "projects-dashboard",
           projectId ? { projectId } : {},
-          { chrome: "main", slot: "main", title: "Projects" },
+          { chrome: "main", slot: "main", title: projectId ? "Control Center" : "Projects" },
         );
       }}
       onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
@@ -319,7 +319,7 @@ export function ProjectsRail({
                     "lens.projects",
                     "projects-dashboard",
                     { projectId, edit: "1" },
-                    { chrome: "main", slot: "main", title: "Projects" },
+                    { chrome: "main", slot: "main", title: "Control Center" },
                   );
                 }}
               >

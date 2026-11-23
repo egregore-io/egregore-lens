@@ -2,6 +2,7 @@
 // namespace (C39 wire shapes). Every wire field name lives in this file; the
 // shared UI sees only the port's types (CommentsPort.ts).
 import { useMemo } from "react";
+import { agentDisplayName } from "./CommentDeliveryPort";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
@@ -10,6 +11,7 @@ import {
   type CommentEntry,
   type CommentEntryPreview,
   type CommentEntryRecipient,
+  type CommentFileChange,
   type CommentRecipientIdentity,
   type CommentSubject,
   type CommentSubjectFilter,
@@ -23,6 +25,9 @@ import {
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentFileBlockKind,
+  type CommentFileChangeView,
+  type CommentFileLocationView,
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
@@ -34,6 +39,7 @@ import {
   type CommentsPort,
   type CommentsPortErrorCode,
   type DeliveringCommentsPort,
+  type ProjectTaskCommentThread,
   type TaskDiscussionSummary,
 } from "./CommentsPort";
 
@@ -45,33 +51,95 @@ const ENTRY_LIMIT_MAX = 100;
 const THREAD_LIMIT_MAX = 50;
 const ENTRIES_PAGE_MAX = 200;
 const TASK_SUMMARIES_MAX = 200;
+const FILE_CHANGES_MAX = 100;
 
 const RECEIPT_STATES = new Set(["not_sent", "accepted_by_bus", "failed", "unknown"]);
 
+type TaskSummaryRow = Awaited<ReturnType<CommentsRuntime["listTaskSummaries"]>>["summaries"][number] & {
+  state?: CommentThread["state"];
+  only_thread?: { id: string; created_at: number } | null;
+};
+
+async function readTaskSummaries(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<TaskSummaryRow[]> {
+  const ids = [...new Set(taskIds)];
+  const rows: TaskSummaryRow[] = [];
+  for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+    const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+    rows.push(...batch.summaries);
+  }
+  return rows;
+}
+
+function taskSummaryView(row: TaskSummaryRow) {
+  return {
+    taskId: row.task_id, count: row.count,
+    latest: row.latest && entryPreview(row.latest, row.latest.preview),
+  };
+}
+
+async function readSubjectDiscussions(runtime: CommentsRuntime, taskId: string): Promise<ProjectTaskCommentThread[]> {
+  const rows: ProjectTaskCommentThread[] = [];
+  let before: number | null = null;
+  do {
+    const page = await runtime.listThreads({ subject: { kind: "task", taskId: taskId } }, {
+      entry_limit: 1, thread_limit: THREAD_LIMIT_MAX, threads_before: before ?? undefined,
+    });
+    for (const { thread, entries } of page.threads) {
+      if (thread.subject_kind !== "task" || thread.subject_key !== taskId) continue;
+      const entry = entries[0];
+      rows.push({
+        threadId: thread.id, taskId: thread.subject_key, state: thread.state,
+        count: thread.entry_count, createdAt: thread.created_at,
+        latest: entry ? entryPreview(entry, Array.from(entry.body).slice(0, 160).join("")) : null,
+      });
+    }
+    const next = page.threads_before;
+    if (next !== null && (!Number.isSafeInteger(next) || next < 1 || (before !== null && next >= before))) {
+      throw new Error("Invalid comment thread page cursor.");
+    }
+    before = next;
+  } while (before !== null);
+  return rows;
+}
+
+async function legacySummaryState(runtime: CommentsRuntime, row: TaskSummaryRow) {
+  const discussions = await readSubjectDiscussions(runtime, row.task_id);
+  if (row.latest) {
+    const latestId = row.latest.id;
+    // A newer entry can supersede the preview between these two reads.
+    return discussions.find(({ latest }) => latest?.id === latestId)?.state ?? "unknown";
+  }
+  if (!discussions.length) return "unknown";
+  return discussions.some(({ state }) => state === "open") ? "open" : "closed";
+}
+
+async function readTaskMarks(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<TaskDiscussionSummary[]> {
+  const marks: TaskDiscussionSummary[] = [];
+  for (const row of await readTaskSummaries(runtime, taskIds)) {
+    marks.push({ ...taskSummaryView(row), state: row.state ?? await legacySummaryState(runtime, row) });
+  }
+  return marks;
+}
+
+/** Multiple discussions on one task cannot share a count, last speaker or position in the list. */
+async function readTaskCommentThreads(runtime: CommentsRuntime, taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]> {
+  const rows: ProjectTaskCommentThread[] = [];
+  for (const row of await readTaskSummaries(runtime, taskIds)) {
+    if (row.only_thread && row.state) {
+      rows.push({ ...taskSummaryView(row), state: row.state, threadId: row.only_thread.id, createdAt: row.only_thread.created_at });
+    } else {
+      for (const discussion of await readSubjectDiscussions(runtime, row.task_id)) rows.push(discussion);
+    }
+  }
+  return rows;
+}
+
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries">> {
+  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads" | "observeFile" | "listFileChanges">> {
   return {
     subjectKey,
-    listTaskSummaries: (taskIds) =>
-      call(async () => {
-        const ids = [...new Set(taskIds)];
-        const summaries: TaskDiscussionSummary[] = [];
-        for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
-          const batch = await runtime.listTaskSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
-          for (const { task_id, count, latest } of batch.summaries) {
-            summaries.push({
-              taskId: task_id, count,
-              latest: latest && {
-                id: latest.id,
-                createdAt: latest.created_at,
-                preview: latest.preview,
-                author: authorView(latest, provenanceOf(latest)),
-              },
-            });
-          }
-        }
-        return summaries;
-      }),
+    listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
+    listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -161,7 +229,31 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             : { state: receipt.state, detail: receipt.detail },
         );
       }),
-    subscribe: subscribeToChanges,
+    observeFile: (path) =>
+      call(async () => {
+        const result = await runtime.observeFile(path);
+        return {
+          path: result.path,
+          tracked: Boolean(result.tracked),
+          exists: Boolean(result.exists),
+          changed: Boolean(result.changed),
+          projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+          change: result.change ? fileChangeView(result.change) : null,
+        };
+      }),
+    listFileChanges: (path, options = {}) =>
+      call(async () => {
+        const result = await runtime.listFileChanges(path, {
+          before: options.olderThan,
+          limit: clamp(options.limit, FILE_CHANGES_MAX),
+        });
+        return {
+          path: result.path,
+          changes: result.changes.map(fileChangeView),
+          olderChanges: result.before,
+        };
+      }),
+    subscribe: (listener) => subscribeToChanges(runtime, listener),
   };
 }
 
@@ -175,13 +267,14 @@ export function useRuntimeCommentsPort(): CommentsPort | null {
 }
 
 function subjectKey(subject: CommentSubjectInput): string {
-  return subject.kind === "task"
-    ? subject.taskId
-    : `${subject.projectId ?? ""}:${subject.path}`;
+  if (subject.kind === "task") return subject.taskId;
+  if (subject.kind === "file") return subject.path;
+  return `${subject.projectId ?? ""}:${subject.path}`;
 }
 
 function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
   if (subject.kind === "task") return { kind: "task", taskId: subject.taskId };
+  if (subject.kind === "file") return { kind: "file", path: subject.path };
   return subject.projectId === undefined
     ? { kind: "file_range", path: subject.path }
     : { kind: "file_range", projectId: subject.projectId, path: subject.path };
@@ -189,6 +282,20 @@ function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
 
 function wireSubject(subject: CommentSubjectInput): CommentSubject {
   if (subject.kind === "task") return { kind: "task", v: 1, taskId: subject.taskId };
+  if (subject.kind === "file") {
+    const placement = subject.placement;
+    if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");
+    return {
+      ...definedOnly({ quote: placement.quote, projectId: subject.projectId }),
+      kind: "file",
+      v: 1,
+      path: subject.path,
+      startLine: placement.startLine,
+      endLine: placement.endLine,
+      block: placement.block,
+      anchor: placement.anchor,
+    };
+  }
   // Only the stored fields, and only those given: the backend refuses unknown
   // fields, so display-only hints never reach it.
   const { kind: _kind, range, ...rest } = subject;
@@ -209,7 +316,7 @@ function definedOnly<T extends object>(value: T): T {
 }
 
 function threadView(thread: CommentThread): CommentThreadView {
-  return {
+  const view: CommentThreadView = {
     id: thread.id,
     alias: thread.ref,
     state: thread.state === "closed" ? "closed" : "open",
@@ -218,6 +325,66 @@ function threadView(thread: CommentThread): CommentThreadView {
     entryCount: typeof thread.entry_count === "number" ? thread.entry_count : 0,
     createdAt: thread.created_at,
     closedAt: thread.closed_at ?? null,
+  };
+  const location = thread.subject_kind === "file" ? fileLocationView(thread) : null;
+  return location ? { ...view, location } : view;
+}
+
+const FILE_BLOCKS = new Set<CommentFileBlockKind>([
+  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+]);
+
+function lineNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+/** A file thread's placement (its subject) and where it is now (its anchor row). */
+function fileLocationView(thread: CommentThread): CommentFileLocationView | null {
+  const subject = thread.subject as Record<string, unknown>;
+  const path = typeof subject.path === "string" ? subject.path : null;
+  const placedStart = lineNumber(subject.startLine);
+  const placedEnd = lineNumber(subject.endLine);
+  const anchor = typeof subject.anchor === "string" ? subject.anchor : null;
+  if (!path || placedStart === null || placedEnd === null || anchor === null) return null;
+  const block = typeof subject.block === "string" && FILE_BLOCKS.has(subject.block as CommentFileBlockKind)
+    ? (subject.block as CommentFileBlockKind)
+    : "block";
+  const now = thread.file_anchor ?? null;
+  const startLine = lineNumber(now?.start_line) ?? placedStart;
+  const endLine = Math.max(startLine, lineNumber(now?.end_line) ?? placedEnd);
+  const state = now?.state === "edited" || now?.state === "drifted" ? now.state : "placed";
+  return {
+    path,
+    block,
+    anchor,
+    ...(typeof subject.quote === "string" && subject.quote ? { quote: subject.quote } : {}),
+    startLine,
+    endLine,
+    placedStartLine: placedStart,
+    placedEndLine: placedEnd,
+    state,
+    changeAlias: typeof now?.change_ref === "string" ? now.change_ref : null,
+  };
+}
+
+function fileChangeView(change: CommentFileChange): CommentFileChangeView {
+  return {
+    id: change.id,
+    alias: change.ref,
+    path: change.path,
+    changedAt: change.changed_at,
+    author: typeof change.author === "string" && change.author ? change.author : null,
+    added: change.added,
+    removed: change.removed,
+    diff: String(change.diff ?? ""),
+    truncated: Boolean(change.truncated),
+    moved: (Array.isArray(change.moved) ? change.moved : []).map((item) => ({
+      threadId: item.thread_id,
+      threadAlias: item.thread_ref,
+      state: item.state === "edited" || item.state === "drifted" ? item.state : "placed",
+      fromLines: [item.from_start, item.from_end],
+      toLines: [item.to_start, item.to_end],
+    })),
   };
 }
 
@@ -232,6 +399,7 @@ function threadPageView(page: CommentThreadPage): CommentThreadPageView {
 const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
   local: "user",
   relay: "agent",
+  script: "agent",
   reply_door: "reply_door",
   unrecognised: "unrecognised",
 };
@@ -239,7 +407,8 @@ const AUTHOR_KIND: Record<CommentProvenance, CommentAuthorKind> = {
 const FALLBACK_LABEL: Record<CommentProvenance, string> = {
   local: "User",
   relay: "Agent",
-  reply_door: "",
+  script: "Agent",
+  reply_door: "Agent",
   unrecognised: "",
 };
 
@@ -261,7 +430,7 @@ function entryView(entry: CommentEntry): CommentEntryView {
 /**
  * The author as the view may show it. An unrecognised row exposes neither its
  * stored label nor its stored id. Only a recognised agent row (a verified
- * relay or a door reply) carries the stored author id, as avatar seed
+ * relay, script or door reply) carries the stored author id, as avatar seed
  * material: it is read from the stored author alone, never from a capability,
  * relay or request id, and it is not authenticated caller proof.
  */
@@ -269,12 +438,22 @@ type AuthorEvidence = Pick<CommentEntryPreview,
   "kind" | "author" | "source" | "relay" | "reply_to_entry_id" | "reply_capability_id"
 >;
 
+function entryPreview(entry: CommentEntryPreview | CommentEntry, preview: string): NonNullable<TaskDiscussionSummary["latest"]> {
+  return {
+    id: entry.id, createdAt: entry.created_at, preview,
+    author: authorView(entry, provenanceOf(entry)),
+  };
+}
+
 function authorView(entry: AuthorEvidence, provenance: CommentProvenance): CommentEntryView["author"] {
   const kind = AUTHOR_KIND[provenance];
   if (provenance === "unrecognised") return { kind, label: FALLBACK_LABEL[provenance] };
-  const label = entry.author?.label || entry.author?.id || FALLBACK_LABEL[provenance];
   const storedId = entry.author?.id;
+  if (provenance === "script") return { kind, id: storedId, label: entry.author.label || storedId };
   const agentRow = provenance === "relay" || provenance === "reply_door";
+  const label = agentRow
+    ? agentDisplayName(entry.author?.label, storedId) ?? FALLBACK_LABEL[provenance]
+    : entry.author?.label || storedId || FALLBACK_LABEL[provenance];
   return agentRow && present(storedId) ? { kind, label, id: storedId } : { kind, label };
 }
 
@@ -295,6 +474,9 @@ function provenanceOf(entry: AuthorEvidence): CommentProvenance {
       return hasRelayIds(entry.relay) && entry.author?.type === "agent" ? "relay" : "unrecognised";
     case "local_reply_door":
       return hasDoorEvidence(entry) ? "reply_door" : "unrecognised";
+    case "local_script":
+      return entry.kind === "reply" && entry.author?.type === "agent" && present(entry.author.id)
+        && !entry.relay && !entry.reply_to_entry_id && !entry.reply_capability_id ? "script" : "unrecognised";
     default:
       return "unrecognised";
   }
@@ -328,6 +510,7 @@ function deliveryView(recipient: CommentEntryRecipient): CommentDeliveryView {
     threadRecipientId: present(recipient.thread_recipient_id) ? recipient.thread_recipient_id : null,
     recipientLabel: present(recipient.label) ? recipient.label : recipientLabel(recipient.recipient),
     targetId: recipient.recipient?.target_id ?? "",
+    recipient: recipientIdentity(recipient.recipient),
     state: receiptState(recipient.delivery?.state),
     detail: recipient.delivery?.detail ?? "",
     messageId: present(messageId) ? messageId : null,
@@ -342,35 +525,14 @@ function receiptState(recorded: unknown): CommentReceiptStateView | null {
     : "unknown";
 }
 
-/**
- * One admitted recipient. Readiness is the backend's (`reply_ready`); a
- * missing or malformed value is never ready. The request id is not copied:
- * it is inside the message, which is what is sent.
- */
 function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecipientView {
-  const ready = recipient.reply_ready === true && typeof recipient.message === "string";
   return {
     snapshotId: recipient.snapshot_id,
     recipient: recipientIdentity(recipient.recipient),
     label: recipient.label,
-    replyReady: ready,
-    replyProblem: ready ? null : replyProblem(recipient),
     deliveryState: receiptState(recipient.delivery_state),
-    message: typeof recipient.message === "string" ? recipient.message : "",
+    message: recipient.message,
   };
-}
-
-function replyProblem(recipient: CommentDeliveryRecipient): string {
-  switch (recipient.capability_state) {
-    case "revoked":
-      return "Its reply key was withdrawn (the thread was closed or the agent was unlinked).";
-    case "consumed":
-      return "The agent already replied with its reply key.";
-    default:
-      break;
-  }
-  if (recipient.credential !== "present") return "Its reply key is not available in this Lens profile.";
-  return "Its reply key has expired.";
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
@@ -395,7 +557,58 @@ function recipientLabel(identity: CommentRecipientIdentity | undefined): string 
   return identity?.target_id || identity?.kind || "recipient";
 }
 
-function subscribeToChanges(listener: (change: CommentsChange) => void): () => void {
+type ChangeListener = (change: CommentsChange) => void;
+type EntryWatch = { listeners: Set<ChangeListener>; stop: () => void };
+const entryWatches = new WeakMap<CommentsRuntime, EntryWatch>();
+
+// A helper process can commit without a Lens event. All panels and cards
+// sharing a runtime need only one indexed probe per interval.
+function watchEntries(runtime: CommentsRuntime, listener: ChangeListener): () => void {
+  let watch = entryWatches.get(runtime);
+  if (!watch) {
+    const listeners = new Set<ChangeListener>();
+    let latest: string | null | undefined;
+    let pending = false;
+    const poll = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      let id: string | null;
+      try {
+        id = await runtime.latestEntryId();
+      } catch {
+        // A busy or unavailable store is retried on the next visible tick.
+        return;
+      } finally {
+        pending = false;
+      }
+      if (document.hidden || id === latest) return;
+      // Invalidate even on the first sample: the initial page read may
+      // already have completed before an external write and this sample.
+      latest = id;
+      for (const notify of listeners) {
+        notify({ threadId: null, subjectKind: null, subjectKey: null, change: "appended" });
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    document.addEventListener("visibilitychange", poll);
+    watch = {
+      listeners,
+      stop: () => {
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", poll);
+        entryWatches.delete(runtime);
+      },
+    };
+    entryWatches.set(runtime, watch);
+  }
+  watch.listeners.add(listener);
+  return () => {
+    watch.listeners.delete(listener);
+    if (!watch.listeners.size) watch.stop();
+  };
+}
+
+function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => undefined;
   }
@@ -411,11 +624,13 @@ function subscribeToChanges(listener: (change: CommentsChange) => void): () => v
     });
   };
   window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
+  const unwatch = watchEntries(runtime, (change) => listener(change));
   let subscribed = true;
   return () => {
     if (!subscribed) return;
     subscribed = false;
     window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
+    unwatch();
   };
 }
 
@@ -461,8 +676,6 @@ function classify(message: string): CommentsPortErrorCode {
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
-  // The reply door is a send-side precondition, not a malformed request.
-  if (/reply door is not running/i.test(message)) return "failed";
   if (
     /bridge is not available|does not implement|timed out|bridge exited/i.test(message)
   ) {

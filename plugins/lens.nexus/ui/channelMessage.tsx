@@ -12,6 +12,8 @@ import {
   type ChatItemAuthor,
 } from "@/ui/features/chat/rows/ChatMessageItem";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
+import { ChatMessageQuotes } from "@/ui/features/chat/quotes/ChatQuoteCards";
+import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
 import { Identicon } from "./identicon";
 import { isLivePresence } from "./model";
 import { HarnessBadge, Presence } from "./shared";
@@ -76,7 +78,10 @@ export function ChannelMessageTurn({
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
   const attachmentRefs = parseNexusAttachmentRefs(content);
-  const visibleContent = stripNexusAttachmentBlock(content);
+  // A post that opens with quotes shows them as quote cards above its text.
+  const { quotes, body: visibleContent } = parseQuotedMessage(
+    stripNexusAttachmentBlock(content),
+  );
 
   return (
     <div className="nx-channel-row-shell">
@@ -104,6 +109,7 @@ export function ChannelMessageTurn({
         className="nxw-row"
         dataTestId="channel-message"
       >
+        <ChatMessageQuotes quotes={quotes} />
         {visibleContent ? (
           <div className="markdown-body u-min-w-0 nxw-markdown">
             <AssistantMarkdown

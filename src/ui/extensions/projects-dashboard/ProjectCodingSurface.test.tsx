@@ -159,7 +159,7 @@ describe("ProjectCodingSurface", () => {
     );
   });
 
-  it("offers an actionable Project Wiki path when no editable plan exists", async () => {
+  it("offers an actionable Documents path when no editable plan exists", async () => {
     render(
       <ProjectCodingSurface
         chat={null}
@@ -171,14 +171,14 @@ describe("ProjectCodingSurface", () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open Project Wiki" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Documents" }));
 
     expect(mockOpenSurface).toHaveBeenCalledWith(
       expect.objectContaining({
         extensionSurfaceId: "project-wiki",
         params: { projectId: "p1", kind: "plans" },
         regionAffinity: "right",
-        title: "Project Wiki",
+        title: "Documents",
       }),
     );
   });

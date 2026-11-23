@@ -9,7 +9,7 @@ const native = () => parseRuntimeTelemetry(structuredClone(fixture.modelReport.t
 describe("telemetry brief projection", () => {
   it.each([[lastResponse, "Last response"], [lastPrompt, "Last prompt"]] as const)("labels latest native usage distinctly: %s", (sample, label) => {
     const telemetry = parseRuntimeTelemetry(structuredClone(sample.modelReport.telemetry));
-    const row = buildTelemetrySummary(telemetry).rows[1]!;
+    const row = buildTelemetrySummary(telemetry).rows.find((r) => r.id === "usage")!;
     expect(row.summary).toBe(`230 tokens · ${label}`);
     expect(row.details).toContainEqual({ label: "Scope", value: label });
     expect(row.details).toContainEqual({ label: "Input", value: "120 tokens" });
@@ -20,7 +20,7 @@ describe("telemetry brief projection", () => {
     expect(row.details.some(detail => ["Turn", "Reset", "Model"].includes(detail.label))).toBe(false);
     if (telemetry.usage.status !== "observed") throw new Error("fixture");
     telemetry.usage.observation.totalTokens = 0;
-    expect(buildTelemetrySummary(telemetry).rows[1]?.summary).toBe(`0 tokens · ${label}`);
+    expect(buildTelemetrySummary(telemetry).rows.find((r) => r.id === "usage")?.summary).toBe(`0 tokens · ${label}`);
   });
   it("labels remaining context, cumulative usage and provider/account quota separately", () => {
     const rows = buildTelemetrySummary(native()).rows;
@@ -47,7 +47,7 @@ describe("telemetry brief projection", () => {
     if (telemetry.usage.status !== "observed") throw new Error("fixture");
     telemetry.usage.observation.scope = "turn";
     telemetry.usage.observation.nativeTurnId = "turn-9";
-    const usage = buildTelemetrySummary(telemetry).rows[1]!;
+    const usage = buildTelemetrySummary(telemetry).rows.find((r) => r.id === "usage")!;
     expect(usage.summary).toBe("120 tokens · turn");
     expect(usage.details).toContainEqual({ label: "Turn", value: "turn-9" });
     expect(usage.details).toContainEqual({ label: "Counter", value: "native/session-tokens" });
@@ -62,6 +62,22 @@ describe("telemetry brief projection", () => {
     }
     expect(buildTelemetrySummary(undefined).rows).toHaveLength(3);
     expect(buildTelemetrySummary(native(), "disconnected").rows.every((r) => r.freshness === "disconnected")).toBe(true);
+  });
+  it("leaves out a row the report says no harness provides, and keeps one it supports", () => {
+    const telemetry = native();
+    const report = {
+      ...telemetry,
+      quota: { status: "unknown", capability: "unverified" },
+      context: { status: "unknown", capability: "unsupported" },
+      usage: { status: "unknown", capability: "supported" },
+    } as typeof telemetry;
+    const rows = buildTelemetrySummary(report).rows;
+    expect(rows.map((row) => row.id)).toEqual(["usage"]);
+    expect(rows.some((row) => row.label === "Account allowance")).toBe(false);
+    // Observed allowance (an adapter that reports it) brings the row back.
+    expect(buildTelemetrySummary(native()).rows.map((row) => row.label)).toContain("Account allowance");
+    // No report at all says nothing about capability: the rows stay, unknown.
+    expect(buildTelemetrySummary(undefined).rows.map((row) => row.label)).toEqual(["Context", "Usage", "Account allowance"]);
   });
   it("retains all quota windows, zero, overage and unreported account identity", () => {
     const telemetry = native();

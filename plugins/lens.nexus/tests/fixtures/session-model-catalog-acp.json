@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": { "agentId": "a_target", "runtimeId": "r_target", "sessionId": "s_target" },
+  "backend": "acp",
+  "revision": 1,
+  "availability": "available",
+  "reason": null,
+  "configOptions": [
+    {
+      "id": "provider-model", "name": "Model", "category": "model", "type": "select", "currentValue": "m/a",
+      "options": [{
+        "group": "recommended", "name": "Recommended", "_meta": { "provider": "native" },
+        "options": [{ "value": "m/a", "name": "A" }, { "value": "m/b", "name": "B", "description": "Unicode 日本語" }]
+      }],
+      "_meta": { "retained": true }
+    },
+    {
+      "id": "reasoning", "name": "Reasoning", "type": "select", "currentValue": "low",
+      "options": [{ "value": "low", "name": "Low" }]
+    }
+  ],
+  "selectors": [{
+    "id": "provider-model", "name": "Model", "category": "model", "type": "select", "currentValue": "m/a",
+    "options": [{
+      "group": "recommended", "name": "Recommended", "_meta": { "provider": "native" },
+      "options": [{ "value": "m/a", "name": "A" }, { "value": "m/b", "name": "B", "description": "Unicode 日本語" }]
+    }],
+    "_meta": { "retained": true }
+  }],
+  "configured": [{ "configId": "provider-model", "value": "m/a" }],
+  "reportedActive": null,
+  "methods": ["session/set_config_option", "session/cancel"]
+}

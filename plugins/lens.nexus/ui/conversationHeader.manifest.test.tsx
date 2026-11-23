@@ -113,7 +113,7 @@ describe("Nexus conversation header through the lazy manifest registration", () 
     // seat; their thread read loads the plugin's store (no second poller).
     const Right = conversation.HeaderRightControls!;
     render(<Right active pane={THREAD_PANE} updateParams={() => {}} />);
-    await waitFor(() => expect(screen.getByText("◇ 2 members")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Members (2)" })).toBeTruthy());
     await waitFor(() => expect(field("title")?.textContent).toBe("one"));
     expect(screen.getByRole("img", { name: "Claude, online" }).getAttribute("data-presentation-mark")).toBe("claude-code");
     expect(field("status")).toBeNull();

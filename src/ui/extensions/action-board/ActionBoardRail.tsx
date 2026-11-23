@@ -40,6 +40,8 @@ import {
   subscribeActionBoardItems,
 } from "./actionBoardStore";
 
+import { statusLabel } from "./actionBoardModel";
+
 type ActionBoardFilter =
   | "all"
   | "today"
@@ -246,14 +248,14 @@ export function ActionBoardRail({
             active={activeFilter === "review"}
             count={counts.review}
             icon={<Check className="lens-board-rail-heading-glyph" />}
-            label="Review"
+            label={statusLabel("in_review")}
             onClick={() => openFilter("review")}
           />
           <ActionBoardRailItem
             active={activeFilter === "done"}
             count={counts.done}
             icon={<Folder className="lens-board-rail-heading-glyph" />}
-            label="Done"
+            label={statusLabel("done")}
             onClick={() => openFilter("done")}
           />
         </ActionBoardRailSection>

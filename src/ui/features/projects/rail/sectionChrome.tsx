@@ -114,11 +114,15 @@ export function RunningGlassCard({
   );
 }
 
-export function RunningCount({ count }: { count: number }) {
+/**
+ * `count` running (the spinner shows while any run); `total`, when given, is
+ * the number shown: everything the section lists, running or not.
+ */
+export function RunningCount({ count, total = count }: { count: number; total?: number }) {
   if (count === 0) {
     return (
       <span className="lens-rail-tiny lens-rail-count lens-rail-plain lens-rail-muted">
-        0
+        {total}
       </span>
     );
   }
@@ -126,7 +130,7 @@ export function RunningCount({ count }: { count: number }) {
   return (
     <span className="lens-rail-tiny lens-rail-count lens-rail-plain lens-rail-running">
       <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin" />
-      {count}
+      {total}
     </span>
   );
 }

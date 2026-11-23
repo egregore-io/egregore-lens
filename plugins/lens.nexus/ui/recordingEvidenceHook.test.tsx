@@ -23,8 +23,11 @@ it.each([false, true])("keeps plain hook evidence lossless and neutral (chunked=
   const contract = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "one",
     operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [{ key: "nexus-hook:v1:one",
       author: "evidence", authorKind: "evidence", sessionId: "s", mine: false, when: 0, body: "Saved evidence", evidence }] });
-  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence",
+  // The message is the evidence row unchanged; the drawn row is its run line.
+  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence",
     metadata: { recordingEvidence: evidence } });
+  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
+    metadata: { evidenceRun: { records: [{ metadata: { recordingEvidence: evidence } }] } } });
   expect(contract.core.transcript.rows[0]).not.toHaveProperty("calls");
   const view = render(<RecordingEvidenceTurn content="Saved evidence" role="system" metadata={{ recordingEvidence: evidence }} />);
   try {

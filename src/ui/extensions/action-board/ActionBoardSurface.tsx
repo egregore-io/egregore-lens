@@ -1,5 +1,5 @@
 import "./action-board.css";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
@@ -9,6 +9,7 @@ import type {
   ExtensionSurfaceRenderProps,
   ProjectIntegrationProjectViewProps,
 } from "@/ports";
+import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import {
   TaskDiscussionSummaries,
   getMessages,
@@ -20,6 +21,7 @@ import {
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
+  actionDisplayTitle,
   filterActionItems,
   filterTitle,
   getActionBoardRouteState,
@@ -38,6 +40,7 @@ import {
 import {
   backendRefusalText,
   commentThreadsBlockingDelete,
+  createMemoryBoardScope,
   deleteActionBoardItem,
   globalActionBoardSelection,
   hideActionBoardDetail,
@@ -46,6 +49,7 @@ import {
   saveActionBoardItem,
   updateActionBoardItem,
   usePersistentActionItems,
+  useActionBoardTask,
   useActionBoardTracks,
   useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
@@ -58,6 +62,7 @@ import {
   ActionBoardTrackHeader,
   ActionBoardTrackOverview,
 } from "./ActionBoardTracks";
+import { revealBlock } from "./ActionBoardExpand";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
 import {
@@ -71,7 +76,7 @@ import {
   takeOtherDraftValue,
 } from "./actionBoardDraft";
 import { useActionBoardDraft } from "./useActionBoardDraft";
-import { ActionDetail, type ActionDeleteState } from "./ActionBoardDetail";
+import { ActionDetail, type ActionDeleteState, type ActionDetailPlacement } from "./ActionBoardDetail";
 import {
   CalendarProjection,
   EmptyActionBoard,
@@ -99,6 +104,7 @@ type ActionBoardInstance = {
   setParams(patch: Record<string, unknown>): void;
   selection: ActionBoardSelection;
   openDetail(): void;
+  tabDetail?: { open: boolean; close(): void };
   lockedProject: LockedProject | null;
 };
 
@@ -144,12 +150,13 @@ export function ActionBoardSurface({
     [contract, updateParams],
   );
   const detailRequested = surfaceParams.detail === "1";
+  const requestedTaskRef = typeof surfaceParams.taskRef === "string" ? surfaceParams.taskRef : null;
 
   useEffect(() => {
     if (initialSidePolicyAppliedRef.current) return;
     initialSidePolicyAppliedRef.current = true;
-    if (!detailRequested) setSlotOpen("right", false);
-  }, [detailRequested, setSlotOpen]);
+    if (!detailRequested && !requestedTaskRef) setSlotOpen("right", false);
+  }, [detailRequested, requestedTaskRef, setSlotOpen]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
@@ -171,7 +178,7 @@ export function ActionBoardSurface({
   );
 }
 
-function ActionBoard({ params, setParams, selection, openDetail, lockedProject }: ActionBoardInstance) {
+function ActionBoard({ params, setParams, selection, openDetail, lockedProject, tabDetail }: ActionBoardInstance) {
   const [items, setItems] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
 
@@ -305,6 +312,17 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
     [openDetail, selection],
   );
 
+  // Resolve a discussion deep link against this board's persisted actions.
+  const requestedTaskId = !lockedProject && params.taskRef
+    ? items.find((item) => item.ref === params.taskRef)?.id
+    : undefined;
+  const lastOpenedParams = useRef<Record<string, unknown> | null>(null);
+  useEffect(() => {
+    if (!requestedTaskId || lastOpenedParams.current === params) return;
+    lastOpenedParams.current = params;
+    openActionDetail(requestedTaskId);
+  }, [requestedTaskId, params, openActionDetail]);
+
   // A locked board's new tasks belong to its project (otherwise they would
   // vanish from the board they were created on).
   const projectDefaults = useMemo<Partial<DraftAction>>(
@@ -415,6 +433,47 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
     [setItems],
   );
 
+  const regionId = useId();
+  const openItem = tabDetail?.open ? projectItems.find((item) => item.id === selectedId) : null;
+  const rowOwnsDetail = Boolean(openItem && openItem.status !== "cancelled" && trackTab !== "overview" &&
+    (view === "list" || view === "kanban") && filteredItems.some((item) => item.id === selectedId));
+  const closeTabDetail = () => {
+    tabDetail?.close();
+    document.getElementById(`${regionId}-row-${selectedId}`)?.focus({ preventScroll: true });
+  };
+  const revealTabDetail = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    const header = node.previousElementSibling;
+    revealBlock(node, rowOwnsDetail && header instanceof HTMLElement ? header : node, false);
+  }, [rowOwnsDetail]);
+  const detail = openItem && (
+    <section
+      key={openItem.id}
+      id={regionId}
+      ref={revealTabDetail}
+      className="lens-project-action-detail"
+      aria-label={actionDisplayTitle(openItem)}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        closeTabDetail();
+      }}
+    >
+      <ActionBoardDetailPanel
+        selection={selection}
+        onClose={closeTabDetail}
+        placement={rowOwnsDetail ? (view === "kanban" ? "card" : "list-row") : "page"}
+      />
+    </section>
+  );
+  const inline = tabDetail && { regionId, openId: openItem?.id ?? null, content: detail };
+  const toggleDetail = (id: string) => {
+    if (openItem?.id === id) closeTabDetail();
+    else openActionDetail(id);
+  };
+
   const summaryTasks = routeProjectId && trackTab === "overview" ? [] : projectsView ? items : filteredItems;
 
   return (
@@ -423,11 +482,11 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
         "lens-board-surface",
         "u-row u-min-h-0",
       )}
-      style={{ height: "100%" }}
+      style={lockedProject ? undefined : { height: "100%" }}
     >
       <main className="u-stack u-min-w-0 u-flex-1">
         <div className="u-min-h-0 u-flex-1">
-          <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
+          <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             {routeProjectId ? (
               <ActionBoardTrackBar
                 key={routeProjectId}
@@ -442,7 +501,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
                 onError={trackCallbacks.error}
               />
             ) : null}
-            <div className="lens-board-scroll u-min-h-0 u-flex-1 u-scroll-y">
+            <div className={cn("lens-board-scroll", !lockedProject && "u-min-h-0 u-flex-1 u-scroll-y")}>
+              {!rowOwnsDetail && detail}
               {routeProjectId && trackTab === "overview" ? (
                 <ActionBoardTrackOverview
                   key={routeProjectId}
@@ -495,17 +555,20 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject }
                   />
                 ) : view === "list" ? (
                   <TickTickActionList
+                    compact={Boolean(lockedProject)}
+                    inline={inline}
                     items={filteredItems}
                     projects={projects}
                     selectedId={selectedId}
-                    onSelect={openActionDetail}
+                    onSelect={toggleDetail}
                     onMove={moveAction}
                   />
                 ) : view === "kanban" ? (
                   <KanbanBoard
+                    inline={inline}
                     items={filteredItems}
                     selectedId={selectedId}
-                    onOpenDetail={openActionDetail}
+                    onOpenDetail={toggleDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
                   />
@@ -560,30 +623,38 @@ export function ActionBoardViewToggles({
   view,
   onChoose,
   compact = false,
+  disabledReasons,
   className,
 }: {
   toggles: readonly ActionBoardViewToggle[];
   view: ActionView;
   onChoose(id: ActionView): void;
   compact?: boolean;
+  disabledReasons?: Partial<Record<ActionView, string>>;
   className?: string;
 }) {
   return (
     <div className={cn("lens-board-view-toggle-group u-row u-shrink-0", className)}>
-      {toggles.map(({ id, Icon, label }) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={view === id}
-          {...(compact ? { "aria-label": `${label} view`, title: `${label} view` } : {})}
-          className="lens-board-view-btn"
-          data-active={view === id ? "true" : "false"}
-          onClick={() => onChoose(id)}
-        >
-          <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
-          {compact ? null : label}
-        </button>
-      ))}
+      {toggles.map(({ id, Icon, label }) => {
+        const reason = disabledReasons?.[id];
+        const name = `${label} view`;
+        const button = (
+          <button
+            key={id}
+            type="button"
+            disabled={Boolean(reason)}
+            aria-pressed={view === id}
+            {...(compact ? { "aria-label": name, title: reason ?? name } : {})}
+            className="lens-board-view-btn"
+            data-active={view === id ? "true" : "false"}
+            onClick={() => onChoose(id)}
+          >
+            <Icon className="lens-board-rail-heading-glyph" {...(compact ? { "aria-hidden": true } : {})} />
+            {compact ? null : label}
+          </button>
+        );
+        return compact ? <span key={id} title={reason}>{button}</span> : button;
+      })}
     </div>
   );
 }
@@ -667,7 +738,7 @@ function ActionBoardControls({
   return (
     <SectionHeaderCount
       className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
-      style={{ height: "100%" }}
+      style={lockedProject ? undefined : { height: "100%" }}
       leading={
         lockedProject ? (
           <Lock
@@ -713,20 +784,80 @@ export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderPro
   return <ActionBoardDetailPanel selection={globalActionBoardSelection} onClose={close} />;
 }
 
+/** A right-panel tab has its own task and draft, including when the board is closed. */
+export function ActionBoardTaskSurface({ contract, pane }: ExtensionSurfaceRenderProps) {
+  const binding = pane.chatBinding;
+  const target = taskDiscussionRefs(binding?.target);
+  // A task opened from a reference has no thread; params and binding agree on that too.
+  const paramsThread = contract.params.threadRef || undefined;
+  if (binding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !target ||
+      target.taskRef !== contract.params.taskRef || target.threadRef !== paramsThread) {
+    return <p role="alert">Task discussion unavailable.</p>;
+  }
+  return <BoundTaskDetail key={target.taskRef + "/" + (target.threadRef ?? "")} {...target} contract={contract} />;
+}
+
+function BoundTaskDetail({ taskRef, threadRef, contract }: {
+  taskRef: string;
+  /** The comment thread to select; none when the task was opened by reference. */
+  threadRef?: string;
+  contract: ExtensionSurfaceRenderProps["contract"];
+}) {
+  const { task, loaded } = useActionBoardTask(taskRef);
+  const taskId = task?.id ?? null;
+  const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
+  const title = task ? `${task.ref} · ${actionDisplayTitle(task)}` : null;
+  const { updateParams, close } = contract.actions;
+  useEffect(() => {
+    if (title && title !== contract.title) updateParams({}, { title });
+  }, [title, contract.title, updateParams]);
+
+  if (!task) {
+    return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
+  }
+  return (
+    <ActionBoardItemDetail
+      selected={task}
+      selectedId={task.id}
+      selection={selection}
+      initialThreadRef={threadRef}
+      onClose={close}
+    />
+  );
+}
+
 /**
  * The task detail editor of one board instance, bound to that instance's
  * selection: the global companion, the project tab's inline detail and the
  * Overview panel's expanded task.
  */
-export function ActionBoardDetailPanel({
-  selection,
-  onClose,
-}: {
+type DetailPanelProps = {
+  placement?: ActionDetailPlacement;
   selection: ActionBoardSelection;
   onClose(): void;
-}) {
+};
+
+export function ActionBoardDetailPanel({ selection, onClose, placement }: DetailPanelProps) {
   const [items] = usePersistentActionItems();
-  const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
+  const selectedId = useSyncExternalStore(selection.subscribe, selection.read, selection.read);
+  const selected = items.find((item) => item.id === selectedId) ?? null;
+  useEffect(() => {
+    if (selectedId === null) onClose();
+  }, [onClose, selectedId]);
+  return (
+    <ActionBoardItemDetail
+      placement={placement} selected={selected} selectedId={selectedId} selection={selection} onClose={onClose}
+    />
+  );
+}
+
+function ActionBoardItemDetail({
+  placement = "companion", selection, selected, selectedId, initialThreadRef, onClose,
+}: DetailPanelProps & {
+  selected: ActionItem | null;
+  selectedId: string | null;
+  initialThreadRef?: string;
+}) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
   const editRevision = useRef(0);
@@ -736,10 +867,6 @@ export function ActionBoardDetailPanel({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
-  const selected = useMemo(
-    () => items.find((item) => item.id === selectedId) ?? null,
-    [items, selectedId],
-  );
   const { editor, session } = useActionBoardDraft(selection, selected);
   const draft = editor.draft;
   const dirty = isDraftDirty(editor);
@@ -749,17 +876,7 @@ export function ActionBoardDetailPanel({
     [projects],
   );
 
-  useEffect(() => {
-    const refresh = () => setSelectedId(selection.read());
-    refresh();
-    return selection.subscribe(refresh);
-  }, [selection]);
-
   const closeDetail = onClose;
-
-  useEffect(() => {
-    if (selectedId === null) closeDetail();
-  }, [closeDetail, selectedId]);
 
   // A save can settle its own retained draft after navigation. Only the
   // originating visit may display its error or close the visible editor.
@@ -842,7 +959,6 @@ export function ActionBoardDetailPanel({
 
   const finishDelete = useCallback(() => {
     selection.clear();
-    setSelectedId(null);
     closeDetail();
   }, [closeDetail, selection]);
 
@@ -897,6 +1013,8 @@ export function ActionBoardDetailPanel({
 
   return (
     <ActionDetail
+      initialThreadRef={initialThreadRef}
+      placement={placement}
       editing={editing}
       pendingSave={editor.saves.length > 0}
       changingStatus={changingStatus}
@@ -945,7 +1063,7 @@ export function ActionBoardDetailPanel({
  * own in-memory scope per project (route and selection; see
  * `projectTabBoardScope`). It never touches the global selection or params,
  * never opens the detail companion, never navigates and never changes the
- * right slot: its detail opens inline beside the board.
+ * right slot. List rows and board cards expand in place.
  */
 export function ActionBoardProjectView({ projectId, projectName, openItemId = null }: ProjectIntegrationProjectViewProps) {
   const scope = useMemo(() => projectTabBoardScope(projectId), [projectId]);
@@ -990,30 +1108,14 @@ function ProjectTabBoard({
       <div className="lens-board-project-view-toolbar u-row">
         <ActionBoardControls params={params} writeParams={scope.writeParams} lockedProject={lockedProject} />
       </div>
-      <div className="lens-board-project-view-body u-row u-min-h-0 u-flex-1">
-        <div className="lens-board-project-view-board u-min-w-0 u-min-h-0 u-flex-1">
-          <ActionBoard
-            params={params}
-            setParams={scope.writeParams}
-            selection={scope.selection}
-            openDetail={openDetail}
-            lockedProject={lockedProject}
-          />
-        </div>
-        {detailOpen ? (
-          <div
-            className="lens-board-project-view-detail u-min-h-0"
-            onKeyDown={(event) => {
-              // A picker or popover that handled Escape has consumed it.
-              if (event.key !== "Escape" || event.defaultPrevented) return;
-              event.preventDefault();
-              closeDetail();
-            }}
-          >
-            <ActionBoardDetailPanel selection={scope.selection} onClose={closeDetail} />
-          </div>
-        ) : null}
-      </div>
+      <ActionBoard
+        params={params}
+        setParams={scope.writeParams}
+        selection={scope.selection}
+        openDetail={openDetail}
+        tabDetail={{ open: detailOpen, close: closeDetail }}
+        lockedProject={lockedProject}
+      />
     </div>
   );
 }

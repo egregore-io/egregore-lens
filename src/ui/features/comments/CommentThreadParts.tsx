@@ -1,5 +1,7 @@
 import {
+  createContext,
   forwardRef,
+  useContext,
   useEffect,
   useId,
   useImperativeHandle,
@@ -10,14 +12,18 @@ import {
   type Ref,
 } from "react";
 import {
+  CircleCheck,
   CircleHelp,
   CircleSlash,
+  FileClock,
   Info,
   Lock,
+  MessageCircle,
   RadioTower,
   RotateCw,
   Send,
   SquareTerminal,
+  Terminal,
   TriangleAlert,
   UserRound,
   type LucideIcon,
@@ -37,18 +43,23 @@ import {
   TooltipTrigger,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { Chip } from "@/ui/design/patterns";
 import type {
-  CommentDeliveryView,
   CommentEntryView,
+  CommentProvenance,
+  CommentRecipientInput,
   CommentRecipientView,
   CommentSubjectInput,
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
 import {
   KEPT_DRAFT_LABEL,
   NOT_SENT_MARKER,
+  NOT_SENT_TOOLTIP,
   RELAY_PROVENANCE_LABEL,
+  SCRIPT_PROVENANCE_LABEL,
   REPLY_DOOR_PROVENANCE_NOTE,
   REPLY_DOOR_TOOLTIP,
   STORE_DETAILS_LABEL,
@@ -67,7 +78,25 @@ import {
   sendingWords,
   targetStateWord,
 } from "./commentFormat";
-import type { CommentNotice } from "./useCommentThreads";
+import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
+
+/**
+ * Marks density (a narrow side panel): words that repeat what an icon,
+ * avatar or count already shows fold into that mark. Each folded word stays
+ * the mark's accessible text and its hover text; nothing is lost, only drawn
+ * smaller. Off by default.
+ */
+const CommentMarksContext = createContext(false);
+export const CommentMarksProvider = CommentMarksContext.Provider;
+
+export function useCommentMarks(): boolean {
+  return useContext(CommentMarksContext);
+}
+
+/** A word that folds into the mark beside it under marks density. */
+function Word({ children }: { children: ReactNode }) {
+  return useCommentMarks() ? <span className="lens-comments-sr-only">{children}</span> : <>{children}</>;
+}
 
 /** Informational only: it never reads, opens or fetches what it names. */
 export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }) {
@@ -76,6 +105,26 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
       <div className="lens-comments-subject" data-kind="task" aria-label="Comment subject">
         <span className="lens-comments-subject-alias">{subject.alias || "Task"}</span>
         <span className="lens-comments-subject-title">{subject.title || "Untitled task"}</span>
+      </div>
+    );
+  }
+  if (subject.kind === "file") {
+    const placement = subject.placement;
+    return (
+      <div className="lens-comments-subject" data-kind="file" aria-label="Comment subject">
+        <div className="lens-comments-subject-line">
+          <span className="lens-comments-subject-path" title={subject.path}>
+            {subject.path}
+          </span>
+          {placement ? (
+            <span className="lens-comments-subject-range">
+              {lineRangeLabel({ startLine: placement.startLine, endLine: placement.endLine })}
+            </span>
+          ) : null}
+        </div>
+        {placement?.quote ? (
+          <blockquote className="lens-comments-subject-quote">{placement.quote}</blockquote>
+        ) : null}
       </div>
     );
   }
@@ -199,7 +248,7 @@ function CommentExplainButton({
   /** The popover's first line, which labels it. */
   title: string;
   /** Which provenance case the icon stands for (entry rows only). */
-  provenance?: "relay" | "reply_door" | "unrecognised";
+  provenance?: Exclude<CommentProvenance, "local">;
   /** For a caller that must move focus to the button. */
   handleRef?: Ref<ExplainButtonHandle>;
   children?: ReactNode;
@@ -319,7 +368,14 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
  * muted, so a captured recipient's mark never reads as verified authorship.
  * The user gets a neutral user glyph; an unrecognised row a placeholder.
  */
-export function CommentAuthorAvatar({ author }: { author: CommentEntryView["author"] }) {
+export function CommentAuthorAvatar({
+  author,
+  title,
+}: {
+  author: CommentEntryView["author"];
+  /** Hover text, where the avatar stands in for the author's name. */
+  title?: string;
+}) {
   if (author.kind === "agent" || author.kind === "reply_door") {
     return (
       <span
@@ -327,6 +383,7 @@ export function CommentAuthorAvatar({ author }: { author: CommentEntryView["auth
         data-avatar="identicon"
         data-tone={author.kind === "reply_door" ? "muted" : undefined}
         aria-hidden="true"
+        title={title}
       >
         <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
       </span>
@@ -335,16 +392,30 @@ export function CommentAuthorAvatar({ author }: { author: CommentEntryView["auth
   const user = author.kind === "user";
   const Glyph = user ? UserRound : CircleHelp;
   return (
-    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true">
+    <span className="lens-comments-avatar" data-avatar={user ? "user" : "unknown"} aria-hidden="true" title={title}>
       <Glyph aria-hidden="true" className="lens-comments-avatar-glyph" />
     </span>
   );
 }
 
+function authorName(author: CommentEntryView["author"]): string {
+  return author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label;
+}
+
 /** One icon per non-user provenance case, distinct by shape and by name. */
-function CommentProvenanceMark({ author }: { author: CommentEntryView["author"] }) {
-  switch (author.kind) {
-    case "agent":
+function CommentProvenanceMark({ author, provenance }: Pick<CommentEntryView, "author" | "provenance">) {
+  switch (provenance) {
+    case "script":
+      return (
+        <CommentExplainButton
+          icon={Terminal}
+          provenance="script"
+          name={SCRIPT_PROVENANCE_LABEL}
+          tooltip={SCRIPT_PROVENANCE_LABEL}
+          title={SCRIPT_PROVENANCE_LABEL}
+        />
+      );
+    case "relay":
       return (
         <CommentExplainButton
           icon={RadioTower}
@@ -397,25 +468,31 @@ export function CommentEntryRow({
 }) {
   const { author } = entry;
   const kind = author.kind;
+  const marks = useCommentMarks();
+  // Marks: the user's own comments carry their avatar only (an agent keeps
+  // its name beside its identicon); the alias moves into the time's hover.
+  const nameFolds = marks && kind === "user";
   return (
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
         <span className="lens-comments-entry-who">
-          <CommentAuthorAvatar author={author} />
-          <span className="lens-comments-author">
-            {kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : author.label}
+          <CommentAuthorAvatar author={author} title={nameFolds ? authorName(author) : undefined} />
+          <span className={nameFolds ? "lens-comments-author lens-comments-sr-only" : "lens-comments-author"}>
+            {authorName(author)}
           </span>
-          <CommentProvenanceMark author={author} />
+          <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
         <span className="lens-comments-entry-meta">
           <time
             className="lens-comments-time"
             dateTime={isoTime(entry.createdAt)}
-            title={fullTime(entry.createdAt)}
+            title={marks ? `${fullTime(entry.createdAt)} · ${entry.alias}` : fullTime(entry.createdAt)}
           >
             {formatRelativeTime(entry.createdAt)}
           </time>
-          <span className="lens-comments-entry-alias">{entry.alias}</span>
+          <span className={marks ? "lens-comments-entry-alias lens-comments-sr-only" : "lens-comments-entry-alias"}>
+            {entry.alias}
+          </span>
         </span>
       </div>
       <p className="lens-comments-body">{entry.body}</p>
@@ -492,21 +569,57 @@ export function CommentKeptDraft({ text }: { text: string }) {
 
 /** What a host that can send offers on one of the user's comments. */
 export type CommentDeliveryControls = {
+  nameForRecipient: (recipient: CommentRecipientInput) => string;
   /** The target's label while a send is out, else `null`. */
   sendingTo: string | null;
   /** A send's outcome that is not a receipt. */
-  notice: CommentNotice | null;
+  notice: CommentDeliveryIssue | null;
   /** The linked PM and the composer's chosen target, once each. */
   sendTargets: readonly CommentDeliveryTarget[];
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
-  onSend: (target: CommentDeliveryTarget) => void;
-  onRetry: (record: CommentDeliveryView) => void;
+  onDeliver: (request: CommentDeliveryRequest) => void;
 };
 
-/** A record that may be sent again: not accepted, and admitted for a thread recipient. */
-function retryable(record: CommentDeliveryView): boolean {
-  return record.state !== "accepted_by_bus" && record.state !== "not_sent" && record.threadRecipientId !== null;
+function DeliveryIssue({
+  summary,
+  detail,
+  retry,
+}: {
+  summary: string;
+  detail: string;
+  retry: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const marks = useCommentMarks();
+  return (
+    <div className="lens-comments-delivery-row">
+      <span
+        className="lens-comments-delivery-mark"
+        data-tone="warning"
+        title={(marks && detail ? `${summary}: ${detail}` : detail || (marks ? summary : undefined)) || undefined}
+      >
+        <TriangleAlert aria-hidden="true" className="lens-comments-mark-icon" />
+        <Word>{summary}</Word>
+      </span>
+      {retry}
+      {detail && (
+        <Button
+          variant="ghost"
+          size={marks ? "icon-xs" : "xs"}
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          title={marks ? "Details" : undefined}
+          onClick={() => setExpanded((previous) => !previous)}
+        >
+          {marks ? <Info aria-hidden="true" className="lens-comments-mark-icon" /> : null}
+          <Word>Details</Word>
+        </Button>
+      )}
+      {expanded && <span id={detailsId} className="lens-comments-delivery-detail">{detail}</span>}
+    </div>
+  );
 }
 
 /**
@@ -523,6 +636,7 @@ export function CommentDeliveryNote({
   entry: CommentEntryView;
   controls?: CommentDeliveryControls;
 }) {
+  const marks = useCommentMarks();
   if (controls?.sendingTo) {
     return (
       <p className="lens-comments-delivery" role="status">
@@ -530,52 +644,92 @@ export function CommentDeliveryNote({
       </p>
     );
   }
-  const notice = controls?.notice ? <CommentNoticeLine notice={controls.notice} /> : null;
+  const retryButton = (request: CommentDeliveryRequest) => {
+    if (!controls?.canAct) return false;
+    const name = `Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`;
+    return (
+      <Button
+        variant="ghost"
+        size={marks ? "icon-xs" : "xs"}
+        className="lens-comments-delivery-action"
+        aria-label={name}
+        title={marks ? name : undefined}
+        onClick={() => controls.onDeliver(request)}
+      >
+        <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
+        <Word>Retry</Word>
+      </Button>
+    );
+  };
+  const issue = controls?.notice;
+  const retryId = issue?.request.kind === "retry" ? issue.request.threadRecipientId : undefined;
+  // Another view may have recovered the missing receipt since this send failed.
+  const accepted = entry.delivery.some((row) => row.threadRecipientId === retryId && row.state === "accepted_by_bus");
+  const notice = issue && !accepted && (
+    <DeliveryIssue summary={issue.summary} detail={issue.detail} retry={retryButton(issue.request)} />
+  );
   const listed = controls ? entry.delivery.length > 0 : hasRecordedReceipt(entry.delivery);
   if (!listed) {
+    if (notice) return notice;
     return (
-      <>
-        <div className="lens-comments-delivery-row">
-          <p className="lens-comments-delivery">{NOT_SENT_MARKER}</p>
-          {controls?.canAct && controls.sendTargets.map((target) => (
-            <Button
-              key={target.linkId}
-              variant="ghost"
-              size="xs"
-              className="lens-comments-delivery-action"
-              aria-label={`Send ${entry.alias} to ${target.label}`}
-              onClick={() => controls.onSend(target)}
-            >
-              <Send aria-hidden="true" className="lens-comments-mark-icon" />
-              Send to {target.label}
-            </Button>
-          ))}
-        </div>
-        {notice}
-      </>
+      <div className="lens-comments-delivery-row">
+        <span className="lens-comments-delivery-mark" title={NOT_SENT_TOOLTIP}>
+          <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
+          <Word>{NOT_SENT_MARKER}</Word>
+        </span>
+        {controls?.canAct && controls.sendTargets.map((target) => (
+          <Button
+            key={target.linkId}
+            variant="ghost"
+            size="xs"
+            className="lens-comments-delivery-action"
+            aria-label={`Send ${entry.alias} to ${target.label}`}
+            title={marks ? `Send ${entry.alias} to ${target.label}` : undefined}
+            onClick={() => controls.onDeliver({ kind: "target", target })}
+          >
+            <Send aria-hidden="true" className="lens-comments-mark-icon" />
+            {marks ? (
+              <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            ) : null}
+            <Word>Send to {target.label}</Word>
+          </Button>
+        ))}
+      </div>
     );
   }
+  const records = notice ? entry.delivery.filter((record) => record.threadRecipientId !== retryId) : entry.delivery;
   return (
     <>
-      <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
-        {entry.delivery.map((recipient, index) => (
-          <li key={`${recipient.snapshotId}-${index}`} className="lens-comments-delivery-record">
-            <span>{deliveryLine(recipient)}</span>
-            {controls?.canAct && retryable(recipient) ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="lens-comments-delivery-action"
-                aria-label={`Send ${entry.alias} to ${recipient.recipientLabel} again`}
-                onClick={() => controls.onRetry(recipient)}
-              >
-                <RotateCw aria-hidden="true" className="lens-comments-mark-icon" />
-                Retry
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+      {records.length > 0 && (
+        <ul className="lens-comments-delivery" aria-label={`Delivery records for ${entry.alias}`}>
+          {records.map((record) => {
+            const displayLabel = agentDisplayName(record.recipientLabel, record.targetId, record.recipient?.kind)
+              ?? (record.recipient && controls?.nameForRecipient(record.recipient)) ?? "Agent";
+            const retry = record.threadRecipientId !== null && record.state !== "accepted_by_bus" && record.state !== "not_sent"
+              ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId, label: record.recipientLabel, displayLabel })
+              : null;
+            return (
+              <li key={record.snapshotId} className="lens-comments-delivery-record">
+                {record.state === "failed" || record.state === "unknown" ? (
+                  <DeliveryIssue
+                    summary={record.state === "failed" ? "Not sent" : deliveryLine(record, displayLabel)}
+                    detail={record.detail}
+                    retry={retry}
+                  />
+                ) : (
+                  record.state === "accepted_by_bus" ? (
+                    <span className="lens-comments-delivery-sent" title={deliveryLine(record, displayLabel)}>
+                      <span aria-hidden="true">✓</span> {displayLabel}
+                    </span>
+                  ) : (
+                    <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>
+                  )
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {notice}
     </>
   );
@@ -629,20 +783,18 @@ export function CommentRecipientSelection({
   error: string | null;
 }) {
   if (error) {
-    return <p className="lens-comments-recipients">Could not read this thread's recipients.</p>;
+    return <p className="lens-comments-recipients">Could not read this comment thread's recipients.</p>;
   }
   if (!recipients.length) return null;
   return (
-    <p className="lens-comments-recipients">
-      <span className="lens-comments-recipients-label">Selected for this thread:</span>{" "}
-      {recipients.map((recipient, index) => (
-        <span key={recipient.id} className="lens-comments-recipient">
-          {index ? ", " : ""}
+    <div className="lens-comments-recipients" role="group" aria-label="Selected recipients">
+      {recipients.map((recipient) => (
+        <Chip key={recipient.id} title={recipient.targetId}>
+          <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
           {recipient.label}
-          {recipient.kind ? ` (${recipient.kind})` : ""}
-        </span>
+        </Chip>
       ))}
-    </p>
+    </div>
   );
 }
 
@@ -651,6 +803,8 @@ export type CommentComposerProps = {
   sendLabel: string;
   /** Compact presentation names the recipient on the action itself. */
   sendText?: string;
+  /** A mark drawn before `sendText` (where it goes). */
+  sendMark?: ReactNode;
   placeholder?: string;
   value: string;
   busy: boolean;
@@ -666,9 +820,10 @@ export type CommentComposerProps = {
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
+    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
     ref,
   ) {
+    const marks = useCommentMarks();
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
@@ -695,13 +850,24 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
             </Button>
           ) : null}
           {!sendText && target}
-          <Button size="xs" variant={sendText ? "primary" : "default"} disabled={!canSend} aria-label={sendLabel} onClick={onSend}>
+          <Button
+            size="xs"
+            variant={sendText ? "primary" : "default"}
+            disabled={!canSend}
+            aria-label={sendLabel}
+            title={marks ? sendLabel : undefined}
+            onClick={onSend}
+          >
+            {sendMark}
             {sendText ?? "Send"}
           </Button>
           {sendText && target}
+          {/* Marks: why there is no agent to send to is the icon's hover text. */}
+          {note && marks ? <CommentHintMark icon={CircleSlash} label={note} /> : null}
         </div>
-        {note ? <p className="lens-comments-hint">{note}</p> : null}
-        <p className="lens-comments-ack" role="status" aria-live="polite">
+        {note && !marks ? <p className="lens-comments-hint">{note}</p> : null}
+        {/* Marks: the saved comment shows in its thread; this line is spoken, not drawn. */}
+        <p className={marks ? "lens-comments-ack lens-comments-sr-only" : "lens-comments-ack"} role="status" aria-live="polite">
           {acknowledgement ?? ""}
         </p>
       </div>
@@ -716,7 +882,7 @@ export function CommentEntryList({
   entries: readonly CommentEntryView[];
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
 }) {
-  if (!entries.length) return <p className="lens-comments-empty">No comments in this thread yet.</p>;
+  if (!entries.length) return <p className="lens-comments-empty">No comments in this comment thread yet.</p>;
   return (
     <ol className="lens-comments-entries">
       {entries.map((entry) => (
@@ -746,6 +912,8 @@ export function CommentThreadCard({
   earlier,
   entryDelivery,
   preview = false,
+  initiallyExpanded = false,
+  previewActions,
 }: {
   thread: CommentThreadView;
   entries: readonly CommentEntryView[];
@@ -758,15 +926,19 @@ export function CommentThreadCard({
   /** The host's delivery line for each of the user's comments. */
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
   preview?: boolean;
+  initiallyExpanded?: boolean;
+  previewActions?: ReactNode;
 }) {
+  const marks = useCommentMarks();
+  // Marks: the folded summary already shows the state and the count.
   const head = (
     <div className="lens-comments-thread-head">
-      <CopyAlias alias={thread.alias} what="thread" />
-      <span className="lens-comments-state" data-state={thread.state}>
+      <CopyAlias alias={thread.alias} what="comment thread" />
+      <span className={marks ? "lens-comments-sr-only" : "lens-comments-state"} data-state={thread.state}>
         {thread.state === "open" ? "Open" : "Closed"}
       </span>
       {thread.title ? <span className="lens-comments-thread-title">{thread.title}</span> : null}
-      <span className="lens-comments-count">{commentCountLabel(thread.entryCount)}</span>
+      <span className={marks ? "lens-comments-sr-only" : "lens-comments-count"}>{commentCountLabel(thread.entryCount)}</span>
       <span className="lens-comments-thread-actions">{actions}</span>
     </div>
   );
@@ -781,16 +953,39 @@ export function CommentThreadCard({
   if (preview) {
     const latest = entries.at(-1);
     return (
-      <article className="lens-comments-discussion-thread" aria-label={`Thread ${thread.alias}`}>
+      <article className="lens-comments-discussion-thread" aria-label={`Comment thread ${thread.alias}`}>
         <Disclosure
           className="lens-comments-fold lens-comments-preview"
-          defaultOpen={false}
-          label={<>
+          defaultOpen={initiallyExpanded}
+          label={marks ? (
+            <>
+              <span className="lens-comments-state lens-comments-preview-count" title={commentCountLabel(thread.entryCount)}>
+                <MessageCircle aria-hidden="true" className="lens-comments-mark-icon" />
+                <span className="lens-comments-sr-only">Discuss · </span>
+                {thread.entryCount}
+              </span>
+              {thread.state === "closed" && (
+                <span className="lens-comments-preview-closed" data-state="closed" title="Closed">
+                  <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
+                  <span className="lens-comments-sr-only">Closed</span>
+                </span>
+              )}
+              {latest && <>
+                <CommentAuthorAvatar
+                  author={latest.author}
+                  title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : authorName(latest.author)}
+                />
+                <span className="lens-comments-sr-only">{authorName(latest.author)}</span>
+                <span className="lens-comments-preview-text" title={latest.body}>{latest.body}</span>
+              </>}
+            </>
+          ) : <>
             <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
+            {thread.state === "closed" && <span className="lens-comments-state" data-state="closed">Closed</span>}
             {latest && <>
               <span className="lens-comments-preview-author"
                 title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
-                {latest.author.kind === "unrecognised" ? UNKNOWN_AUTHOR_NAME : latest.author.label}
+                {authorName(latest.author)}
               </span>
               <span className="lens-comments-preview-text">{latest.body}</span>
             </>}
@@ -799,6 +994,7 @@ export function CommentThreadCard({
           {head}
           {body}
         </Disclosure>
+        {previewActions && <span className="lens-comments-preview-actions">{previewActions}</span>}
         {feedback}
         {composer}
       </article>
@@ -806,7 +1002,7 @@ export function CommentThreadCard({
   }
   if (thread.state === "closed") {
     return (
-      <article className="lens-comments-thread" data-state="closed" aria-label={`Thread ${thread.alias}`}>
+      <article className="lens-comments-thread" data-state="closed" aria-label={`Comment thread ${thread.alias}`}>
         <Disclosure
           className="lens-comments-fold"
           defaultOpen={false}
@@ -822,7 +1018,7 @@ export function CommentThreadCard({
     );
   }
   return (
-    <article className="lens-comments-thread" data-state="open" aria-label={`Thread ${thread.alias}`}>
+    <article className="lens-comments-thread" data-state="open" aria-label={`Comment thread ${thread.alias}`}>
       {head}
       {body}
       {feedback}

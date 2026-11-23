@@ -470,7 +470,7 @@ describe("Nexus conversation surface registration", () => {
         updateParams={() => {}}
       />,
     );
-    await waitFor(() => expect(screen.getByText("◇ 2 members")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Members (2)" })).toBeTruthy());
 
     // The bound factory resolves through the activated plugin's own store.
     const handle = conversation!.header!(instance({ mode: "thread", target: "general" }));

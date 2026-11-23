@@ -941,7 +941,7 @@ describe("ComposerInput image attachments", () => {
     ).toEqual(["codex", "claude-code", "openrouter"]);
   });
 
-  it("uses a chat-scoped catalog without falling back globally and keeps it selectable in flight", async () => {
+  it("keeps a writable scoped catalog selectable in flight and passes the opaque model ID", async () => {
     chatState.inFlight = true;
     const listModelGroups = vi.fn(async () => [
       {
@@ -970,8 +970,9 @@ describe("ComposerInput image attachments", () => {
         ...base.addOns,
         profile: {
           ...profile,
-          activeModel: null,
+          activeModel: { provider: "opaque/current", reasoningEffort: "auto" },
           activeProfile: null,
+          presentation: { label: "Current Model", title: "Configured Current Model.", readOnly: false },
           listModelGroups,
           setModel,
         },
@@ -979,7 +980,7 @@ describe("ComposerInput image attachments", () => {
     });
     renderComposerWithContract(contract);
 
-    const trigger = screen.getByTitle("No model selected. Click to pick one.");
+    const trigger = screen.getByText("Current Model").closest("button")!;
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     fireEvent.click(trigger);
 

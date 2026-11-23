@@ -23,7 +23,7 @@ def _args(**overrides) -> NexusDmAgentArgs:
     values = {
         "agentId": "a_triage",
         "name": "triage",
-        "message": "[lens] Comment on T-1 · Fix it\nTH-1#1 from User:\nCheck this",
+        "message": '{"type":"message-thread","source":"action-board","payload":{"id":"T-1/TH-1","type":"task","seq":0,"content":"Check this"}}',
         "idempotencyKey": "lens-comment:snap1",
         "expectedGatewayUrl": GATEWAY,
     }
@@ -144,3 +144,43 @@ def test_dm_agent_is_registered_as_a_plugin_command():
     except Exception:  # noqa: BLE001 - only the registration list matters here
         pass
     assert "dm_agent" in registered
+
+
+@pytest.mark.asyncio
+async def test_fleet_message_notification_does_not_fetch_or_file_comment_replies(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    backend = _backend(monkeypatch)
+    receive = AsyncMock()
+    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
+    listener = Mock()
+    monkeypatch.setattr(backend_module, "TopicEventReader", listener)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader",
+                        backend_module.NexusBackend._ensure_fleet_reader.__get__(backend))
+    reads = []
+
+    def gateway(request):
+        reads.append(request.url.path)
+        return httpx.Response(200, json={"members": []})
+
+    _mock_async_client(monkeypatch, gateway)
+    app = SimpleNamespace(emit=Mock())
+    await backend.members(backend_module.NexusEmptyArgs(), app)
+    _, _, topics, emit = listener.call_args.args
+    assert not any(topic.startswith("sys.dm.") for topic in topics)
+    event = {"kind": "message", "messageId": "msg"}
+    await emit(event)
+    assert reads == ["/api/v1/members"]
+    receive.assert_not_awaited()
+    app.emit.assert_called_with(backend_module.FLEET_EVENT, event)
+
+
+def test_gateway_move_after_resolving_the_link_never_dispatches_the_dm(monkeypatch, tmp_path):
+    from lens_nexus_plugin.tests.test_backend_routes import _thread_fence_backend
+
+    backend, state, requests = _thread_fence_backend(monkeypatch, tmp_path)
+    args = _args(expectedGatewayUrl=state["gateway"])
+    state["on_resolve"][2] = "gateway"
+    assert _run(backend.dm_agent(args, object())).status == "refused"
+    assert requests == []

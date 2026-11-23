@@ -122,6 +122,26 @@ describe("useProjectCommentDelivery", () => {
     expect(result.current!.targets[0]).toMatchObject({ label: "stored-t", state: "unavailable" });
   });
 
+  it("falls back to the stored link label when the Fleet gives the raw target id as a name", async () => {
+    registry.integrations = [provider(undefined, undefined, (links) =>
+      links.map((item) => ({ linkId: item.id, label: item.target_id, state: "online" as const })),
+    ).entry];
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    expect(result.current!.targets[0].label).toBe("stored-t");
+  });
+
+  it("can name a selected agent from its exact stored link while its provider is absent", async () => {
+    runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t")] });
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.loading).toBe(false));
+    const recipient = { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_t" };
+    expect(result.current!.targets).toEqual([]);
+    expect(result.current!.storedRecipientLabel?.(recipient)).toBe("stored-t");
+    expect(result.current!.storedRecipientLabel?.({ ...recipient, source: "another-gateway" })).toBeNull();
+  });
+
   it("preselects the assignee only by its exact agent id, never by a name", async () => {
     registry.integrations = [provider().entry];
     runtimeStub.get.mockResolvedValue({ project: { id: "p1" }, runtime_links: [link("t"), link("b")] });

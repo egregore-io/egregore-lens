@@ -249,6 +249,8 @@ describe("comments runtime domain", () => {
   it("routes the comments runtime namespace to the comments wires", async () => {
     const comments = createTauriPythonRuntime().comments;
 
+    await comments.getReplyStatus();
+    await comments.latestEntryId();
     await comments.listTaskSummaries(["a", "b"]);
     await comments.listThreads({ project_id: "p" });
     await comments.listEntries("thread-1");
@@ -263,6 +265,8 @@ describe("comments runtime domain", () => {
     await comments.recordReceipt("snap-1", { state: "unknown", detail: "No answer" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "comments.reply_status",
+      "comments.latest_entry_id",
       "comments.task_summaries",
       "comments.threads_list",
       "comments.entries_list",

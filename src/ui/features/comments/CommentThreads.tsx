@@ -74,13 +74,13 @@ export type CommentThreadsProps = {
   /** Discussion alias to expand and select when this panel opens. */
   initialThreadRef?: string;
   /**
-   * Show only these of the subject's threads (a file reader shows one block's
+   * Show only these of the subject's threads (the Files reader shows one section's
    * threads of a file). The new-thread composer opens when none is shown.
    */
   threadFilter?: (thread: CommentThreadView) => boolean;
   /**
    * Keeps drafts, the selected reply thread and an open new-thread composer
-   * apart for parts of one subject (one block of a file), without a remount.
+   * apart for parts of one subject (one section of a file), without a remount.
    */
   scope?: string;
 };

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, Pencil, Plus, Search, X } from "lucide-react";
+import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -290,6 +290,18 @@ export function FileViewer({
                 viewMode={activeMode}
                 onViewModeChange={setActiveViewMode}
               />
+            ) : null}
+            {!versionPreview && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+              <IconButton
+                aria-label="Changes to this commented file"
+                className="file-preview-mode-toggle"
+                onClick={() => fileComments.onFocus({ kind: "changes", path: file.path })}
+                title="Changes to this commented file"
+                type="button"
+                variant="ghost"
+              >
+                <History className="file-preview-mode-glyph" />
+              </IconButton>
             ) : null}
             {!versionPreview && !fileEditing.editing ? (
               <IconButton
@@ -604,7 +616,7 @@ function MarkdownFilePreview({
         readOnly={comments.readOnly}
         scrollClassName="markdown-file-preview markdown-body"
       >
-        <SourceMappedMarkdown contents={contents} />
+        <SourceMappedMarkdown markdown={contents} />
       </FileCommentMarks>
     );
   }

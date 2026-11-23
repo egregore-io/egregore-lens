@@ -1,7 +1,7 @@
 // The file reader's comment margin (C40 port views only): a mark with a
-// count beside each rendered block that has comments, an add mark on the
-// block under the pointer, and the active block's faint highlight. Marks are
-// absolutely placed in the reader's right gutter, so they never move the
+// count beside each rendered section that has comments, an add mark on the
+// section under the pointer, and the active section's faint highlight. Marks
+// are absolutely placed in the reader's right gutter, so they never move the
 // document. Clicking one asks the host to open the thread beside the file.
 import "./file-comments.css";
 import {
@@ -25,6 +25,7 @@ import {
   SOURCE_START_ATTRIBUTE,
   blockForLine,
   blockKey,
+  blockName,
   blockPlacement,
   lineLabel,
   readSourceBlock,
@@ -35,10 +36,10 @@ import {
 } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
-/** A rendered block with where it sits in the document. */
+/** A rendered section with where it sits in the document. */
 type MeasuredBlock = SourceBlock & { key: string; top: number; height: number };
 
-/** Selected words inside one block, and where the selection ends. */
+/** Selected words inside one section, and where the selection ends. */
 type PendingSelection = { block: SourceBlock; text: string; top: number; left: number };
 
 export const SAVED_HIGHLIGHT = "lens-file-comment";
@@ -48,24 +49,6 @@ function sourceElement(node: Node, content: Element): Element | null {
   const element = node instanceof Element ? node : node.parentElement;
   const found = element?.closest(SOURCE_BLOCK_SELECTOR) ?? null;
   return found && content.contains(found) ? found : null;
-}
-
-const BLOCK_NAMES: Record<SourceBlock["kind"], string> = {
-  paragraph: "paragraph",
-  heading: "heading",
-  list: "list",
-  table: "table",
-  code: "code block",
-  image: "image",
-  blockquote: "quote",
-  html: "block",
-  rule: "divider",
-  math: "formula",
-  block: "block",
-};
-
-export function blockName(kind: SourceBlock["kind"]): string {
-  return BLOCK_NAMES[kind] ?? "block";
 }
 
 function sameLayout(a: readonly MeasuredBlock[], b: readonly MeasuredBlock[]): boolean {
@@ -112,10 +95,10 @@ export function FileCommentMarks({
     const origin = content.getBoundingClientRect();
     const next: MeasuredBlock[] = [];
     for (const element of content.querySelectorAll(SOURCE_BLOCK_SELECTOR)) {
-      const block = readSourceBlock(element);
-      if (!block) continue;
+      const span = readSourceBlock(element);
+      if (!span) continue;
       const rect = element.getBoundingClientRect();
-      next.push({ ...block, key: blockKey(block), top: rect.top - origin.top, height: rect.height });
+      next.push({ ...span, key: blockKey(span), top: rect.top - origin.top, height: rect.height });
     }
     setLayout((previous) => (sameLayout(previous, next) ? previous : next));
   }, []);
@@ -132,7 +115,7 @@ export function FileCommentMarks({
     return () => observer.disconnect();
   }, [measure]);
 
-  // A comment belongs to the block its text is in now.
+  // A comment belongs to the section its text is in now.
   const byBlock = useMemo(() => {
     const groups = new Map<string, FileCommentMark[]>();
     for (const mark of marks) {
@@ -151,7 +134,7 @@ export function FileCommentMarks({
   );
 
   // After the text changed, keep the open panel on the same block: follow
-  // its thread, else the block with the same lines' text.
+  // its thread, else the section with the same lines' text.
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
@@ -164,11 +147,11 @@ export function FileCommentMarks({
       if (!home) return;
       const span = { start: home.start, end: home.end, kind: home.kind };
       onFocus({
-        kind: "block", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias: current.threadAlias,
+        kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias: current.threadAlias,
       });
       return;
     }
-    if (current.kind !== "block") return;
+    if (current.kind !== "place") return;
     const sameSpan = layout.find((block) => block.start === current.block.start && block.end === current.block.end);
     const sameBlocks = current.blocks.length === blocks.length
       && current.blocks.every((block, index) => block.start === blocks[index].start && block.end === blocks[index].end);
@@ -186,7 +169,7 @@ export function FileCommentMarks({
 
   const open = (block: MeasuredBlock, threadAlias?: string) => {
     const span = { start: block.start, end: block.end, kind: block.kind };
-    onFocus({ kind: "block", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias });
+    onFocus({ kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias });
   };
 
   // Highlighted words stay highlighted: every open, located comment with a
@@ -208,8 +191,8 @@ export function FileCommentMarks({
       if (home && range) found.push({ range, block: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
-    const pendingQuote = focus?.kind === "block" && focus.path === path ? focus.placement.quote : undefined;
-    const pendingElement = pendingQuote && focus?.kind === "block" ? elementFor(focus.block) : null;
+    const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
+    const pendingElement = pendingQuote && focus?.kind === "place" ? elementFor(focus.block) : null;
     const pending = pendingElement && pendingQuote ? findTextRange(pendingElement, pendingQuote) : null;
     const clearSaved = paintHighlight(SAVED_HIGHLIGHT, found.map((entry) => entry.range));
     const clearPending = paintHighlight(PENDING_HIGHLIGHT, pending ? [pending] : []);
@@ -219,10 +202,10 @@ export function FileCommentMarks({
     };
   }, [contents, focus, layout, marks, path]);
 
-  // Opening a comment keeps its block in view while the panel takes its room.
+  // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (focus?.kind !== "block" || focus.path !== path) {
+    if (focus?.kind !== "place" || focus.path !== path) {
       shown.current = null;
       return;
     }
@@ -236,7 +219,7 @@ export function FileCommentMarks({
     return () => window.clearTimeout(timer);
   }, [focus, path]);
 
-  // Selected words inside one block offer a Comment button beside them.
+  // Selected words inside one section offer a Comment button beside them.
   const [selection, setSelection] = useState<PendingSelection | null>(null);
   const readSelection = useCallback(() => {
     const content = contentRef.current;
@@ -248,18 +231,18 @@ export function FileCommentMarks({
     const range = selected.getRangeAt(0);
     const start = sourceElement(range.startContainer, content);
     const end = sourceElement(range.endContainer, content);
-    const block = start && start === end ? readSourceBlock(start) : null;
+    const span = start && start === end ? readSourceBlock(start) : null;
     const text = selected.toString().trim();
-    if (!start || !block || !text) {
+    if (!start || !span || !text) {
       setSelection(null);
       return;
     }
-    // Where the selection ends (its block when a range cannot be measured).
+    // Where the selection ends (its section when a range cannot be measured).
     const rect = typeof range.getBoundingClientRect === "function"
       ? range.getBoundingClientRect()
       : start.getBoundingClientRect();
     const origin = content.getBoundingClientRect();
-    setSelection({ block, text, top: rect.top - origin.top, left: rect.right - origin.left });
+    setSelection({ block: span, text, top: rect.top - origin.top, left: rect.right - origin.left });
   }, []);
   useEffect(() => {
     const collapse = () => {
@@ -272,7 +255,7 @@ export function FileCommentMarks({
   const commentOnSelection = () => {
     if (!selection) return;
     onFocus({
-      kind: "block", path, block: selection.block, blocks,
+      kind: "place", path, block: selection.block, blocks,
       placement: selectionPlacement(lines, selection.block, selection.text),
     });
     window.getSelection()?.removeAllRanges();
@@ -304,7 +287,7 @@ export function FileCommentMarks({
     setHovered(under?.key ?? null);
   };
 
-  const active = focus?.kind === "block" && focus.path === path
+  const active = focus?.kind === "place" && focus.path === path
     ? layout.find((block) => block.start === focus.block.start && block.end === focus.block.end) ?? null
     : null;
 

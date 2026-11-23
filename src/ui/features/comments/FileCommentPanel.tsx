@@ -1,12 +1,14 @@
-// The file reader's comment panel, beside the document: one block's (or one
-// highlight's) threads through the shared CommentThreads component, plus a
-// line for each comment whose text moved on. Delivery is the host's.
+// The file reader's comment panel, beside the document: the threads of one
+// rendered section (or one highlight) through the shared CommentThreads
+// component, plus a line for each comment whose text moved on. Delivery is
+// the host's.
 import "./file-comments.css";
 import { useCallback } from "react";
 import {
   Code2,
   FileText,
   Heading,
+  History,
   Image as ImageIcon,
   List,
   Quote,
@@ -20,9 +22,9 @@ import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
-import { blockName } from "./FileCommentMarks";
 import {
   blockKey,
+  blockName,
   lineLabel,
   threadInBlock,
   type FileCommentFocus,
@@ -41,7 +43,7 @@ const BLOCK_ICONS: Partial<Record<SourceBlock["kind"], LucideIcon>> = {
 };
 
 export type FileCommentPanelProps = {
-  focus: Extract<FileCommentFocus, { kind: "block" }>;
+  focus: Extract<FileCommentFocus, { kind: "place" }>;
   marks: readonly FileCommentMark[];
   port?: CommentsPort | null;
   delivery?: CommentDelivery | null;
@@ -70,9 +72,18 @@ export function FileCommentPanel({ focus, marks, port, delivery, onClose, onFocu
           <span className="lens-file-comment-panel-kind">{blockName(block.kind)}</span>
         )}
         <IconButton
+          aria-label="Changes to this file"
+          title="Changes to this file"
+          className="lens-file-comment-panel-close"
+          variant="ghost"
+          onClick={() => onFocus({ kind: "changes", path })}
+        >
+          <History aria-hidden="true" />
+        </IconButton>
+        <IconButton
           aria-label="Close comments"
           title="Close comments"
-          className="lens-file-comment-panel-close"
+          className="lens-file-comment-panel-action"
           variant="ghost"
           onClick={onClose}
         >

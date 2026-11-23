@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The reader's comment margin: a counted mark beside a block with comments,
+// The reader's comment margin: a counted mark beside a section with comments,
 // an add mark on every other block, and both open the panel at the right
 // lines (crit's placement). jsdom has no layout, so positions are not tested
 // here; the running app is.
@@ -35,7 +35,7 @@ function Doc() {
 afterEach(cleanup);
 
 describe("file comment margin", () => {
-  it("shows a counted mark for a commented block and add marks elsewhere", () => {
+  it("shows a counted mark for a commented section and add marks elsewhere", () => {
     const marks: FileCommentMark[] = [
       { thread: thread("TH-1", 5), latest: null },
       { thread: thread("TH-2", 6), latest: null },
@@ -53,7 +53,7 @@ describe("file comment margin", () => {
     expect(screen.queryByRole("button", { name: /Comment on this table/ })).toBeNull();
   });
 
-  it("opens the panel on a block's lines, or on the mark's first open thread", () => {
+  it("opens the panel on a section's lines, or on the mark's first open thread", () => {
     const onFocus = vi.fn();
     render(
       <FileCommentMarks
@@ -68,7 +68,7 @@ describe("file comment margin", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Comment on this paragraph (L3)" }));
     expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
-      kind: "block",
+      kind: "place",
       path: PATH,
       block: { start: 3, end: 3, kind: "paragraph" },
       placement: { startLine: 3, endLine: 3, block: "paragraph", anchor: "Why we ship." },
@@ -81,7 +81,7 @@ describe("file comment margin", () => {
     }));
   });
 
-  it("offers a Comment button for words selected in one block and places the highlight on their lines", async () => {
+  it("offers a Comment button for words selected in one section and places the highlight on their lines", async () => {
     const onFocus = vi.fn();
     const { container } = render(
       <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={onFocus}>

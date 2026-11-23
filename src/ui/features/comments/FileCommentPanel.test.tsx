@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The panel beside the file: one block's threads through the shared
+// The panel beside the file: one section's threads through the shared
 // CommentThreads (real port, real runtime bindings; only the backend behind
 // `window.lensElectron` is fake), and a new comment placed on that block.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -32,9 +32,9 @@ async function fileThread(startLine: number, endLine: number, body: string) {
   return thread;
 }
 
-function focusOn(block: (typeof BLOCKS)[number]): Extract<FileCommentFocus, { kind: "block" }> {
+function focusOn(block: (typeof BLOCKS)[number]): Extract<FileCommentFocus, { kind: "place" }> {
   return {
-    kind: "block", path: PATH, block, blocks: BLOCKS,
+    kind: "place", path: PATH, block, blocks: BLOCKS,
     placement: { startLine: block.start, endLine: block.end, block: block.kind, anchor: "| A | B |" },
   };
 }
@@ -57,7 +57,7 @@ afterEach(async () => {
 });
 
 describe("file comment panel", () => {
-  it("shows only the block's threads and places a new one on the block's lines", async () => {
+  it("shows only the section's threads and places a new one on its lines", async () => {
     await fileThread(3, 3, "About the paragraph");
     await fileThread(6, 6, "About the table");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
@@ -79,7 +79,7 @@ describe("file comment panel", () => {
     });
   });
 
-  it("starts with a composer when the block has no thread yet", async () => {
+  it("starts with a composer when the section has no thread yet", async () => {
     await fileThread(3, 3, "About the paragraph");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     render(<FileCommentPanel focus={focusOn(BLOCKS[0])} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);

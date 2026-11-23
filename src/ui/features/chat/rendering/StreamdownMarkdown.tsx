@@ -16,7 +16,7 @@ export type StreamdownMarkdownProps = {
   plugins?: ComponentProps<typeof Streamdown>["plugins"];
   /** `false` for complete documents: no incomplete-markdown repair, so blocks are the source verbatim. */
   parseIncompleteMarkdown?: boolean;
-  /** Wraps each rendered block (a file reader maps blocks to source lines). */
+  /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
 };
 

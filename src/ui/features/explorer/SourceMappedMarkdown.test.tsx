@@ -41,13 +41,13 @@ const EXPECTED = [
 afterEach(cleanup);
 
 describe("source-mapped Markdown", () => {
-  it("maps every block to its 1-based source lines and kind", () => {
+  it("maps every section to its 1-based source lines and kind", () => {
     const spans = markdownSourceSpans(DOC).filter((span) => span !== null);
     expect(spans.map((span) => [String(span.start), String(span.end), span.kind])).toEqual(EXPECTED);
   });
 
   it("marks the rendered blocks with those lines", async () => {
-    const { container } = render(<SourceMappedMarkdown contents={DOC} />);
+    const { container } = render(<SourceMappedMarkdown markdown={DOC} />);
     await waitFor(() => expect(container.querySelectorAll("[data-source-start]").length).toBe(EXPECTED.length));
     const marked = [...container.querySelectorAll("[data-source-start]")].map((element) => [
       element.getAttribute("data-source-start"),

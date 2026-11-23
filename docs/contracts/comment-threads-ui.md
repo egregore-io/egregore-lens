@@ -682,7 +682,10 @@ this window.", "No agent is linked to this project yet."
   opens and every 3 s while visible with comments; a change reloads the shown
   text. Delivery is the project whose linked folder holds the file
   (`useProjectCommentDelivery`); a file outside every project folder is
-  saved here only.
+  saved here only. `FileChangeLog` (the same side pane, opened from the
+  reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
+  lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
+  chip per comment the change moved, edited or drifted that opens it.
 
 ## Known limits
 

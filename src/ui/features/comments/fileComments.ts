@@ -29,7 +29,7 @@ export type SourceBlock = { start: number; end: number; kind: CommentFileBlockKi
 
 export type FileCommentFocus =
   | {
-      kind: "block";
+      kind: "place";
       path: string;
       block: SourceBlock;
       /** The rendered blocks at the time, so threads map to blocks the same way. */
@@ -42,6 +42,25 @@ export type FileCommentFocus =
   | { kind: "changes"; path: string; changeAlias?: string }
   /** Open this thread's block (resolved by the margin, which knows the blocks). */
   | { kind: "thread"; path: string; threadAlias: string };
+
+const BLOCK_NAMES: Record<SourceBlock["kind"], string> = {
+  paragraph: "paragraph",
+  heading: "heading",
+  list: "list",
+  table: "table",
+  code: "code block",
+  image: "image",
+  blockquote: "quote",
+  html: "block",
+  rule: "divider",
+  math: "formula",
+  block: "block",
+};
+
+/** What the reader calls a rendered section of this kind. */
+export function blockName(kind: SourceBlock["kind"]): string {
+  return BLOCK_NAMES[kind] ?? "block";
+}
 
 export function blockKey(block: Pick<SourceBlock, "start" | "end">): string {
   return `${block.start}-${block.end}`;

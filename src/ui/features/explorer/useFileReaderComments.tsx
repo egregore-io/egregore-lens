@@ -8,6 +8,7 @@ import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import {
+  FileChangeLog,
   FileCommentPanel,
   useFileComments,
   type FileCommentFocus,
@@ -51,7 +52,7 @@ export function useFileReaderComments({
     [comments.marks, focus, path],
   );
   const current = focus && focus.path === path ? focus : null;
-  const panel = current?.kind === "block" ? (
+  const panel = current?.kind === "place" ? (
     <FileCommentPanel
       focus={current}
       marks={comments.marks}
@@ -59,6 +60,14 @@ export function useFileReaderComments({
       delivery={delivery}
       onClose={close}
       onFocus={setFocus}
+    />
+  ) : current?.kind === "changes" ? (
+    <FileChangeLog
+      path={current.path}
+      port={port}
+      focusAlias={current.changeAlias}
+      onClose={close}
+      onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
   ) : null;
   return { margin, panel, close };

@@ -48,6 +48,28 @@ function messageMetadata(
   };
 }
 
+describe("ChannelMessageTurn quotes", () => {
+  it("draws a post's leading quotes as quote cards above its text", () => {
+    const view = render(
+      <ChannelMessageTurn
+        content={[
+          "> Quoting faye in #core-leads, 2026-11-23 06:02 UTC, message m_1:",
+          "> route is green",
+          "",
+          "ship it",
+        ].join("\n")}
+        role="user"
+        metadata={messageMetadata()}
+      />,
+    );
+    const card = view.container.querySelector("figure.lens-chat-quote");
+    expect(card?.querySelector("figcaption")?.textContent).toContain("faye");
+    expect(card?.querySelector("blockquote")?.textContent).toBe("route is green");
+    expect(view.container.textContent).not.toContain("Quoting faye");
+    expect(view.container.textContent).toContain("ship it");
+  });
+});
+
 describe("ChannelMessageTurn social layer", () => {
   it("uses the shared identicon for channel authors", () => {
     render(

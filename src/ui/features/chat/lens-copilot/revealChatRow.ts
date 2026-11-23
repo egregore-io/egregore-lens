@@ -16,10 +16,15 @@ export function createChatRowReveal() {
   };
 }
 
-export const ChatRowRevealContext = createContext<ReturnType<typeof createChatRowReveal>>({
+export type ChatRowReveal = ReturnType<typeof createChatRowReveal>;
+
+/** What a transcript reads when no pane owns reveal requests: nothing moves. */
+export const INERT_CHAT_ROW_REVEAL: ChatRowReveal = {
   reveal() {},
   subscribe: () => () => {},
-});
+};
+
+export const ChatRowRevealContext = createContext<ChatRowReveal>(INERT_CHAT_ROW_REVEAL);
 
 export function useChatRowReveal() {
   return useContext(ChatRowRevealContext);

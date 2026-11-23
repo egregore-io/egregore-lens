@@ -1,0 +1,237 @@
+// Chat quotes: words taken from a transcript message into the chat bar, sent
+// ahead of the user's own message with who said them, when and where.
+//
+// The wire form is plain Markdown so every recipient (a model, a person
+// reading raw history, a harness that knows nothing of Lens) reads it the
+// same way: one blockquote per quote whose first line is a compact
+// attribution, then a blank line, then the user's message.
+//
+//   > Quoting fink in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:
+//   > the stall is a queue deadlock on same-second sends
+//
+//   can you check that?
+//
+// Lens renders those leading blocks back as quote cards (parseQuotedMessage).
+import type { ChatStreamRow } from "@/lib/types";
+import { stripNexusAttachmentBlock } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
+
+/** Where the quoted words were said, when that is not the chat itself. */
+export type ChatQuotePlace =
+  | { kind: "channel"; name: string }
+  | { kind: "dm"; peer: string }
+  | { kind: "comment-thread"; id: string };
+
+/** A quote waiting in the chat bar. */
+export type ChatQuote = {
+  /** Local identity of this chip. */
+  id: string;
+  /** The transcript row the words came from. */
+  rowId: string;
+  /** The full quoted text (the chip shows an excerpt). */
+  text: string;
+  author: string;
+  authorKind: "human" | "agent";
+  timestamp: number | null;
+  /** The message id a recipient can look up (the bus id when there is one). */
+  messageId: string | null;
+  where: ChatQuotePlace | null;
+};
+
+/** A quote read back out of a sent message. */
+export type ParsedChatQuote = {
+  author: string;
+  text: string;
+  timestamp: number | null;
+  messageId: string | null;
+  where: ChatQuotePlace | null;
+};
+
+const QUOTE_PREFIX = "Quoting ";
+const HEADER = /^> ?Quoting (.+):\s*$/;
+const MESSAGE_SUFFIX = /, message (\S+)$/;
+const TIME_SUFFIX = /, (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC$/;
+const PLACE_SUFFIX = / in (?:#(\S+)|DM with (\S+)|comment thread (\S+))$/;
+
+function placeWords(where: ChatQuotePlace): string {
+  switch (where.kind) {
+    case "channel":
+      return `#${where.name.replace(/^#/, "")}`;
+    case "dm":
+      return `DM with ${where.peer}`;
+    case "comment-thread":
+      return `comment thread ${where.id}`;
+  }
+}
+
+function utcMinute(timestamp: number | null): string | null {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+  const iso = new Date(timestamp).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+/** The attribution line of one quote, without the blockquote marker. */
+export function quoteAttribution(quote: Omit<ChatQuote, "id" | "rowId" | "text" | "authorKind">): string {
+  let line = `${QUOTE_PREFIX}${quote.author}`;
+  if (quote.where) line += ` in ${placeWords(quote.where)}`;
+  const when = utcMinute(quote.timestamp);
+  if (when) line += `, ${when}`;
+  if (quote.messageId) line += `, message ${quote.messageId}`;
+  return `${line}:`;
+}
+
+function quoteBlock(quote: ChatQuote): string {
+  const lines = quote.text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\s+$/, ""));
+  while (lines.length > 0 && !lines[0]) lines.shift();
+  while (lines.length > 0 && !lines[lines.length - 1]) lines.pop();
+  return [`> ${quoteAttribution(quote)}`, ...lines.map((line) => (line ? `> ${line}` : ">"))].join("\n");
+}
+
+/** The text that is actually sent: every quote block, then the user's words. */
+export function composeQuotedMessage(quotes: readonly ChatQuote[], text: string): string {
+  return [...quotes.map(quoteBlock), text.trim()].filter(Boolean).join("\n\n");
+}
+
+function parseAttribution(raw: string): Omit<ParsedChatQuote, "text"> {
+  let rest = raw;
+  let messageId: string | null = null;
+  let timestamp: number | null = null;
+  let where: ChatQuotePlace | null = null;
+  const message = MESSAGE_SUFFIX.exec(rest);
+  if (message) {
+    messageId = message[1]!;
+    rest = rest.slice(0, message.index);
+  }
+  const time = TIME_SUFFIX.exec(rest);
+  if (time) {
+    const parsed = Date.parse(`${time[1]}T${time[2]}:00Z`);
+    timestamp = Number.isNaN(parsed) ? null : parsed;
+    rest = rest.slice(0, time.index);
+  }
+  const place = PLACE_SUFFIX.exec(rest);
+  if (place) {
+    where = place[1]
+      ? { kind: "channel", name: place[1] }
+      : place[2]
+        ? { kind: "dm", peer: place[2] }
+        : { kind: "comment-thread", id: place[3]! };
+    rest = rest.slice(0, place.index);
+  }
+  return { author: rest.trim(), timestamp, messageId, where };
+}
+
+/**
+ * The quote blocks a message opens with, and the rest of it. Only blocks at
+ * the very top that start with a "Quoting …:" line count; any other
+ * blockquote is the author's own Markdown and is left in the body.
+ */
+export function parseQuotedMessage(content: string): { quotes: ParsedChatQuote[]; body: string } {
+  if (!content.includes(QUOTE_PREFIX)) return { quotes: [], body: content };
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const quotes: ParsedChatQuote[] = [];
+  let next = 0;
+  for (;;) {
+    let start = next;
+    while (start < lines.length && !lines[start]!.trim()) start += 1;
+    const header = start < lines.length ? HEADER.exec(lines[start]!) : null;
+    if (!header) break;
+    const text: string[] = [];
+    let end = start + 1;
+    while (end < lines.length && lines[end]!.startsWith(">")) {
+      text.push(lines[end]!.replace(/^> ?/, ""));
+      end += 1;
+    }
+    if (text.length === 0) break;
+    const attribution = parseAttribution(header[1]!);
+    if (!attribution.author) break;
+    quotes.push({ ...attribution, text: text.join("\n") });
+    next = end;
+  }
+  if (quotes.length === 0) return { quotes: [], body: content };
+  return { quotes, body: lines.slice(next).join("\n").replace(/^\s*\n/, "").trim() };
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** The words of a whole message as its author wrote them. */
+export function quotableMessageText(content: string): string {
+  return parseQuotedMessage(stripNexusAttachmentBlock(content)).body.trim();
+}
+
+/**
+ * A quote of one transcript message: `text` is the selected words, or null
+ * for the whole message. Null when the row is not a message with words.
+ */
+export function quoteFromRow(
+  row: ChatStreamRow | undefined,
+  options: { text: string | null; agentLabel?: string | null; id?: string },
+): ChatQuote | null {
+  if (!row || row.kind !== "message") return null;
+  if (row.role !== "user" && row.role !== "assistant") return null;
+  const words = (options.text ?? quotableMessageText(row.content)).trim();
+  if (!words) return null;
+  const metadata = record(row.metadata) ?? {};
+  const author = record(metadata.author);
+  const nexus = record(metadata.nexus);
+  const discussion = record(metadata.taskDiscussion);
+  const human = row.role === "user";
+  const name =
+    text(author?.name) ??
+    text(discussion?.sender) ??
+    (human ? null : text(metadata.laneOwner) ?? text(options.agentLabel)) ??
+    (human ? "user" : "assistant");
+  const kind = text(author?.kind);
+  const mode = text(nexus?.mode);
+  const target = text(nexus?.target);
+  const taskRef = text(discussion?.taskRef);
+  const threadRef = text(discussion?.threadRef);
+  const where: ChatQuotePlace | null =
+    taskRef && threadRef
+      ? { kind: "comment-thread", id: `${taskRef}/${threadRef}` }
+      : mode === "thread" && target
+        ? { kind: "channel", name: target }
+        : mode === "dm" && target
+          ? { kind: "dm", peer: target }
+          : null;
+  return {
+    id: options.id ?? `${row.id}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
+    rowId: row.id,
+    text: words,
+    author: name,
+    authorKind: kind === "human" || (!kind && human) ? "human" : "agent",
+    timestamp: typeof row.timestamp === "number" && row.timestamp > 0 ? row.timestamp : null,
+    // A Nexus row's own key is a Lens render key, not an id anyone else
+    // knows; only its bus message id is worth sending.
+    messageId: text(nexus?.messageId) ?? (metadata.source === "nexus" ? null : row.id),
+    where,
+  };
+}
+
+/** One line of the quote for a chip: whitespace collapsed, cut with an ellipsis. */
+export function quoteExcerpt(value: string, max = 160): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Short words for where a quote was said, for the cards Lens draws. */
+export function quotePlaceLabel(where: ChatQuotePlace | null): string | null {
+  return where ? placeWords(where) : null;
+}
+
+/**
+ * A slash command is an instruction to the harness, not prose: quotes stay
+ * in the chat bar for the next real message instead of riding the command.
+ */
+export function isSlashCommand(value: string): boolean {
+  return /^\/[A-Za-z]/.test(value.trimStart());
+}

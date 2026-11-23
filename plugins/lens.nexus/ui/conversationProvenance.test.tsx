@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { makeConversation } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
-import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
+import {
+  NEXUS_RECORDING_EVIDENCE_KIND,
+  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+  RecordingEvidenceRun,
+  RecordingEvidenceTurn,
+} from "./recordingEvidence";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -29,6 +34,7 @@ const disposers: Array<() => void> = [];
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   disposers.push(registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn));
+  disposers.push(registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun));
 });
 afterEach(() => {
   cleanup();
@@ -77,7 +83,12 @@ it("shows live rows and saved evidence without any session-level Live view label
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(screen.getByText("first live reply")).toBeTruthy();
   expect(screen.getByText("second live reply")).toBeTruthy();
+  // Saved evidence is one closed line; opening it shows the evidence.
+  expect(screen.queryByRole("region", { name: "Saved source evidence" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /saved record/ }));
   expect(screen.getByRole("region", { name: "Saved source evidence" })).toBeTruthy();
+  // Opened runs are remembered for the app session; close it for the next test.
+  fireEvent.click(screen.getByRole("button", { name: /saved record/ }));
   act(() => ui.sessionStream.apply({ session: ui.sessionLaneKey("one", authority), op: "upsert",
     row: { id: "third", role: "agent", when: 4, text: "third live reply" } }));
   expect(screen.getByText("third live reply")).toBeTruthy();
@@ -86,7 +97,7 @@ it("shows live rows and saved evidence without any session-level Live view label
 
 it("leaves an evidence-only session unlabelled as live", async () => {
   await mount({ live: [] });
-  expect(screen.getByRole("region", { name: "Saved source evidence" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /saved record/ }).getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByText("Live view")).toBeNull();
 });
 

@@ -7,7 +7,12 @@ import { ASK_USER_ELEMENT_TYPE, askUserElementType } from "@/ui/features/chat/as
 import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND } from "./interactiveElements";
-import { NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn } from "./recordingEvidence";
+import {
+  NEXUS_RECORDING_EVIDENCE_KIND,
+  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+  RecordingEvidenceRun,
+  RecordingEvidenceTurn,
+} from "./recordingEvidence";
 import type { LensPlugin } from "./plugin-api";
 import {
   ChannelMessageTurn,
@@ -66,7 +71,12 @@ const plugin: LensPlugin = {
     ];
     unregisterChannelMessage?.();
     unregisterRecordingEvidence?.();
-    unregisterRecordingEvidence = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
+    const unregisterEvidenceTurn = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
+    const unregisterEvidenceRun = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun);
+    unregisterRecordingEvidence = () => {
+      unregisterEvidenceTurn();
+      unregisterEvidenceRun();
+    };
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,

@@ -49,8 +49,11 @@ it("keeps evidence out of user/tool-success rows and preserves exact source data
   const contract = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "one", operatorName: "me",
     inFlight: false, onSubmit: async () => {}, rows: [{ key: "evidence", author: "evidence", authorKind: "evidence", sessionId: "s_one",
       mine: false, when: 0, body: row.text, evidence }] });
-  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence",
+  // The message keeps the evidence row exactly; the drawn row is its run line.
+  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence",
     metadata: { recordingEvidence: evidence }, content: row.text });
+  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
+    metadata: { evidenceRun: { records: [{ content: row.text, metadata: { recordingEvidence: evidence } }] } } });
   expect(contract.core.transcript.rows[0]).not.toHaveProperty("calls");
   const rendererPath = "./recordingEvidence";
   const { RecordingEvidenceTurn } = await import(/* @vite-ignore */ rendererPath);
@@ -85,7 +88,9 @@ it.each([false, true])("renders verified processing evidence and its unchanged n
     inFlight: false, onSubmit: async () => {}, rows: [{ key: "nexus-processing:v1:one", author: "evidence", authorKind: "evidence",
       sessionId: "s_one", mine: false, when: 0, body: "Saved evidence", evidence: direct }] });
   const projected = contract.core.transcript.rows[0];
-  expect(projected).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence", metadata: { recordingEvidence: direct } });
+  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence", metadata: { recordingEvidence: direct } });
+  expect(projected).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
+    metadata: { evidenceRun: { records: [{ metadata: { recordingEvidence: direct } }] } } });
   expect(projected).not.toHaveProperty("calls");
   const rendererPath = "./recordingEvidence";
   const { RecordingEvidenceTurn } = await import(/* @vite-ignore */ rendererPath);

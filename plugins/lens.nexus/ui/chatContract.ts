@@ -35,7 +35,12 @@ import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
-import { NEXUS_RECORDING_EVIDENCE_KIND, type RecordingEvidence } from "./recordingEvidence";
+import {
+  NEXUS_RECORDING_EVIDENCE_KIND,
+  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+  type RecordingEvidence,
+  type RecordingEvidenceRunMetadata,
+} from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 
@@ -317,7 +322,41 @@ export function buildNexusChatContract(options: {
   const messages: ChatPlaneMessage[] = [];
   const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
+  const identity =
+    options.identity ??
+    deriveNexusConversationIdentity({
+      mode: options.mode,
+      target: options.target,
+    });
+  if (!identity) {
+    throw new Error("Nexus conversation identity is unavailable");
+  }
+  // Saved evidence stays in the transcript's messages unchanged, but is drawn
+  // as one collapsed line per run of consecutive evidence rows.
+  let openRun: RecordingEvidenceRunMetadata | null = null;
   for (const row of options.rows) {
+    if (row.evidence) {
+      openGroup = null;
+      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
+      messages.push(message);
+      const record = { id: message.id, content: message.content, metadata: message.metadata ?? {} };
+      if (openRun) {
+        openRun.records.push(record);
+      } else {
+        openRun = { key: `${identity.chatId}\u0000${row.key}`, records: [record] };
+        rows.push({
+          id: `nexus-evidence-run:${row.key}`,
+          role: "system",
+          content: "",
+          timestamp: row.when,
+          kind: "message" as const,
+          renderKind: NEXUS_RECORDING_EVIDENCE_RUN_KIND,
+          metadata: { source: "nexus-recording-evidence", evidenceRun: openRun },
+        });
+      }
+      continue;
+    }
+    openRun = null;
     // Any conversation: the projection decides per mode what it draws.
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
@@ -408,15 +447,6 @@ export function buildNexusChatContract(options: {
         ...(options.membersCount ? { membersCount: options.membersCount } : {}),
       },
     });
-  }
-  const identity =
-    options.identity ??
-    deriveNexusConversationIdentity({
-      mode: options.mode,
-      target: options.target,
-    });
-  if (!identity) {
-    throw new Error("Nexus conversation identity is unavailable");
   }
   return options.chatPlane.buildConversation({
     identity: {

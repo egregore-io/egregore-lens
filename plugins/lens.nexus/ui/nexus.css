@@ -1352,12 +1352,66 @@
 }
 /* nxw-hero (pinned overlay) deleted — the channel hero is the channel_intro
    transcript row (.nx-channel-intro), per the wire's T2 shape. */
-.nxw-hdr-extras { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.lens-app-header .nxw-hdr-extras {
-  position: absolute;
-  left: 50%;
-  pointer-events: none;
-  transform: translateX(-50%);
+/* Channel header: [title ●] ......... [avatars +N 👥]. One line at every
+   width: it sits in the header's right zone (a size container), first in
+   line so the dot lands beside the title, and the avatars give way to the
+   count alone when the zone is tight. Nothing is positioned over the side
+   panel's tabs. */
+.nxw-hdr-extras {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  flex: 999 1 auto; order: -1; white-space: nowrap;
+}
+.lens-app-header .lens-header-right-zone > .nxw-hdr-extras { pointer-events: none; }
+.nxw-hdr-extras > :not(.nxw-hdr-gap) { pointer-events: auto; }
+.nxw-hdr-gap { flex: 1 1 auto; min-width: 0; }
+.nxw-hdr-status {
+  flex: none; width: 7px; height: 7px; margin-left: -2px; border-radius: 50%;
+  background: var(--lens-success, #34d399);
+}
+.nxw-hdr-status-quiet { background: var(--lens-text-muted, #6b6b73); }
+.nxw-hdr-members {
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 8px 0 4px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-full, 999px);
+  background: transparent; color: var(--lens-text-secondary);
+  font: 600 var(--lens-text-tiny, 12px) / 1 var(--lens-font-ui);
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.nxw-hdr-members:hover,
+.nxw-hdr-members[data-state="open"] {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
+  color: var(--lens-text-primary);
+}
+.nxw-hdr-members:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 45%, transparent);
+}
+.nxw-hdr-avatars { display: inline-flex; align-items: center; }
+.nxw-hdr-avatars > .nxw-hdr-avatar + .nxw-hdr-avatar { margin-left: -6px; }
+.nxw-hdr-avatar {
+  display: inline-grid; place-items: center; flex: none;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--lens-surface-raised, #141414);
+  box-shadow: 0 0 0 1.5px var(--lens-surface-base, #000);
+  overflow: hidden;
+}
+.nxw-hdr-more { margin-left: 5px; }
+/* The total shows only when the avatars have given way (or there are none). */
+.nxw-hdr-count { display: none; min-width: 1ch; }
+.nxw-hdr-avatars:empty + .nxw-hdr-count { display: inline; }
+.nxw-hdr-members-glyph { width: 14px; height: 14px; flex: none; }
+.nxw-hdr-menu { min-width: 13rem; max-width: 18rem; }
+.nxw-hdr-member { display: flex; align-items: center; gap: 8px; }
+.nxw-hdr-member-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nxw-hdr-member-remove { color: var(--lens-text-muted); font-size: var(--lens-text-tiny, 12px); }
+.nxw-hdr-member:hover .nxw-hdr-member-remove,
+.nxw-hdr-member[data-highlighted] .nxw-hdr-member-remove { color: var(--lens-danger, #e5484d); }
+@container lens-header-right-zone (width < 9rem) {
+  .nxw-hdr-avatars { display: none; }
+  .nxw-hdr-count { display: inline; }
 }
 .nxw-ch-topic {
   font-size: 12px; color: #9a9aa3; white-space: nowrap; overflow: hidden;

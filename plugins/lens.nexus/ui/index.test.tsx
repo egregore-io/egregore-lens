@@ -1602,7 +1602,7 @@ describe("conversation", () => {
       />,
     );
 
-    await waitFor(() => expect(screen.getByText("◇ 2 members")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Members (2)" })).toBeTruthy());
     expect(document.querySelector("[data-nxw-extras]")).toBeTruthy();
   });
 
@@ -1644,9 +1644,9 @@ describe("conversation", () => {
       />,
     );
 
-    await screen.findByRole("button", { name: "Add member" });
-    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
-    expect(screen.getByRole("dialog", { name: "Add members" })).toBeTruthy();
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Members (2)" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add member" }));
+    expect(await screen.findByRole("dialog", { name: "Add members" })).toBeTruthy();
     expect(screen.queryByLabelText("Channel name")).toBeNull();
     expect(screen.queryByRole("option", { name: /hugo/ })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: "liv" }));
@@ -1689,13 +1689,13 @@ describe("conversation", () => {
       />,
     );
 
-    await screen.findByRole("button", { name: "Remove member" });
-    fireEvent.click(screen.getByRole("button", { name: "Remove member" }));
-    expect(screen.getByRole("dialog", { name: "Remove members" })).toBeTruthy();
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Members (2)" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove hugo" }));
+    expect(await screen.findByRole("dialog", { name: "Remove members" })).toBeTruthy();
     expect(screen.queryByLabelText("Channel name")).toBeNull();
-    expect(screen.getByRole("option", { name: "hugo" })).toBeTruthy();
+    // Chosen from hugo's Remove, so hugo starts selected.
+    expect(screen.getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByRole("option", { name: "atlas" })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "hugo" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove members" }));
 
     await waitFor(() =>

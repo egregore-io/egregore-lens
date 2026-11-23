@@ -25,7 +25,12 @@ import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
-import { FileCommentMarks, type FileReaderComments } from "@/ui/features/comments/fileReader";
+import {
+  codeLineFocus,
+  codeLineThreads,
+  FileCommentMarks,
+  type FileReaderComments,
+} from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -135,6 +140,31 @@ export function FileViewer({
     sessionId: userActionSessionId,
   });
 
+  // Comments on lines of the code view: the same file threads as the
+  // rendered Markdown margin, on the current file only (never a past version).
+  const lineCommentHost =
+    !versionPreview && fileComments && displayedFile && fileComments.path === displayedFile.path
+      ? fileComments
+      : null;
+  const lineThreads = useMemo(
+    () => (lineCommentHost ? codeLineThreads(lineCommentHost.marks) : undefined),
+    [lineCommentHost],
+  );
+  const codeLineComments = lineCommentHost && displayedFile
+    ? {
+        lineThreads,
+        onLineRangeComment: (range: { start: number; end: number }, threadAlias?: string) =>
+          lineCommentHost.onFocus(codeLineFocus({
+            path: lineCommentHost.path,
+            contents: fileEditing.editing ? fileEditing.draft : displayedFile.contents,
+            range,
+            marks: lineCommentHost.marks,
+            kind: fileType === "code" ? "code" : "block",
+            ...(threadAlias ? { threadAlias } : {}),
+          })),
+      }
+    : {};
+
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;
     setViewModesByPath((current) => ({ ...current, [displayedFile.path]: mode }));
@@ -217,6 +247,7 @@ export function FileViewer({
                 onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
                 onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
                 path={displayedFile.path}
+                {...codeLineComments}
               />
             </Suspense>
           )
@@ -235,6 +266,7 @@ export function FileViewer({
               onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
               onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
               path={displayedFile.path}
+              {...codeLineComments}
             />
           </Suspense>
         );

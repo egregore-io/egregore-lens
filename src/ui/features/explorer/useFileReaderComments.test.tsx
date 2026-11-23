@@ -6,7 +6,7 @@ import { act, cleanup, render, renderHook, waitFor } from "@testing-library/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
-import { fileCommentProjectId, useFileReaderComments } from "./useFileReaderComments";
+import { commentablePath, fileCommentProjectId, useFileReaderComments } from "./useFileReaderComments";
 
 const PATH = "/home/user/Downloads/temp/recap.md";
 
@@ -149,6 +149,17 @@ describe("file comment recipients", () => {
 });
 
 describe("fileCommentProjectId", () => {
+  it("carries comments on Markdown and on files shown in the code view, never a past version or a binary", () => {
+    const file = (path: string, binary = false) => ({ path, contents: "", binary } as never);
+    expect(commentablePath(file("/home/u/notes.md"), false)).toBe("/home/u/notes.md");
+    expect(commentablePath(file("/home/u/.claude/statusline-command.sh"), false)).toBe("/home/u/.claude/statusline-command.sh");
+    expect(commentablePath(file("/home/u/src/app.ts"), false)).toBe("/home/u/src/app.ts");
+    expect(commentablePath(file("/home/u/src/app.ts"), true)).toBeNull();
+    expect(commentablePath(file("/home/u/photo.png"), false)).toBeNull();
+    expect(commentablePath(file("/home/u/blob.bin", true), false)).toBeNull();
+    expect(commentablePath(file("relative.ts"), false)).toBeNull();
+  });
+
   it("prefers the file's project, then the active one once settled", () => {
     expect(fileCommentProjectId({ fileProjectId: "f", settled: false, activeProjectId: "a" })).toBe("f");
     expect(fileCommentProjectId({ fileProjectId: null, settled: false, activeProjectId: "a" })).toBeNull();

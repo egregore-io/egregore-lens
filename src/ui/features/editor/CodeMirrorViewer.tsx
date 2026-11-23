@@ -20,6 +20,7 @@ import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
+import { setLineThreads, type LineRange, type LineThread } from "./features/lineComments";
 
 export default function CodeMirrorViewer({
   contents,
@@ -28,6 +29,8 @@ export default function CodeMirrorViewer({
   onCursorChange,
   onSave,
   path,
+  lineThreads,
+  onLineRangeComment,
 }: {
   contents: string;
   editable?: boolean;
@@ -35,6 +38,10 @@ export default function CodeMirrorViewer({
   onCursorChange?: (position: { line: number; column: number }) => void;
   onSave?: (contents: string) => void;
   path: string;
+  /** Comment threads drawn on their lines in the gutter. */
+  lineThreads?: readonly LineThread[];
+  /** Comments on line ranges from the gutter: off while absent. */
+  onLineRangeComment?: (range: LineRange, threadAlias?: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -42,6 +49,8 @@ export default function CodeMirrorViewer({
   const onChangeRef = useRef(onChange);
   const onCursorChangeRef = useRef(onCursorChange);
   const onSaveRef = useRef(onSave);
+  const onLineRangeCommentRef = useRef(onLineRangeComment);
+  onLineRangeCommentRef.current = onLineRangeComment;
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
@@ -82,7 +91,12 @@ export default function CodeMirrorViewer({
       foldGutter(),
       drawSelection(),
       history(),
-      ...editorFeatures(),
+      ...editorFeatures({
+        lineComments: {
+          enabled: () => Boolean(onLineRangeCommentRef.current),
+          onLineRangeComment: (range, alias) => onLineRangeCommentRef.current?.(range, alias),
+        },
+      }),
       keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
       indentOnInput(),
@@ -190,6 +204,11 @@ export default function CodeMirrorViewer({
     docRef.current = nextContents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
   }, [contents]);
+
+  // Threads go in as data; the view is never remounted for them.
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: setLineThreads.of(lineThreads ?? []) });
+  }, [language, lineThreads, path]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

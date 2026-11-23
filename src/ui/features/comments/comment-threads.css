@@ -633,6 +633,12 @@
     gap: var(--lens-space-1);
   }
 
+  .lens-comments-delivery-sent {
+    color: var(--lens-text-muted, inherit);
+    opacity: 0.75;
+    white-space: nowrap;
+  }
+
   .lens-comments-delivery-mark {
     display: inline-flex;
     align-items: center;

@@ -640,7 +640,13 @@ export function CommentDeliveryNote({
                     retry={retry}
                   />
                 ) : (
-                  <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>
+                  record.state === "accepted_by_bus" ? (
+                    <span className="lens-comments-delivery-sent" title={deliveryLine(record, displayLabel)}>
+                      <span aria-hidden="true">✓</span> {displayLabel}
+                    </span>
+                  ) : (
+                    <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>
+                  )
                 )}
               </li>
             );

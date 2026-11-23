@@ -107,7 +107,7 @@ export function lineRangeLabel(range: CommentRange): string {
 export function deliveryWords(state: CommentDeliveryView["state"]): string {
   switch (state) {
     case "accepted_by_bus":
-      return "Accepted by the bus";
+      return "Sent";
     case "failed":
     case "not_sent":
       return "Not sent";

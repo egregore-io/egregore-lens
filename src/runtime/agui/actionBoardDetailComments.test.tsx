@@ -314,7 +314,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.click(await within(panel()).findByRole("button", { name: "Send to trisha" }));
     await expandPreview("Please coordinate the review.");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    expect(await within(entry).findByText("trisha: Accepted by the bus · m_pm")).toBeTruthy();
+    expect(await within(entry).findByTitle("trisha: Sent · m_pm")).toBeTruthy();
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toEqual([[
       "dm_agent", expect.objectContaining({
         agentId: AGENT_LINK.target_id, expectedGatewayUrl: GATEWAY, message: expect.stringContaining("Please coordinate the review."),
@@ -345,7 +345,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
 
     await expandPreview("Can you check the query string?");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
-    await waitFor(() => expect(within(entry).getByText("trisha: Accepted by the bus · m_77")).toBeTruthy());
+    await waitFor(() => expect(within(entry).getByTitle("trisha: Sent · m_77")).toBeTruthy());
     const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
     expect(dms).toHaveLength(1);
     const sent = dms[0][1] as Record<string, string>;

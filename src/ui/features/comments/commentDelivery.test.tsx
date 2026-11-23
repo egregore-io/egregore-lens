@@ -294,7 +294,7 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     // Choosing a target offers it on the saved comment, explicitly.
     fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: "link-b" } });
     fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to bob" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByText("bob: Accepted by the bus · m_42")).toBeTruthy());
+    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("bob: Sent · m_42")).toBeTruthy());
     expect(host.send).toHaveBeenCalledWith(BOB, expect.objectContaining({ key: expect.stringMatching(/^lens-comment:snap-/) }));
   });
 
@@ -349,7 +349,7 @@ describe("CommentThreads: sending to an agent", () => {
     expect(wire("comments.receipt_record")).toEqual([]);
 
     await act(async () => answer({ status: "accepted", providerId: "lens.nexus", messageId: "m_42" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Accepted by the bus · m_42")).toBeTruthy());
+    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("trisha: Sent · m_42")).toBeTruthy());
     expect(wire("comments.receipt_record")).toEqual([
       { entry_recipient_id: "snap-1", state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_42" },
     ]);
@@ -374,7 +374,7 @@ describe("CommentThreads: sending to an agent", () => {
     expect(record.textContent).toContain("Sending to bob");
     expect(container.textContent).not.toContain(BOB.recipient.targetId);
     await act(async () => accept({ status: "accepted", providerId: "lens.nexus", messageId: "m_retry" }));
-    await within(record).findByText("bob: Accepted by the bus · m_retry");
+    await within(record).findByTitle("bob: Sent · m_retry");
     expect(wire("comments.entry_admit").at(-1)).toEqual({
       entry_id: entry.id, recipients: [{ thread_recipient_id: selected.id, label: BOB.recipient.targetId }],
     });
@@ -400,7 +400,7 @@ describe("CommentThreads: sending to an agent", () => {
     expect(within(row("TH-1#1")).getByText("Nexus is not connected.")).toBeTruthy();
 
     fireEvent.click(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to trisha again" }));
-    await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Accepted by the bus · m_43")).toBeTruthy());
+    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("trisha: Sent · m_43")).toBeTruthy());
 
     expect(host.send).toHaveBeenCalledTimes(2);
     expect(host.send.mock.calls[1][1]).toEqual(host.send.mock.calls[0][1]);
@@ -443,7 +443,7 @@ describe("CommentThreads: sending to an agent", () => {
 
     fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: BOB.linkId } });
     fireEvent.click(within(entry).getByRole("button", { name: "Send TH-1#1 to trisha again" }));
-    await within(entry).findByText("trisha: Accepted by the bus · m_42");
+    await within(entry).findByTitle("trisha: Sent · m_42");
     expect(host.send).toHaveBeenCalledTimes(1);
     expect(host.send.mock.calls[0][0]).toEqual(TRISHA);
     expect(wire("comments.entry_append")).toHaveLength(1);
@@ -455,7 +455,7 @@ describe("CommentThreads: sending to an agent", () => {
     render(<CommentThreads subject={subject} delivery={host} />);
     await startThread("Ping", "Send first comment of a new comment thread to trisha");
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    await within(entry).findByText("trisha: Accepted by the bus · m_42");
+    await within(entry).findByTitle("trisha: Sent · m_42");
     expect(host.send).toHaveBeenCalledTimes(1);
     expect(host.send.mock.calls[0][0]).toEqual(TRISHA);
   });
@@ -479,7 +479,7 @@ describe("CommentThreads: sending to an agent", () => {
     await act(async () => {
       await recordCommentReceipt("snap-1", { state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_44" });
     });
-    await within(row("TH-1#1")).findByText("trisha: Accepted by the bus · m_44");
+    await within(row("TH-1#1")).findByTitle("trisha: Sent · m_44");
     expect(within(row("TH-1#1")).queryByText("Receipt unavailable")).toBeNull();
     expect(host.send).toHaveBeenCalledTimes(1);
   });
@@ -531,7 +531,7 @@ describe("CommentThreads: sending to an agent", () => {
       </Bridge>,
     );
     await startThread("Can you check the query string?", "Send first comment of a new comment thread to trisha");
-    await waitFor(() => expect(within(row("TH-1#1")).getByText("trisha: Accepted by the bus · m_42")).toBeTruthy());
+    await waitFor(() => expect(within(row("TH-1#1")).getByTitle("trisha: Sent · m_42")).toBeTruthy());
 
     act(() => {
       backend.comments.relayEntry("thread-1", { author: { type: "agent", id: "a_trisha", label: "trisha" }, body: "Checked: the redirect drops it." });

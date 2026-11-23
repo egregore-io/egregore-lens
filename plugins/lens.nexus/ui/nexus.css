@@ -2883,3 +2883,25 @@ button.nx-project-link-main:focus-visible {
 .nx-project-notice[data-tone="alert"] {
   color: var(--lens-danger);
 }
+
+/* The same view in the Projects bar, under Fleet (the host's
+   .lens-rail-agents-channels): the bar's row size and section labels. The
+   agents sit straight under FLEET; Channels reads as the bar's next label. */
+.lens-rail-agents-channels .nx-project { gap: 0; }
+.lens-rail-agents-channels .nx-project-section { max-width: none; gap: 0; }
+.lens-rail-agents-channels .nx-project-section[aria-label="Linked agents"] > .nx-project-section-title { display: none; }
+.lens-rail-agents-channels .nx-project-section-title {
+  padding: var(--lens-space-4) var(--lens-space-1) var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-family: var(--lens-font-code);
+  font-size: 11px; /* lens-style-allow: matches the bar's section labels */
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.lens-rail-agents-channels .nx-project-link-main { min-height: 1.75rem; font-size: var(--lens-text-xs); }
+.lens-rail-agents-channels .nx-project-empty,
+.lens-rail-agents-channels .nx-project-notice {
+  padding-inline: var(--lens-space-1);
+  font-size: var(--lens-text-xs);
+}

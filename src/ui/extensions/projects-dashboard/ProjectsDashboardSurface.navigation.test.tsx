@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1285,7 +1287,10 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
-      expect(screen.queryByRole("region", { name: "Agents and channels" })).toBeNull();
+      // On a wide page only the narrow-only copy exists, and CSS hides it.
+      const pageAgents = () => screen.queryAllByRole("region", { name: "Agents and channels" })
+        .filter((region) => !region.closest("[data-narrow-only]"));
+      expect(pageAgents()).toEqual([]);
       expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
       for (const title of DEFAULT_TITLES.filter((title) => title !== "Folders")) {
         expect(screen.getByRole("region", { name: title })).toBeTruthy();
@@ -1299,8 +1304,26 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(storageState.get("overview:shown:v1:project-1")).toEqual(["agents"]);
       expect(storageState.get("overview:hidden:v1:project-1")).toEqual(["repos"]);
       fireEvent.click(screen.getByRole("button", { name: "Remove Agents and channels widget" }));
-      expect(screen.queryByRole("region", { name: "Agents and channels" })).toBeNull();
+      expect(pageAgents()).toEqual([]);
       expect(storageState.get("overview:shown:v1:project-1")).toEqual([]);
+    });
+
+    it("keeps Agents and channels for a narrow page, where the Projects bar is squeezed, without a Remove control", async () => {
+      storageState.clear();
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      // Drawn in the rail slot, shown by CSS only when the page is narrow.
+      const narrow = document.querySelector("[data-slot=rail] [data-narrow-only=agents]")!;
+      expect(narrow).toBeTruthy();
+      expect(narrow.className).toBe("lens-projects-overview-narrow-only");
+      const css = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/projects-dashboard.css"), "utf8");
+      expect(css).toMatch(/\.lens-projects-overview-narrow-only \{\s*display: none;/);
+      expect(css).toMatch(/@container projects-dashboard \(max-width: 640px\) \{\s*\.lens-projects-overview-narrow-only \{\s*display: contents;/);
+      // Edit mode lists it in the tray instead.
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(document.querySelector("[data-narrow-only]")).toBeNull();
+      expect(screen.getByRole("button", { name: "Add Agents and channels widget" })).toBeTruthy();
     });
 
     it("shows every widget by default and offers Edit widgets only on the Overview tab", async () => {

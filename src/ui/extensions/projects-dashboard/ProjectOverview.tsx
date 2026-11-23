@@ -336,11 +336,21 @@ export function ProjectOverview(props: ProjectOverviewProps) {
   };
   const slot = (name: ProjectOverviewSlot) => {
     const shown = projectOverviewSlotWidgets(name).filter((widget) => isShown(widget.id));
-    if (shown.length === 0) return null;
+    // A widget hidden by default because it lives in the Projects bar still
+    // shows when the page is narrow, where that bar is squeezed (CSS decides).
+    const narrowOnly = props.editing
+      ? []
+      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isHiddenByDefault(widget.id));
+    if (shown.length === 0 && narrowOnly.length === 0) return null;
     return (
       <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
         {shown.map((widget) => (
           <Fragment key={widget.id}>{widgets[widget.id](removeControl(widget.id))}</Fragment>
+        ))}
+        {narrowOnly.map((widget) => (
+          <div key={widget.id} className="lens-projects-overview-narrow-only" data-narrow-only={widget.id}>
+            {widgets[widget.id](null)}
+          </div>
         ))}
       </div>
     );

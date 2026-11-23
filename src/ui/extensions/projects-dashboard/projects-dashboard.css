@@ -2347,6 +2347,18 @@
     }
   }
 
+  /* Agents and channels live in the Projects bar; on a page this narrow the
+     bar is squeezed to its icons, so the widget shows here as well. */
+  .lens-projects-overview-narrow-only {
+    display: none;
+  }
+
+  @container projects-dashboard (max-width: 640px) {
+    .lens-projects-overview-narrow-only {
+      display: contents;
+    }
+  }
+
   @media (max-width: 860px) {
     .lens-projects-home-console {
       width: 100%;

@@ -16,7 +16,10 @@ from lens.domains.projects._helpers import (
 )
 from lens.domains.projects.dashboards import _normalize_dashboard_layout_content
 from lens.domains.projects.docs import (
+    _checklist_counts,
+    _document_header,
     _frontmatter_values,
+    _project_doc_summary,
     _project_doc_title,
     _project_doc_wikilinks,
     _slugify_project_doc_slug,
@@ -210,6 +213,69 @@ def test_frontmatter_values_strips_quotes():
     content = '---\nstatus: "active"\n---\nbody'
     values = _frontmatter_values(content)
     assert values["status"] == "active"
+
+
+CONTROL_CENTER_HEADER = """---
+status: draft
+importance: critical
+category: workbench
+repo: egregore-lens
+owner: trisha
+date: 2026-11-23
+depends_on: []
+related: [T-119, T-115, T-114]
+supersedes: "wiki-panel"
+topic:
+  - projects
+  - documents
+---
+
+# Control Center
+
+- [x] Combine the three audit reports
+- [ ] Turn the gap list into phases
+* [X] Rename
+- [] not a box
+```md
+- [ ] a box inside a code fence is an example, not a task
+```
+"""
+
+
+def test_document_header_keeps_every_key_in_order_with_lists():
+    header = _document_header(CONTROL_CENTER_HEADER)
+    assert list(header) == [
+        "status", "importance", "category", "repo", "owner", "date",
+        "depends_on", "related", "supersedes", "topic",
+    ]
+    assert header["date"] == "2026-11-23"
+    assert header["depends_on"] == []
+    assert header["related"] == ["T-119", "T-115", "T-114"]
+    # An unknown key is kept as written, never rejected.
+    assert header["supersedes"] == "wiki-panel"
+    assert header["topic"] == ["projects", "documents"]
+
+
+def test_document_header_without_a_block_is_empty():
+    assert _document_header("# Just a title\n") == {}
+    assert _document_header("---\nstatus: draft\nno closing line") == {}
+
+
+def test_checklist_counts_ticked_and_total_outside_code_fences():
+    assert _checklist_counts(CONTROL_CENTER_HEADER) == (2, 3)
+    assert _checklist_counts("No tasks here.") == (0, 0)
+
+
+def test_project_doc_summary_reads_date_depends_on_related_header_and_progress(tmp_path):
+    path = tmp_path / "control-center.md"
+    path.write_text(CONTROL_CENTER_HEADER.replace("depends_on: []", "depends_on: [01-nerve-center]"), encoding="utf-8")
+    summary = _project_doc_summary("project-1", "docs", path)
+    assert (summary.status, summary.importance, summary.owner) == ("draft", "critical", "trisha")
+    assert summary.date == "2026-11-23"
+    assert summary.depends_on == ["01-nerve-center"]
+    assert summary.related == ["T-119", "T-115", "T-114"]
+    assert summary.header["supersedes"] == "wiki-panel"
+    assert (summary.checklist_done, summary.checklist_total) == (2, 3)
 
 
 # ---------------------------------------------------------------------------

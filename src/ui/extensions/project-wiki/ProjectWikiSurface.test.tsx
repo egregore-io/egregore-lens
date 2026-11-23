@@ -290,6 +290,47 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     expect(await screen.findByRole("button", { name: /Roadmap/ })).toBeTruthy();
   });
 
+  it("reads the header as chips, its task boxes as progress and its headings as an outline", async () => {
+    const nerve = { ...summary, slug: "01-nerve-center", title: "Phase 1 — Nerve Center" };
+    listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({
+      project_id: "project-1",
+      kind,
+      docs: kind === "plans" ? [summary, nerve] : [],
+    }));
+    readProjectDocMock.mockResolvedValue({
+      ...doc,
+      date: "2026-11-23",
+      depends_on: ["01-nerve-center", "02-missing"],
+      related: ["T-119"],
+      header: { status: "draft", date: "2026-11-23", supersedes: "wiki-panel" },
+      checklist_done: 2,
+      checklist_total: 3,
+      body: "# Roadmap\n\nIntro\n\n## Context\n\ntext\n\n## Tasks\n\n- [x] a\n- [x] b\n- [ ] c\n",
+    });
+    renderDocument();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    // Written status, and beside it the progress its boxes give.
+    expect(screen.getByRole("img", { name: "2 of 3 tasks ticked" })).toBeTruthy();
+    expect(screen.getByTitle("date: 2026-11-23")).toBeTruthy();
+    expect(screen.getByTitle("related: T-119")).toBeTruthy();
+    expect(screen.getByText("supersedes").parentElement?.textContent).toBe("supersedes wiki-panel");
+    // A document it depends on opens in its own tab; one not written yet stays plain.
+    fireEvent.click(await screen.findByRole("button", { name: /Phase 1 — Nerve Center/ }));
+    expect(openSurfaceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionSurfaceId: "project-document",
+        params: { projectId: "project-1", kind: "plans", slug: "01-nerve-center" },
+      }),
+    );
+    expect(screen.getByTitle("depends on: 02-missing (not written yet)")).toBeTruthy();
+    // The outline lists the sections; the title is not repeated in the body.
+    expect(screen.getByRole("button", { name: "Context" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
+    expect(screen.getByTestId("markdown").textContent).not.toContain("# Roadmap");
+    expect(screen.getByTestId("markdown").textContent).toContain("Intro");
+  });
+
   it("names the document's tab by its title", async () => {
     renderDocument();
 

@@ -43,6 +43,8 @@ import {
   planCommentCountsKey,
 } from "./planCommentStore";
 import { projectDocumentOpenInput } from "./projectDocumentTabs";
+import { ProgressTracker } from "./ProjectDocumentHeader";
+import { checklistProgress } from "./projectDocumentModel";
 import "./project-wiki.css";
 
 type WikiDocsByKind = Record<ProjectWikiKind, ProjectDocSummary[]>;
@@ -539,6 +541,7 @@ function DocRows({
             </button>
             {newFlag ? <span className="lens-project-wiki-chip">new</span> : null}
             <span className="lens-project-wiki-chip">{doc.status}</span>
+            <ProgressTracker progress={checklistProgress(doc)} />
             {kind === "docs" ? (
               <span className="lens-project-wiki-chip" data-tone="importance">
                 {doc.importance}

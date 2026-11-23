@@ -534,6 +534,166 @@
     align-items: center;
   }
 
+  /* A document's header: chips with a mark each (the key is the hover). */
+  .lens-project-doc-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-project-doc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-project-doc-chip-icon {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    opacity: 0.8;
+  }
+
+  .lens-project-doc-chip[data-tone="status-active"],
+  .lens-project-doc-chip[data-tone="status-ready"] {
+    color: var(--lens-accent);
+  }
+
+  .lens-project-doc-chip[data-tone="status-done"] {
+    color: var(--lens-good);
+  }
+
+  .lens-project-doc-chip[data-tone="importance-critical"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-project-doc-chip[data-tone="importance-high"] {
+    color: var(--lens-warning);
+  }
+
+  button.lens-project-doc-chip-link {
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    cursor: pointer;
+  }
+
+  button.lens-project-doc-chip-link:hover,
+  button.lens-project-doc-chip-link:focus-visible {
+    border-color: var(--lens-accent);
+    color: var(--lens-accent);
+    outline: none;
+  }
+
+  /* Progress from task boxes: a short bar and ticked/total. */
+  .lens-project-doc-progress {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-project-doc-progress-bar {
+    display: inline-block;
+    width: 40px;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-inset);
+  }
+
+  .lens-project-doc-progress-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--lens-accent);
+  }
+
+  .lens-project-doc-progress[data-complete="true"] {
+    color: var(--lens-good);
+  }
+
+  .lens-project-doc-progress[data-complete="true"] .lens-project-doc-progress-bar > span {
+    background: var(--lens-good);
+  }
+
+  /* Header keys Lens has no mark for: shown as written. */
+  .lens-project-doc-extra {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-project-doc-extra-key {
+    font-family: var(--lens-font-mono);
+    color: var(--lens-text-faint);
+  }
+
+  .lens-project-wiki-doc-header .lens-project-wiki-chips + .lens-project-wiki-chips {
+    margin-top: var(--lens-space-1);
+  }
+
+  /* The outline: folded under the header; a heading jumps to its section. */
+  .lens-project-doc-outline {
+    margin-top: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+  }
+
+  .lens-project-doc-outline > summary {
+    padding: var(--lens-space-1) var(--lens-space-2);
+  }
+
+  .lens-project-doc-outline-label {
+    display: inline-flex;
+    align-items: center;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-doc-outline .lens-disclosure-body {
+    padding: 0 var(--lens-space-2) var(--lens-space-2);
+  }
+
+  .lens-project-doc-outline-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-project-doc-outline-list > li[data-level="3"] {
+    padding-inline-start: var(--lens-space-4);
+  }
+
+  .lens-project-doc-outline-list button {
+    border: 0;
+    background: transparent;
+    padding: 2px 0;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-project-doc-outline-list button:hover,
+  .lens-project-doc-outline-list button:focus-visible {
+    color: var(--lens-accent);
+    outline: none;
+  }
+
   /* A narrow document tab (the side panel): the comment rail beside the
      text would leave each a column of single words, so the comments reflow
      under the document, full width, as part of the one scroll. */

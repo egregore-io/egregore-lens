@@ -29,6 +29,8 @@ import {
   planCommentActionId,
 } from "./planCommentStore";
 import { markdownWithWikiLinks, type ProjectWikiKind } from "./projectWikiModel";
+import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
+import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;
@@ -147,6 +149,7 @@ export function ProjectDocumentView({
     );
   }
   const commentsEnabled = doc.kind === "plans";
+  const outline = documentOutline(doc.body);
   const authoringEnabled =
     commentsEnabled && String(doc.status || "").toLowerCase() === "draft";
   const captureSelection = () => {
@@ -177,18 +180,14 @@ export function ProjectDocumentView({
           {doc.kind}/{doc.slug}.md
         </span>
         <h2>{doc.title}</h2>
-        <div className="lens-project-wiki-chips">
-          {[
-            doc.status,
-            doc.importance,
-            doc.owner,
-            doc.repo,
-          ].filter(Boolean).map((value) => (
-            <span key={value} className="lens-project-wiki-chip">
-              {value}
-            </span>
-          ))}
-        </div>
+        <ProjectDocumentHeader doc={doc} lookup={lookup} onOpenDocument={onFollowWikiLink} />
+        <ProjectDocumentOutline
+          entries={outline}
+          onJump={(entry) => {
+            const heading = markdownRef.current?.querySelectorAll("h2, h3")[entry.index] ?? null;
+            scrollWithinDocument(heading, "start");
+          }}
+        />
         {commentsEnabled ? (
           <div className="lens-project-wiki-comment-meta" aria-live="polite">
             <span>
@@ -230,7 +229,7 @@ export function ProjectDocumentView({
             onMouseUp={captureSelection}
           >
             <AssistantMarkdown
-              content={markdownWithWikiLinks(doc.body)}
+              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
               components={{
                 a({ href, children }) {
                   const target = wikiHrefTarget(href);

@@ -13,6 +13,12 @@ const { registerArtifactRoot } = vi.hoisted(() => ({
 
 vi.mock("@/stores/workbench/layout", () => ({
   useContextScopeSnapshot: () => null,
+  // File comments read the active project from the main region: none here.
+  useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }),
+}));
+
+vi.mock("@/stores/session/sessions", () => ({
+  useSessionStore: () => ({ sessionId: null, activeSessionMeta: null }),
 }));
 
 vi.mock("@/runtime", () => ({

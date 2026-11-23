@@ -26,20 +26,31 @@ export type FileCommentsState = {
   marks: readonly FileCommentMark[];
   /** The project whose folder holds the file, when the backend knows one. */
   projectId: string | null;
+  /**
+   * The file's project has been asked for: after the first observation
+   * settles (or at once when the port cannot observe). Until then a null
+   * `projectId` means "not known yet", not "outside every project".
+   */
+  projectSettled: boolean;
   /** Re-read the threads now (after a local write). */
   refresh: () => void;
 };
 
 const NO_MARKS: readonly FileCommentMark[] = [];
 
+type State = {
+  path: string | null;
+  marks: readonly FileCommentMark[];
+  projectId: string | null;
+  settled: boolean;
+};
+
 export function useFileComments(
   port: CommentsPort | null,
   path: string | null,
   onFileChanged?: () => void,
 ): FileCommentsState {
-  const [state, setState] = useState<{ path: string | null; marks: readonly FileCommentMark[]; projectId: string | null }>(
-    { path: null, marks: NO_MARKS, projectId: null },
-  );
+  const [state, setState] = useState<State>({ path: null, marks: NO_MARKS, projectId: null, settled: false });
   const changed = useRef(onFileChanged);
   changed.current = onFileChanged;
   const generation = useRef(0);
@@ -61,22 +72,40 @@ export function useFileComments(
     }
     if (seq !== generation.current) return;
     hasMarks.current = marks.length > 0;
-    setState((current) => ({ path, marks, projectId: current.path === path ? current.projectId : null }));
+    setState((current) => current.path === path
+      ? { ...current, marks }
+      : { path, marks, projectId: null, settled: false });
   }, [path, port]);
 
+  /** The file's project is known now (`projectId` given) or cannot be learned. */
+  const settle = useCallback((projectId?: string | null) => {
+    setState((current) => {
+      const same = current.path === path;
+      const next = projectId === undefined ? (same ? current.projectId : null) : projectId;
+      return same && current.settled && current.projectId === next
+        ? current
+        : { path, marks: same ? current.marks : NO_MARKS, projectId: next, settled: true };
+    });
+  }, [path]);
+
   const observe = useCallback(async (seq: number) => {
-    if (!port?.observeFile || !path) return;
+    if (!port || !path) return;
+    if (!port.observeFile) {
+      // A port that cannot observe never names the file's project.
+      if (seq === generation.current) settle();
+      return;
+    }
     try {
       const result = await port.observeFile(path);
       if (seq !== generation.current) return;
-      setState((current) => current.path === path && current.projectId === result.projectId
-        ? current
-        : { path, marks: current.path === path ? current.marks : NO_MARKS, projectId: result.projectId });
+      settle(result.projectId);
       if (result.changed) changed.current?.();
     } catch {
-      // Observation is best effort: the comments keep their last placement.
+      // Observation is best effort: the comments keep their last placement,
+      // and the project stays what it was (none, after a first failure).
+      if (seq === generation.current) settle();
     }
-  }, [path, port]);
+  }, [path, port, settle]);
 
   useEffect(() => {
     const seq = ++generation.current;
@@ -117,6 +146,7 @@ export function useFileComments(
     path,
     marks: state.path === path ? state.marks : NO_MARKS,
     projectId: state.path === path ? state.projectId : null,
+    projectSettled: state.path === path && state.settled,
     refresh,
   };
 }

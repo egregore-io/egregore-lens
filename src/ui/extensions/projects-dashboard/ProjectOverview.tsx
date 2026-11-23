@@ -44,6 +44,7 @@ import { EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYo
 import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
+  isHiddenByDefault,
   isProjectOverviewWidgetId,
   PROJECT_OVERVIEW_WIDGETS,
   projectOverviewSlotWidgets,
@@ -258,27 +259,41 @@ export function ProjectOverview(props: ProjectOverviewProps) {
   const running = hasRunningEvidence
     ? Math.max(fleet.runningCount, statusDigest?.running_sessions ?? 0)
     : null;
+  // Saved layouts list the widgets a person removed; a widget hidden by
+  // default (Agents and channels, now in the Projects bar) is listed in a
+  // second key only once a person adds it back. A saved layout from before
+  // therefore keeps every choice it recorded and simply has no such widget.
   const layoutKey = `overview:hidden:v1:${projectId}`;
-  const [hidden, setHidden] = useState(() => readHiddenWidgets(layoutKey));
+  const shownKey = `overview:shown:v1:${projectId}`;
+  const [removed, setRemoved] = useState(() => readHiddenWidgets(layoutKey));
+  const [added, setAdded] = useState(() => readHiddenWidgets(shownKey));
   const railId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pendingFocus = useRef<PendingFocus | null>(null);
-  const isShown = (id: ProjectOverviewWidgetId) => !hidden.includes(id);
-  const saveHidden = (next: ProjectOverviewWidgetId[]) => {
-    setHidden(next);
+  const isShown = (id: ProjectOverviewWidgetId) =>
+    isHiddenByDefault(id) ? added.includes(id) && !removed.includes(id) : !removed.includes(id);
+  const hidden = PROJECT_OVERVIEW_WIDGETS.map((widget) => widget.id).filter((id) => !isShown(id));
+  const save = (key: string, next: ProjectOverviewWidgetId[], set: (ids: ProjectOverviewWidgetId[]) => void) => {
+    set(next);
     try {
-      overviewStorage.writeJson(layoutKey, next);
+      overviewStorage.writeJson(key, next);
     } catch {
       // The current layout remains editable when browser storage is unavailable.
     }
   };
   const remove = (id: ProjectOverviewWidgetId) => {
     pendingFocus.current = { control: "add", id };
-    saveHidden([...hidden, id]);
+    if (isHiddenByDefault(id)) save(shownKey, added.filter((entry) => entry !== id), setAdded);
+    else save(layoutKey, [...removed, id], setRemoved);
   };
   const add = (id: ProjectOverviewWidgetId) => {
     pendingFocus.current = { control: "remove", id };
-    saveHidden(hidden.filter((entry) => entry !== id));
+    if (isHiddenByDefault(id)) {
+      save(shownKey, [...added, id], setAdded);
+      if (removed.includes(id)) save(layoutKey, removed.filter((entry) => entry !== id), setRemoved);
+    } else {
+      save(layoutKey, removed.filter((entry) => entry !== id), setRemoved);
+    }
   };
   // Focus follows the widget: to its Add button when it leaves, to its
   // Remove button when it comes back.
@@ -289,7 +304,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
     rootRef.current
       ?.querySelector<HTMLElement>(`[data-widget-control="${focus.control}:${focus.id}"]`)
       ?.focus();
-  }, [hidden]);
+  }, [removed, added]);
   const removeControl = (id: ProjectOverviewWidgetId) =>
     props.editing ? <WidgetRemoveButton id={id} onRemove={() => remove(id)} /> : null;
   const widgets: Record<ProjectOverviewWidgetId, (control: ReactNode) => ReactNode> = {
@@ -321,11 +336,21 @@ export function ProjectOverview(props: ProjectOverviewProps) {
   };
   const slot = (name: ProjectOverviewSlot) => {
     const shown = projectOverviewSlotWidgets(name).filter((widget) => isShown(widget.id));
-    if (shown.length === 0) return null;
+    // A widget hidden by default because it lives in the Projects bar still
+    // shows when the page is narrow, where that bar is squeezed (CSS decides).
+    const narrowOnly = props.editing
+      ? []
+      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isHiddenByDefault(widget.id));
+    if (shown.length === 0 && narrowOnly.length === 0) return null;
     return (
       <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
         {shown.map((widget) => (
           <Fragment key={widget.id}>{widgets[widget.id](removeControl(widget.id))}</Fragment>
+        ))}
+        {narrowOnly.map((widget) => (
+          <div key={widget.id} className="lens-projects-overview-narrow-only" data-narrow-only={widget.id}>
+            {widgets[widget.id](null)}
+          </div>
         ))}
       </div>
     );

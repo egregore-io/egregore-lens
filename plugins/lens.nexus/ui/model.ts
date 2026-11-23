@@ -8,6 +8,7 @@ export type HarnessKind =
   | "opencode"
   | "hermes"
   | "pi"
+  | "agy"
   | "egregore"
   | "human"
   | "other";
@@ -124,6 +125,7 @@ const KNOWN_HARNESSES: readonly HarnessKind[] = [
   "opencode",
   "hermes",
   "pi",
+  "agy",
   "egregore",
   "human",
 ];

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +193,15 @@ import {
 } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
+/**
+ * "Agents and channels" lives in the Projects bar and is off the Overview by
+ * default; these tests cover the widget's wiring when a person adds it back
+ * (as stored by the Add widget tray). The default is tested on its own.
+ */
+function seedAgentsWidgetAdded() {
+  for (const id of ["project-1", "project-2"]) storageState.set(`overview:shown:v1:${id}`, ["agents"]);
+}
+
 describe("ProjectsDashboardSurface navigation", () => {
   afterEach(() => {
     cleanup();
@@ -219,6 +230,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     extensionRegistry.revision = 0;
     extensionRegistry.listeners.clear();
     storageState.clear();
+    seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     decisionsReader.current = null;
     commentPort.current = null;
@@ -1263,8 +1275,56 @@ describe("ProjectsDashboardSurface navigation", () => {
       "Folders",
       "Metrics",
     ];
+    // Agents and channels moved to the Projects bar: off the Overview by default.
+    const DEFAULT_TITLES = WIDGET_TITLES.filter((title) => title !== "Agents and channels");
     const removeButtons = () =>
       screen.queryAllByRole("button", { name: /^Remove .* widget$/ }).map((button) => button.getAttribute("aria-label"));
+
+    it("leaves Agents and channels off the Overview by default, in the tray, and remembers adding it back", async () => {
+      storageState.clear();
+      // An Overview layout saved before the move (Folders removed) keeps that choice.
+      storageState.set("overview:hidden:v1:project-1", ["repos"]);
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      // On a wide page only the narrow-only copy exists, and CSS hides it.
+      const pageAgents = () => screen.queryAllByRole("region", { name: "Agents and channels" })
+        .filter((region) => !region.closest("[data-narrow-only]"));
+      expect(pageAgents()).toEqual([]);
+      expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
+      for (const title of DEFAULT_TITLES.filter((title) => title !== "Folders")) {
+        expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      }
+      // No hole: the rail holds the remaining rail widgets only.
+      const rail = document.querySelector("[data-slot=rail]")!;
+      expect(rail.querySelectorAll("section, [role=region]").length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Agents and channels widget" }));
+      expect(screen.getByRole("region", { name: "Agents and channels" })).toBeTruthy();
+      expect(storageState.get("overview:shown:v1:project-1")).toEqual(["agents"]);
+      expect(storageState.get("overview:hidden:v1:project-1")).toEqual(["repos"]);
+      fireEvent.click(screen.getByRole("button", { name: "Remove Agents and channels widget" }));
+      expect(pageAgents()).toEqual([]);
+      expect(storageState.get("overview:shown:v1:project-1")).toEqual([]);
+    });
+
+    it("keeps Agents and channels for a narrow page, where the Projects bar is squeezed, without a Remove control", async () => {
+      storageState.clear();
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      await screen.findByRole("heading", { level: 1, name: "Nexus" });
+      // Drawn in the rail slot, shown by CSS only when the page is narrow.
+      const narrow = document.querySelector("[data-slot=rail] [data-narrow-only=agents]")!;
+      expect(narrow).toBeTruthy();
+      expect(narrow.className).toBe("lens-projects-overview-narrow-only");
+      const css = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/projects-dashboard.css"), "utf8");
+      expect(css).toMatch(/\.lens-projects-overview-narrow-only \{\s*display: none;/);
+      expect(css).toMatch(/@container projects-dashboard \(max-width: 640px\) \{\s*\.lens-projects-overview-narrow-only \{\s*display: contents;/);
+      // Edit mode lists it in the tray instead.
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      expect(document.querySelector("[data-narrow-only]")).toBeNull();
+      expect(screen.getByRole("button", { name: "Add Agents and channels widget" })).toBeTruthy();
+    });
 
     it("shows every widget by default and offers Edit widgets only on the Overview tab", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
@@ -1379,7 +1439,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
         renderProject();
         await screen.findByRole("heading", { level: 1, name: "Nexus" });
-        for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+        for (const title of DEFAULT_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
         expect(read).toHaveBeenCalledWith("overview:hidden:v1:project-1");
         fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
         fireEvent.click(screen.getByRole("button", { name: "Remove Folders widget" }));
@@ -1931,6 +1991,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     manager.set.mockReset();
     manager.clear.mockReset();
     storageState.clear();
+    seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     seen.nexus.length = 0;
     seen["action-board"].length = 0;

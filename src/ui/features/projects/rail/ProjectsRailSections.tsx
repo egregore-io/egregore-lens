@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { FolderPlus, Home, MessageSquarePlus, Repeat2, Search, SquarePlus } from "lucide-react";
+import { Bot, FolderPlus, Home, MessageSquarePlus, Repeat2, Search, SquarePlus } from "lucide-react";
 import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
@@ -24,7 +24,8 @@ import { SessionRow, SessionTreeList } from "./sessionTree";
 import { useProjectProfileNavigation } from "../projectProfileNavigation";
 import type { RailBandKind } from "@/ui/workbench/contracts";
 import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/projectFleet";
-import { useProjectLinkedFleetForProject } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import { useProjectLinkedFleetAndLinks } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 
 type ProjectSessionGroup = {
@@ -651,7 +652,14 @@ function ProjectScopedRail({
   const projectSessionTree = buildSessionTree(scope.sessions);
   // Provider-linked members (e.g. linked agents). Not sessions: they never
   // reach the session row controls and never count as running.
-  const linkedFleet = useProjectLinkedFleetForProject(scope.project.id);
+  const linkedFleet = useProjectLinkedFleetAndLinks(scope.project.id);
+  // The project's agents and channels with the actions the Overview widget
+  // had (PM, Unlink, link picker, open); generic Fleet rows when unavailable.
+  const agentsChannels = useProjectRailAgentsChannels({
+    projectId: scope.project.id,
+    links: linkedFleet.links,
+    refreshLinks: linkedFleet.refreshLinks,
+  });
   const openFleetProfile = () => {
     void openProjectProfile({
       projectId: scope.project.id,
@@ -711,10 +719,19 @@ function ProjectScopedRail({
 
       <SectionHeader
         label="Fleet"
-        right={<RunningCount count={scope.runningSessions.length} />}
+        right={
+          <>
+            {/* Everything listed below: running sessions and linked agents. */}
+            <RunningCount
+              count={scope.runningSessions.length}
+              total={scope.runningSessions.length + linkedFleet.members.length}
+            />
+            {agentsChannels.header}
+          </>
+        }
       />
       <div className="lens-rail-section-body u-stack">
-        {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 ? (
+        {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 && !agentsChannels.ready ? (
           <div className="lens-rail-meta lens-rail-note lens-rail-muted">
             No working agents in this project.
           </div>
@@ -742,7 +759,7 @@ function ProjectScopedRail({
             />
           ))
         )}
-        {linkedFleet.members.length > 0 ? (
+        {agentsChannels.ready ? agentsChannels.body : linkedFleet.members.length > 0 ? (
           <div className="lens-rail-lanes u-stack" aria-label="Linked agents">
             {linkedFleet.members.map((member) => (
               <FleetLinkRow
@@ -867,7 +884,10 @@ function FleetLinkRow({
             open={focused}
           />
         ) : (
-          secondary
+          // No provider mark (agy, hermes, pi, ...): a neutral mark, the word on hover.
+          <span className="lens-rail-fleet-link-neutral" title={secondary} data-fleet-neutral-mark>
+            <Bot aria-hidden="true" className="lens-rail-icon-sm" />
+          </span>
         )}
       </span>
       {stateWord ? (

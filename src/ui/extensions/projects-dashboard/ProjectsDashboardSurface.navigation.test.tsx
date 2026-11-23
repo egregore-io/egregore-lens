@@ -704,7 +704,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("alert").textContent).toContain("Decisions are not available in this window.");
   });
 
-  it("lists linked repos only in the Repos widget, with its count, and links through the host only (no folder strip)", async () => {
+  it("lists linked folders only in the Folders widget, with its count, and links through the host only (no folder strip)", async () => {
     const workspace = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({
       id,
       project_id: "project-1",
@@ -754,28 +754,28 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
-    const repos = await screen.findByRole("region", { name: "Repos" });
+    const repos = await screen.findByRole("region", { name: "Folders" });
     await waitFor(() => expect(within(repos).getByRole("img", { name: "2 linked" }).textContent).toBe("2"));
     const rows = within(repos).getAllByRole("listitem").map((row) => row.textContent ?? "");
     expect(rows).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);
     expect(within(repos).getByRole("img", { name: "Repository" })).toBeTruthy();
     expect(repos.textContent).not.toContain("nerve");
-    // The folder strip under the header is gone: the Repos widget is the one place.
+    // The folder strip under the header is gone: the Folders widget is the one place.
     expect(document.querySelector(".lens-projects-repo-strip")).toBeNull();
     expect(screen.queryByRole("button", { name: "+ attach folder" })).toBeNull();
 
     const reads = mockGetProject.mock.calls.length;
-    fireEvent.click(within(repos).getByRole("button", { name: "Link repo" }));
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
     const input = within(repos).getByRole("textbox", { name: "Folder path" });
     fireEvent.change(input, { target: { value: "/home/u/Projects/egregore" } });
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/Projects/egregore"));
     await waitFor(() => expect(mockGetProject.mock.calls.length).toBeGreaterThan(reads));
 
-    // Attaching a folder by the native picker is the widget's Link repo, Browse.
+    // Attaching a folder by the native picker is the widget's Link folder, Browse.
     vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/picked");
-    await waitFor(() => expect(within(repos).getByRole("button", { name: "Link repo" })).toBeTruthy());
-    fireEvent.click(within(repos).getByRole("button", { name: "Link repo" }));
+    await waitFor(() => expect(within(repos).getByRole("button", { name: "Link folder" })).toBeTruthy());
+    fireEvent.click(within(repos).getByRole("button", { name: "Link folder" }));
     fireEvent.click(within(repos).getByRole("button", { name: "Browse…" }));
     await waitFor(() => expect(mockLinkFolder).toHaveBeenCalledWith("project-1", "/home/u/picked"));
     // The host decides repo or folder: nothing here runs git or writes a resource directly.
@@ -951,7 +951,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect([...hero.querySelectorAll('[data-lens-variant="primary"]')]).toEqual([
         actions.getByRole("button", { name: "New session" }),
       ]);
-      expect(actions.getByRole("button", { name: "Project Wiki" })).toBeTruthy();
+      expect(actions.getByRole("button", { name: "Documents" })).toBeTruthy();
       expect(actions.getByRole("button", { name: "Coding mode" })).toBeTruthy();
       expect(actions.queryByRole("button", { name: "Edit" })).toBeNull();
       const more = actions.getByRole("button", { name: "More project actions" });
@@ -970,7 +970,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       const hero = (await screen.findByRole("heading", { name: "Nexus" })).closest("section")!;
       // jsdom does not evaluate container queries. Apply their display result.
-      const secondary = within(hero).getByRole("button", { name: "Project Wiki" })
+      const secondary = within(hero).getByRole("button", { name: "Documents" })
         .closest<HTMLElement>(".lens-projects-hero-secondary")!;
       expect(secondary).toBeTruthy();
       secondary.style.display = "none";
@@ -979,7 +979,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       const menu = within(await screen.findByRole("menu"));
       expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
       mockOpenSurface.mockClear();
-      fireEvent.click(menu.getByRole("menuitem", { name: "Project Wiki" }));
+      fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
       expect(mockOpenSurface).toHaveBeenCalledOnce();
     });
 
@@ -1135,14 +1135,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue(null);
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(null as never);
       renderProject();
-      for (const title of ["Trackers", "Repos"]) {
+      for (const title of ["Trackers", "Folders"]) {
         const widget = await screen.findByRole("region", { name: title });
         expect(within(widget).getByRole("img", { name: `${title} unavailable` }).textContent).toContain("—");
       }
-      expect(screen.getByRole("button", { name: "Link repo" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Link folder" })).toBeTruthy();
     });
 
-    it("lists the project's plans as its trackers and opens one in the Project Wiki", async () => {
+    it("lists the project's plans as its trackers and opens one in Documents", async () => {
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(
         digest({
           docs: [
@@ -1257,7 +1257,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "Activity",
       "Needs you",
       "Agents and channels",
-      "Repos",
+      "Folders",
       "Metrics",
     ];
     const removeButtons = () =>
@@ -1342,28 +1342,28 @@ describe("ProjectsDashboardSurface navigation", () => {
       const view = renderProject();
       await screen.findByRole("heading", { level: 1, name: "project-1" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Folders widget" }));
 
       view.rerender(projectSurface("project-2"));
       await screen.findByRole("heading", { level: 1, name: "project-2" });
-      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Folders" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
       fireEvent.click(screen.getByRole("button", { name: "Remove Metrics widget" }));
 
       view.unmount();
       const restored = renderProject();
       await screen.findByRole("heading", { level: 1, name: "project-1" });
-      expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
       expect(screen.getByRole("region", { name: "Metrics" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Folders widget" }));
 
       restored.rerender(projectSurface("project-2"));
       await screen.findByRole("heading", { level: 1, name: "project-2" });
       expect(screen.queryByRole("region", { name: "Metrics" })).toBeNull();
       restored.rerender(projectSurface("project-1"));
       await screen.findByRole("heading", { level: 1, name: "project-1" });
-      expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Folders" })).toBeTruthy();
     });
 
     it("renders the default widgets and allows editing when storage reads and writes fail", async () => {
@@ -1379,11 +1379,11 @@ describe("ProjectsDashboardSurface navigation", () => {
         for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
         expect(read).toHaveBeenCalledWith("overview:hidden:v1:project-1");
         fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-        fireEvent.click(screen.getByRole("button", { name: "Remove Repos widget" }));
-        expect(screen.queryByRole("region", { name: "Repos" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Remove Folders widget" }));
+        expect(screen.queryByRole("region", { name: "Folders" })).toBeNull();
         expect(write).toHaveBeenCalledWith("overview:hidden:v1:project-1", ["repos"]);
-        fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
-        expect(screen.getByRole("region", { name: "Repos" })).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Add Folders widget" }));
+        expect(screen.getByRole("region", { name: "Folders" })).toBeTruthy();
       } finally {
         read.mockRestore();
         write.mockRestore();
@@ -1404,7 +1404,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
       expect(within(screen.getByRole("region", { name: "Add widget" })).getAllByRole("button")).toHaveLength(1);
-      fireEvent.click(screen.getByRole("button", { name: "Add Repos widget" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Folders widget" }));
       expect(storageState.get(key)).toEqual([]);
     });
 
@@ -1413,7 +1413,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      for (const title of ["Needs you", "Agents and channels", "Repos", "Metrics"]) {
+      for (const title of ["Needs you", "Agents and channels", "Folders", "Metrics"]) {
         fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
       }
       expect(document.querySelector("[data-slot=rail]")).toBeNull();
@@ -1742,7 +1742,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(live.textContent).not.toContain("lens.nexus adds this view.");
   });
 
-  it("reopens a remembered-closed Project Wiki from project detail", async () => {
+  it("reopens remembered-closed Documents from project detail", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -1778,7 +1778,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /project wiki/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^documents$/i }));
 
     await waitFor(() =>
       expect(mockOpenSurface).toHaveBeenCalledWith(

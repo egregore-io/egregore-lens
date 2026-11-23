@@ -582,7 +582,7 @@ function TrackersWidget({
             <button
               type="button"
               className="lens-projects-tracker-row"
-              title={`Open ${tracker.title} in the Project Wiki`}
+              title={`Open ${tracker.title}`}
               onClick={() => onOpenPlan(tracker.slug)}
             >
               <FileText aria-hidden="true" className="lens-projects-row-glyph" />

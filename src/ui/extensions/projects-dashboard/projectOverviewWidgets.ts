@@ -17,7 +17,8 @@ export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "activity", title: "Activity", slot: "below" },
   { id: "needs-you", title: "Needs you", slot: "rail" },
   { id: "agents", title: "Agents and channels", slot: "rail" },
-  { id: "repos", title: "Repos", slot: "rail" },
+  // Folders, repos and media: the widget id stays "repos" (stored layouts use it).
+  { id: "repos", title: "Folders", slot: "rail" },
   { id: "metrics", title: "Metrics", slot: "rail" },
 ] as const);
 

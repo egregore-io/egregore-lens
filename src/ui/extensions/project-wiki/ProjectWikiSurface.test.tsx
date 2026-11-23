@@ -309,11 +309,11 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     });
 
     expect(await screen.findByText("Roadmap")).toBeTruthy();
-    const search = screen.getByRole("searchbox", { name: "Search wiki pages" });
+    const search = screen.getByRole("searchbox", { name: "Search documents" });
     fireEvent.change(search, { target: { value: "missing page" } });
 
     expect(screen.queryByText("Roadmap")).toBeNull();
-    expect(screen.getByText("No pages match this search.")).toBeTruthy();
+    expect(screen.getByText("No documents match this search.")).toBeTruthy();
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {

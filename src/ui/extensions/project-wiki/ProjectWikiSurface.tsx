@@ -284,7 +284,7 @@ export function ProjectWikiSurface({
           inbox: [],
           planIndex: null,
           loading: false,
-          error: errorMessage(err, "Could not load project wiki."),
+          error: errorMessage(err, "Could not load documents."),
         });
       }
     })();
@@ -546,7 +546,7 @@ export function ProjectWikiSurface({
       extensionId: "lens.projects",
       extensionSurfaceId: "project-wiki",
       params: { projectId, kind: activeKind, slug: activeView.slug },
-      title: doc?.title ?? "Project wiki",
+      title: doc?.title ?? "Document",
     });
   }, [activeKind, activeView, doc?.title, projectId]);
 
@@ -575,7 +575,7 @@ export function ProjectWikiSurface({
     return (
       <div className="lens-project-wiki lens-project-wiki-empty">
         <BookOpen className="lens-project-wiki-empty-icon" />
-        <span>Open a project to view its nerve center wiki.</span>
+        <span>Open a project to read its documents.</span>
       </div>
     );
   }
@@ -584,8 +584,8 @@ export function ProjectWikiSurface({
     <div className="lens-project-wiki">
       <header className="lens-project-wiki-header">
         <div>
-          <div className="lens-project-wiki-kicker">Project wiki</div>
-          <h1 className="lens-project-wiki-title">Plans, docs, reports</h1>
+          <div className="lens-project-wiki-kicker">Control Center</div>
+          <h1 className="lens-project-wiki-title">Documents</h1>
         </div>
         <Button type="button" size="xs" variant="ghost" onClick={loadIndexes}>
           <RefreshCw className="lens-project-wiki-button-icon" />
@@ -594,7 +594,7 @@ export function ProjectWikiSurface({
       </header>
 
       <nav
-        aria-label="Project wiki tabs"
+        aria-label="Document kinds"
         className="lens-project-wiki-tabs"
         role="tablist"
       >
@@ -647,9 +647,9 @@ export function ProjectWikiSurface({
         <label className="lens-project-wiki-search">
           <Search className="lens-project-wiki-button-icon" />
           <input
-            aria-label="Search wiki pages"
+            aria-label="Search documents"
             onChange={(event) => setWikiQuery(event.target.value)}
-            placeholder="Search pages…"
+            placeholder="Search documents…"
             type="search"
             value={wikiQuery}
           />
@@ -732,14 +732,14 @@ function WikiIndex({
     return (
       <LoadingPlaceholder
         className="lens-project-wiki-empty"
-        label="Loading wiki..."
+        label="Loading documents..."
       />
     );
   }
   if (!visibleDocs.length && !(kind === "reports" && visibleInboxDocs.length)) {
     return (
       <div className="lens-project-wiki-empty">
-        {normalizedQuery ? "No pages match this search." : `No ${kind} written yet.`}
+        {normalizedQuery ? "No documents match this search." : `No ${kind} written yet.`}
       </div>
     );
   }
@@ -1129,7 +1129,7 @@ function WikiDocView({
                       className="lens-project-wiki-link"
                       data-resolved={resolved ? "true" : "false"}
                       type="button"
-                      title={resolved ? "Open wiki link" : "Not written yet"}
+                      title={resolved ? "Open linked document" : "Not written yet"}
                       onClick={() => {
                         if (resolved) onFollowWikiLink(target);
                       }}
@@ -1185,7 +1185,7 @@ function WikiDocView({
               );
             })
           ) : (
-            <span>No wikilinks</span>
+            <span>No links</span>
           )}
         </div>
         <span>Updated {formatDate(doc.updated_at)}</span>

@@ -680,7 +680,7 @@ function ProjectScopedRail({
             type="button"
             className="lens-rail-project-scope-chip"
             aria-current={dashboardActive ? "page" : "true"}
-            title="Open project dashboard"
+            title="Open Control Center"
             onClick={() => onOpenProjectDashboard(scope.project.id)}
           >
             <ProjectIcon aria-hidden="true" className="lens-rail-icon-sm" style={accentStyle} />

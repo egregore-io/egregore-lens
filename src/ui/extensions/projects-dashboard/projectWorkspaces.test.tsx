@@ -59,7 +59,7 @@ function panel({
 }
 
 async function openForm() {
-  fireEvent.click(screen.getByRole("button", { name: "Link repo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Link folder" }));
   return screen.getByRole("textbox", { name: "Folder path" }) as HTMLInputElement;
 }
 
@@ -123,7 +123,7 @@ describe("ProjectReposPanel", () => {
     panel();
     const region = document.querySelector(".lens-projects-repos") as HTMLElement;
     expect(within(region).queryByRole("heading")).toBeNull();
-    const list = within(region).getByRole("list", { name: "Linked repos and folders" });
+    const list = within(region).getByRole("list", { name: "Linked folders" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("lens"), expect.stringContaining("notes")]);
     expect(within(rows[0]).getByRole("img", { name: "Repository" })).toBeTruthy();
@@ -135,13 +135,13 @@ describe("ProjectReposPanel", () => {
 
   it("says nothing is linked in one quiet line, with the action", () => {
     panel({ workspaces: [] });
-    const repos = screen.getByRole("region", { name: "Repos" });
+    const repos = screen.getByRole("region", { name: "Folders" });
     expect(repos.classList.contains("lens-projects-widget-collapsed")).toBe(true);
-    expect(repos.querySelector("header")?.title).toBe("No repos or folders linked.");
-    expect(within(repos.querySelector("header")!).getByRole("button", { name: "Link repo" })).toBeTruthy();
+    expect(repos.querySelector("header")?.title).toBe("No folders linked.");
+    expect(within(repos.querySelector("header")!).getByRole("button", { name: "Link folder" })).toBeTruthy();
     expect(repos.querySelector(".lens-projects-widget-body")).toBeNull();
-    expect(screen.getByRole("button", { name: "Link repo" })).toBeTruthy();
-    expect(screen.queryByRole("list", { name: "Linked repos and folders" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Link folder" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Linked folders" })).toBeNull();
   });
 
   it("links a typed path on Enter and closes the form, returning focus", async () => {
@@ -154,7 +154,7 @@ describe("ProjectReposPanel", () => {
     });
     expect(onLinkPath).toHaveBeenCalledWith("/home/u/Projects/egregore");
     expect(screen.queryByRole("textbox", { name: "Folder path" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link repo" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link folder" }));
   });
 
   it("refuses a path without a leading slash inline without asking the host", async () => {
@@ -213,12 +213,12 @@ describe("ProjectReposPanel", () => {
     expect(input.value).toBe("/home/u/nope");
   });
 
-  it("cancels on Escape and with Cancel, returning focus to Link repo", async () => {
+  it("cancels on Escape and with Cancel, returning focus to Link folder", async () => {
     panel();
     const input = await openForm();
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "Folder path" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link repo" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link folder" }));
     await openForm();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("textbox", { name: "Folder path" })).toBeNull();

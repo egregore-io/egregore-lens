@@ -451,7 +451,7 @@ describe("RepoBranches", () => {
         onLinkPath={onLinkPath}
       />,
     );
-    const list = screen.getByRole("list", { name: "Linked repos and folders" });
+    const list = screen.getByRole("list", { name: "Linked folders" });
     const [repoRow, folderRow] = within(list).getAllByRole("listitem");
     expect(await within(repoRow!).findByRole("button", { name: "Branches of lens: 4 branches" })).toBeTruthy();
     expect(within(folderRow!).queryByRole("button", { name: /^Branches of/ })).toBeNull();

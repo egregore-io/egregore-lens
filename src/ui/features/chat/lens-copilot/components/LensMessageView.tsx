@@ -18,6 +18,7 @@ import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import {
   chatScrollThreadKey,
+  flatTurnsToRender,
   isNearBottom,
   measureRenderedVirtualRows,
   scheduleSettledLayoutMeasure,
@@ -77,6 +78,7 @@ export function LensMessageView({
   });
 
   const virtualize = shouldVirtualizeTurns(turns.length, scrollEl);
+  const flatTurns = virtualize ? [] : flatTurnsToRender(turns, scrollEl);
   const virtualizer = useVirtualizer({
     count: virtualize ? turns.length : 0,
     getScrollElement: () => scrollEl,
@@ -475,7 +477,7 @@ export function LensMessageView({
                 </div>
               </div>
             ))
-          : turns.map((turn) => (
+          : flatTurns.map((turn) => (
               <div key={turn.key} className="lens-copilot__turn">
                 {renderTurn(turn)}
               </div>

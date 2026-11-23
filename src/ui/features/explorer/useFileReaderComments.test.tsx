@@ -102,6 +102,8 @@ describe("file comment recipients", () => {
     await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-active"));
     const props = openPanel(result);
     expect((props.delivery as unknown as { projectId: string }).projectId).toBe("p-active");
+    // A new thread names that project, so the backend can admit its agents.
+    expect(props.projectId).toBe("p-active");
   });
 
   it("follows the chat session shown in the main region", async () => {
@@ -116,9 +118,11 @@ describe("file comment recipients", () => {
   it("keeps the file's own project when a linked folder holds it", async () => {
     hoisted.port = portWith("p-file");
     mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
-    renderReader();
+    const { result } = renderReader();
     await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
     expect(hoisted.deliveryFor).not.toContain("p-active");
+    // The folder's project is the backend's to find: the subject names none.
+    expect(openPanel(result).projectId).toBeNull();
   });
 
   it("offers no agent before the file's project is known", async () => {

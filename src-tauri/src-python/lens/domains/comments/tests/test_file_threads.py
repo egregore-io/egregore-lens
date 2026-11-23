@@ -143,6 +143,78 @@ def test_a_file_thread_belongs_to_the_project_whose_folder_holds_the_file(doc):
     assert listed.id == thread.id and listed.file_anchor == anchor
 
 
+def add_recipient(thread_id: str, recipient: dict[str, str]) -> Any:
+    from lens.domains.comments.threads import comment_recipient_add_impl
+    from lens.schemas import CommentRecipientAddArgs
+
+    return run(comment_recipient_add_impl(
+        CommentRecipientAddArgs(thread_id=thread_id, recipient=recipient), _FakeHandle()))
+
+
+def admit_to(entry_id: str, recipient_id: str) -> Any:
+    from lens.domains.comments.delivery import comment_entry_admit_impl
+    from lens.schemas import CommentEntryAdmitArgs
+
+    return run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry_id, recipients=[{"thread_recipient_id": recipient_id, "label": "pm"}]), _FakeHandle()))
+
+
+def project_of(path: Path, thread_id: str) -> str | None:
+    return next(t for t in list_file_threads(path) if t.id == thread_id).project_id
+
+
+def test_a_file_outside_every_folder_is_sent_to_the_project_the_reader_names(doc):
+    active = project("Active")
+    link(active.id, "a_pm")
+    # The reader names the window's active project for a file in no linked folder.
+    named = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph", projectId=active.id))
+    assert named.project_id == active.id
+    entry = append(named.id, "Is this still true?", kind="note")
+    recipient = add_recipient(named.id, identity(active.id, "a_pm"))
+    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+
+
+def test_a_project_less_file_thread_takes_its_first_recipients_project_once(doc):
+    active = project("Active")
+    other = project("Other")
+    link(active.id, "a_pm")
+    link(other.id, "a_other")
+    # Saved while there was no project to ask: no project yet, nothing to send to.
+    saved = open_file_thread(file_subject(doc, 5, 7, TABLE, "table"))
+    assert saved.project_id is None
+    entry = append(saved.id, "Who owns Build?", kind="note")
+    recipient = add_recipient(saved.id, identity(active.id, "a_pm"))
+    assert project_of(doc, saved.id) == active.id
+    assert len(admit_to(entry.id, recipient.id).recipients) == 1
+    # Captured once: a later recipient of another project never moves it.
+    add_recipient(saved.id, identity(other.id, "a_other"))
+    assert project_of(doc, saved.id) == active.id
+
+
+def test_a_file_thread_with_a_project_keeps_it_when_another_projects_agent_is_added(doc):
+    owner = project("Release")
+    other = project("Other")
+    link_folder(owner.id, doc.parent.parent)
+    link(other.id, "a_other")
+    thread = open_file_thread(file_subject(doc, 3, 3, PARAGRAPH, "paragraph"))
+    add_recipient(thread.id, identity(other.id, "a_other"))
+    assert project_of(doc, thread.id) == owner.id
+
+
+def test_a_task_thread_without_a_project_never_takes_one_from_a_recipient(store):
+    from lens.domains.comments.tests.test_comment_admission import open_thread, task
+
+    active = project("Active")
+    link(active.id, "a_pm")
+    thread = open_thread(task().id)
+    assert thread.project_id is None
+    add_recipient(thread.id, identity(active.id, "a_pm"))
+    from lens.domains.comments.threads import _comment_read, _require_thread
+
+    with _comment_read() as conn:
+        assert _require_thread(conn, thread.id).project_id is None
+
+
 def test_observing_an_uncommented_file_never_reads_or_remembers_it(doc, store):
     result = observe(doc)
     assert (result.tracked, result.changed, result.change) == (False, False, None)

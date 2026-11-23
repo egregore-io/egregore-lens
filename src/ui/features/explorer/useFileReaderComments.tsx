@@ -87,6 +87,9 @@ export function useFileReaderComments({
   // Outside every linked folder with no active project there are no agents:
   // comments are saved here only, with no send controls.
   const delivery: CommentDelivery | null = projectId ? projectDelivery : null;
+  // A new thread on a file in no linked folder names the project whose
+  // agents it offers; a linked folder's project is the backend's to find.
+  const subjectProjectId = comments.projectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
   useEffect(() => {
     setFocus((current) => (current && current.path === path ? current : null));
@@ -103,6 +106,7 @@ export function useFileReaderComments({
       marks={comments.marks}
       port={port}
       delivery={delivery}
+      projectId={subjectProjectId}
       onClose={close}
       onFocus={setFocus}
     />

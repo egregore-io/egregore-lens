@@ -298,6 +298,11 @@ export class NexusSessionStreamStore {
   private listeners = new Set<() => void>();
   private batchDepth = 0;
   private batchDirty = false;
+  // Copy-on-write ownership for collections allocated during the active
+  // top-level applyBatch(): each touched collection is cloned once per batch
+  // (leaving all previously exposed snapshots immutable) and mutated in place
+  // for the rest of that batch until sealed.
+  private batchOwnedCollections: Set<object> | null = null;
   // Bounded replay evidence is independent of visible membership: a snapshot
   // may omit settled commands before a delayed local failure arrives.
   private queueOrdering = new Map<string, QueueOrdering>();
@@ -318,8 +323,17 @@ export class NexusSessionStreamStore {
     return () => this.listeners.delete(listener);
   };
 
-  getSnapshot = (session: string): NexusSessionStreamState =>
-    this.sessions.get(session) ?? EMPTY;
+  private currentState(session: string): NexusSessionStreamState {
+    return this.sessions.get(session) ?? EMPTY;
+  }
+
+  getSnapshot = (session: string): NexusSessionStreamState => {
+    const state = this.currentState(session);
+    if (this.batchOwnedCollections?.size) {
+      this.sealBatchSnapshots();
+    }
+    return state;
+  };
 
   /** Read saved evidence, not a newer live overlay or another lane's notice. */
   hasRecordingGap(session: string): boolean {
@@ -460,7 +474,7 @@ export class NexusSessionStreamStore {
 
   /** Bind rebuildable projection state to the daemon runtime lane. */
   bindRuntimeSession(session: string, runtimeSessionId: string): void {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     if (current.runtimeSessionId === runtimeSessionId) return;
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
@@ -486,7 +500,7 @@ export class NexusSessionStreamStore {
 
   /** Hide one queue fact from this viewport without claiming runtime cancel. */
   dismissQueueCommand(session: string, commandId: string): void {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     const command = current.queueCommands.get(commandId);
     if (!command) return;
     const dismissed = this.dismissedQueueCommands.get(session) ?? new Map();
@@ -526,14 +540,14 @@ export class NexusSessionStreamStore {
     }
     this.dismissedQueueCommands.set(session, dismissed);
     // Visibility is local; bounded command facts still gate canonical input.
-    this.commit(session, this.getSnapshot(session));
+    this.commit(session, this.currentState(session));
   }
 
   isQueueCommandDismissed(session: string, commandId: string): boolean {
     const dismissed = this.dismissedQueueCommands.get(session);
     if (!dismissed) return false;
     if (dismissed.has(commandId)) return true;
-    const command = this.getSnapshot(session).queueCommands.get(commandId);
+    const command = this.currentState(session).queueCommands.get(commandId);
     const clientMessageId = command?.clientMessageId;
     if (!command || !clientMessageId || !hasCurrentQueueCorrelation(command))
       return false;
@@ -555,13 +569,17 @@ export class NexusSessionStreamStore {
   ): void {
     if (mutations.length === 0) return;
     const previousOrder = observedOrder
-      ? [...this.getSnapshot(observedOrder.session).rows.keys()]
+      ? [...this.currentState(observedOrder.session).rows.keys()]
       : [];
+    const topLevel = this.batchDepth === 0;
+    if (topLevel) {
+      this.batchOwnedCollections = new Set();
+    }
     this.batchDepth += 1;
     try {
       for (const mutation of mutations) this.apply(mutation);
       if (observedOrder) {
-        const current = this.getSnapshot(observedOrder.session);
+        const current = this.currentState(observedOrder.session);
         const rows = orderRowsByIds(
           current.rows,
           mergeHistoryRowOrder(
@@ -574,9 +592,12 @@ export class NexusSessionStreamStore {
       }
     } finally {
       this.batchDepth -= 1;
-      if (this.batchDepth === 0 && this.batchDirty) {
-        this.batchDirty = false;
-        this.notify();
+      if (this.batchDepth === 0) {
+        this.batchOwnedCollections = null;
+        if (this.batchDirty) {
+          this.batchDirty = false;
+          this.notify();
+        }
       }
     }
   }
@@ -589,7 +610,7 @@ export class NexusSessionStreamStore {
     page?: NexusTranscriptPageMeta,
     replaceSettledRows = false,
   ): void {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     const nextRows = new Map<string, NexusStreamRow>();
     const rowRevisions = new Map<string, number>();
     const openRowIds = new Set<string>();
@@ -682,7 +703,7 @@ export class NexusSessionStreamStore {
   }
 
   setHistoryLoading(session: string, loadingBefore: boolean): void {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     if (current.loadingBefore === loadingBefore) return;
     this.commit(session, { ...current, loadingBefore });
   }
@@ -693,7 +714,7 @@ export class NexusSessionStreamStore {
    * request with an anchor PACT has already rejected.
    */
   invalidatePactCursors(session: string): void {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     this.commit(session, {
       ...current,
       hasBefore: false,
@@ -709,7 +730,7 @@ export class NexusSessionStreamStore {
     rows: readonly NexusStreamRow[],
     page: NexusTranscriptPageMeta,
   ): boolean {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     if (
       current.pactRootId &&
       page.headRootId &&
@@ -766,7 +787,7 @@ export class NexusSessionStreamStore {
     rows: readonly NexusStreamRow[],
     page: NexusTranscriptPageMeta,
   ): boolean {
-    const current = this.getSnapshot(session);
+    const current = this.currentState(session);
     if (
       current.pactRootId &&
       page.headRootId &&
@@ -825,7 +846,7 @@ export class NexusSessionStreamStore {
     if (laneKey !== mutation.session) {
       mutation = { ...mutation, session: laneKey, laneKey };
     }
-    const current = this.getSnapshot(mutation.session);
+    const current = this.currentState(mutation.session);
     const inspection = mutation.op === "queue_inspection";
     if (
       inspection &&
@@ -980,9 +1001,10 @@ export class NexusSessionStreamStore {
     if (sourceIdentity && current.seenSourceEvents.has(sourceIdentity)) {
       return;
     }
-    const seenSourceEvents = sourceIdentity
-      ? boundedSourceSet(current.seenSourceEvents, sourceIdentity)
-      : current.seenSourceEvents;
+    const commitSeen = () =>
+      sourceIdentity
+        ? this.addSeenSourceEvent(current.seenSourceEvents, sourceIdentity)
+        : current.seenSourceEvents;
     if (mutation.op === "command_receipt") {
       if (
         !current.runtimeSessionId ||
@@ -1046,15 +1068,20 @@ export class NexusSessionStreamStore {
       }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         commandReceipts,
         queueCommands,
       });
-      this.onCommandReceipt?.({
-        session: mutation.session,
-        ...(mutation.laneKey ? { laneKey: mutation.laneKey } : {}),
-        ...receipt,
-      });
+      this.sealBatchSnapshots();
+      try {
+        this.onCommandReceipt?.({
+          session: mutation.session,
+          ...(mutation.laneKey ? { laneKey: mutation.laneKey } : {}),
+          ...receipt,
+        });
+      } finally {
+        this.sealBatchSnapshots();
+      }
       return;
     }
     if (mutation.op === "turn_active") {
@@ -1070,7 +1097,7 @@ export class NexusSessionStreamStore {
       }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         turnActive,
       });
       return;
@@ -1088,7 +1115,7 @@ export class NexusSessionStreamStore {
       }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         turnActive: turnActive === undefined ? current.turnActive : turnActive,
         redirectMode:
           current.observation?.steerCapability ??
@@ -1261,7 +1288,7 @@ export class NexusSessionStreamStore {
         runtimeSessionId: replaceMembership
           ? (mutation.runtimeSessionId ?? current.runtimeSessionId)
           : current.runtimeSessionId,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         queueCommands,
         queueRevision,
         queueSequence,
@@ -1281,8 +1308,14 @@ export class NexusSessionStreamStore {
             (mutation.runtimeSessionId ?? current.runtimeSessionId) &&
           ["completed", "failed", "cancelled"].includes(command.state) &&
           current.queueCommands.get(command.commandId) !== command
-        )
-          this.onQueueTerminal?.(mutation.session, command);
+        ) {
+          this.sealBatchSnapshots();
+          try {
+            this.onQueueTerminal?.(mutation.session, command);
+          } finally {
+            this.sealBatchSnapshots();
+          }
+        }
       }
       return;
     }
@@ -1335,7 +1368,7 @@ export class NexusSessionStreamStore {
         ) {
           this.commit(mutation.session, {
             ...current,
-            seenSourceEvents,
+            seenSourceEvents: commitSeen(),
             queueCommands,
           });
         }
@@ -1380,7 +1413,7 @@ export class NexusSessionStreamStore {
       trimQueueCommands(queueCommands);
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         queueCommands,
         queueRevision,
         queueSequence: Math.max(current.queueSequence, sequence),
@@ -1467,31 +1500,36 @@ export class NexusSessionStreamStore {
       });
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         inputResults,
       });
       return;
     }
     if (mutation.op === "settle") {
-      const openRowIds = new Set(current.openRowIds);
-      if (mutation.rowId) openRowIds.delete(mutation.rowId);
+      let openRowIds: ReadonlySet<string> = current.openRowIds;
+      if (mutation.rowId && current.openRowIds.has(mutation.rowId)) {
+        const nextOpen = this.writableSet(current.openRowIds);
+        nextOpen.delete(mutation.rowId);
+        openRowIds = nextOpen;
+      }
       this.commit(mutation.session, {
         ...current,
-        seenSourceEvents,
+        seenSourceEvents: commitSeen(),
         openRowIds,
       });
       return;
     }
 
-    const rows = new Map(current.rows);
-    const rowRevisions = new Map(current.rowRevisions);
-    const openRowIds = new Set(current.openRowIds);
+    const rows = this.writableMap(current.rows);
+    const rowRevisions = this.writableMap(current.rowRevisions);
+    const openRowIds = this.writableSet(current.openRowIds);
     let artifactsChanged = false;
     if (mutation.op === "remove" && mutation.rowId) {
       artifactsChanged = Boolean(rows.get(mutation.rowId)?.tool);
       rows.delete(mutation.rowId);
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
+      this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
       const previous = rows.get(id);
@@ -1535,11 +1573,13 @@ export class NexusSessionStreamStore {
         artifactsChanged = true;
       }
     }
-    trimRows(rows, rowRevisions, openRowIds);
+    trimRows(rows, rowRevisions, openRowIds, false, (evicted) =>
+      this.retireCanonicalRow(mutation.session, evicted),
+    );
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
-      seenSourceEvents,
+      seenSourceEvents: commitSeen(),
       rows,
       rowRevisions,
       openRowIds,
@@ -1571,8 +1611,49 @@ export class NexusSessionStreamStore {
     this.canonicalContent.set(session, content);
   }
 
+  private writableMap<K, V>(source: ReadonlyMap<K, V>): Map<K, V> {
+    if (this.batchOwnedCollections?.has(source)) {
+      return source as Map<K, V>;
+    }
+    const next = new Map(source);
+    this.batchOwnedCollections?.add(next);
+    return next;
+  }
+
+  private writableSet<T>(source: ReadonlySet<T>): Set<T> {
+    if (this.batchOwnedCollections?.has(source)) {
+      return source as Set<T>;
+    }
+    const next = new Set(source);
+    this.batchOwnedCollections?.add(next);
+    return next;
+  }
+
+  private addSeenSourceEvent(
+    current: ReadonlySet<string>,
+    sourceEventId: string,
+  ): ReadonlySet<string> {
+    const next = this.writableSet(current);
+    if (next.size >= 2048) next.clear();
+    next.add(sourceEventId);
+    return next;
+  }
+
+  private sealBatchSnapshots(): void {
+    this.batchOwnedCollections?.clear();
+  }
+
+  private retireCanonicalRow(session: string, rowId: string): void {
+    this.canonicalRows.get(session)?.delete(rowId);
+    this.canonicalContent.get(session)?.delete(rowId);
+  }
+
   private commit(session: string, state: NexusSessionStreamState): void {
-    if (state.rows !== this.getSnapshot(session).rows) {
+    const previousRows = this.currentState(session).rows;
+    if (
+      state.rows !== previousRows &&
+      !this.batchOwnedCollections?.has(state.rows)
+    ) {
       const canonicalIds = this.canonicalRows.get(session);
       for (const id of canonicalIds ?? []) {
         if (!state.rows.has(id)) canonicalIds!.delete(id);
@@ -1811,6 +1892,7 @@ function trimRows(
   rowRevisions: Map<string, number>,
   openRowIds: Set<string>,
   newestEvidenceFirst = false,
+  onEvict?: (rowId: string) => void,
 ): boolean {
   let evidenceEvicted = false;
   while (rows.size > SESSION_STREAM_ROW_LIMIT) {
@@ -1824,6 +1906,7 @@ function trimRows(
     rows.delete(evicted);
     rowRevisions.delete(evicted);
     openRowIds.delete(evicted);
+    onEvict?.(evicted);
   }
   return evidenceEvicted;
 }
@@ -1947,16 +2030,6 @@ export function rowIdentity(row: NexusStreamRow): string {
   if (row.tool?.id) return `tool:${row.tool.id}`;
   if (row.id) return row.id;
   return `row:${row.when}:${row.role}`;
-}
-
-function boundedSourceSet(
-  current: ReadonlySet<string>,
-  sourceEventId: string,
-): ReadonlySet<string> {
-  const next = new Set(current);
-  if (next.size >= 2048) next.clear();
-  next.add(sourceEventId);
-  return next;
 }
 
 function mutationIdentity(mutation: NexusSessionStreamMutation): string | null {

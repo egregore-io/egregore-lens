@@ -357,7 +357,8 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openRun = null;
-    const interactive = options.mode === "session" ? options.interactive?.rowRoles.get(row.key) : undefined;
+    // Any conversation: the projection decides per mode what it draws.
+    const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole);

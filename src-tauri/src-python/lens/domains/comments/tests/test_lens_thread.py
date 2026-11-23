@@ -74,7 +74,10 @@ def test_script_reply_is_visible_to_running_reader_and_in_timestamp_free_history
     assert summary.latest.author == entry.author
     history = cli(store["home"], "history", discussion)
     assert history.returncode == 0, history.stderr
-    assert [json.loads(line) for line in history.stdout.splitlines()] == [
+    context, *entries = [json.loads(line) for line in history.stdout.splitlines()]
+    assert (context["thread"], context["type"]) == (discussion, "task")
+    assert context["reply"].endswith(f'reply {discussion} "<your reply>"')
+    assert entries == [
         {"type": "message-thread", "source": "action-board", "payload": {
             "id": discussion, "type": "task", "seq": 0, "content": first.body,
         }, "speaker": "user"},
@@ -119,7 +122,9 @@ def test_history_includes_committed_wal_entries_from_before_the_script(store):
     thread = open_thread(work.id)
     discussion = f"{work.ref}/{thread.ref}"
     history = cli(store["home"], "history", discussion)
-    assert history.returncode == 0 and history.stdout == ""
+    # The context line only: no entries yet.
+    assert history.returncode == 0 and len(history.stdout.splitlines()) == 1
+    assert json.loads(history.stdout)["thread"] == discussion
     with closing(sqlite3.connect(store["db"])) as writer:
         writer.execute(
             """INSERT INTO comment_entries
@@ -132,7 +137,7 @@ def test_history_includes_committed_wal_entries_from_before_the_script(store):
         writer.commit()
         history = cli(store["home"], "history", discussion)
         assert history.returncode == 0, history.stderr
-        assert json.loads(history.stdout) == {
+        assert json.loads(history.stdout.splitlines()[1]) == {
             "type": "message-thread", "source": "action-board", "speaker": "a_bea",
             "payload": {"id": discussion, "type": "task", "seq": 0, "content": "All clear"},
         }

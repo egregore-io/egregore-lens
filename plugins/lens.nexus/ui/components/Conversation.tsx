@@ -602,8 +602,10 @@ export function makeConversation(
       withheldQueueMessageIds,
     ]);
 
+    // Ask-user cards: from the agent's tool calls (session transcripts) and
+    // from ask-user Lens commands sent as messages (any conversation).
     const interactive = useMemo(
-      () => mode === "session" ? projectNexusInteractive(transcriptRows) : undefined,
+      () => projectNexusInteractive(transcriptRows, { mode }),
       [mode, transcriptRows],
     );
     const contract = useMemo(
@@ -861,21 +863,28 @@ export function makeConversation(
       if (!conversationIdentity || !interactive || !contract) return [];
       const host = {
         ownerLabel: displayTarget,
-        ...(status?.connected && writeAuthenticated && sessionAuthority && !contract.core.composer.readonly
+        // Answers go back through this conversation's own send: a session lane
+        // needs its exact authority; a direct conversation or channel does not.
+        ...(status?.connected && writeAuthenticated && (mode !== "session" || sessionAuthority) &&
+            !contract.core.composer.readonly
           ? { sendPrompt: async (text: string) => { await contract.core.composer.submit({ text }); } }
           : {}),
       };
-      return interactive.elements.map(({ id, rowKey, set, resolution, threads }) => ({
-        id,
-        type: ASK_USER_ELEMENT_TYPE,
-        ownerKey: conversationIdentity.chatId,
-        rowId: rowKey,
-        mode: set.mode,
-        host,
-        payload: { set, agentName: displayTarget, resolution, threads },
-        announcement: `${displayTarget} asked ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}.`,
-      }));
-    }, [contract, conversationIdentity, displayTarget, interactive, sessionAuthority, status?.connected, writeAuthenticated]);
+      return interactive.elements.map(({ id, rowKey, askedBy, set, resolution, threads }) => {
+        // A session's card is its agent's; in a direct conversation or channel, whoever asked.
+        const agentName = mode === "session" || !askedBy ? displayTarget : askedBy;
+        return {
+          id,
+          type: ASK_USER_ELEMENT_TYPE,
+          ownerKey: conversationIdentity.chatId,
+          rowId: rowKey,
+          mode: set.mode,
+          host,
+          payload: { set, agentName, resolution, threads },
+          announcement: `${agentName} asked ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}.`,
+        };
+      });
+    }, [contract, conversationIdentity, displayTarget, interactive, mode, sessionAuthority, status?.connected, writeAuthenticated]);
 
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
@@ -1032,7 +1041,8 @@ export function makeConversation(
             // A synthetic agent-viewpoint DM has no authenticated human composer.
             composer={mode === "dm" && viewAs ? undefined : (
               <>
-                {mode === "session" && <InteractiveElementDock />}
+                {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
+                <InteractiveElementDock />
                 <Composer />
               </>
             )}

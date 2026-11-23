@@ -106,7 +106,14 @@ export function buildTelemetrySummary(
   freshness: TelemetryFreshness | Record<keyof RuntimeTelemetry, TelemetryFreshness> = "snapshot",
 ): SessionBriefTelemetry {
   const labels = { context: "Context", usage: "Usage", quota: "Account allowance" };
-  const rows = (["context", "usage", "quota"] as const).map((id): Row => {
+  // A row the runtime report says no harness provides (unsupported, or
+  // unverified with nothing observed) is absent, not shown as Unverified
+  // (Earl, 2026-11-23: Account allowance returns when an adapter reports it).
+  const reported = (["context", "usage", "quota"] as const).filter((id) => {
+    const slot = telemetry?.[id];
+    return !slot || slot.status === "observed" || slot.capability === "supported";
+  });
+  const rows = reported.map((id): Row => {
     const slot = telemetry?.[id];
     const base: Row = { id, label: labels[id], status: slot?.status ?? "unknown", capability: slot?.capability ?? "unverified",
       freshness: typeof freshness === "string" ? freshness : freshness[id], details: [] };

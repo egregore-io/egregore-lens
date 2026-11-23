@@ -15,7 +15,10 @@ import {
   type AskUserSet,
 } from "@/ui/features/chat/askUser/askUserModel";
 import type { AskUserResolution, AskUserThreadEntry } from "@/ui/features/chat/askUser/AskUserElement";
+import { ASK_USER_COMMAND } from "./askUserCommand";
 import type { NexusConversationRow } from "./chatContract";
+import { readLensCommandOfType } from "./lensCommands";
+import type { ConversationMode } from "./runtime";
 
 export const NEXUS_INTERACTIVE_ELEMENT_KIND = "nexus_interactive_element";
 export const NEXUS_INTERACTIVE_REFERENCE_KIND = "nexus_interactive_reference";
@@ -23,6 +26,8 @@ export const NEXUS_INTERACTIVE_REFERENCE_KIND = "nexus_interactive_reference";
 export type NexusAskElement = {
   id: string;
   rowKey: string;
+  /** The author of the row that asked (in a channel, the agent; not the channel). */
+  askedBy: string;
   set: AskUserSet;
   threads: Record<string, AskUserThreadEntry[]>;
   resolution: AskUserResolution | null;
@@ -86,18 +91,36 @@ function rowSetId(row: NexusConversationRow): string {
   return `ask_row_${hash.toString(16)}`;
 }
 
-function readRow(row: NexusConversationRow): AskUserSet | AskUserMarker | null {
+function readRow(row: NexusConversationRow, mode: ConversationMode): AskUserSet | AskUserMarker | null {
   if (row.evidence || row.channel === "reasoning") return null;
   if (row.tool) return row.mine ? null : readTool(row.tool);
   if (typeof row.body !== "string") return null;
-  if (row.body.trimStart().startsWith("{") && !row.mine) {
+  if (row.body.trimStart().startsWith("{")) {
+    // The operator's own messages never become a card, however they look.
+    if (row.mine) return null;
+    // An ask-user Lens command, sent as an ordinary message in any conversation.
+    const command = readLensCommandOfType(ASK_USER_COMMAND, row.body, { when: row.when });
+    if (command || mode !== "session") return command;
+    // In an agent's own session transcript, its bare tool arguments as a row.
     const payload = decodeToolJson(row.body);
-    if (!record(payload)) return null;
+    if (!record(payload) || "type" in payload) return null;
     const { set_id = rowSetId(row), ...args } = payload;
     return typeof set_id === "string" ? readAskUserTranscriptSet(args, set_id, row.when) : null;
   }
   const marker = parseAskUserMarker(row.body);
   return marker?.kind === "answers" && !row.mine ? null : marker;
+}
+
+/**
+ * Who may add to a set's card. In an agent's session transcript, the same
+ * session. In a direct conversation or a channel, the operator, or the agent
+ * that asked (same author, and same session when both rows name one).
+ */
+function sameAsker(asker: NexusConversationRow, row: NexusConversationRow, mode: ConversationMode): boolean {
+  if (mode === "session") return asker.sessionId === row.sessionId;
+  if (row.mine) return true;
+  if (row.author !== asker.author) return false;
+  return !asker.sessionId || !row.sessionId || asker.sessionId === row.sessionId;
 }
 
 function knownAnswers(set: AskUserSet, answers: AskUserAnswers): AskUserAnswers | null {
@@ -114,20 +137,23 @@ function knownAnswers(set: AskUserSet, answers: AskUserAnswers): AskUserAnswers 
   return known;
 }
 
-export function projectNexusInteractive(rows: readonly NexusConversationRow[]): NexusInteractiveProjection {
+export function projectNexusInteractive(
+  rows: readonly NexusConversationRow[],
+  { mode = "session" }: { mode?: ConversationMode } = {},
+): NexusInteractiveProjection {
   const elements: NexusAskElement[] = [];
-  const bySet = new Map<string, { element: NexusAskElement; sessionId: string | null }>();
+  const bySet = new Map<string, { element: NexusAskElement; asker: NexusConversationRow }>();
   const rowRoles = new Map<string, NexusInteractiveRowRole>();
   for (const row of rows) {
-    const item = readRow(row);
+    const item = readRow(row, mode);
     if (!item || rowRoles.has(row.key)) continue;
     if ("questions" in item) {
       if (bySet.has(item.setId)) continue;
       const element: NexusAskElement = {
-        id: item.setId, rowKey: row.key, set: item, threads: Object.create(null), resolution: null,
+        id: item.setId, rowKey: row.key, askedBy: row.author, set: item, threads: Object.create(null), resolution: null,
       };
       elements.push(element);
-      bySet.set(item.setId, { element, sessionId: row.sessionId });
+      bySet.set(item.setId, { element, asker: row });
       rowRoles.set(row.key, {
         kind: "element",
         elementId: item.setId,
@@ -136,7 +162,7 @@ export function projectNexusInteractive(rows: readonly NexusConversationRow[]): 
       continue;
     }
     const found = bySet.get(item.setId);
-    if (!found || found.sessionId !== row.sessionId) continue;
+    if (!found || !sameAsker(found.asker, row, mode)) continue;
     const { element } = found;
     let label: string;
     if (item.kind === "thread") {

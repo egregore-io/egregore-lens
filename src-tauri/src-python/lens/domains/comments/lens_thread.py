@@ -4,11 +4,14 @@
     python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who bea < reply.txt
     python3 -I lens_thread.py history TH-7          # a comment made in the file reader
 
-A file comment's messages (source ``file-reader``, type ``file``) carry what
-was pointed at: ``path`` (absolute), ``start_line``/``end_line`` (where the
+Messages carry the least they can: the entry (``id``, ``type``, ``seq``,
+``content``), for a file comment ``at`` (``/abs/path:5-7``, ``(drifted)`` when
+the text is gone or heavily rewritten), the ``history`` command, and on the
+first message the ``reply`` command. ``history`` prints the whole context
+first: for a file comment ``path``, ``start_line``/``end_line`` (where the
 commented text is now), ``block``, ``anchor`` (the commented source lines),
-``quote`` (the selected words, for a highlight) and ``drifted: true`` when
-the commented text is gone or heavily rewritten.
+``quote`` (the selected words) and ``drifted``; and always ``reply``. Then one
+line per entry. Older messages that carried all of this still work.
 """
 from __future__ import annotations
 
@@ -35,24 +38,50 @@ from lens.stores.comment_threads_v2_migration import recognise_state
 MAX_BODY_CHARS = 8000
 TASK_SOURCE = "action-board"
 FILE_SOURCE = "file-reader"
-#: Payload fields a file comment's message adds to the shared envelope.
-FILE_LOCATION_FIELDS = ("path", "start_line", "end_line", "block", "anchor", "quote", "drifted")
+#: What a file comment's reply may echo of what it points at (never stored):
+#: ``at`` from today's messages, the rest from messages sent before.
+FILE_LOCATION_FIELDS = ("at", "path", "start_line", "end_line", "block", "anchor", "quote", "drifted")
 
 
 def source_for(subject_type: str) -> str:
     return FILE_SOURCE if subject_type == "file" else TASK_SOURCE
 
 
+def pointer(location: dict[str, object]) -> str:
+    """One line naming what a file comment points at: ``/abs/path:5-7``."""
+    start, end = location["start_line"], location["end_line"]
+    lines = f"{start}" if start == end else f"{start}-{end}"
+    return f"{location['path']}:{lines}" + (" (drifted)" if location.get("drifted") else "")
+
+
+def commands(discussion_id: str, home: Path) -> dict[str, str]:
+    """The exact reply and history command lines for one discussion."""
+    command = ["python3", "-I", str(Path(__file__).resolve()), "--home", str(home.resolve())]
+    return {
+        "reply": shlex.join([*command, "reply", discussion_id]) + ' "<your reply>"',
+        "history": shlex.join([*command, "history", discussion_id]),
+    }
+
+
 def encode_message(discussion_id: str, subject_type: str, seq: int, content: str,
                    *, speaker: str | None = None, home: Path | None = None,
                    location: dict[str, object] | None = None) -> str:
-    payload = {"id": discussion_id, "type": subject_type, "seq": seq, "content": content}
+    """A message carries the least it can: the entry and a one-line pointer.
+
+    Everything else (the anchor, quote and block of a file comment, the earlier
+    entries, the reply command) comes from ``history`` on demand. With ``home``
+    every message names that one history command, so an agent without the Lens
+    skill can always find its way; the first message also names the reply
+    command, so it can answer straight away.
+    """
+    payload: dict[str, object] = {"id": discussion_id, "type": subject_type, "seq": seq, "content": content}
     if location:
-        payload.update({key: location[key] for key in FILE_LOCATION_FIELDS if key in location})
+        payload["at"] = pointer(location)
     if home is not None:
-        command = ["python3", "-I", str(Path(__file__).resolve()), "--home", str(home.resolve())]
-        payload["reply"] = shlex.join([*command, "reply", discussion_id]) + ' "<your reply>"'
-        payload["history"] = shlex.join([*command, "history", discussion_id])
+        lines = commands(discussion_id, home)
+        if seq == 0:
+            payload["reply"] = lines["reply"]
+        payload["history"] = lines["history"]
     message = {
         "type": "message-thread",
         "source": source_for(subject_type),
@@ -145,6 +174,12 @@ def main() -> int:
             thread_id, subject_type = thread
             if not replying:
                 location = file_location(conn, thread_id) if subject_type == "file" else None
+                # First line: the whole context and the reply command; then
+                # the entries, each as small as a delivered message.
+                home = (args.home or resolve_lens_data_home()).expanduser()
+                print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
+                                  "reply": commands(args.id, home)["reply"]},
+                                 ensure_ascii=False, separators=(",", ":")))
                 rows = conn.execute(
                     """SELECT number - 1, author_id, body FROM comment_entries
                        WHERE thread_id = ? ORDER BY number""", (thread_id,),

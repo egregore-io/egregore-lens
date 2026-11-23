@@ -189,6 +189,82 @@ describe("Nexus interactive element projection", () => {
     });
   });
 
+  describe("ask-user Lens commands sent as ordinary messages", () => {
+    const ENVELOPE = JSON.stringify({ type: "ask-user", source: "trisha", payload: { id: "ask_0123456789ab", ...ARGS } });
+    const envelopeRow = (key = "m1", partial: Partial<NexusConversationRow> = {}) =>
+      row({ key, body: ENVELOPE, messageId: key, ...partial });
+
+    it("draws the same card as the tool call, in an agent session, a direct conversation and a channel", () => {
+      for (const mode of ["session", "dm", "thread"] as const) {
+        const projection = projectNexusInteractive([envelopeRow()], { mode });
+        expect(projection.elements.map((element) => element.set)).toEqual([SET]);
+        expect(projection.elements[0]?.askedBy).toBe("trisha");
+        expect(projection.rowRoles.get("m1")).toMatchObject({ kind: "element", elementId: "ask_0123456789ab" });
+      }
+    });
+
+    it("never makes a card of the operator's own message, or of anything that does not validate", () => {
+      const invalid = JSON.stringify({
+        type: "ask-user", source: "trisha",
+        payload: { id: "ask_x", questions: [{ header: "H", question: "Q?", options: [{ label: "Only one" }] }] },
+      });
+      const bare = JSON.stringify({ set_id: "ask_bare", ...ARGS });
+      for (const mode of ["session", "dm", "thread"] as const) {
+        const projection = projectNexusInteractive([
+          envelopeRow("mine", { mine: true, author: "Earl" }),
+          row({ key: "invalid", body: invalid }),
+          row({ key: "prose", body: `Here is my ask: ${ENVELOPE}` }),
+          row({ key: "unknown", body: JSON.stringify({ type: "ask-users", source: "x", payload: { id: "a", ...ARGS } }) }),
+          ...(mode === "session" ? [] : [row({ key: "bare", body: bare })]),
+        ], { mode });
+        expect(projection.elements).toEqual([]);
+        expect(projection.rowRoles.size).toBe(0);
+      }
+    });
+
+    it("takes the operator's answers and decline back from ordinary marker messages, and replays the same", () => {
+      const answers: AskUserAnswers = { widgets: "Core", layouts: ["Bento", "Rail"] };
+      const rows = [
+        envelopeRow(),
+        row({ key: "a1", mine: true, author: "Earl", sessionId: null, when: 2000, body: formatAnswersMessage(SET, answers) }),
+      ];
+      const first = projectNexusInteractive(rows, { mode: "thread" });
+      expect(first.elements[0]?.resolution).toEqual({ status: "accept", answers, at: 2000 });
+      expect(first.rowRoles.get("a1")).toEqual({ kind: "reference", elementId: "ask_0123456789ab", label: "Answers sent" });
+      // A reconnect replays the same rows: the same card and answers.
+      expect(projectNexusInteractive(rows.map((each) => ({ ...each })), { mode: "thread" })).toEqual(first);
+
+      const declined = projectNexusInteractive(
+        [envelopeRow(), row({ key: "d1", mine: true, author: "Earl", sessionId: null, body: formatDeclineMessage(SET) })],
+        { mode: "dm" },
+      );
+      expect(declined.elements[0]?.resolution?.status).toBe("decline");
+    });
+
+    it("in a channel, keeps a question's discussion to the operator and the agent that asked", () => {
+      const question = SET.questions[0]!;
+      const rows = [
+        envelopeRow("m1", { sessionId: null }),
+        row({ key: "u1", mine: true, author: "Earl", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Why all?") }),
+        row({ key: "x1", author: "bea", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Not mine to answer") }),
+        row({ key: "t1", author: "trisha", sessionId: null, body: formatQuestionThreadMessage(SET, question, "Because the core four hide the board") }),
+      ];
+      const projection = projectNexusInteractive(rows, { mode: "thread" });
+      expect(projection.elements[0]?.threads.widgets?.map((entry) => entry.rowKey)).toEqual(["u1", "t1"]);
+      expect(projection.rowRoles.has("x1")).toBe(false);
+    });
+
+    it("feeds a channel's chat contract the card row, as it does a session's", () => {
+      const rows = [envelopeRow()];
+      const chat = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(), mode: "thread", target: "general", operatorName: "Earl",
+        inFlight: false, onSubmit: async () => {}, rows, interactive: projectNexusInteractive(rows, { mode: "thread" }),
+      });
+      const projected = chat.core.transcript.rows.find((candidate) => candidate.id === "m1");
+      expect(projected).toMatchObject({ renderKind: NEXUS_INTERACTIVE_ELEMENT_KIND });
+    });
+  });
+
   it("changes nothing for a lane without interactive rows", () => {
     const rows = [row({ key: "a", body: "hello" }), askRow("t", "bash")];
     const base = { chatPlane: createChatPlaneContract(), mode: "session" as const, target: "trisha", operatorName: "me", inFlight: false, onSubmit: async () => {}, rows };

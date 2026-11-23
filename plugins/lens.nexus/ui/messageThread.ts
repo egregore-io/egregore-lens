@@ -1,3 +1,5 @@
+import { defineLensCommand, readLensCommandOfType } from "./lensCommands";
+
 /** Presentation projection of an ordinary Action Board message. Sender and
  * delivery authority never come from this object. */
 export interface TaskDiscussionMessage {
@@ -6,37 +8,31 @@ export interface TaskDiscussionMessage {
   content: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const PAYLOAD_KEYS = ["type", "id", "seq", "content", "reply", "history"];
+
+/**
+ * The first registered Lens command: an Action Board discussion message
+ * (`message-thread`, source `action-board`). Its content is in the payload,
+ * or follows the object on the next lines (a long reply); never both.
+ */
+export const MESSAGE_THREAD_COMMAND = defineLensCommand<TaskDiscussionMessage>({
+  type: "message-thread",
+  description: "A comment on an Action Board task's discussion (drawn as a comment tile).",
+  allowsTrailingText: true,
+  read({ source, payload, trailingText }) {
+    if (source !== "action-board") return null;
+    if (payload.type !== "task" ||
+        Object.keys(payload).some((key) => !PAYLOAD_KEYS.includes(key)) ||
+        ("seq" in payload && (typeof payload.seq !== "number" || !Number.isSafeInteger(payload.seq) || payload.seq < 0)) ||
+        ("reply" in payload && typeof payload.reply !== "string") ||
+        ("history" in payload && typeof payload.history !== "string")) return null;
+    const match = /^(T-[1-9]\d*)\/(TH-[1-9]\d*)$/.exec(String(payload.id));
+    if (!match || (trailingText !== null && "content" in payload)) return null;
+    const content = trailingText ?? payload.content;
+    return typeof content === "string" ? { taskRef: match[1]!, threadRef: match[2]!, content } : null;
+  },
+});
 
 export function parseTaskDiscussion(body: string): TaskDiscussionMessage | null {
-  const text = body.trimStart();
-  if (!text.startsWith("{")) return null;
-  let envelope: unknown;
-  let followingText: string | undefined;
-  try {
-    envelope = JSON.parse(text.trimEnd());
-  } catch {
-    const newline = text.indexOf("\n");
-    if (newline < 0) return null;
-    try {
-      envelope = JSON.parse(text.slice(0, newline));
-    } catch {
-      return null;
-    }
-    followingText = text.slice(newline + 1);
-  }
-  if (!isRecord(envelope) || Object.keys(envelope).length !== 3 ||
-      envelope.type !== "message-thread" || envelope.source !== "action-board") return null;
-  const payload = envelope.payload;
-  if (!isRecord(payload) || payload.type !== "task" || typeof payload.id !== "string" ||
-      Object.keys(payload).some((key) => !["type", "id", "seq", "content", "reply", "history"].includes(key)) ||
-      ("seq" in payload && (typeof payload.seq !== "number" || !Number.isSafeInteger(payload.seq) || payload.seq < 0)) ||
-      ("reply" in payload && typeof payload.reply !== "string") ||
-      ("history" in payload && typeof payload.history !== "string")) return null;
-  const match = /^(T-[1-9]\d*)\/(TH-[1-9]\d*)$/.exec(payload.id);
-  if (!match || (followingText !== undefined && "content" in payload)) return null;
-  const content = followingText ?? payload.content;
-  return typeof content === "string" ? { taskRef: match[1]!, threadRef: match[2]!, content } : null;
+  return readLensCommandOfType(MESSAGE_THREAD_COMMAND, body, { when: 0 });
 }

@@ -81,6 +81,46 @@ describe("file comment margin", () => {
     }));
   });
 
+  it("offers a Comment button for words selected in one block and places the highlight on their lines", async () => {
+    const onFocus = vi.fn();
+    const { container } = render(
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={onFocus}>
+        <Doc />
+      </FileCommentMarks>,
+    );
+    const words = container.querySelector('[data-source-start="3"]')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(words, 4);
+    range.setEnd(words, 11);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.pointerUp(container.querySelector(".lens-file-comments-scroll")!);
+    const button = await screen.findByRole("button", { name: "Comment on the selected words" });
+    fireEvent.click(button);
+    expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
+      block: { start: 3, end: 3, kind: "paragraph" },
+      placement: { startLine: 3, endLine: 3, block: "paragraph", anchor: "Why we ship.", quote: "we ship" },
+    }));
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+    expect(screen.queryByRole("button", { name: "Comment on the selected words" })).toBeNull();
+  });
+
+  it("offers nothing for a selection that spans two blocks", async () => {
+    const { container } = render(
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={() => undefined}>
+        <Doc />
+      </FileCommentMarks>,
+    );
+    const range = document.createRange();
+    range.setStart(container.querySelector("h1")!.firstChild!, 1);
+    range.setEnd(container.querySelector('[data-source-start="3"]')!.firstChild!, 3);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.pointerUp(container.querySelector(".lens-file-comments-scroll")!);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(screen.queryByRole("button", { name: "Comment on the selected words" })).toBeNull();
+  });
+
   it("offers no add marks when comments are read-only", () => {
     render(
       <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={() => undefined} readOnly>

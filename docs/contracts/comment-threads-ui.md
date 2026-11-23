@@ -669,7 +669,12 @@ this window.", "No agent is linked to this project yet."
   reader's right gutter (absolutely placed, never moving the document), a
   counted mark beside each block with comments (avatar of an agent's last
   word, warning tone when drifted or edited) and an add mark on the block
-  under the pointer. A mark opens `FileCommentPanel` in the reader's side
+  under the pointer. Words selected inside one block show a Comment button
+  beside the selection; it places a highlight comment on the lines holding
+  the words (markup characters ignored; the whole block when they cannot be
+  placed) with the exact `quote`. Open, located comments with a quote stay
+  highlighted (CSS Custom Highlight API, no element added); clicking the
+  highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
   pane: the block's threads through `CommentThreads` (`presentation:
   "discussion"`, `threadFilter` to that block, `scope` per block), a line per
   drifted or edited comment with its original anchor. `useFileComments`

@@ -39,7 +39,9 @@ export type FileCommentFocus =
       /** Expand this thread when the panel opens. */
       threadAlias?: string;
     }
-  | { kind: "changes"; path: string; changeAlias?: string };
+  | { kind: "changes"; path: string; changeAlias?: string }
+  /** Open this thread's block (resolved by the margin, which knows the blocks). */
+  | { kind: "thread"; path: string; threadAlias: string };
 
 export function blockKey(block: Pick<SourceBlock, "start" | "end">): string {
   return `${block.start}-${block.end}`;

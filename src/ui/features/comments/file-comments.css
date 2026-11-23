@@ -124,6 +124,60 @@
     box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
+  /* The Comment button beside a selection: above its end, or below it near
+     the top of the document. */
+  .lens-file-comment-select {
+    position: absolute;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    height: var(--lens-space-6);
+    margin: 0;
+    padding: 0 var(--lens-space-2);
+    border: 1px solid var(--lens-accent);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised);
+    box-shadow: var(--lens-shadow-subtle);
+    color: var(--lens-accent);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transform: translate(-100%, calc(-100% - var(--lens-space-1)));
+  }
+
+  .lens-file-comment-select[data-placement="below"] {
+    transform: translate(-100%, calc(var(--lens-space-5) + var(--lens-space-1)));
+  }
+
+  .lens-file-comment-select > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-file-comment-select:hover,
+  .lens-file-comment-select:focus-visible {
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+    outline: none;
+  }
+
+  /* Commented words stay highlighted; words being commented, faintly. */
+  ::highlight(lens-file-comment) {
+    background-color: var(--lens-accent-faint);
+    text-decoration-line: underline;
+    text-decoration-color: var(--lens-accent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.25em;
+  }
+
+  ::highlight(lens-file-comment-pending) {
+    background-color: var(--lens-accent-faint);
+  }
+
   /* The panel beside the file (the reader's side pane). */
   .lens-file-comment-panel {
     position: relative;

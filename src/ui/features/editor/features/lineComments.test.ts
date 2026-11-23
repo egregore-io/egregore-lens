@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import {
   chooseLines,
@@ -132,6 +132,26 @@ describe("the comment control and thread marks", () => {
     view.dispatch({ changes: { from: 0, insert: "new 1\nnew 2\n" } });
     expect(lineThreadsNow(view.state).map(({ start, end }) => ({ start, end }))).toEqual([{ start: 7, end: 8 }]);
     expect(chosenLines(view.state)).toEqual({ start: 7, end: 8 });
+  });
+
+  it("a refresh from disk places the host's numbers on the new text, whichever arrives first", () => {
+    const refresh = (view: EditorView) =>
+      view.dispatch({ changes: { from: 0, insert: "a\nb\nc\n" }, annotations: Transaction.addToHistory.of(false) });
+    // Seen live: the relocated thread (now 8-9) arrives, then the file reloads.
+    const first = mount().view;
+    first.dispatch({ effects: setLineThreads.of([thread({ start: 8, end: 9 })]) });
+    refresh(first);
+    expect(lineThreadsNow(first.state).map(({ start, end }) => ({ start, end }))).toEqual([{ start: 8, end: 9 }]);
+    // The other order: the reload first, then the relocated thread.
+    const second = mount().view;
+    second.dispatch({ effects: setLineThreads.of([thread({ start: 5, end: 6 })]) });
+    refresh(second);
+    second.dispatch({ effects: setLineThreads.of([thread({ start: 8, end: 9 })]) });
+    expect(lineThreadsNow(second.state).map(({ start, end }) => ({ start, end }))).toEqual([{ start: 8, end: 9 }]);
+    // The chosen lines are the user's: they follow their text through a refresh.
+    second.dispatch({ effects: setLineChoice.of({ anchor: 4, head: 4 }) });
+    refresh(second);
+    expect(chosenLines(second.state)).toEqual({ start: 7, end: 7 });
   });
 
   it("the keyboard route comments on the selection's lines (a selection ending at a line start excludes it)", () => {

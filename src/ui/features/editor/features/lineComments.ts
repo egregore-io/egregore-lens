@@ -1,4 +1,4 @@
-import { Facet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { Facet, StateEffect, StateField, Transaction, type EditorState, type Extension, type Text } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -68,26 +68,31 @@ const lineCommentOptions = Facet.define<LineCommentOptions, LineCommentOptions |
 type ChoiceAt = { anchor: number; head: number };
 type ThreadAt = { from: number; to: number; thread: LineThread };
 
-function lineStart(state: EditorState, line: number): number {
-  return state.doc.line(Math.min(Math.max(line, 1), state.doc.lines)).from;
+function lineStart(doc: Text, line: number): number {
+  return doc.line(Math.min(Math.max(line, 1), doc.lines)).from;
 }
 
-function lineEnd(state: EditorState, line: number): number {
-  return state.doc.line(Math.min(Math.max(line, 1), state.doc.lines)).to;
+function lineEnd(doc: Text, line: number): number {
+  return doc.line(Math.min(Math.max(line, 1), doc.lines)).to;
+}
+
+function placeThread(doc: Text, thread: LineThread): ThreadAt {
+  const from = lineStart(doc, thread.start);
+  return { from, to: Math.max(from, lineEnd(doc, thread.end)), thread };
 }
 
 const choiceField = StateField.define<ChoiceAt | null>({
   create: () => null,
   update(value, tr) {
+    if (value && tr.docChanged) {
+      value = { anchor: tr.changes.mapPos(value.anchor), head: tr.changes.mapPos(value.head) };
+    }
     for (const effect of tr.effects) {
       if (effect.is(setLineChoice)) {
         value = effect.value
-          ? { anchor: lineStart(tr.state, effect.value.anchor), head: lineStart(tr.state, effect.value.head) }
+          ? { anchor: lineStart(tr.newDoc, effect.value.anchor), head: lineStart(tr.newDoc, effect.value.head) }
           : null;
       }
-    }
-    if (value && tr.docChanged) {
-      value = { anchor: tr.changes.mapPos(value.anchor), head: tr.changes.mapPos(value.head) };
     }
     return value;
   },
@@ -98,16 +103,16 @@ const threadsField = StateField.define<readonly ThreadAt[]>({
   update(value, tr) {
     let next = value;
     if (tr.docChanged) {
-      next = next.map((at) => ({ ...at, from: tr.changes.mapPos(at.from, 1), to: tr.changes.mapPos(at.to, -1) }));
+      // The user's own edits move marks with their text. A refresh from disk
+      // (kept out of the undo history) brings the file the host's line
+      // numbers already describe: those are placed again, never shifted twice.
+      const refresh = tr.annotation(Transaction.addToHistory) === false;
+      next = refresh
+        ? next.map((at) => placeThread(tr.newDoc, at.thread))
+        : next.map((at) => ({ ...at, from: tr.changes.mapPos(at.from, 1), to: tr.changes.mapPos(at.to, -1) }));
     }
     for (const effect of tr.effects) {
-      if (effect.is(setLineThreads)) {
-        next = effect.value.map((thread) => ({
-          from: lineStart(tr.state, thread.start),
-          to: Math.max(lineStart(tr.state, thread.start), lineEnd(tr.state, thread.end)),
-          thread,
-        }));
-      }
+      if (effect.is(setLineThreads)) next = effect.value.map((thread) => placeThread(tr.newDoc, thread));
     }
     return next;
   },
@@ -323,7 +328,8 @@ export function lineCommentsFeature(options: LineCommentOptions): Extension {
     }),
     EditorView.baseTheme({
       ".cm-lens-line-comments .cm-gutterElement": { padding: "0 2px" },
-      ".cm-lens-line-comment": { display: "inline-flex", alignItems: "center", gap: "2px", height: "100%" },
+      // One text row tall, so on a wrapped line it sits beside the line number.
+      ".cm-lens-line-comment": { display: "inline-flex", alignItems: "center", gap: "2px", height: "1lh" },
       ".cm-lens-line-comment-mark, .cm-lens-line-comment-add": {
         display: "inline-flex",
         alignItems: "center",

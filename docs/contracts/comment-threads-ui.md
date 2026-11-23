@@ -676,13 +676,28 @@ this window.", "No agent is linked to this project yet."
   highlighted (CSS Custom Highlight API, no element added); clicking the
   highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
   pane: the block's threads through `CommentThreads` (`presentation:
-  "discussion"`, `threadFilter` to that block, `scope` per block), a line per
-  drifted or edited comment with its original anchor. `useFileComments`
+  "discussion"`, `marks`, `threadFilter` to that block, `scope` per block), a
+  line per drifted or edited comment with its original anchor (a warning or
+  pencil mark; the word is its hover and spoken text). `marks` density
+  (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that
+  repeat a mark into it, keeping each as hover and screen-reader text: the
+  folded summary is a count pill, the last author's avatar and two lines of
+  its text; the thread head drops Open and the count; the user's name folds
+  into the avatar and the comment alias into the time's hover; Not sent,
+  Retry and Details become a warning, retry and info mark; an unsent
+  comment's send shows the target's identicon; Send shows a send mark and the
+  target's name; the saved line is spoken only. Below a 44rem `file-viewer`
+  container (the side panel) the panel reflows under the document, both full
+  width, the panel growing up to 45% of the height. `useFileComments`
   lists the file's threads and calls `observeFile` on open, after a thread
   opens and every 3 s while visible with comments; a change reloads the shown
   text. Delivery is the project whose linked folder holds the file
-  (`useProjectCommentDelivery`); a file outside every project folder is
-  saved here only. `FileChangeLog` (the same side pane, opened from the
+  (`useProjectCommentDelivery`); once `observeFile` has said the file is in
+  no project folder, the window's active project (the projects rail's
+  `activeProjectIdForRail`: the main surface's project, or its chat
+  session's), with its manager preselected, and a new thread's subject then
+  names that project (`projectId`); with neither, comments are saved here
+  only. `FileChangeLog` (the same side pane, opened from the
   reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
   lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
   chip per comment the change moved, edited or drifted that opens it.

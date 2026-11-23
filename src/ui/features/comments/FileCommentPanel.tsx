@@ -3,7 +3,7 @@
 // component, plus a line for each comment whose text moved on. Delivery is
 // the host's.
 import "./file-comments.css";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import {
   Code2,
   FileText,
@@ -11,6 +11,7 @@ import {
   History,
   Image as ImageIcon,
   List,
+  PencilLine,
   Quote,
   Sigma,
   Table2,
@@ -20,7 +21,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
 import {
   blockKey,
@@ -47,13 +48,22 @@ export type FileCommentPanelProps = {
   marks: readonly FileCommentMark[];
   port?: CommentsPort | null;
   delivery?: CommentDelivery | null;
+  /**
+   * The project a new thread is about when no linked folder holds the file
+   * (the host's active project, whose agents `delivery` offers).
+   */
+  projectId?: string | null;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
 };
 
-export function FileCommentPanel({ focus, marks, port, delivery, onClose, onFocus }: FileCommentPanelProps) {
+export function FileCommentPanel({ focus, marks, port, delivery, projectId, onClose, onFocus }: FileCommentPanelProps) {
   const { block, blocks, placement, path } = focus;
+  const subject = useMemo<CommentSubjectInput>(
+    () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
+    [path, placement, projectId],
+  );
   const inBlock = useCallback(
     (thread: CommentThreadView) => threadInBlock(thread, block, blocks),
     [block, blocks],
@@ -61,16 +71,18 @@ export function FileCommentPanel({ focus, marks, port, delivery, onClose, onFocu
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
+  const kind = blockName(block.kind);
   return (
     <aside className="lens-file-comment-panel" aria-label="File comments">
       <header className="lens-file-comment-panel-head">
-        <Icon aria-hidden="true" className="lens-file-comment-panel-icon" />
+        {/* The section's kind is its icon; the word is the icon's hover and spoken text. */}
+        <span className="lens-file-comment-panel-icon" role="img" aria-label={kind} title={kind}>
+          <Icon aria-hidden="true" />
+        </span>
         <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{lines}</span>
         {placement.quote ? (
           <q className="lens-file-comment-panel-quote" title={placement.quote}>{placement.quote}</q>
-        ) : (
-          <span className="lens-file-comment-panel-kind">{blockName(block.kind)}</span>
-        )}
+        ) : null}
         <IconButton
           aria-label="Changes to this file"
           title="Changes to this file"
@@ -96,12 +108,13 @@ export function FileCommentPanel({ focus, marks, port, delivery, onClose, onFocu
         const tip = drifted
           ? "The text this comment was placed on changed or is gone. This is the original text."
           : "The text this comment was placed on was edited. This is the original text.";
+        const StateIcon = drifted ? TriangleAlert : PencilLine;
         return (
           <div key={thread.id} className="lens-file-comment-drift" data-state={location.state} title={tip}>
             <span className="lens-file-comment-drift-head">
-              <TriangleAlert aria-hidden="true" />
+              <StateIcon aria-hidden="true" />
               <span>{thread.alias}</span>
-              <span className="lens-file-comment-drift-word">{drifted ? "drifted" : "edited"}</span>
+              <span className="lens-comments-sr-only">{drifted ? "drifted" : "edited"}</span>
               {location.changeAlias ? (
                 <button
                   type="button"
@@ -118,10 +131,11 @@ export function FileCommentPanel({ focus, marks, port, delivery, onClose, onFocu
         );
       })}
       <CommentThreads
-        subject={{ kind: "file", path, placement }}
+        subject={subject}
         port={port}
         delivery={delivery}
         presentation="discussion"
+        marks
         threadFilter={inBlock}
         scope={`${blockKey(block)}${placement.quote ? `#${placement.quote}` : ""}`}
         initialThreadRef={focus.threadAlias}

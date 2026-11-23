@@ -754,6 +754,24 @@ async def comment_thread_reopen_impl(body: CommentThreadStateArgs, app_handle: "
     return await _set_state(body, app_handle, state="open", change="reopened")
 
 
+def _adopt_recipient_project(conn: Any, thread: CommentThread, project_id: str) -> None:
+    """A ``file`` thread with no project takes its first recipient's project.
+
+    A file in no linked folder has no project when its thread opens; the
+    reader then offers the active project's agents. The first recipient added
+    captures that project (only an existing one) as the thread's, once: it is
+    never changed afterwards, and a task thread never takes one this way.
+    """
+    if thread.subject_kind != "file" or thread.project_id is not None:
+        return
+    if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+        return
+    conn.execute(
+        "UPDATE comment_threads SET project_id = ? WHERE id = ? AND project_id IS NULL",
+        (project_id, thread.id),
+    )
+
+
 async def comment_recipient_add_impl(
     body: CommentRecipientAddArgs,
     app_handle: "AppHandle",
@@ -767,6 +785,7 @@ async def comment_recipient_add_impl(
     identity = _recipient_identity(body.recipient)
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(
             f"""

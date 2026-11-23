@@ -140,6 +140,11 @@ derived from the subject at creation that never changes afterwards.
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
   Project: `projectId` when given, else the project whose linked workspace
   folder (C44) holds the path, deepest first (string rules, no file I/O).
+  A `file` thread with neither has no project until a recipient is first
+  added (`comments.recipient_add`): that recipient's project, if it exists,
+  becomes the thread's, once, and is never changed after (the file reader
+  offers the active project's agents for a file in no linked folder). A
+  task thread never takes a project this way.
   The subject is the placement as captured and never changes. Where the
   comment is NOW is the thread's `file_anchor` (`{start_line, end_line,
   state, change_id, change_ref, updated_at}`, table `file_comment_anchors`):

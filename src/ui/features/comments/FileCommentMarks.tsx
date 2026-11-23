@@ -16,7 +16,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { CircleCheck, MessageCircle, MessageSquarePlus, TriangleAlert } from "lucide-react";
+import { CircleCheck, MessageCircle, MessageSquarePlus, PencilLine, TriangleAlert } from "lucide-react";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
@@ -405,7 +405,9 @@ function BlockMark({
   if (drift === "drifted") label.push("its text changed or is gone");
   if (drift === "edited") label.push("its text was edited");
   if (latest) label.push(latest.author.kind === "user" ? "last from you" : `last from ${latest.author.label || "an agent"}`);
-  const Icon = drift ? TriangleAlert : openThreads.length ? MessageCircle : CircleCheck;
+  const Icon = drift === "drifted"
+    ? TriangleAlert
+    : drift === "edited" ? PencilLine : openThreads.length ? MessageCircle : CircleCheck;
   return (
     <button
       type="button"

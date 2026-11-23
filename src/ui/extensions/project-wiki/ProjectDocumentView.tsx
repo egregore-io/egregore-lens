@@ -593,8 +593,22 @@ function rangeForQuote(markdownRoot: HTMLElement, quote: string): Range | null {
 function scrollToCommentQuote(markdownRoot: HTMLElement | null, quote: string) {
   if (!markdownRoot || !quote) return;
   const range = rangeForQuote(markdownRoot, quote);
-  const target = range?.startContainer.parentElement;
-  target?.scrollIntoView({ block: "center", behavior: "smooth" });
+  scrollWithinDocument(range?.startContainer.parentElement ?? null, "center");
+}
+
+/**
+ * Bring an element of the document into view by scrolling the document's own
+ * body only. `scrollIntoView` would also scroll every clipped ancestor up to
+ * the window, shifting the whole workbench by a few pixels.
+ */
+export function scrollWithinDocument(target: Element | null, block: "start" | "center" = "start") {
+  const body = target?.closest(".lens-project-wiki-body");
+  if (!target || !(body instanceof HTMLElement)) return;
+  const box = target.getBoundingClientRect();
+  const offset = box.top - body.getBoundingClientRect().top + body.scrollTop;
+  const top = block === "center" ? offset - (body.clientHeight - box.height) / 2 : offset - 8;
+  if (typeof body.scrollTo === "function") body.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  else body.scrollTop = Math.max(0, top);
 }
 
 function wikiHrefTarget(href?: string) {

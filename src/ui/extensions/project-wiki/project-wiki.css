@@ -1,10 +1,21 @@
 @layer lens-features {
+  /* The panel is exactly its tab's height and never scrolls itself (clip,
+     not hidden: a scrollIntoView cannot move it either); its body is the
+     one scroller, so nothing scrolls inside something that also scrolls. */
   .lens-project-wiki {
     display: flex;
-    min-height: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: clip;
     flex-direction: column;
     background: var(--lens-bg-secondary);
     color: var(--lens-text-primary);
+  }
+
+  /* A document tab sizes its layout by its own width (the side panel is
+     about 570 px; a maximized tab is wide). */
+  .lens-project-document {
+    container: project-document / inline-size;
   }
 
   .lens-project-wiki-header {
@@ -108,11 +119,13 @@
     min-height: 0;
     flex: 1 1 auto;
     overflow: auto;
+    overscroll-behavior: contain;
     padding: var(--lens-space-3) var(--lens-space-4) var(--lens-space-6);
   }
 
   .lens-project-wiki-index-header {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--lens-space-3);
     align-items: center;
     justify-content: space-between;
@@ -233,6 +246,16 @@
     border-top: 1px solid var(--lens-border-subtle);
     padding-top: var(--lens-space-3);
     font-size: var(--lens-text-sm);
+    overflow-wrap: break-word;
+  }
+
+  /* Long identifiers and paths in code break where they must, not the page. */
+  .lens-project-wiki-markdown :not(pre) > code {
+    overflow-wrap: anywhere;
+  }
+
+  .lens-project-wiki-doc-header .lens-project-wiki-path {
+    overflow-wrap: anywhere;
   }
 
   .lens-project-wiki-doc-layout {
@@ -479,6 +502,7 @@
 
   .lens-project-wiki-footer {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--lens-space-3);
     justify-content: space-between;
     border-top: 1px solid var(--lens-border-subtle);
@@ -508,5 +532,24 @@
     display: flex;
     gap: var(--lens-space-2);
     align-items: center;
+  }
+
+  /* A narrow document tab (the side panel): the comment rail beside the
+     text would leave each a column of single words, so the comments reflow
+     under the document, full width, as part of the one scroll. */
+  @container project-document (max-width: 40rem) {
+    .lens-project-document .lens-project-wiki-body {
+      padding-inline: var(--lens-space-3);
+    }
+
+    .lens-project-wiki-doc-layout[data-comments="true"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .lens-project-wiki-comments {
+      position: static;
+      max-height: none;
+      overflow: visible;
+    }
   }
 }

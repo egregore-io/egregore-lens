@@ -24,6 +24,18 @@ types), agent side `../skills/lens-commands/` (one script, one skill).
   that is not one object: shown as the ordinary message it is. Never an
   error, never a broken element.
 - The operator's own messages are never drawn as an agent's command.
+- **Minimal data** (Earl, TH-5). A message carries only what its reader
+  needs now: the thing's id, its own content, and a one-line pointer to the
+  rest. Context the reader may want (a file comment's anchor, quote and
+  block, earlier entries) is fetched on demand by the retrieval command
+  (`lens_command.py thread history <id>`, today `lens_thread.py history`).
+  Budget: everything except the content fits in 1 KiB on a thread's first
+  message and 640 bytes after (tested). A comment message is
+  `{id, type, seq, content, at?, history, reply?}`: `at` is `/path:5-7` for
+  a file, `history` is the one retrieval command line on every message, and
+  `reply` rides only on the first. So an agent without the Lens skill can
+  always find its way: `history` prints the full context first, with the
+  exact reply command. Messages sent before this rule keep working.
 
 **No version field.** The first type exists without one, and a type's reader
 refuses fields it does not know, so a newer payload on an older Lens is simply
@@ -35,7 +47,7 @@ major version. Additive optional fields stay in the type.
 
 | Type | Source | Payload | Drawn as | Since |
 |---|---|---|---|---|
-| `message-thread` | `action-board` | `id` `T-n/TH-m`, `type: "task"`, `seq`, `content` (or text after the first line), `reply`, `history` | comment tile (`signalTile.tsx`) | C39/C40, unchanged |
+| `message-thread` | `action-board`, `file-reader` | `id` (`T-n/TH-m` or `TH-n`), `type` (`task`/`file`), `seq`, `content` (or text after the first line), `at` (file), `history`, `reply` (first message) | comment tile for tasks (`signalTile.tsx`) | C39/C40 |
 | `ask-user` | any | `id` (the set id, `[A-Za-z0-9_-]{1,64}`), plus exactly the `lens_ask_user` tool's arguments: `questions`, optional `mode`, `expires_in_seconds` | the ask-user card, as from the tool (`interactiveElements.ts`) | this note |
 
 `message-thread` moved onto the shared parser with its rules unchanged (its

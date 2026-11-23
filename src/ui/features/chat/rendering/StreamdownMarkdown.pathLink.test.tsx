@@ -159,3 +159,58 @@ describe("StreamdownMarkdown local file links", () => {
     expect(screen.getByText(/\/admin\/requests/)).toBeTruthy();
   });
 });
+
+describe("Markdown links to local files from any harness", () => {
+  const FILE = "/home/user/.local/state/nexus/nightly-merge/gateway/src/server/api/router.ts";
+
+  // agy writes file URLs with a #L fragment; Codex and Claude write absolute
+  // paths with :line (or a #L fragment). All open the file like a bare path.
+  it.each([
+    ["agy: file URL with #L line", `[\`router.ts\`](file://${FILE}#L190)`, 190],
+    ["file URL without a line", `[router.ts](file://${FILE})`, undefined],
+    ["file URL with :line", `[router.ts](file://${FILE}:190)`, 190],
+    ["file URL with a #L range", `[router.ts](file://${FILE}#L190-L200)`, 190],
+    ["file URL on localhost", `[router.ts](file://localhost${FILE}#L190)`, 190],
+    ["file URL in the angle form", `[router.ts](<file://${FILE}#L190>)`, 190],
+    ["Codex: absolute path with :line", `[router.ts](${FILE}:190)`, 190],
+    ["Claude: absolute path with #L", `[router.ts](${FILE}#L190)`, 190],
+    ["absolute path", `[router.ts](${FILE})`, undefined],
+  ])("%s renders as a Lens path link and opens the file", async (_form, content, line) => {
+    const { requestExplorerFileOpen } = await import("@/stores/workbench/explorer");
+    const { requestPaneActivation } = await import("@/ui/workbench/routing");
+    const view = render(<StreamdownMarkdown content={`See ${content}.`} />);
+    expect(view.container.textContent).not.toContain("[blocked]");
+    const link = screen.getByRole("link", { name: "router.ts" });
+    expect(link.className).toContain("lens-markdown-link-local");
+    const parsed = parseLocalFileLink({ href: link.getAttribute("href") ?? "" });
+    expect(parsed?.path).toBe(FILE);
+    expect(parsed?.line).toBe(line);
+    fireEvent.click(link);
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith(FILE);
+  });
+
+  it("decodes a percent-encoded file URL, keeping spaces in the path", async () => {
+    const { requestExplorerFileOpen } = await import("@/stores/workbench/explorer");
+    render(<StreamdownMarkdown content="[notes](file:///home/user/My%20Docs/notes.md#L3)" />);
+    fireEvent.click(screen.getByRole("link", { name: "notes" }));
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/user/My Docs/notes.md");
+  });
+
+  it.each([
+    ["javascript:", "[x](javascript:alert(1))"],
+    ["data:", "[x](data:text/html,hi)"],
+    ["an unknown scheme", `[x](cci:7://file://${FILE})`],
+    ["a file URL on another host", `[x](file://fileserver${FILE})`],
+  ])("still blocks %s", (_kind, content) => {
+    const view = render(<StreamdownMarkdown content={content} />);
+    expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toContain("[blocked]");
+  });
+
+  it("leaves a file URL inside a code span as code", () => {
+    const view = render(<StreamdownMarkdown content={`Literal \`[x](file://${FILE})\` here`} />);
+    expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toContain(`[x](file://${FILE})`);
+  });
+});

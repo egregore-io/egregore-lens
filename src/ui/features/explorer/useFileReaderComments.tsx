@@ -20,10 +20,13 @@ import {
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { contentTypeFor } from "./browserTabs";
 
-function commentablePath(file: WorkspaceFileReadResult | null, historical: boolean): string | null {
+/** Text files shown as rendered Markdown or in the code view carry comments. */
+const COMMENTABLE_TYPES = new Set(["markdown", "code", "html"]);
+
+export function commentablePath(file: WorkspaceFileReadResult | null, historical: boolean): string | null {
   if (!file || historical || file.binary || !file.path.startsWith("/")) return null;
   const route = contentTypeFor(file.path);
-  return typeof route !== "string" && route.fileType === "markdown" ? file.path : null;
+  return typeof route !== "string" && COMMENTABLE_TYPES.has(route.fileType) ? file.path : null;
 }
 
 /**

@@ -138,6 +138,9 @@ derived from the subject at creation that never changes afterwards.
   `table`, `code`, `image`, `blockquote`, `html`, `rule`, `math`, `block`);
   `anchor` (1 to 6000 characters) is the full source text of those lines when
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
+  The Files code view places the same subject on lines chosen in its
+  line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
+  source view) and the chosen lines' text as `anchor`.
   Project: `projectId` when given, else the project whose linked workspace
   folder (C44) holds the path, deepest first (string rules, no file I/O).
   A `file` thread with neither has no project until a recipient is first

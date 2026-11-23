@@ -4,6 +4,7 @@ import type { FileCommentFocus } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
 export { FileChangeLog, type FileChangeLogProps } from "./FileChangeLog";
+export { codeLineFocus, codeLineThreads, type CodeLineThread } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
 export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";

@@ -784,12 +784,102 @@ export interface CommentFileRangeSubject {
   language?: string;
 }
 
-export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject;
+/** What a file-reader comment points at. */
+export type CommentFileBlock =
+  | "paragraph"
+  | "heading"
+  | "list"
+  | "table"
+  | "code"
+  | "image"
+  | "blockquote"
+  | "html"
+  | "rule"
+  | "math"
+  | "block";
+
+/**
+ * A comment placed in the file reader (crit's model): 1-based inclusive
+ * source lines, the full source text of those lines when placed (`anchor`)
+ * and, for a highlight, the selected words (`quote`). `path` is absolute.
+ * It is the placement as captured; `CommentThread.file_anchor` is where the
+ * comment is now.
+ */
+export interface CommentFileSubject {
+  kind: "file";
+  v: 1;
+  path: string;
+  startLine: number;
+  endLine: number;
+  block: CommentFileBlock;
+  anchor: string;
+  quote?: string;
+  projectId?: string;
+}
+
+export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject | CommentFileSubject;
 
 /** The key fields that select a subject's threads. */
 export type CommentSubjectFilter =
   | { kind: "task"; taskId: string }
-  | { kind: "file_range"; projectId?: string; path: string };
+  | { kind: "file_range"; projectId?: string; path: string }
+  | { kind: "file"; path: string };
+
+/** Where a `file` thread's comment is now. */
+export interface CommentFileAnchor {
+  start_line: number;
+  end_line: number;
+  /** `placed`: the anchor text is here; `edited`: a rewrite of it is; `drifted`: it is gone. */
+  state: "placed" | "edited" | "drifted" | string;
+  change_id: string | null;
+  /** `FC-<n>`: the change that last edited or drifted it. */
+  change_ref: string | null;
+  updated_at: number;
+}
+
+/** One comment a file change moved, edited or drifted. */
+export interface CommentFileMoved {
+  thread_id: string;
+  thread_ref: string;
+  state: string;
+  from_start: number;
+  from_end: number;
+  to_start: number;
+  to_end: number;
+}
+
+/** One observed change of a commented file: when, and a short diff. */
+export interface CommentFileChange {
+  id: string;
+  /** `FC-<n>`. */
+  ref: string;
+  path: string;
+  /** The file's modification time when known, else when Lens noticed. */
+  changed_at: number;
+  recorded_at: number;
+  /** Only when actually known. */
+  author: string | null;
+  added: number;
+  removed: number;
+  diff: string;
+  truncated: boolean;
+  moved: CommentFileMoved[];
+}
+
+export interface CommentFileObserveResult {
+  path: string;
+  tracked: boolean;
+  exists: boolean;
+  changed: boolean;
+  project_id: string | null;
+  change: CommentFileChange | null;
+}
+
+export interface CommentFileChangesListResult {
+  path: string;
+  changes: CommentFileChange[];
+  before: number | null;
+}
 
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
 export interface CommentRecipientIdentity {
@@ -915,6 +1005,8 @@ export interface CommentThread {
   created_at: number;
   closed_at: number | null;
   entry_count: number;
+  /** `file` subjects: where the comment is now. */
+  file_anchor?: CommentFileAnchor | null;
 }
 
 export interface CommentThreadPage {
@@ -970,7 +1062,9 @@ export interface CommentThreadsChangedPayload {
     | "admitted"
     | "receipt"
     | "reply"
-    | "subject_deleted";
+    | "subject_deleted"
+    /** A commented file changed on disk: its comments were relocated (threadId null). */
+    | "file_changed";
   entryId?: string;
   recipientId?: string;
   threadCount?: number;
@@ -1834,6 +1928,31 @@ export async function recordCommentReceipt(
     entry_recipient_id,
     ...definedArgs(receipt as Record<string, unknown>),
   });
+}
+
+/**
+ * Compare a commented file on disk with its baseline. A change relocates its
+ * comments by anchor text and records one change entry. A file without
+ * comment threads is never read.
+ */
+export function observeCommentFile(path: string): Promise<CommentFileObserveResult> {
+  return invokeBackend<CommentFileObserveResult>("comments.file_observe", { path });
+}
+
+/** A commented file's change entries, newest first; `before` is an `FC` number. */
+export async function listCommentFileChanges(
+  path: string,
+  options: { limit?: number; before?: number } = {},
+): Promise<CommentFileChangesListResult> {
+  const result = (await invokeBackend<CommentFileChangesListResult>("comments.file_changes_list", {
+    path,
+    ...definedArgs(options),
+  })) as Partial<CommentFileChangesListResult> | null;
+  return {
+    path: result?.path ?? path,
+    changes: Array.isArray(result?.changes) ? result.changes : [],
+    before: typeof result?.before === "number" ? result.before : null,
+  };
 }
 
 export async function updateProject(

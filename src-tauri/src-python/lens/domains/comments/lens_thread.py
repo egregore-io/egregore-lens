@@ -1,7 +1,14 @@
-"""Read an Action Board discussion or append an agent's reply.
+"""Read an Action Board discussion or a file comment, or append an agent's reply.
 
     python3 -I lens_thread.py history T-63/TH-1
     python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who bea < reply.txt
+    python3 -I lens_thread.py history TH-7          # a comment made in the file reader
+
+A file comment's messages (source ``file-reader``, type ``file``) carry what
+was pointed at: ``path`` (absolute), ``start_line``/``end_line`` (where the
+commented text is now), ``block``, ``anchor`` (the commented source lines),
+``quote`` (the selected words, for a highlight) and ``drifted: true`` when
+the commented text is gone or heavily rewritten.
 """
 from __future__ import annotations
 
@@ -26,18 +33,29 @@ from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 from lens.stores.comment_threads_v2_migration import recognise_state
 
 MAX_BODY_CHARS = 8000
+TASK_SOURCE = "action-board"
+FILE_SOURCE = "file-reader"
+#: Payload fields a file comment's message adds to the shared envelope.
+FILE_LOCATION_FIELDS = ("path", "start_line", "end_line", "block", "anchor", "quote", "drifted")
+
+
+def source_for(subject_type: str) -> str:
+    return FILE_SOURCE if subject_type == "file" else TASK_SOURCE
 
 
 def encode_message(discussion_id: str, subject_type: str, seq: int, content: str,
-                   *, speaker: str | None = None, home: Path | None = None) -> str:
+                   *, speaker: str | None = None, home: Path | None = None,
+                   location: dict[str, object] | None = None) -> str:
     payload = {"id": discussion_id, "type": subject_type, "seq": seq, "content": content}
+    if location:
+        payload.update({key: location[key] for key in FILE_LOCATION_FIELDS if key in location})
     if home is not None:
         command = ["python3", "-I", str(Path(__file__).resolve()), "--home", str(home.resolve())]
         payload["reply"] = shlex.join([*command, "reply", discussion_id]) + ' "<your reply>"'
         payload["history"] = shlex.join([*command, "history", discussion_id])
     message = {
         "type": "message-thread",
-        "source": "action-board",
+        "source": source_for(subject_type),
         "payload": payload,
     }
     if speaker is not None:
@@ -46,15 +64,50 @@ def encode_message(discussion_id: str, subject_type: str, seq: int, content: str
 
 
 def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, str] | None:
+    """``T-<n>/TH-<m>`` names a task's discussion; ``TH-<m>`` a file comment."""
     refs = re.fullmatch(r"T-([1-9][0-9]*)/TH-([1-9][0-9]*)", discussion_id)
-    if not refs:
+    if refs:
+        return conn.execute(
+            """SELECT t.id, t.subject_kind FROM comment_threads t
+               JOIN action_items i ON t.subject_key = i.id AND t.subject_kind = 'task'
+               WHERE i.ref_number = ? AND t.ref_number = ?""",
+            refs.groups(),
+        ).fetchone()
+    file_ref = re.fullmatch(r"TH-([1-9][0-9]*)", discussion_id)
+    if not file_ref:
         return None
     return conn.execute(
-        """SELECT t.id, t.subject_kind FROM comment_threads t
-           JOIN action_items i ON t.subject_key = i.id AND t.subject_kind = 'task'
-           WHERE i.ref_number = ? AND t.ref_number = ?""",
-        refs.groups(),
+        "SELECT id, subject_kind FROM comment_threads WHERE ref_number = ? AND subject_kind = 'file'",
+        file_ref.groups(),
     ).fetchone()
+
+
+def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object] | None:
+    """What a file comment points at, with the lines where its text is now."""
+    row = conn.execute(
+        """SELECT t.subject_json, a.start_line, a.end_line, a.state FROM comment_threads t
+           LEFT JOIN file_comment_anchors a ON a.thread_id = t.id
+           WHERE t.id = ? AND t.subject_kind = 'file'""",
+        (thread_id,),
+    ).fetchone()
+    try:
+        subject = json.loads(row[0]) if row is not None else None
+    except ValueError:
+        subject = None
+    if not isinstance(subject, dict):
+        return None
+    location: dict[str, object] = {
+        "path": subject["path"],
+        "start_line": int(row[1] if row[1] is not None else subject["startLine"]),
+        "end_line": int(row[2] if row[2] is not None else subject["endLine"]),
+        "block": subject["block"],
+        "anchor": subject["anchor"],
+    }
+    if "quote" in subject:
+        location["quote"] = subject["quote"]
+    if row[3] == "drifted":
+        location["drifted"] = True
+    return location
 
 
 def main() -> int:
@@ -91,12 +144,13 @@ def main() -> int:
                 raise ValueError("Unknown Action Board thread.")
             thread_id, subject_type = thread
             if not replying:
+                location = file_location(conn, thread_id) if subject_type == "file" else None
                 rows = conn.execute(
                     """SELECT number - 1, author_id, body FROM comment_entries
                        WHERE thread_id = ? ORDER BY number""", (thread_id,),
                 )
                 for seq, speaker, content in rows:
-                    print(encode_message(args.id, subject_type, seq, content, speaker=speaker))
+                    print(encode_message(args.id, subject_type, seq, content, speaker=speaker, location=location))
                 return 0
             state, = conn.execute("SELECT state FROM comment_threads WHERE id = ?", (thread_id,)).fetchone()
             if state != "open":
@@ -105,7 +159,7 @@ def main() -> int:
                 raise ValueError("Could not append the Action Board reply.")
         print(f"Replied on {args.id}.")
         return 0
-    except (sqlite3.Error, OSError, UnicodeError, RuntimeError):
+    except (sqlite3.Error, OSError, UnicodeError, RuntimeError, KeyError, TypeError):
         print("Could not access the Action Board discussion or reply text.", file=sys.stderr)
         return 1
     except ValueError as exc:

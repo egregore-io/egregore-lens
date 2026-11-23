@@ -89,6 +89,15 @@ export function createFakeCommentsStore({
         subject,
       };
     }
+    if (subject.kind === "file") {
+      // As subjects.py: an absolute, normalised path is the key.
+      const path = String(subject.path ?? "");
+      if (!path.startsWith("/") || path.split("/").slice(1).some((part) => ["", ".", ".."].includes(part))) {
+        fail(command, "file path must be absolute");
+      }
+      const projectId = typeof subject.projectId === "string" ? subject.projectId : null;
+      return { kind: "file", key: path, projectId, subjectRef: null, subject };
+    }
     return fail(command, "invalid comment subject kind");
   }
 
@@ -203,6 +212,17 @@ export function createFakeCommentsStore({
         await maybeHold(command);
         return result;
       }
+      case "comments.file_observe": {
+        // The fake has no disk: a file is tracked when it has threads and never changes.
+        const path = String(args.path ?? "");
+        const tracked = [...threads.values()].some((thread) => thread.subject_kind === "file" && thread.subject_key === path);
+        await maybeHold(command);
+        return { path, tracked, exists: tracked, changed: false, project_id: null, change: null };
+      }
+      case "comments.file_changes_list": {
+        await maybeHold(command);
+        return { path: String(args.path ?? ""), changes: [], before: null };
+      }
       case "comments.entries_list": {
         const thread = requireThread(command, args.thread_id);
         const limit = Number(args.limit ?? 50);
@@ -237,6 +257,19 @@ export function createFakeCommentsStore({
           entry_count: 0,
           entries: [],
           recipients: [],
+          // As file_threads.insert_anchor: a file comment starts placed at its lines.
+          ...(subject.kind === "file"
+            ? {
+                file_anchor: {
+                  start_line: Number(subject.subject.startLine),
+                  end_line: Number(subject.subject.endLine),
+                  state: "placed",
+                  change_id: null,
+                  change_ref: null,
+                  updated_at: now(),
+                },
+              }
+            : {}),
         };
         threads.set(thread.id, thread);
         changed(thread, "opened");

@@ -658,6 +658,34 @@ this window.", "No agent is linked to this project yet."
   integration or plugin module (also guarded in `commentsBoundary.test.ts`,
   which now also lists the send-side wire names among those only the
   adapter may name).
+- The Files reader (`src/ui/features/explorer`, door
+  `@/ui/features/comments/fileReader`), rendered Markdown only. Subject
+  `{kind: "file", path, placement?}` keyed by the absolute path; a new thread
+  needs `placement` (`startLine`, `endLine`, `block`, `anchor`, `quote?`).
+  Thread views carry `location` (placement plus where it is now: `state`
+  `placed`/`edited`/`drifted`, `changeAlias`). `SourceMappedMarkdown` wraps
+  each rendered top-level block in a plain element with `data-source-start`,
+  `data-source-end` and `data-block-kind`; `FileCommentMarks` draws, in the
+  reader's right gutter (absolutely placed, never moving the document), a
+  counted mark beside each block with comments (avatar of an agent's last
+  word, warning tone when drifted or edited) and an add mark on the block
+  under the pointer. Words selected inside one block show a Comment button
+  beside the selection; it places a highlight comment on the lines holding
+  the words (markup characters ignored; the whole block when they cannot be
+  placed) with the exact `quote`. Open, located comments with a quote stay
+  highlighted (CSS Custom Highlight API, no element added); clicking the
+  highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
+  pane: the block's threads through `CommentThreads` (`presentation:
+  "discussion"`, `threadFilter` to that block, `scope` per block), a line per
+  drifted or edited comment with its original anchor. `useFileComments`
+  lists the file's threads and calls `observeFile` on open, after a thread
+  opens and every 3 s while visible with comments; a change reloads the shown
+  text. Delivery is the project whose linked folder holds the file
+  (`useProjectCommentDelivery`); a file outside every project folder is
+  saved here only. `FileChangeLog` (the same side pane, opened from the
+  reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
+  lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
+  chip per comment the change moved, edited or drifted that opens it.
 
 ## Known limits
 

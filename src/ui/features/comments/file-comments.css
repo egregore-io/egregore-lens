@@ -1,0 +1,415 @@
+/* File-reader comments shard (C40): the margin marks beside rendered blocks,
+   the active block, persistent highlights and the panel beside the file.
+   Tokens only. Marks are absolutely placed in the reader's right gutter, so
+   showing them never moves the document. */
+
+/* Host overrides (the reader's scroll surface is unlayered): */
+.lens-file-comments-scroll.lens-file-comments-scroll {
+  padding-inline-end: calc(var(--lens-space-5) + var(--lens-space-8));
+}
+
+@layer lens-features {
+  .lens-file-comments-content {
+    position: relative;
+    isolation: isolate;
+  }
+
+  /* The active block: a faint wash behind the text and an accent bar in the
+     left padding. Behind the text, so nothing is tinted or covered. */
+  .lens-file-comments-active {
+    position: absolute;
+    z-index: -1;
+    inset-inline: calc(-1 * var(--lens-space-3)) calc(-1 * var(--lens-space-2));
+    border-inline-start: 2px solid var(--lens-accent);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-accent-faint);
+    pointer-events: none;
+  }
+
+  .lens-file-comments-gutter {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 100%;
+    width: var(--lens-space-8);
+    pointer-events: none;
+  }
+
+  .lens-file-comment-mark,
+  .lens-file-comment-add {
+    position: absolute;
+    inset-inline-start: var(--lens-space-1);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    height: var(--lens-space-5);
+    min-width: var(--lens-space-5);
+    margin: 0;
+    padding: 0 var(--lens-space-1);
+    border: 1px solid transparent;
+    border-radius: var(--lens-radius-full);
+    background: transparent;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    pointer-events: auto;
+    transition: color var(--lens-duration-fast) var(--lens-easing-standard),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-file-comment-mark > svg,
+  .lens-file-comment-add > svg {
+    flex: none;
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-file-comment-mark .lens-comments-avatar {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  .lens-file-comment-mark {
+    border-color: var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-file-comment-mark:hover,
+  .lens-file-comment-mark[data-active="true"] {
+    border-color: var(--lens-accent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-file-comment-mark[data-turn="you"] {
+    border-color: var(--lens-accent);
+    color: var(--lens-accent);
+  }
+
+  .lens-file-comment-mark[data-state="resolved"] {
+    border-color: transparent;
+    background: transparent;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-file-comment-mark[data-drift] {
+    border-color: var(--lens-warning);
+    background: var(--lens-warning-faint);
+    color: var(--lens-warning);
+  }
+
+  /* The add mark: present for every block (reachable by keyboard), shown on
+     the block under the pointer or when focused. */
+  .lens-file-comment-add {
+    opacity: 0;
+  }
+
+  .lens-file-comment-add[data-visible="true"],
+  .lens-file-comment-add:focus-visible {
+    opacity: 1;
+  }
+
+  .lens-file-comment-add:hover {
+    background: var(--lens-surface-hover-strong);
+    color: var(--lens-accent);
+  }
+
+  .lens-file-comment-mark:focus-visible,
+  .lens-file-comment-add:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 1px var(--lens-border-focus);
+  }
+
+  /* The Comment button beside a selection: above its end, or below it near
+     the top of the document. */
+  .lens-file-comment-select {
+    position: absolute;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    height: var(--lens-space-6);
+    margin: 0;
+    padding: 0 var(--lens-space-2);
+    border: 1px solid var(--lens-accent);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised);
+    box-shadow: var(--lens-shadow-subtle);
+    color: var(--lens-accent);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transform: translate(-100%, calc(-100% - var(--lens-space-1)));
+  }
+
+  .lens-file-comment-select[data-placement="below"] {
+    transform: translate(-100%, calc(var(--lens-space-5) + var(--lens-space-1)));
+  }
+
+  .lens-file-comment-select > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-file-comment-select:hover,
+  .lens-file-comment-select:focus-visible {
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+    outline: none;
+  }
+
+  /* Commented words stay highlighted; words being commented, faintly. */
+  ::highlight(lens-file-comment) {
+    background-color: var(--lens-accent-faint);
+    text-decoration-line: underline;
+    text-decoration-color: var(--lens-accent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.25em;
+  }
+
+  ::highlight(lens-file-comment-pending) {
+    background-color: var(--lens-accent-faint);
+  }
+
+  /* The panel beside the file (the reader's side pane). */
+  .lens-file-comment-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--lens-space-3);
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-file-comment-panel-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    min-height: var(--lens-space-7);
+  }
+
+  .lens-file-comment-panel-icon {
+    flex: none;
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-file-comment-panel-lines {
+    flex: none;
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-file-comment-panel-kind,
+  .lens-file-comment-panel-quote {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-file-comment-panel-quote {
+    color: var(--lens-text-secondary);
+    font-style: italic;
+  }
+
+  /* The first header action takes the free space; the rest follow it. */
+  .lens-file-comment-panel-close {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
+  .lens-file-comment-panel-action {
+    flex: none;
+  }
+
+  .lens-file-comment-panel-head svg {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  /* The change log. */
+  .lens-file-changes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-file-change {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding-inline-start: var(--lens-space-2);
+    border-inline-start: 2px solid var(--lens-border-subtle);
+  }
+
+  .lens-file-change[data-focused="true"] {
+    border-inline-start-color: var(--lens-accent);
+  }
+
+  .lens-file-change-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-file-change-count {
+    font-family: var(--lens-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-file-change-count[data-tone="added"] {
+    color: var(--lens-good);
+  }
+
+  .lens-file-change-count[data-tone="removed"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-file-change-author {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-file-change-moved {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-file-comment-chip > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    margin-inline-end: var(--lens-space-1);
+  }
+
+  .lens-file-comment-chip[data-state="drifted"] {
+    border-color: var(--lens-warning);
+    color: var(--lens-warning);
+  }
+
+  .lens-file-comment-chip[data-static="true"] {
+    cursor: default;
+  }
+
+  .lens-file-change-diff {
+    margin: 0;
+    padding: var(--lens-space-2);
+    overflow-x: auto;
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    line-height: var(--lens-line-tight);
+    white-space: pre;
+  }
+
+  .lens-file-change-diff > [data-tone="added"] {
+    color: var(--lens-good);
+  }
+
+  .lens-file-change-diff > [data-tone="removed"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-file-change-diff > [data-tone="hunk"] {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-file-change-empty {
+    margin: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-file-comment-drift {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-file-comment-drift-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-warning);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-file-comment-drift-head > svg {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-file-comment-drift[data-state="edited"] .lens-file-comment-drift-head {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-file-comment-drift-word {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-file-comment-drift-anchor {
+    display: -webkit-box;
+    margin: 0;
+    padding-inline-start: var(--lens-space-2);
+    overflow: hidden;
+    border-inline-start: 2px solid var(--lens-border-default);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    line-height: var(--lens-line-tight);
+    white-space: pre-wrap;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+
+  .lens-file-comment-chip {
+    display: inline-flex;
+    align-items: center;
+    height: var(--lens-space-4);
+    margin: 0;
+    padding: 0 var(--lens-space-1);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-full);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .lens-file-comment-chip:hover,
+  .lens-file-comment-chip:focus-visible {
+    border-color: var(--lens-accent);
+    color: var(--lens-accent);
+    outline: none;
+  }
+}

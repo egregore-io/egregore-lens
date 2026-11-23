@@ -23,6 +23,7 @@ import { useLensRuntime } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
+import { useFileReaderComments } from "./useFileReaderComments";
 import { contentTypeFor } from "./browserTabs";
 import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
@@ -32,6 +33,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
+const COMMENTS_DEFAULT_WIDTH = "clamp(15rem, 40%, 24rem)";
 
 export function ExplorerSurface({
   contract,
@@ -63,10 +65,19 @@ export function ExplorerSurface({
     refreshCurrentFile: explorer.refreshFile,
     closeDeletedFile: explorer.closeOpenFile,
   });
+  const comments = useFileReaderComments({
+    file: explorer.activeFile,
+    historical: Boolean(versions.preview),
+    refreshFile: explorer.refreshFile,
+  });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
+  // The comment panel has its own width: readable by default, the user's once dragged.
+  const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
+  const commentsInPane = Boolean(comments.panel) && !versions.panelPath;
+  const paneWidthPx = commentsInPane ? commentsWidthPx : treeWidthPx;
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath);
+  const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath) || Boolean(comments.panel);
   const openTreeFile = (node: FileTreeNode) => {
     void openFileWithProjectRoot({
       path: node.path,
@@ -127,7 +138,10 @@ export function ExplorerSurface({
         className="explorer-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
         style={
-          { "--explorer-tree-width": `${treeWidthPx}px` } as CSSProperties
+          {
+            "--explorer-tree-width":
+              paneWidthPx === null ? COMMENTS_DEFAULT_WIDTH : `${paneWidthPx}px`,
+          } as CSSProperties
         }
       >
         <FileViewer
@@ -148,6 +162,7 @@ export function ExplorerSurface({
           canEditFile={explorer.canEditFile}
           onSaveFile={explorer.saveFile}
           userActionSessionId={explorer.sessionId}
+          fileComments={comments.margin}
           treeResizeHandle={
             sidePaneOpen ? (
               <ResizeHandle
@@ -160,8 +175,13 @@ export function ExplorerSurface({
                     getContainerWidth: () =>
                       bodyRef.current?.getBoundingClientRect().width ??
                       window.innerWidth,
-                    initialWidthPx: treeWidthPx,
-                    setWidthPx: setTreeWidthPx,
+                    initialWidthPx:
+                      paneWidthPx ??
+                      bodyRef.current
+                        ?.querySelector(".lens-file-comment-panel")
+                        ?.getBoundingClientRect().width ??
+                      TREE_DEFAULT_WIDTH_PX,
+                    setWidthPx: commentsInPane ? setCommentsWidthPx : setTreeWidthPx,
                   })
                 }
                 role="separator"
@@ -181,6 +201,8 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
+            ) : comments.panel ? (
+              comments.panel
             ) : explorer.treeOpen ? (
               <FileTreePane
                 tree={explorer.tree}
@@ -201,6 +223,9 @@ export function ExplorerSurface({
           onToggleTree={() => {
             if (versions.panelPath) {
               versions.closeVersions();
+              explorer.setTreeOpen(true);
+            } else if (comments.panel) {
+              comments.close();
               explorer.setTreeOpen(true);
             } else {
               explorer.toggleTree();

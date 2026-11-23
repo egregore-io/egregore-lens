@@ -21,6 +21,8 @@ vi.mock("@/runtime", () => ({
       openDefaultApplication: vi.fn(() => Promise.resolve()),
     },
   }),
+  // File comments read through the optional runtime: none here.
+  useLensRuntimeOptional: () => null,
 }));
 
 vi.mock("@/runtime/transports/electronArtifactServer", () => ({

@@ -141,6 +141,23 @@ class CommentEntry(BaseModel):
     recipients: list[CommentEntryRecipient] = []
 
 
+class CommentFileAnchor(BaseModel):
+    """Where a ``file`` thread's comment is now (its subject keeps the placement).
+
+    ``state``: ``placed`` (the anchor text is at these lines), ``edited``
+    (a rewritten version of it is) or ``drifted`` (it is gone or heavily
+    rewritten; the lines are only near where it was). ``change_ref`` is the
+    change-log entry (``FC-<n>``) that last edited or drifted it.
+    """
+
+    start_line: int
+    end_line: int
+    state: str
+    change_id: str | None = None
+    change_ref: str | None = None
+    updated_at: int
+
+
 class CommentThread(BaseModel):
     """A comment thread about one subject.
 
@@ -164,6 +181,8 @@ class CommentThread(BaseModel):
     created_at: int
     closed_at: int | None = None
     entry_count: int = 0
+    #: ``file`` subjects only: where the comment is now.
+    file_anchor: CommentFileAnchor | None = None
 
 
 class CommentThreadPage(BaseModel):
@@ -429,3 +448,71 @@ class CommentReceiptArgs(BaseModel):
     provider_id: str | None = None
     message_id: str | None = None
     detail: str = ""
+
+
+class CommentFileObserveArgs(BaseModel):
+    """``comments.file_observe``: compare a commented file on disk with its
+    baseline; on a change, relocate its comments and record one change entry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+
+
+class CommentFileMoved(BaseModel):
+    """One comment a file change moved, edited or drifted."""
+
+    thread_id: str
+    thread_ref: str
+    state: str
+    from_start: int
+    from_end: int
+    to_start: int
+    to_end: int
+
+
+class CommentFileChange(BaseModel):
+    """One observed change of a commented file: when, and a short diff.
+
+    ``changed_at`` is the file's modification time when known, else when
+    Lens noticed. ``author`` is set only when actually known (never guessed).
+    """
+
+    id: str
+    ref: str
+    path: str
+    changed_at: int
+    recorded_at: int
+    author: str | None = None
+    added: int
+    removed: int
+    diff: str
+    truncated: bool = False
+    moved: list[CommentFileMoved] = []
+
+
+class CommentFileObserveResult(BaseModel):
+    path: str
+    #: The file has comment threads (only then is it compared or remembered).
+    tracked: bool
+    exists: bool
+    changed: bool
+    #: The project whose folder holds the file, when one does.
+    project_id: str | None = None
+    change: CommentFileChange | None = None
+
+
+class CommentFileChangesListArgs(BaseModel):
+    """Change entries of one file, newest first; ``before`` is an ``FC`` number."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    limit: int = 20
+    before: int | None = None
+
+
+class CommentFileChangesListResult(BaseModel):
+    path: str
+    changes: list[CommentFileChange] = []
+    before: int | None = None

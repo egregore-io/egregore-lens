@@ -86,6 +86,26 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
       </div>
     );
   }
+  if (subject.kind === "file") {
+    const placement = subject.placement;
+    return (
+      <div className="lens-comments-subject" data-kind="file" aria-label="Comment subject">
+        <div className="lens-comments-subject-line">
+          <span className="lens-comments-subject-path" title={subject.path}>
+            {subject.path}
+          </span>
+          {placement ? (
+            <span className="lens-comments-subject-range">
+              {lineRangeLabel({ startLine: placement.startLine, endLine: placement.endLine })}
+            </span>
+          ) : null}
+        </div>
+        {placement?.quote ? (
+          <blockquote className="lens-comments-subject-quote">{placement.quote}</blockquote>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <div className="lens-comments-subject" data-kind="file_range" aria-label="Comment subject">
       <div className="lens-comments-subject-line">

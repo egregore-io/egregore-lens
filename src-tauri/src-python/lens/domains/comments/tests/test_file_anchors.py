@@ -1,0 +1,85 @@
+"""Relocating a file comment by its anchor text (crit's model) and the short
+change diff recorded when a commented file changes."""
+from __future__ import annotations
+
+from lens.domains.comments.file_anchors import Placement, relocate, short_diff, split_lines
+
+DOC = """# Plan
+
+Intro paragraph that explains the plan.
+
+| Step | Owner |
+| ---- | ----- |
+| One  | Ada   |
+
+```py
+print("hi")
+```
+"""
+
+
+def lines(text: str) -> list[str]:
+    return split_lines(text)
+
+
+def test_unchanged_file_keeps_the_placement():
+    old = lines(DOC)
+    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Ada   |"
+    assert relocate(anchor, 5, 7, old, old) == Placement(5, 7, "placed")
+
+
+def test_lines_shift_and_the_anchor_text_finds_the_block():
+    old = lines(DOC)
+    new = lines("Preface line.\n\nAnother line.\n" + DOC)
+    anchor = "| Step | Owner |\n| ---- | ----- |\n| One  | Ada   |"
+    assert relocate(anchor, 5, 7, old, new) == Placement(8, 10, "placed")
+
+
+def test_nearest_copy_wins_when_the_anchor_text_repeats():
+    new = ["same", "x", "same", "y", "same"]
+    assert relocate("same", 3, 3, None, new) == Placement(3, 3, "placed")
+    assert relocate("same", 5, 5, None, new) == Placement(5, 5, "placed")
+    # With the previous text the old line is mapped through the change first:
+    # line 4 became line 5, so the copy at 5 wins over the equally near 3.
+    old = ["intro", "same", "mid", "same"]
+    assert relocate("same", 4, 4, old, ["new", *old]) == Placement(5, 5, "placed")
+
+
+def test_whitespace_only_edits_still_count_as_placed():
+    new = lines(DOC.replace("Intro paragraph that explains the plan.", "Intro  paragraph that explains   the plan. "))
+    assert relocate("Intro paragraph that explains the plan.", 3, 3, lines(DOC), new) == Placement(3, 3, "placed")
+
+
+def test_lightly_rewritten_anchor_is_located_and_marked_edited():
+    new = lines(DOC.replace("Intro paragraph that explains the plan.", "Intro paragraph that explains the new plan."))
+    assert relocate("Intro paragraph that explains the plan.", 3, 3, lines(DOC), new) == Placement(3, 3, "edited")
+
+
+def test_removed_or_heavily_rewritten_anchor_drifts_near_its_old_place():
+    old = lines(DOC)
+    new = lines(DOC.replace("Intro paragraph that explains the plan.", "Totally different words now."))
+    placement = relocate("Intro paragraph that explains the plan.", 3, 3, old, new)
+    assert placement == Placement(3, 3, "drifted")
+    gone = lines("# Plan\n")
+    drifted = relocate("```py\nprint(\"hi\")\n```", 9, 11, old, gone)
+    assert drifted.state == "drifted"
+    assert 1 <= drifted.start_line <= drifted.end_line <= len(gone)
+
+
+def test_truncated_anchor_keeps_the_original_extent():
+    old = [f"row {n}" for n in range(1, 21)]
+    new = ["new top", *old]
+    assert relocate("row 4\nrow 5", 4, 9, old, new) == Placement(5, 10, "placed")
+
+
+def test_short_diff_is_bounded_and_counts_lines():
+    old = lines(DOC)
+    new = lines(DOC.replace("| One  | Ada   |", "| One  | Bea   |\n| Two  | Cy    |"))
+    diff = short_diff(old, new)
+    assert (diff.added, diff.removed) == (2, 1)
+    assert "-| One  | Ada   |" in diff.text.splitlines()
+    assert "+| Two  | Cy    |" in diff.text.splitlines()
+    assert not diff.text.startswith("---")
+    big = short_diff([], [f"line {n}" for n in range(1000)], max_lines=20)
+    assert big.added == 1000 and big.truncated
+    assert len(big.text.splitlines()) <= 21

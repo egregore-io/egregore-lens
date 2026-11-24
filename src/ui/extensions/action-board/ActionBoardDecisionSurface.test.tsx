@@ -77,7 +77,8 @@ it("opens the decision at its comment thread, with its title and a live composer
 
 it("says a decision that cannot be found is unavailable, with no composer", async () => {
   decisionTab({ decisionRef: "D-99", threadRef: "TH-1" });
-  expect((await screen.findByRole("status")).textContent).toBe("Decision D-99 is unavailable.");
+  // "Loading decision" is a status too until the lookup answers.
+  expect((await screen.findByText("Decision D-99 is unavailable.")).getAttribute("role")).toBe("status");
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 

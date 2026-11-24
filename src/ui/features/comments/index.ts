@@ -1,6 +1,12 @@
 export { TaskDiscussionMark, TaskDiscussionSummaries } from "./TaskDiscussionMark";
 export { CommentThreads, type CommentThreadsProps } from "./CommentThreads";
 export { DecisionDiscussion, type DecisionDiscussionProps } from "./DecisionDiscussion";
+export {
+  useDecisionNoteSender,
+  type DecisionNoteSender,
+  type DecisionNoteSenderInput,
+  type DecisionNoteSendResult,
+} from "./useDecisionNoteSender";
 export { ReadOnlyCommentThreads, type ReadOnlyCommentThread } from "./ReadOnlyCommentThreads";
 export { NOT_SENT_MARKER } from "./commentFormat";
 // The public subject type, so hosts can name what they pass without

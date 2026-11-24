@@ -51,6 +51,15 @@ beforeEach(() => {
 });
 
 describe("plan-comment sync by column kind", () => {
+  it("b252: a column re-kind during the new final list must not write the old done id", async()=>{
+    __actionColumnsTest.publish(builtInActionColumns("p1"));
+    host.items=[existing("todo")];
+    const pending=syncPlanCommentActionItem({doc,openCount:0,projectId:"p1",live:()=>true});
+    await Promise.resolve();
+    __actionColumnsTest.publish(shippedBoard());
+    await pending;
+    expect(host.update.mock.calls.map(([,p])=>p.status)).not.toContain("done");
+  });
   it("review: a P1 list result is not permission to close a ticket now in P2", async () => {
     __actionColumnsTest.publish(builtInActionColumns("p1"));
     __actionColumnsTest.publish(builtInActionColumns("p2"));

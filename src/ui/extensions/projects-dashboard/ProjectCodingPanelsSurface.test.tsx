@@ -447,5 +447,25 @@ describe("ProjectCodingPanelsSurface", () => {
       await waitFor(()=>expect(listColumns).toHaveBeenCalled());
       expect(listColumns.mock.calls.map(([s])=>s)).toContain("");
     });
+    it("b252: the coding board PATCH cannot apply P1's done kind to a moved P2 ticket", async()=>{
+      host.__actionColumnsTest.publish(host.builtInActionColumns("p1"));
+      const snapshot=[ticket("t1","First ticket")];
+      let stored={...snapshot[0]!};
+      const inv=vi.fn(async({operation}:{operation:string})=>{
+        if(operation==="add")return {message:"Added t9: First ticket"};
+        // Another renderer moved the item before this panel's refresh event arrives.
+        stored={...stored,egregoreProjectId:"p2"};
+        return {success:true};
+      });
+      vi.mocked(host.updateActionItem).mockImplementation(async(_id, patch, opts)=>{
+        if(opts?.expectedProjectId!==undefined&&opts.expectedProjectId!==stored.egregoreProjectId)throw Error("action_item_project_mismatch");
+        stored={...stored,...patch} as typeof stored;
+        return stored as any;
+      });
+      mount(snapshot,inv);
+      await screen.findByText("First ticket");
+      await act(async()=>screen.getByText("First ticket").closest("label")!.querySelector("input")!.click());
+      expect([stored.egregoreProjectId,stored.status]).toEqual(["p2","todo"]);
+    });
   });
 });

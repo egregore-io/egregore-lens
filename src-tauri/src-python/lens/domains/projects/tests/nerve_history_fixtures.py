@@ -974,3 +974,24 @@ def failing_at_call(runner: Any, subcommand: str, nth: int, exc_factory: Callabl
                 raise exc_factory()
 
     return InterceptingRunner(runner, before=before)
+
+
+# --- first implementation pin: the read-only inventory ---------------------------------
+
+
+def tree_digest(root: Path) -> str:
+    """One hash of everything under root: names, kinds, sizes, mtimes, bytes and link targets.
+
+    Covers any repository inside root, its index and any lock file.
+    """
+    snap = tree_snapshot(root)
+    return hashlib.sha256(json.dumps(snap, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def leave_interrupted_setup(home: Path) -> Path:
+    """What a set-up that died before publication leaves: a temporary sibling of .git."""
+    leftover = home / ".git.lens-tmp-7f3a9c"
+    (leftover / "lens").mkdir(parents=True)
+    (leftover / "lens" / "enrolling").write_text("attempt 7f3a9c\n", encoding="utf-8")
+    (leftover / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    return leftover

@@ -7,13 +7,15 @@ promise: Lens creates the repository only in a folder with no .git, never
 removes, publishes or finishes another process's lock or work, and
 publishes a save only when its order is proved; otherwise it reports.
 
-The fixture self-tests and the C29 guard run now and must pass.
-
-Every rule test is marked expected-fail ONLY because the door module
-lens.domains.projects.nerve_history does not exist yet:
-xfail(strict=True, raises=ModuleNotFoundError). Any other exception is a
-real failure, and a rule test that starts passing fails the run until its
-mark is removed.
+Bob ratified the contract and these fixtures at 737477d4. The first
+implementation pin is the read-only pre-enrollment inventory: classify()
+and inventory() with the git availability check they need. Their tests run
+as ordinary tests. Every other rule test names the door functions it needs
+with needs_door(...): it is skipped, with that reason, exactly while one of
+those names is missing from lens.domains.projects.nerve_history, and runs as
+an ordinary test once they exist. No broad expected-fail marker remains, so
+no exception is swallowed. The fixture self-tests and the C29 guard always
+run.
 
 Every repository and folder is made under tmp_path; nothing touches a real
 data home or any repository outside the test.
@@ -34,11 +36,31 @@ import pytest
 from lens.domains.projects.tests import nerve_history_fixtures as fx
 
 DOOR = "lens.domains.projects.nerve_history"
-NOT_BUILT = pytest.mark.xfail(
-    strict=True,
-    raises=ModuleNotFoundError,
-    reason="C45 Story 1: the door lens.domains.projects.nerve_history is not built yet; this test pins its rule",
-)
+
+
+def _door_provides(names: tuple[str, ...]) -> bool:
+    try:
+        module = importlib.import_module(DOOR)
+    except ModuleNotFoundError as exc:
+        if exc.name != DOOR:
+            raise
+        return False
+    for name in names:
+        target: Any = module
+        for part in name.split("."):
+            if not hasattr(target, part):
+                return False
+            target = getattr(target, part)
+    return True
+
+
+def needs_door(*names: str) -> Any:
+    """Skip, naming the missing door functions, until every one of them exists."""
+    wanted = ", ".join(names) if names else "the module itself"
+    return pytest.mark.skipif(
+        not _door_provides(names),
+        reason=f"C45 later slice, not built yet: {DOOR} lacks {wanted}",
+    )
 SAVED_AT = 1_795_500_000_000
 FORBIDDEN = (
     "add", "commit", "status", "checkout", "switch", "restore", "reset", "stash", "rm", "mv",
@@ -313,7 +335,6 @@ def test_fixture_paused_publisher_pauses_and_resumes(home: Path, tmp_path: Path)
 # --- I1 the tracking set -------------------------------------------------------
 
 
-@NOT_BUILT
 def test_tracking_set_tracks_only_pages_and_templates(tmp_path: Path) -> None:
     cases = fx.load_tracking_cases()
     home = fx.make_home(tmp_path, pages={})
@@ -332,7 +353,7 @@ def test_tracking_set_tracks_only_pages_and_templates(tmp_path: Path) -> None:
     assert inventory.truncated is False
 
 
-@NOT_BUILT
+@needs_door("IGNORED_BY_GIT", "Writer", "capture_save", "enroll", "save_base")
 def test_pages_ignored_by_git_are_not_recorded(home: Path) -> None:
     fx.ignore_page_by_git(home)
     nh = door()
@@ -347,7 +368,7 @@ def test_pages_ignored_by_git_are_not_recorded(home: Path) -> None:
     assert fx.index_entry(home, "plans/secret.md") is None, "never force-added"
 
 
-@NOT_BUILT
+@needs_door("IGNORED_BY_GIT", "Writer", "capture_save", "enroll", "save_base")
 def test_a_tracked_page_later_ignored_is_not_recorded(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -358,7 +379,7 @@ def test_a_tracked_page_later_ignored_is_not_recorded(home: Path) -> None:
     assert fx.branch_tip(home) == tip
 
 
-@NOT_BUILT
+@needs_door("enroll", "set_up_new")
 def test_a_linked_kind_directory_is_never_recorded_and_enrollment_refuses(home: Path, tmp_path: Path) -> None:
     fx.link_kind_directory(home, tmp_path / "elsewhere")
     nh = door()
@@ -376,7 +397,7 @@ def test_a_linked_kind_directory_is_never_recorded_and_enrollment_refuses(home: 
 # --- I2 reads act on nothing ----------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("HistoryRefused", "diff", "history", "repository_state", "save_base")
 def test_reads_on_unenrolled_home_create_and_change_nothing(home: Path) -> None:
     data_root = home.parent.parent
     before = fx.tree_snapshot(data_root)
@@ -393,7 +414,7 @@ def test_reads_on_unenrolled_home_create_and_change_nothing(home: Path) -> None:
     assert not (home / fx.GIT_DIR).exists()
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "diff", "enroll", "history", "repository_state", "save_base")
 def test_reads_never_retry_recover_or_touch_locks(home: Path, tmp_path: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -418,7 +439,7 @@ def test_reads_never_retry_recover_or_touch_locks(home: Path, tmp_path: Path) ->
 # --- I4, I5, I6 set-up and enrollment (a folder with no .git only) -----------------
 
 
-@NOT_BUILT
+@needs_door("set_up_new")
 def test_new_project_setup_creates_a_plain_repository_without_a_commit(home: Path) -> None:
     pages_before = fx.tree_snapshot(home)
     nh = door()
@@ -441,7 +462,7 @@ def test_new_project_setup_creates_a_plain_repository_without_a_commit(home: Pat
     assert nh.set_up_new(home, runner=runner).status == "refused"
 
 
-@NOT_BUILT
+@needs_door("enroll", "history")
 def test_enrollment_requires_the_current_inventory_and_records_a_labelled_baseline(home: Path) -> None:
     fx.write_outside(home / "logs" / "run.log", "machine output\n")
     nh = door()
@@ -464,7 +485,7 @@ def test_enrollment_requires_the_current_inventory_and_records_a_labelled_baseli
     assert (entry.source, entry.writer_kind, entry.recorded_by_lens) == ("baseline", "unknown", True)
 
 
-@NOT_BUILT
+@needs_door("enroll")
 @pytest.mark.parametrize("change", ["page_edit", "gitignore_added", "git_init"])
 def test_enrollment_approval_binds_the_reviewed_folder(home: Path, change: str) -> None:
     nh = door()
@@ -485,7 +506,7 @@ def test_enrollment_approval_binds_the_reviewed_folder(home: Path, change: str) 
         assert not (home / fx.GIT_DIR).exists()
 
 
-@NOT_BUILT
+@needs_door("enroll")
 def test_status_is_quiet_after_enrollment_and_excluded_files_stay_untouched(home: Path) -> None:
     excluded = {
         "logs/run.log": "machine output\n",
@@ -512,7 +533,7 @@ def test_status_is_quiet_after_enrollment_and_excluded_files_stay_untouched(home
     assert {rel: after[rel] for rel in excluded} == before
 
 
-@NOT_BUILT
+@needs_door("enroll", "set_up_new")
 def test_an_existing_repository_is_refused_unchanged(home: Path) -> None:
     fx.init_repository(home)
     fx.stage(home, "docs/b.md", "# Doc B\n\nstaged by hand\n")
@@ -527,7 +548,7 @@ def test_an_existing_repository_is_refused_unchanged(home: Path) -> None:
     assert fx.tree_snapshot(home) == before
 
 
-@NOT_BUILT
+@needs_door("enroll", "set_up_new")
 def test_setup_and_enrollment_refuse_inside_a_parent_repository_and_leave_it_untouched(tmp_path: Path) -> None:
     parent = fx.parent_repository_with_staged_work(tmp_path)
     before = fx.repo_state(parent.outer)
@@ -543,7 +564,7 @@ def test_setup_and_enrollment_refuse_inside_a_parent_repository_and_leave_it_unt
     assert not (parent.home / fx.GIT_DIR).exists()
 
 
-@NOT_BUILT
+@needs_door("enroll")
 def test_interrupted_enrollment_is_reported_and_left_for_a_person(home: Path) -> None:
     nh = door()
     runner = nh.GitRunner(home)
@@ -567,7 +588,7 @@ def test_interrupted_enrollment_is_reported_and_left_for_a_person(home: Path) ->
 # --- I7, I8 staged changes --------------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_capture_leaves_a_staged_change_to_another_page_staged_and_out_of_the_commit(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -583,7 +604,7 @@ def test_capture_leaves_a_staged_change_to_another_page_staged_and_out_of_the_co
     assert fx.staged_names(home) == ["docs/b.md"], "still staged, against the new tip"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_staged_change_to_the_same_page_defers_capture_and_touches_nothing(home: Path) -> None:
     """Bob: the staged edit must keep meaning what its author meant, or Lens waits."""
     nh = door()
@@ -603,7 +624,7 @@ def test_staged_change_to_the_same_page_defers_capture_and_touches_nothing(home:
     assert fx.branch_tip(home) == mine, "the older save is never published over it"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_mode_only_staged_change_defers_capture(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -614,7 +635,7 @@ def test_mode_only_staged_change_defers_capture(home: Path) -> None:
     assert (fx.branch_tip(home), fx.index_digest(home)) == (tip, index)
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_tracked_executable_bit_is_preserved(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -625,7 +646,7 @@ def test_tracked_executable_bit_is_preserved(home: Path) -> None:
     assert fx.index_rows(home, "plans/a.md")[0][1] == "100755"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "save_base", "set_up_new")
 def test_first_capture_on_an_unborn_branch_with_no_index(home: Path) -> None:
     nh = door()
     runner = nh.GitRunner(home)
@@ -640,7 +661,7 @@ def test_first_capture_on_an_unborn_branch_with_no_index(home: Path) -> None:
 # --- I9, I18 order ------------------------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 @pytest.mark.parametrize("outside_page", ["plans/a.md", "docs/b.md"])
 def test_commit_made_outside_lens_before_the_save_is_kept_as_parent(home: Path, outside_page: str) -> None:
     nh = door()
@@ -652,7 +673,7 @@ def test_commit_made_outside_lens_before_the_save_is_kept_as_parent(home: Path, 
     assert fx.author_name(home, outside) == "neon", "never rewritten"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_reverse_arrival_never_puts_an_older_save_on_top(home: Path) -> None:
     """Bob: A writes and pauses before capture; B writes and records; A resumes."""
     nh = door()
@@ -670,7 +691,7 @@ def test_reverse_arrival_never_puts_an_older_save_on_top(home: Path) -> None:
     assert fx.blob_at(home, fx.branch_tip(home), "plans/a.md") == b"newer B\n"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_queued_saves_of_one_page_keep_their_order(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -684,7 +705,7 @@ def test_queued_saves_of_one_page_keep_their_order(home: Path) -> None:
     assert fx.blobs_for(home, "plans/a.md")[:2] == [b"then B\n", b"first A\n"]
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_an_outside_same_page_commit_during_rebuild_publishes_nothing(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -695,7 +716,7 @@ def test_an_outside_same_page_commit_during_rebuild_publishes_nothing(home: Path
     assert not (home / fx.GIT_DIR / "index.lock").exists()
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_moved_tip_on_another_page_is_built_on(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -706,7 +727,7 @@ def test_moved_tip_on_another_page_is_built_on(home: Path) -> None:
     assert fx.blob_at(home, outcome.commit, "docs/b.md") == b"competing\n"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_concurrent_captures_of_different_pages_serialise_and_lose_nothing(tmp_path: Path) -> None:
     home = fx.make_home(tmp_path, pages={**fx.DEFAULT_PAGES, **EXTRA_PAGES})
     nh = door()
@@ -746,7 +767,7 @@ def test_concurrent_captures_of_different_pages_serialise_and_lose_nothing(tmp_p
 # --- I10, I11, I12 checkout, operation and locks -----------------------------------------
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 @pytest.mark.parametrize("move", ["switch", "detach"])
 def test_a_save_made_on_another_branch_is_held_not_recorded(home: Path, move: str) -> None:
     nh = door()
@@ -766,7 +787,7 @@ def test_a_save_made_on_another_branch_is_held_not_recorded(home: Path, move: st
     assert fx.branch_tip(home) == main_tip
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_branch_switch_to_the_same_tip_before_publication_defers(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -780,7 +801,7 @@ def test_branch_switch_to_the_same_tip_before_publication_defers(home: Path) -> 
     assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 @pytest.mark.parametrize("operation", ["merge", "rebase"])
 def test_capture_waits_during_a_merge_or_rebase_and_touches_nothing(home: Path, operation: str) -> None:
     nh = door()
@@ -798,7 +819,7 @@ def test_capture_waits_during_a_merge_or_rebase_and_touches_nothing(home: Path, 
     }, "only Lens's own records changed"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 @pytest.mark.parametrize("which", ["index", "ref"])
 def test_held_index_or_ref_lock_leaves_capture_pending_and_the_lock_untouched(home: Path, which: str) -> None:
     nh = door()
@@ -814,7 +835,7 @@ def test_held_index_or_ref_lock_leaves_capture_pending_and_the_lock_untouched(ho
     assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_captures_run_without_hooks_unsigned_and_with_an_explicit_identity(home: Path, tmp_path: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -844,7 +865,7 @@ def _crash_after_ref_update(nh: Any, home: Path, runner: Any, action_id: str = "
     return moved
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "history", "save_base")
 @pytest.mark.parametrize("point", ["after:commit-tree", "before:update-ref"])
 def test_crash_before_evidence_waits_and_crash_after_evidence_stays_unknown(home: Path, point: str) -> None:
     nh = door()
@@ -871,7 +892,7 @@ def test_crash_before_evidence_waits_and_crash_after_evidence_stays_unknown(home
     assert (fx.branch_tip(home), fx.commit_count(home)) == (tip, count), "evidence kept, nothing published"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "finish_partial", "history", "save_base")
 def test_crash_after_the_ref_update_is_partial_and_left_alone(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -889,7 +910,7 @@ def test_crash_after_the_ref_update_is_partial_and_left_alone(home: Path) -> Non
     assert fx.lock_fingerprint(lock) == fingerprint
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "finish_partial", "save_base")
 @pytest.mark.parametrize("staged_page", [None, "docs/b.md", "plans/a.md"])
 def test_finishing_is_explicit_and_conditional(home: Path, staged_page: str | None) -> None:
     nh = door()
@@ -913,7 +934,7 @@ def test_finishing_is_explicit_and_conditional(home: Path, staged_page: str | No
     assert (fx.commit_count(home), fx.branch_tip(home)) == (count, made), "finishing never commits"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "finish_partial", "save_base")
 def test_finish_never_repairs_over_a_newer_same_page_commit(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -926,7 +947,7 @@ def test_finish_never_repairs_over_a_newer_same_page_commit(home: Path) -> None:
     assert fx.index_listing(home) == rows and fx.branch_tip(home) == newer
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_save", "enroll", "save_base")
 def test_a_lost_ref_update_result_is_reconciled_not_discarded(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -939,7 +960,7 @@ def test_a_lost_ref_update_result_is_reconciled_not_discarded(home: Path) -> Non
     assert not (home / fx.GIT_DIR / "index.lock").exists()
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "repository_state", "save_base")
 def test_a_publisher_paused_before_its_ref_update_excludes_every_other(home: Path, tmp_path: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -957,7 +978,7 @@ def test_a_publisher_paused_before_its_ref_update_excludes_every_other(home: Pat
     assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
 
 
-@NOT_BUILT
+@needs_door("capture_pending", "enroll", "finish_partial")
 def test_a_publisher_paused_after_its_ref_update_is_never_finished_by_another(home: Path, tmp_path: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -978,7 +999,7 @@ def test_a_publisher_paused_after_its_ref_update_is_never_finished_by_another(ho
 # --- I17 missing git -----------------------------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_missing_git_keeps_the_page_and_the_capture_pending(home: Path, tmp_path: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -998,7 +1019,7 @@ def test_missing_git_keeps_the_page_and_the_capture_pending(home: Path, tmp_path
     assert fx.home_git(home, "log", "-1", "--format=%at", recorded[0].commit) == str(SAVED_AT // 1000)
 
 
-@NOT_BUILT
+@needs_door("HistoryRefused", "Writer", "capture_save", "diff", "enroll", "history", "save_base")
 def test_history_read_without_git_claims_nothing(home: Path, tmp_path: Path) -> None:
     nh = door()
     enrolled(nh, home)
@@ -1014,7 +1035,7 @@ def test_history_read_without_git_claims_nothing(home: Path, tmp_path: Path) -> 
 # --- I19, I20, I27 receipts, evidence, queue ---------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_pending", "capture_save", "enroll", "history", "save_base")
 @pytest.mark.parametrize("step", ["commit-tree", "update-ref"])
 def test_commit_failure_keeps_the_saved_page_and_reports_capture_failed(home: Path, step: str) -> None:
     nh = door()
@@ -1035,7 +1056,7 @@ def test_commit_failure_keeps_the_saved_page_and_reports_capture_failed(home: Pa
         assert fx.branch_tip(home) == tip
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_retry_after_failure_records_the_save_exactly_once(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1051,7 +1072,7 @@ def test_retry_after_failure_records_the_save_exactly_once(home: Path) -> None:
     assert fx.commit_count(home) == start + 1
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_a_repeated_action_returns_its_original_receipt_after_250_commits(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1065,7 +1086,7 @@ def test_a_repeated_action_returns_its_original_receipt_after_250_commits(home: 
     assert fx.commit_count(home) == count
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_a_copied_trailer_is_not_evidence_of_a_recorded_save(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1076,7 +1097,7 @@ def test_a_copied_trailer_is_not_evidence_of_a_recorded_save(home: Path) -> None
     assert fx.blob_at(home, outcome.commit, "plans/a.md") == b"# Plan A\n\ndistinct, really saved\n"
 
 
-@NOT_BUILT
+@needs_door("enroll", "history")
 def test_outside_commit_with_a_copied_trailer_is_a_claim(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1087,7 +1108,7 @@ def test_outside_commit_with_a_copied_trailer_is_a_claim(home: Path) -> None:
     )
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_pending", "capture_save", "enroll", "history", "save_base")
 @pytest.mark.parametrize("step", ["hash-object", "write-tree", "commit-tree", "update-ref"])
 def test_capture_never_raises_and_a_failed_queue_write_is_not_queued(home: Path, step: str) -> None:
     nh = door()
@@ -1110,7 +1131,7 @@ def test_capture_never_raises_and_a_failed_queue_write_is_not_queued(home: Path,
 # --- I21, I22 the observer and published bytes ----------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("SETTLE_MS", "enroll", "history", "observe")
 def test_observer_records_one_settled_version_with_unknown_writer(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1129,7 +1150,7 @@ def test_observer_records_one_settled_version_with_unknown_writer(home: Path) ->
     assert nh.observe(home, now_ms=t0 + 60_000, runner=runner) == []
 
 
-@NOT_BUILT
+@needs_door("SETTLE_MS", "enroll", "history", "observe")
 def test_switching_to_a_different_tree_and_back_records_nothing(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1144,7 +1165,7 @@ def test_switching_to_a_different_tree_and_back_records_nothing(home: Path) -> N
     assert page.pending == [] and len(page.entries) == 1, "only the baseline"
 
 
-@NOT_BUILT
+@needs_door("SETTLE_MS", "enroll", "history", "observe")
 def test_merge_conflict_bytes_are_not_outside_edits(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1157,7 +1178,7 @@ def test_merge_conflict_bytes_are_not_outside_edits(home: Path) -> None:
     assert nh.history(home, "plans/a.md", runner=runner).pending == []
 
 
-@NOT_BUILT
+@needs_door("SETTLE_MS", "enroll", "observe", "repository_state")
 def test_deletion_is_not_confused_with_an_empty_or_unreadable_page(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1180,7 +1201,7 @@ def test_deletion_is_not_confused_with_an_empty_or_unreadable_page(home: Path) -
     assert "reports/c.md" in nh.repository_state(home, runner=runner).unreadable_pages
 
 
-@NOT_BUILT
+@needs_door("SETTLE_MS", "Writer", "capture_save", "enroll", "observe", "save_base")
 def test_save_capture_records_published_bytes_not_later_disk_bytes(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1204,7 +1225,7 @@ def test_save_capture_records_published_bytes_not_later_disk_bytes(home: Path) -
 # --- I23, I24, I25 git safety, scoped reads, writer labels --------------------------------------
 
 
-@NOT_BUILT
+@needs_door("ForbiddenGitCommand", "GitRunner.argv", "GitRunner.env", "GitRunner.run")
 def test_git_runner_refuses_unlisted_commands_and_scrubs_the_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL", "GIT_OBJECT_DIRECTORY"):
         monkeypatch.setenv(name, "/tmp/elsewhere")
@@ -1251,7 +1272,7 @@ def test_git_runner_refuses_unlisted_commands_and_scrubs_the_environment(home: P
     assert env["GIT_CEILING_DIRECTORIES"] == str(home.parent)
 
 
-@NOT_BUILT
+@needs_door("HistoryRefused", "Writer", "capture_save", "diff", "enroll", "history", "save_base")
 def test_history_reads_are_path_and_branch_scoped_and_bounded(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1279,7 +1300,7 @@ def test_history_reads_are_path_and_branch_scoped_and_bounded(home: Path) -> Non
     assert [e.commit for e in older.entries] == [a1]
 
 
-@NOT_BUILT
+@needs_door("HistoryRefused", "Writer", "capture_save", "diff", "enroll", "save_base")
 def test_historical_blobs_are_bounded_by_path_type_and_size(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1293,7 +1314,7 @@ def test_historical_blobs_are_bounded_by_path_type_and_size(home: Path) -> None:
     assert outcome.state == "pending" and fx.branch_tip(home) == tip, "never captures over a non-page entry"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "history", "save_base")
 def test_writer_labels_are_claims_not_identities(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1315,7 +1336,7 @@ def test_writer_labels_are_claims_not_identities(home: Path) -> None:
 # --- I26 boundaries with C29 and the comment store -------------------------------------------
 
 
-@NOT_BUILT
+@needs_door()
 def test_document_history_does_not_reach_file_version_recovery() -> None:
     nh = door()
     source = Path(nh.__file__).read_text(encoding="utf-8")
@@ -1323,7 +1344,7 @@ def test_document_history_does_not_reach_file_version_recovery() -> None:
         assert needle not in source, needle
 
 
-@NOT_BUILT
+@needs_door()
 def test_document_history_never_reaches_comment_routing() -> None:
     nh = door()
     source = Path(nh.__file__).read_text(encoding="utf-8")
@@ -1342,7 +1363,7 @@ def test_document_history_never_reaches_comment_routing() -> None:
 # --- I28 the state report --------------------------------------------------------------------
 
 
-@NOT_BUILT
+@needs_door("enroll", "repository_state")
 def test_repository_state_reports_a_dirty_tree_without_fixing_it(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1360,7 +1381,7 @@ def test_repository_state_reports_a_dirty_tree_without_fixing_it(home: Path) -> 
     assert fx.tree_snapshot(home) == before
 
 
-@NOT_BUILT
+@needs_door("enroll", "repository_state")
 def test_staged_changes_are_reported_against_the_checkout_apart_from_divergence(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1399,7 +1420,7 @@ def test_fixture_lost_result_after_a_reset_and_a_sentinel(home: Path) -> None:
     assert (fresh / fx.GIT_DIR).is_dir() and not any((fresh / fx.GIT_DIR).iterdir())
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_pending", "capture_save", "enroll", "history", "save_base")
 def test_a_lost_ref_update_result_reset_to_old_stays_unknown(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1415,7 +1436,7 @@ def test_a_lost_ref_update_result_reset_to_old_stays_unknown(home: Path) -> None
     assert [(p.action_id, p.state) for p in page.pending] == [("act-reset", "unknown")], "evidence kept"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "finish_partial", "save_base")
 def test_finish_needs_proved_continuity_not_an_equal_entry(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1431,7 +1452,7 @@ def test_finish_needs_proved_continuity_not_an_equal_entry(home: Path) -> None:
     assert fx.index_listing(home) == rows and fx.branch_tip(home) == back
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "save_base")
 def test_a_rewound_main_makes_order_unproved(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1445,7 +1466,7 @@ def test_a_rewound_main_makes_order_unproved(home: Path) -> None:
     assert fx.branch_tip(home) == older, "nothing published on a rewound main"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_a_reused_action_id_for_a_different_save_is_rejected(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1464,7 +1485,7 @@ def test_a_reused_action_id_for_a_different_save_is_rejected(home: Path) -> None
     assert fx.blob_at(home, fx.branch_tip(home), "docs/b.md") == b"# Doc B\n\nqueued\n"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_pending", "capture_save", "enroll", "save_base")
 def test_an_ignore_rule_added_while_queued_wins_on_retry(home: Path) -> None:
     nh = door()
     runner = enrolled(nh, home)
@@ -1479,7 +1500,7 @@ def test_an_ignore_rule_added_while_queued_wins_on_retry(home: Path) -> None:
     assert fx.blob_at(home, fx.branch_tip(home), "docs/b.md") == b"# Doc B\n\nqueued, still tracked\n"
 
 
-@NOT_BUILT
+@needs_door("enroll", "set_up_new")
 @pytest.mark.parametrize("action", ["set_up", "enroll"])
 def test_publication_never_replaces_a_git_folder_that_appears(home: Path, action: str) -> None:
     nh = door()
@@ -1519,7 +1540,7 @@ def test_fixture_merge_hiding_a_change_from_the_path_log(home: Path) -> None:
     assert second.run("commit-tree") == b"ok"
 
 
-@NOT_BUILT
+@needs_door("Writer", "capture_save", "enroll", "finish_partial", "save_base")
 @pytest.mark.parametrize("proof", ["finish", "order"])
 def test_a_merge_in_the_range_declines_the_continuity_proof(home: Path, proof: str) -> None:
     nh = door()
@@ -1540,7 +1561,7 @@ def test_a_merge_in_the_range_declines_the_continuity_proof(home: Path, proof: s
     assert (fx.index_listing(home), fx.branch_tip(home)) == (rows, tip), "index and ref unchanged"
 
 
-@NOT_BUILT
+@needs_door("GitFailed", "Writer", "capture_pending", "capture_save", "enroll", "finish_partial", "history", "ledger", "save_base")
 @pytest.mark.parametrize("close", ["normal", "finish"])
 def test_the_ledger_keeps_the_queue_sequence_after_close(home: Path, close: str) -> None:
     nh = door()
@@ -1564,3 +1585,150 @@ def test_the_ledger_keeps_the_queue_sequence_after_close(home: Path, close: str)
         assert [o.state for o in nh.capture_pending(home, runner=reopened)] == ["recorded"]
     entries = {entry.action_id: entry for entry in nh.ledger(home)}
     assert entries["act-a"].seq == seq_a, "the persisted sequence is A's allocated one"
+
+
+# --- first implementation pin: the read-only pre-enrollment inventory (ordinary tests) -------
+
+
+def _scenario(name: str, tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
+    """A disposable project in one of the states the inventory must report without acting.
+
+    Returns (home, root to hash, extra facts for the assertions).
+    """
+    if name == "parent_repository":
+        parent = fx.parent_repository_with_staged_work(tmp_path)
+        fx.hold_index_lock(parent.outer)  # the parent's own git is busy too
+        return parent.home, tmp_path, {"outer": parent.outer}
+    home = fx.make_home(tmp_path)
+    facts: dict[str, Any] = {}
+    if name == "foreign_repository":
+        fx.init_repository(home)
+        fx.stage(home, "docs/b.md", "# Doc B\n\nstaged by hand\n")
+        fx.hold_index_lock(home)
+    elif name == "linked":
+        fx.link_kind_directory(home, tmp_path / "elsewhere")
+        (tmp_path / "elsewhere-page.md").write_text("# a page that lives outside\n", encoding="utf-8")
+        os.symlink(tmp_path / "elsewhere-page.md", home / "plans" / "linked.md")
+    elif name == "interrupted":
+        facts["leftover"] = fx.leave_interrupted_setup(home)
+    elif name == "ignore_files":
+        fx.write_outside(home / "plans" / ".gitignore", "secret.md\n")
+        fx.write_outside(home / ".gitignore", "logs/\n")
+        fx.write_outside(home / "plans" / "secret.md", "# kept out of git by the person\n")
+    return home, tmp_path, facts
+
+
+SCENARIOS = ["plain", "foreign_repository", "parent_repository", "linked", "interrupted", "no_git", "ignore_files"]
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_inventory_twice_is_identical_and_leaves_every_byte_untouched(tmp_path: Path, scenario: str) -> None:
+    """Gate 2: identical digests, and the whole tree byte-identical, any repository, index and lock included."""
+    home, root, _facts = _scenario(scenario, tmp_path)
+    nh = door()
+    path_env = fx.path_without_git(tmp_path) if scenario == "no_git" else None
+    before = fx.tree_digest(root)
+    first = nh.inventory(home, runner=nh.GitRunner(home, path_env=path_env))
+    second = nh.inventory(home, runner=nh.GitRunner(home, path_env=path_env))
+    assert first.digest == second.digest and first == second
+    assert fx.tree_digest(root) == before
+    assert not list(home.glob(".git.lens-tmp-*")) or scenario == "interrupted", "no temporary repository"
+    if scenario not in {"foreign_repository"}:
+        assert not (home / fx.GIT_DIR).exists(), "nothing initialised"
+
+
+def test_inventory_lists_qualifying_pages_and_would_allow_enrollment(home: Path) -> None:
+    nh = door()
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert {path for path, _size, _sha in inventory.tracked} == set(fx.DEFAULT_PAGES)
+    for path, size, sha in inventory.tracked:
+        assert (size, sha) == (len(fx.DEFAULT_PAGES[path].encode()), fx.payload_sha256(fx.DEFAULT_PAGES[path]))
+    assert inventory.excluded == [] and inventory.truncated is False
+    assert (inventory.state, inventory.reason, inventory.git_available) == ("not_enrolled", None, True)
+    assert inventory.repository.repository == "absent" and inventory.enclosing_repository is None
+    assert inventory.linked_paths == [] and len(inventory.digest) == 64
+
+
+def test_inventory_reports_linked_folders_and_files_without_following_them(tmp_path: Path) -> None:
+    home, _root, _facts = _scenario("linked", tmp_path)
+    nh = door()
+    got = nh.classify(home, "plans/linked.md")
+    assert (got.tracked, got.reason) == (False, "link")
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert inventory.linked_paths == ["docs/"]
+    assert ("docs/", "link") in inventory.excluded and ("plans/linked.md", "link") in inventory.excluded
+    assert not [path for path, _s, _h in inventory.tracked if path.startswith("docs/")], "never followed"
+    assert inventory.state == "refused" and "is a link" in inventory.reason
+
+
+def test_inventory_reports_a_foreign_repository_and_would_refuse(tmp_path: Path) -> None:
+    home, _root, _facts = _scenario("foreign_repository", tmp_path)
+    nh = door()
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert inventory.repository.repository == "foreign"
+    assert inventory.state == "refused" and "already a git repository" in inventory.reason
+    assert {path for path, _s, _h in inventory.tracked} == set(fx.DEFAULT_PAGES)
+
+
+def test_inventory_reports_an_enclosing_repository_and_would_refuse(tmp_path: Path) -> None:
+    home, _root, facts = _scenario("parent_repository", tmp_path)
+    nh = door()
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert inventory.enclosing_repository == str(facts["outer"])
+    assert inventory.state == "refused" and "inside another git repository" in inventory.reason
+    assert str(facts["outer"]) in inventory.reason
+
+
+def test_inventory_reports_an_interrupted_setup_and_leaves_it(tmp_path: Path) -> None:
+    home, _root, facts = _scenario("interrupted", tmp_path)
+    nh = door()
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert inventory.state == "enrollment_interrupted"
+    assert facts["leftover"].name in inventory.reason and "remove it" in inventory.reason
+    assert all(not path.startswith(".git.lens-tmp") for path, _r in inventory.excluded), "never listed"
+    assert facts["leftover"].is_dir()
+
+
+def test_inventory_without_git_lists_pages_and_would_refuse(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path)
+    nh = door()
+    runner = nh.GitRunner(home, path_env=fx.path_without_git(tmp_path))
+    assert runner.available is False
+    inventory = nh.inventory(home, runner=runner)
+    assert inventory.git_available is False
+    assert inventory.state == "refused" and inventory.reason == "git is not available"
+    assert {path for path, _s, _h in inventory.tracked} == set(fx.DEFAULT_PAGES)
+
+
+def test_inventory_records_ignore_files_without_a_temporary_repository(tmp_path: Path) -> None:
+    home, _root, _facts = _scenario("ignore_files", tmp_path)
+    nh = door()
+    inventory = nh.inventory(home, runner=nh.GitRunner(home))
+    assert ("plans/.gitignore", "hidden") in inventory.excluded
+    assert (".gitignore", "outside_tracked_folders") in inventory.excluded
+    assert "plans/secret.md" in {path for path, _s, _h in inventory.tracked}, (
+        "before enrollment git's ignore rules are not applied; the ignore file's content is bound in the digest"
+    )
+    assert inventory.state == "not_enrolled"
+    assert not (home / fx.GIT_DIR).exists() and not list(home.glob(".git.lens-tmp-*"))
+
+
+def test_digest_changes_when_a_qualifying_page_changes(home: Path) -> None:
+    """Gate 3, first half."""
+    nh = door()
+    runner = nh.GitRunner(home)
+    before = nh.inventory(home, runner=runner).digest
+    fx.write_outside(home / "plans" / "a.md", "# Plan A\n\nchanged by one line\n")
+    assert nh.inventory(home, runner=runner).digest != before
+
+
+def test_digest_changes_when_an_ignore_file_changes(home: Path) -> None:
+    """Gate 3, second half: both a new ignore file and a changed one."""
+    nh = door()
+    runner = nh.GitRunner(home)
+    first = nh.inventory(home, runner=runner).digest
+    fx.write_outside(home / "plans" / ".gitignore", "secret.md\n")
+    second = nh.inventory(home, runner=runner).digest
+    fx.write_outside(home / "plans" / ".gitignore", "other.md\n")
+    third = nh.inventory(home, runner=runner).digest
+    assert len({first, second, third}) == 3

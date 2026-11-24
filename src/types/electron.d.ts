@@ -100,9 +100,11 @@ declare global {
         surfaceId: string;
       }): Promise<void>;
     };
+    /** Mounted browser webviews by `<pane id>:<tab id>` (one tab can be open in two panes). */
     lensBrowserWebviews?: Record<string, {
       goBack?: () => void;
       goForward?: () => void;
+      loadURL?: (url: string) => void;
       reload?: () => void;
     }>;
   }

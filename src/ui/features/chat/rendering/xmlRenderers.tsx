@@ -521,18 +521,22 @@ export function AssistantMarkdown({
   layoutWidth: _layoutWidth,
   mode,
   parseIncompleteMarkdown,
+  referencePathsInCode,
 }: {
   components?: AssistantMarkdownComponents;
   content: string;
   layoutWidth?: number;
   mode?: "static" | "streaming";
   parseIncompleteMarkdown?: boolean;
+  /** A code span that is exactly a file path links (documents). */
+  referencePathsInCode?: boolean;
 }) {
   return (
     <Suspense fallback={content}>
       <StreamdownMarkdown
         components={components}
         content={content}
+        referencePathsInCode={referencePathsInCode}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined
           ? {}

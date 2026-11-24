@@ -32,7 +32,6 @@ import {
   type ProjectGitChange,
   type ProjectPlanCommentsResult,
   type ProjectResource,
-  isActionItemDone,
 } from "@/ui/extensions/host";
 import {
   codingChangeStats,
@@ -821,7 +820,7 @@ export function ProjectCodingPanelsSurface({
             <label key={item.id} className="lens-project-coding-task-row">
               <input
                 type="checkbox"
-                checked={isActionItemDone(item)}
+                checked={item.status === "done"}
                 disabled={Boolean(taskBusy)}
                 onChange={() => void completeActionTask(item)}
               />

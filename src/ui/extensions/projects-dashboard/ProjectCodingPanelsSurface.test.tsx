@@ -23,9 +23,7 @@ vi.mock("@/ui/design/primitives", () => ({
     React.createElement("button", props, children),
 }));
 
-vi.mock("@/ui/extensions/host", async (importOriginal) => ({
-  isActionItemDone: (await importOriginal<typeof import("@/ui/extensions/host")>()).isActionItemDone,
-  isActionItemOpen: (await importOriginal<typeof import("@/ui/extensions/host")>()).isActionItemOpen,
+vi.mock("@/ui/extensions/host", () => ({
   addProjectPlanComment: vi.fn(),
   createExtensionStorage: () => ({
     readText: () => "repo-1",

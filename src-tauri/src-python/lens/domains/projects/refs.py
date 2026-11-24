@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING
 
 from lens.domains.projects.action_decisions import read_decision_by_ref_number
-from lens.domains.projects.action_items import _read_connection, served_item_from_row
+from lens.domains.projects.action_items import _action_item_from_row, _read_connection
 from lens.domains.projects.action_tracks import _TRACK_COLUMNS, _track_from_row
 from lens.schemas import RefLookupArgs, RefLookupResult
 
@@ -67,4 +67,4 @@ async def ref_lookup_impl(body: RefLookupArgs, app_handle: "AppHandle") -> RefLo
         ).fetchone()
         if row is None:
             raise _not_found(ref)
-        return RefLookupResult(ref=ref, kind="task", task=served_item_from_row(conn, row))
+        return RefLookupResult(ref=ref, kind="task", task=_action_item_from_row(row))

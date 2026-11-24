@@ -496,8 +496,7 @@ export interface ProjectPlanCommentsResult {
   open_count: number;
 }
 
-/** The seven built-in column ids every board starts with (C37 "Columns"). */
-export type BuiltInActionStatus =
+export type ActionTicketStatus =
   | "backlog"
   | "todo"
   | "in_progress"
@@ -505,42 +504,6 @@ export type BuiltInActionStatus =
   | "done"
   | "blocked"
   | "cancelled";
-
-/** A column id of the ticket's scope: a built-in, or one the user added. */
-export type ActionTicketStatus = BuiltInActionStatus | (string & {});
-
-/** What a column means to Lens, whatever its name (C37 "Columns"). */
-export type ActionColumnKind = "not_started" | "active" | "waiting" | "review" | "done" | "dropped";
-
-/** A board column, keyed by (project_scope, id); `project_scope` "" = tickets with no project. */
-export interface ActionColumn {
-  id: string;
-  project_scope: string;
-  name: string;
-  kind: ActionColumnKind;
-  /** "" or a board colour token. */
-  colour: string;
-  position: number;
-}
-
-export interface ActionColumnsResult {
-  project_scope: string;
-  columns: ActionColumn[];
-  /** New tickets with no column go here; always of kind not_started. */
-  fallback_id: string;
-}
-
-export interface ActionColumnCreateInput {
-  name: string;
-  kind: ActionColumnKind;
-  colour?: string;
-}
-
-export interface ActionColumnUpdateInput {
-  name?: string;
-  kind?: ActionColumnKind;
-  colour?: string;
-}
 
 export type ActionTicketPriority = "urgent" | "high" | "medium" | "low" | "none";
 
@@ -563,10 +526,7 @@ export interface PersistedActionItem {
   ref?: string | null;
   title: string;
   description: string;
-  /** Served: a column of the ticket's scope (an unknown or legacy stored value reads as one). */
   status: ActionTicketStatus;
-  /** Output only: the stored status when it differs from the served one. */
-  statusRaw?: string | null;
   owner: string;
   executionMode: string;
   priority: ActionTicketPriority;
@@ -1562,77 +1522,6 @@ export async function reorderActionTracks(
 
 export async function deleteActionTrack(id: string): Promise<ActionTrackDeleteResult> {
   return invokeBackend<ActionTrackDeleteResult>("projects.action_track_delete", { id });
-}
-
-function actionColumnsResult(result: ActionColumnsResult): ActionColumnsResult {
-  return {
-    project_scope: String(result?.project_scope ?? ""),
-    columns: Array.isArray(result?.columns) ? result.columns : [],
-    fallback_id: String(result?.fallback_id ?? "todo"),
-  };
-}
-
-/** One scope's columns, in board order ("" = tickets with no project). */
-export async function listActionColumns(project_scope: string): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_columns_list", { project_scope }),
-  );
-}
-
-export async function createActionColumn(
-  project_scope: string,
-  input: ActionColumnCreateInput,
-): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_column_create", {
-      project_scope,
-      name: input.name,
-      kind: input.kind,
-      ...(input.colour !== undefined ? { colour: input.colour } : {}),
-    }),
-  );
-}
-
-export async function updateActionColumn(
-  project_scope: string,
-  id: string,
-  patch: ActionColumnUpdateInput,
-): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_column_update", {
-      project_scope,
-      id,
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
-      ...(patch.colour !== undefined ? { colour: patch.colour } : {}),
-    }),
-  );
-}
-
-export async function reorderActionColumns(
-  project_scope: string,
-  column_ids: string[],
-): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_columns_reorder", { project_scope, column_ids }),
-  );
-}
-
-/** Delete a column; its tickets move to `destination_id` (same scope) in the same write. */
-export async function deleteActionColumn(
-  project_scope: string,
-  id: string,
-  destination_id: string,
-): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_column_delete", { project_scope, id, destination_id }),
-  );
-}
-
-export async function setActionColumnFallback(project_scope: string, id: string): Promise<ActionColumnsResult> {
-  return actionColumnsResult(
-    await invokeBackend<ActionColumnsResult>("projects.action_column_set_fallback", { project_scope, id }),
-  );
 }
 
 const ACTION_DECISION_STATES: ReadonlySet<string> = new Set(["open", "decided", "withdrawn"]);

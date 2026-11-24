@@ -1,4 +1,3 @@
-import { isDone, isDropped } from "./actionBoardColumns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
   KANBAN_STATUSES,
@@ -103,7 +102,7 @@ function byListOrder(a: ActionItem, b: ActionItem) {
 
 function countsOf(items: readonly ActionItem[]): OutlineCounts {
   let done = 0;
-  for (const item of items) if (isDone(item)) done += 1;
+  for (const item of items) if (item.status === "done") done += 1;
   return { open: items.length - done, done, total: items.length };
 }
 
@@ -121,7 +120,7 @@ export function buildProjectsOutline({
   showEmpty,
 }: ProjectsOutlineInput): ProjectsOutline {
   const filtering = filter !== "all" || search.trim() !== "";
-  const listedTasks = items.filter((item) => !isDropped(item));
+  const listedTasks = items.filter((item) => item.status !== "cancelled");
   const shown = filterActionItems(listedTasks, {
     filter,
     routeProject: "",

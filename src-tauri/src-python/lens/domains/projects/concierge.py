@@ -24,7 +24,6 @@ from lens.domains.projects._helpers import (
     _read_project,
     _validate_project_id,
 )
-from lens.domains.projects.action_column_rules import read_scope_columns
 from lens.domains.projects.docs import _project_doc_summaries
 from lens.domains.sessions import session_admin
 from lens.domains.sessions.session_admin import (
@@ -94,14 +93,9 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
 
 
 def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
-    """Return a project's most-recent action-item payloads (SQLite).
-
-    Each payload carries ``_kind``: the kind of the column its status reads
-    as in the project's columns (C37), so counts never depend on names.
-    """
+    """Return a project's most-recent action-item payloads (SQLite)."""
     try:
         with _connect_ui_cache_db() as conn:
-            scope = read_scope_columns(conn, project_id)
             rows = conn.execute(
                 """
                 SELECT item_json
@@ -122,8 +116,6 @@ def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
         except Exception:
             continue
         if isinstance(item, dict):
-            item["status"] = scope.serve(item.get("status"))
-            item["_kind"] = scope.kind_of(item["status"])
             out.append(item)
     return out
 
@@ -146,8 +138,14 @@ def _project_status_digest_payload(project_id: str) -> ProjectStatusDigestResult
         and not str(session.profile_id or "").startswith("project-concierge:")
     ]
     actions = _project_status_action_rows(project_id)
-    open_actions = [item for item in actions if item.get("_kind") not in {"done", "dropped"}]
-    in_progress_actions = [item for item in open_actions if item.get("_kind") == "active"]
+    open_actions = [
+        item for item in actions
+        if str(item.get("status") or "") not in {"done", "cancelled"}
+    ]
+    in_progress_actions = [
+        item for item in open_actions
+        if str(item.get("status") or "") == "in_progress"
+    ]
     waiting_on_user = [
         item for item in open_actions
         if str((item.get("metadata") or {}).get("waiting_on") or "") == "user"

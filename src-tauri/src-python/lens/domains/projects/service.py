@@ -16,13 +16,6 @@ from lens.schemas import (
     ActionDecisionsListResult,
     ActionDecisionWithdrawArgs,
     ActionDecisionWriteResult,
-    ActionColumnCreateArgs,
-    ActionColumnDeleteArgs,
-    ActionColumnFallbackArgs,
-    ActionColumnsListArgs,
-    ActionColumnsReorderArgs,
-    ActionColumnsResult,
-    ActionColumnUpdateArgs,
     ActionItem,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
@@ -387,46 +380,6 @@ class ProjectsService(CommandService):
         """wire: projects.action_track_delete"""
         from lens.domains.projects.action_tracks import action_track_delete_impl
         return await action_track_delete_impl(body, app_handle)
-
-    # ------------------------------------------------------------------
-    # Action Board columns (C37 "Columns"): the board's own administration door
-    # ------------------------------------------------------------------
-
-    @register_command
-    async def action_columns_list(self, body: ActionColumnsListArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_columns_list"""
-        from lens.domains.projects.action_columns import action_columns_list_impl
-        return await action_columns_list_impl(body, app_handle)
-
-    @register_command
-    async def action_column_create(self, body: ActionColumnCreateArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_column_create"""
-        from lens.domains.projects.action_columns import action_column_create_impl
-        return await action_column_create_impl(body, app_handle)
-
-    @register_command
-    async def action_column_update(self, body: ActionColumnUpdateArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_column_update"""
-        from lens.domains.projects.action_columns import action_column_update_impl
-        return await action_column_update_impl(body, app_handle)
-
-    @register_command
-    async def action_columns_reorder(self, body: ActionColumnsReorderArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_columns_reorder"""
-        from lens.domains.projects.action_columns import action_columns_reorder_impl
-        return await action_columns_reorder_impl(body, app_handle)
-
-    @register_command
-    async def action_column_delete(self, body: ActionColumnDeleteArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_column_delete"""
-        from lens.domains.projects.action_columns import action_column_delete_impl
-        return await action_column_delete_impl(body, app_handle)
-
-    @register_command
-    async def action_column_set_fallback(self, body: ActionColumnFallbackArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-        """wire: projects.action_column_set_fallback"""
-        from lens.domains.projects.action_columns import action_column_set_fallback_impl
-        return await action_column_set_fallback_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Action Board decisions (C43): insert-only create, revision-checked

@@ -1,4 +1,3 @@
-import { columnsFor, isDone, isDropped } from "./actionBoardColumns";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
@@ -22,7 +21,6 @@ import {
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
-  countedItems,
   actionDisplayTitle,
   filterActionItems,
   filterTitle,
@@ -197,8 +195,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const updateSurfaceParams = setParams;
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
-  // A project tab is that project's board (its own columns); "No project" is the loose tickets' board; otherwise the global board.
-  const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
   // The Projects view reads every project's tracks (the store's one read).
   const projectsView = view === "projects";
   const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
@@ -356,28 +352,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     [openActionDetail, projectDefaults, setItems],
   );
 
-  // A subtask under a story: its story's project and board, starting where
-  // new tickets start; the story's detail stays as it is.
-  const createSubtask = useCallback(
-    (story: ActionItem, title: string) => {
-      const now = Date.now();
-      const scope = story.egregoreProjectId || "";
-      const subtask: ActionItem = {
-        ...EMPTY_DRAFT,
-        id: `action-${now}`,
-        title: title.trim(),
-        parent_id: story.id,
-        egregoreProjectId: story.egregoreProjectId,
-        project: story.project,
-        status: columnsFor(scope).fallback_id,
-        createdAt: now,
-        updatedAt: now,
-      };
-      setItems((current) => [subtask, ...current]);
-    },
-    [setItems],
-  );
-
   const createActionsFromAssistant = useCallback(
     async (submittedText: string) => {
       const text = submittedText.trim();
@@ -449,7 +423,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                 ...item,
                 status,
                 completedAt:
-                  isDone({ status, egregoreProjectId: item.egregoreProjectId }) ? (item.completedAt ?? now) : null,
+                  status === "done" ? (item.completedAt ?? now) : null,
                 updatedAt: now,
               }
             : item,
@@ -461,7 +435,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
 
   const regionId = useId();
   const openItem = tabDetail?.open ? projectItems.find((item) => item.id === selectedId) : null;
-  const rowOwnsDetail = Boolean(openItem && !isDropped(openItem) && trackTab !== "overview" &&
+  const rowOwnsDetail = Boolean(openItem && openItem.status !== "cancelled" && trackTab !== "overview" &&
     (view === "list" || view === "kanban") && filteredItems.some((item) => item.id === selectedId));
   const closeTabDetail = () => {
     tabDetail?.close();
@@ -588,8 +562,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     selectedId={selectedId}
                     onSelect={toggleDetail}
                     onMove={moveAction}
-                    scope={boardScope}
-                    allItems={items}
                   />
                 ) : view === "kanban" ? (
                   <KanbanBoard
@@ -599,9 +571,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onOpenDetail={toggleDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
-                    scope={boardScope}
-                    onCreateSubtask={createSubtask}
-                    allItems={items}
                   />
                 ) : (
                   <CalendarProjection
@@ -784,7 +753,7 @@ function ActionBoardControls({
       title={routeProject || filterTitle(filter)}
       titleAs={lockedProject ? "h2" : "h1"}
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
-      count={countedItems(filteredItems, items).length}
+      count={filteredItems.length}
       countClassName="lens-board-header-count"
     >
       <div className="lens-board-search-wrap u-relative">

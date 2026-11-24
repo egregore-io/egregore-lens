@@ -55,9 +55,6 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
-  actionItemKind,
-  countedActionItems,
-  isActionItemOpen,
 } from "@/ui/extensions/host";
 import type {
   PaneParams,
@@ -723,15 +720,13 @@ function HomeCommandCenter({
   projects: ProjectMeta[];
   session: DashboardSessionCapability;
 }) {
-  const counted = new Set(countedActionItems(actions));
   const attention = actions
-    .filter((item) => isActionItemOpen(item))
+    .filter((item) => item.status !== "done" && item.status !== "cancelled")
     .filter(
       (item) =>
-        // A subtask needs you only through the explicit human-wait signal.
-        (counted.has(item) && item.status === "blocked") ||
+        item.status === "blocked" ||
         `${item.metadata?.waiting_on ?? ""}` === "user" ||
-        (counted.has(item) && !item.assignee?.id),
+        !item.assignee?.id,
     )
     .sort((left, right) => right.updatedAt - left.updatedAt)
     .slice(0, 5);
@@ -1140,10 +1135,10 @@ function HomeHero({
   actions: PersistedActionItem[];
   projects: ProjectMeta[];
 }) {
-  const open = countedActionItems(actions).filter(
-    (item) => isActionItemOpen(item),
+  const open = actions.filter(
+    (item) => item.status !== "done" && item.status !== "cancelled",
   );
-  const working = open.filter((item) => actionItemKind(item) === "active").length;
+  const working = open.filter((item) => item.status === "in_progress").length;
   const waitingOnYou = open.filter(
     (item) => `${item.metadata?.waiting_on ?? ""}` === "user",
   ).length;

@@ -1,4 +1,3 @@
-import { countedActionItems, isOpen, isDone, itemKind } from "./actionBoardColumns";
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -71,8 +70,8 @@ function ActionsWidget({
       params: {},
     });
   };
-  const open = countedActionItems(actions)
-    .filter((item) => isOpen(item))
+  const open = actions
+    .filter((item) => item.status !== "done" && item.status !== "cancelled")
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_VISIBLE_ACTIONS);
   if (!open.length) {
@@ -194,9 +193,9 @@ function groupActionsByProject(
 }
 
 function stageTone(status: PersistedActionItem["status"], item: PersistedActionItem) {
-  if (isDone(item)) return "plain";
+  if (status === "done") return "plain";
   if (item.metadata?.waiting_on === "user" || status === "blocked") return "waiting";
-  return itemKind(item) === "active" ? "active" : "plain";
+  return status === "in_progress" ? "active" : "plain";
 }
 
 function actionAgent(item: PersistedActionItem): string {

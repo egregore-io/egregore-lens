@@ -1,4 +1,4 @@
-import { isActionItemOpen, type ProjectResource } from "@/ui/extensions/host";
+import type { ProjectResource } from "@/ui/extensions/host";
 import type { FileTreeNode } from "@/lib/types";
 
 export type CodingGitChangeLike = {
@@ -378,7 +378,7 @@ export function codingSessionActionItems<T extends CodingActionItemLike>(
     if (targetProject && item.egregoreProjectId && item.egregoreProjectId !== targetProject) {
       return false;
     }
-    if (!isActionItemOpen(item)) return false;
+    if (item.status === "done" || item.status === "cancelled") return false;
     if (item.sessionId && item.sessionId === targetSession) return true;
     if ((item.linkedSessionIds ?? []).includes(targetSession)) return true;
     return item.owner === "agent";

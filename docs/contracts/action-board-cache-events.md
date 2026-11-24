@@ -57,10 +57,6 @@ keeps the user's typing, and which callers still go around the store.
 - `subscribeActionBoardTracks(source, listener)` shares that one listener.
   Each event re-reads the items while items are subscribed and the tracks
   while tracks are subscribed; the payload is still not read.
-- Board columns (C37 "Columns") share it as well. Each event re-reads the
-  columns of every scope a mounted surface shows (`useActionColumns`,
-  through `refreshActionColumns`). The columns module never adds a window
-  listener of its own, and the payload is still not read.
 - `subscribeDashboardDecisions(owner, listener)` (the Projects dashboard's
   `decisions` source, [C35](./project-runtime-link-port.md) "Decisions
   source") shares it too. Each event also asks every subscribed decision

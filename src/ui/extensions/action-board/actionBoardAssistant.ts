@@ -21,7 +21,6 @@ import {
   type ActionFilter,
   type DraftAction,
 } from "./actionBoardModel";
-import { columnsFor } from "./actionBoardColumns";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -314,7 +313,6 @@ Rules:
 - Use executionMode "run_in_background" for agent-owned work, "manual" for human/unassigned work, and "assist_in_chat" only when the user asks for help drafting/planning.
 - Dates must be ISO yyyy-mm-dd when present. Leave unknown dates empty.
 - Match projects by the provided project names when possible.
-- A status must be one of that board's column ids; never invent one. Leave it empty when unsure.
 
 Payload schema:
 \`\`\`json
@@ -325,7 +323,7 @@ Payload schema:
       "description": "optional detail",
       "owner": "unassigned | human | agent | mixed",
       "executionMode": "manual | assist_in_chat | run_in_background",
-      "status": "a column id of the item's board (see projects[].columns; boardColumns for no project), or empty for the board's start column",
+      "status": "backlog | todo | in_progress | in_review | done | blocked | cancelled",
       "priority": "urgent | high | medium | low | none",
       "source": "lens | linear",
       "project": "",
@@ -365,9 +363,7 @@ function buildActionBoardAssistantPrompt({
       projects: projects.map((project) => ({
         id: project.id,
         name: project.name,
-        columns: boardColumnsForPrompt(project.id),
       })),
-      boardColumns: boardColumnsForPrompt(""),
     },
     null,
     2,
@@ -383,16 +379,6 @@ function parseAssistantJsonActions(
   return rawActions
     .map((raw) => normalizeAssistantActionPatch(raw, projects))
     .filter((patch) => Boolean(patch.title?.trim()));
-}
-
-/** A board's columns as the assistant reads them: id, name and what it means. */
-function boardColumnsForPrompt(scope: string) {
-  return columnsFor(scope).columns.map((column) => ({ id: column.id, name: column.name, kind: column.kind }));
-}
-
-function assistantStatus(value: unknown, scope: string): string {
-  const board = columnsFor(scope || "");
-  return typeof value === "string" && board.columns.some((column) => column.id === value) ? value : board.fallback_id;
 }
 
 function normalizeAssistantActionPatch(
@@ -438,8 +424,11 @@ function normalizeAssistantActionPatch(
     ),
     project: project?.name ?? projectName,
     egregoreProjectId: project?.id ?? projectId,
-    // Only a column of the item's own board; anything else starts where new tickets start.
-    status: assistantStatus(record.status, project?.id ?? projectId),
+    status: normalizeEnum(
+      record.status,
+      ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"] as const,
+      "todo",
+    ),
     assignee: normalizeAssignee(record.assignee),
     acceptance_criteria: readAssistantString(record.acceptance_criteria),
     origin: normalizeOrigin(record.origin),

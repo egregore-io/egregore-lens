@@ -244,46 +244,7 @@ _DECISION_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-# User-defined columns (C37 "Columns"): project data keyed by
-# ``(project_scope, id)``, where ``project_scope`` is a project id or ``""``
-# for tickets with no project. A scope with no rows reads the seven built-in
-# columns; its first column write stores them (never a backfill here). Each
-# stored scope has one fallback column (kind ``not_started``) in
-# ``action_column_scopes``. Membership is checked in code inside each write.
-_COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
-    (
-        "table",
-        "action_columns",
-        """
-        CREATE TABLE IF NOT EXISTS action_columns (
-            project_scope TEXT NOT NULL,
-            id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK (kind IN (
-                'not_started', 'active', 'waiting', 'review', 'done', 'dropped'
-            )),
-            colour TEXT NOT NULL DEFAULT '',
-            position INTEGER NOT NULL,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (project_scope, id)
-        )
-        """,
-    ),
-    (
-        "table",
-        "action_column_scopes",
-        """
-        CREATE TABLE IF NOT EXISTS action_column_scopes (
-            project_scope TEXT PRIMARY KEY,
-            fallback_id TEXT NOT NULL,
-            updated_at REAL NOT NULL
-        )
-        """,
-    ),
-)
-
-_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_COLUMN_OBJECTS, *_DECISION_OBJECTS)
+_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_DECISION_OBJECTS)
 
 
 def ensure_action_board_schema(conn: Any) -> None:

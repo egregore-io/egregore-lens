@@ -610,6 +610,16 @@ describe("CommentThreads: sending to an agent", () => {
     expect(within(row("TH-1#1")).queryByText(NOT_SENT_MARKER)).toBeNull();
   });
 
+  it("a comment's text links the tickets it names (references on the comment surface)", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const thread = await port.openThread(subject);
+    await port.appendComment(thread.id, "Blocked until T-31 lands.");
+    render(<CommentThreads subject={subject} port={port} />);
+    const record = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    expect(within(record).getByRole("button", { name: "T-31" })).toBeTruthy();
+    expect(record.textContent).toContain("Blocked until T-31 lands.");
+  });
+
   it("names a historical receipt from its exact link and keeps its original label for replay", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const thread = await port.openThread(subject);

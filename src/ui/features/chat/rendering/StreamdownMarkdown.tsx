@@ -1,11 +1,27 @@
-import { type ComponentProps } from "react";
+import { type ComponentProps, useMemo, useSyncExternalStore } from "react";
 import { Streamdown } from "streamdown";
+import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
+import {
+  linkifyReferences,
+  referenceFromHref,
+  referenceKindsRevision,
+  subscribeReferenceKinds,
+} from "@/ui/features/references/references";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
   linkifyBareLocalFilePaths,
   MarkdownPathLink,
 } from "./MarkdownPathLink";
+
+/** A link: a reference (a ticket, a registered kind) opens through its kind; a path or URL as before. */
+function ReferenceAwareLink(props: ComponentProps<typeof MarkdownPathLink>) {
+  const reference = referenceFromHref(props.href);
+  if (reference && reference.kind !== "path") {
+    return <ReferenceLink reference={reference}>{props.children}</ReferenceLink>;
+  }
+  return <MarkdownPathLink {...props} />;
+}
 
 export type AssistantMarkdownComponents =
   ComponentProps<typeof Streamdown>["components"];
@@ -22,7 +38,7 @@ export type StreamdownMarkdownProps = {
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
-  a: MarkdownPathLink,
+  a: ReferenceAwareLink,
   code: ChatCodeBlock,
   table: ChatMarkdownTable,
   inlineCode({ children, className, node, ...props }) {
@@ -51,7 +67,15 @@ export default function StreamdownMarkdown({
   parseIncompleteMarkdown,
   BlockComponent,
 }: StreamdownMarkdownProps) {
-  const markdownContent = linkifyBareLocalFilePaths(content);
+  // References (tickets and registered kinds) become links once per text and
+  // per registry change; paths are linked first, so their links are kept.
+  const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
+  const markdownContent = useMemo(
+    // Chat keeps a path inside a code span literal (a ticket there still links).
+    () => linkifyReferences(linkifyBareLocalFilePaths(content), { pathsInCode: false }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [content, kindsRevision],
+  );
   return (
     <Streamdown
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}

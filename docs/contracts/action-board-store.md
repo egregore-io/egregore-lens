@@ -248,7 +248,13 @@ nothing enumerates other projects' columns for them.
   - the column menu renames in place, sets the kind and the colour, moves
     the column left or right, makes a not-started column the start column,
     and deletes it, asking where its tickets go;
-  - Add column after the last column takes a name and a kind.
+  - Add column sits beside the scrolling columns (never past their visible
+    edge) at every width and takes a name and a kind;
+  - an empty column is drawn as a strip and opens as the drop target while
+    a card is dragged over it; a drop there lands whether the pointer is
+    held or released at once (columns accept dragenter as well as
+    dragover, and a dragleave whose pointer is still inside the column is
+    a move within it).
 - **The global board** keeps the built-in columns. A ticket shows in its own
   id when that is a built-in column of the same kind, else in the built-in
   column of its kind. A drop there moves the ticket to that id when its

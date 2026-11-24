@@ -169,6 +169,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 7 (live check). Both fixes are guarded by
+  a Chromium check, tests/browser/board-columns.mjs, at 650 px and 1600 px.
+  - **Empty-column drop.** A drop on an empty column lands even on a quick
+    release: columns accept dragenter, and an inner dragleave keeps the
+    column open.
+  - **Add column.** It sits beside the scrolling columns at every width.
+
 - 2026-11-24 — C37 board successor 6 (Bob held df7713ef). A list or outline
   row's Mark done and Reopen resolve their destination at dispatch, from the
   columns as they are then, and are refused when their meaning changed.

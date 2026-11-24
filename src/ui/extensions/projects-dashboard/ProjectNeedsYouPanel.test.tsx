@@ -359,6 +359,12 @@ describe("ProjectNeedsYouPanel", () => {
       });
       const section = screen.getByRole("region", { name: "Decided" });
       expect(within(section).getByRole("img", { name: "1 decided" })).toBeTruthy();
+      // Folded by default: the count shows, the rows do not.
+      expect(within(section).queryByText(/\(a\) Ship now/)).toBeNull();
+      const toggle = within(section).getByRole("button", { name: "Show" });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(toggle);
+      expect(within(section).getByRole("button", { name: "Hide" }).getAttribute("aria-expanded")).toBe("true");
       expect(within(section).getByText(/\(a\) Ship now/)).toBeTruthy();
       expect(within(section).getByText(/after the demo/)).toBeTruthy();
       fireEvent.click(within(section).getByRole("button", { name: "Reopen D-2" }));
@@ -375,6 +381,7 @@ describe("ProjectNeedsYouPanel", () => {
       panel(current([], 0), null, { decided: Object.freeze({ state: "failed" as const, error: "store busy" }) });
       const section = screen.getByRole("region", { name: "Decided" });
       expect(within(section).getByRole("img", { name: "Decided decisions unknown" })).toBeTruthy();
+      fireEvent.click(within(section).getByRole("button", { name: "Show" }));
       expect(within(section).getByRole("alert").textContent).toContain("store busy");
     });
 

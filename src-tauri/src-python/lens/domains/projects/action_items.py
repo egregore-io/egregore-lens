@@ -276,7 +276,10 @@ def _parent_after_update(
     old_project = str(previous.get("egregoreProjectId") or "")
     new_project = str(item.get("egregoreProjectId") or "")
     supplied = "parent_id" in patch
-    requested = _requested_parent_id(patch.get("parent_id")) if supplied else old_parent
+    # The raw stored value echoed back is an echo, before any interpretation
+    # (a legacy id with surrounding spaces is never rewritten by an unrelated edit).
+    raw_echo = supplied and patch.get("parent_id") == previous.get("parent_id")
+    requested = _requested_parent_id(patch.get("parent_id")) if supplied and not raw_echo else old_parent
     is_request = supplied and requested != old_parent
     moved = new_project != old_project
     if moved and _subtask_count(conn, item["id"]):
@@ -542,7 +545,12 @@ def _status_after_update(
     old_served = old_scope.serve(previous["status"])
     old_kind = old_scope.kind_of(old_served)
     new_scope = columns.get(item_scope(item))
-    requested = patch.get("status") if "status" in patch else None
+    # Omitting the status keeps it; an explicit value (null included) is a
+    # request, and one the board does not have refuses the WHOLE write.
+    supplied = "status" in patch
+    requested = patch.get("status") if supplied else None
+    if supplied and requested is None:
+        new_scope.require(requested)
     # Only the served value is an echo (the board sends whole items back); the
     # stored value of an unknown or legacy status, sent explicitly, is a request.
     echo = requested is not None and requested == old_served

@@ -1,0 +1,173 @@
+"""Where the host admits a file for a workspace edit.
+
+Files has no path authority of its own (its path bar opens any absolute
+path). The host admits a file only when (1) the Files pane read that exact
+selected path in this visit, and (2) its target lies inside a folder linked to
+a project (C44 workspace resource) whose trust is not read-only. The selected
+path stays distinct from the resolved preview, so a link is still declined.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.domains.workspace import file_edit
+from lens.domains.workspace.service import WorkspaceService
+from lens.runtime.command import dispatch
+
+
+class _FakeHandle:
+    pass
+
+
+def _run(coro: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@pytest.fixture(autouse=True)
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A private UI-cache DB and data home: the real project store, nothing of Earl's."""
+    import lens.appspace as appspace_mod
+    import lens.domains.projects._helpers as helpers_mod
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setattr(sc_mod, "UI_CACHE_DB_PATH", tmp_path / "ui-cache.sqlite3")
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", tmp_path / "data")
+    monkeypatch.setattr(appspace_mod, "CACHE_ROOT", tmp_path / "data" / "cache")
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path / "data")
+    monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *a, **k: None)
+    WorkspaceService()
+    file_edit.reset_for_tests()
+    yield
+    file_edit.reset_for_tests()
+
+
+def _link(folder: Path, *, trust: str | None = None) -> None:
+    from lens.domains.projects.crud import create_project_impl
+    from lens.domains.projects.folders import link_project_folder_impl
+    from lens.schemas import CreateProjectArgs
+    from lens.schemas.projects import LinkProjectFolderArgs
+
+    project = _run(create_project_impl(CreateProjectArgs(name=f"P {folder.name}"), _FakeHandle()))
+    _run(link_project_folder_impl(LinkProjectFolderArgs(project_id=project.id, path=str(folder)), _FakeHandle()))
+    if trust is not None:
+        from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                "UPDATE project_resources SET trust_level = ? WHERE project_id = ? AND path = ?",
+                (trust, project.id, str(folder)),
+            )
+
+
+def _read(path: Path, visit: str) -> None:
+    _run(dispatch("workspace.read_workspace_file", {"path": str(path), "visit_id": visit}, object()))
+
+
+def _begin(path: Path, visit: str | None) -> dict:
+    args: dict[str, Any] = {"path": str(path)}
+    if visit is not None:
+        args["visit_id"] = visit
+    return _run(dispatch("workspace.begin_file_edit", args, object())).model_dump()
+
+
+def test_a_file_in_a_linked_folder_opened_in_this_visit_is_admitted(tmp_path):
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_bytes(b"text\n")
+    _link(folder)
+    _read(notes, "visit-a")
+    opened = _begin(notes, "visit-a")
+    assert opened["editable"] is True, opened["reason"]
+
+
+def test_a_file_not_opened_in_files_this_visit_is_declined(tmp_path):
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_bytes(b"text\n")
+    _link(folder)
+
+    assert "Open it in Files" in _begin(notes, None)["reason"]
+    assert "Open it in Files" in _begin(notes, "never-read")["reason"]
+    _read(notes, "visit-a")
+    assert "Open it in Files" in _begin(notes, "visit-b")["reason"]
+
+
+def test_a_file_outside_every_linked_folder_is_declined(tmp_path):
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    _link(linked)
+    outside = tmp_path / "Downloads" / "notes.md"
+    outside.parent.mkdir()
+    outside.write_bytes(b"text\n")
+    _read(outside, "visit-a")
+    opened = _begin(outside, "visit-a")
+    assert opened["editable"] is False
+    assert "linked to a project" in opened["reason"]
+    assert opened["grant_id"] is None
+
+
+def test_a_read_only_linked_folder_is_declined(tmp_path):
+    folder = tmp_path / "readonly"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_bytes(b"text\n")
+    _link(folder, trust="readonly")
+    _read(notes, "visit-a")
+    opened = _begin(notes, "visit-a")
+    assert opened["editable"] is False
+    assert "read-only" in opened["reason"]
+
+
+def test_a_link_opened_in_files_is_declined_although_the_preview_resolved_it(tmp_path):
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    target = folder / "target.md"
+    target.write_bytes(b"text\n")
+    link = folder / "link.md"
+    link.symlink_to(target)
+    _link(folder)
+    preview = _run(dispatch("workspace.read_workspace_file", {"path": str(link), "visit_id": "v"}, object()))
+    assert preview.path == str(target.resolve())  # the preview reports the resolved target
+    opened = _begin(link, "v")  # Files begins on the path the user selected
+    assert opened["editable"] is False
+    assert "link" in opened["reason"]
+
+
+def test_a_save_from_another_visit_is_refused(tmp_path):
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_bytes(b"text\n")
+    _link(folder)
+    _read(notes, "visit-a")
+    opened = _begin(notes, "visit-a")
+    receipt = _run(
+        dispatch(
+            "workspace.save_file_edit",
+            {
+                "grant_id": opened["grant_id"],
+                "path": str(notes),
+                "content": "draft\n",
+                "action_id": "x",
+                "confirmed": True,
+                "visit_id": "visit-b",
+            },
+            object(),
+        )
+    )
+    assert (receipt.status, receipt.refusal) == ("refused", "retired")
+    assert notes.read_bytes() == b"text\n"
+    assert os.listdir(folder) == ["notes.md"]

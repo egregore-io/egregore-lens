@@ -375,6 +375,116 @@ describe("useFileEditing", () => {
     expect(saveFile).toHaveBeenCalledTimes(1);
   });
 
+  it("locks the edit from dispatch to settlement: no typing, discard or new edit", async () => {
+    let finish: (value: WorkspaceFileReadResult) => void = () => {};
+    const saveFile = vi.fn(
+      () => new Promise<WorkspaceFileReadResult>((resolve) => { finish = resolve; }),
+    );
+    const openEdit = openAsWorkspace();
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit, saveFile }),
+    );
+    await begin(result);
+    act(() => result.current.requestSave("const value = 10;"));
+    let pending: Promise<void> = Promise.resolve();
+    act(() => { pending = result.current.confirmSave(); });
+    expect(result.current.savePending).toBe(true);
+    act(() => result.current.setDraft("typed while saving"));
+    act(() => result.current.cancel());
+    await begin(result);
+    expect(result.current.draft).toBe("const value = 10;");
+    expect(result.current.hasPendingEdit).toBe(true);
+    expect(openEdit).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish({ ...file, contents: "const value = 10;" });
+      await pending;
+    });
+    expect(result.current.editing).toBe(false);
+  });
+
+  it("drops an open that completes after the user left and came back to the same path", async () => {
+    let opened: (binding: FileEditBinding) => void = () => {};
+    const openEdit = vi.fn(
+      () => new Promise<FileEditBinding>((resolve) => { opened = resolve; }),
+    );
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+    const view = renderHook(
+      ({ visit }) => useFileEditing({ canEdit: true, file, openEdit, saveFile: vi.fn(), visit }),
+      { initialProps: { visit: 1 } },
+    );
+    let pending: Promise<void> = Promise.resolve();
+    act(() => { pending = view.result.current.begin(); });
+    view.rerender({ visit: 2 }); // same path, a new visit
+    await act(async () => {
+      opened(workspaceBinding(file));
+      await pending;
+    });
+    expect(view.result.current.editing).toBe(false);
+    expect(view.result.current.hasPendingEdit).toBe(false);
+    expect(facts).toEqual([]);
+    unsubscribe();
+  });
+
+  it("when native authority is unknown, edits on disk only on the user's explicit choice", async () => {
+    const unknown = Object.assign(new Error("Lens could not confirm whether this chat's file manager is running."), {
+      code: "native_unknown",
+    });
+    const openEdit = vi.fn(async () => { throw unknown; });
+    const openWorkspaceEdit = openAsWorkspace();
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit, openWorkspaceEdit, saveFile: vi.fn() }),
+    );
+
+    await begin(result);
+    expect(result.current.editing).toBe(false);
+    expect(openWorkspaceEdit).not.toHaveBeenCalled();
+    expect(result.current.diskChoice).toBe(
+      "Lens could not confirm whether this chat's file manager is running.",
+    );
+
+    await act(async () => {
+      await result.current.editOnDisk();
+    });
+    expect(openWorkspaceEdit).toHaveBeenCalledWith(file);
+    expect(result.current.editing).toBe(true);
+    expect(result.current.writer).toBe("workspace");
+    expect(result.current.diskChoice).toBeNull();
+  });
+
+  it("compares a BOM file without its BOM when the user chooses to save on disk", async () => {
+    const bomFile = { ...file, contents: "﻿const value = 1;" };
+    const saveFile = vi.fn(async (binding: FileEditBinding, contents: string) => {
+      if (binding.writer === "session") throw new Error("no longer bound");
+      return { ...bomFile, contents };
+    });
+    const openWorkspaceEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
+      ...workspaceBinding(target, "const value = 1;"),
+      bom: true,
+    }));
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file: bomFile,
+        openEdit: vi.fn(async (target: WorkspaceFileReadResult) => sessionBinding(target)),
+        openWorkspaceEdit,
+        saveFile,
+      }),
+    );
+    await begin(result);
+    act(() => result.current.setDraft("﻿const value = 2;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+    await act(async () => {
+      await result.current.chooseWorkspaceSave();
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.writer).toBe("workspace");
+    expect(result.current.draft).toBe("const value = 2;");
+    await confirm(result);
+    expect(saveFile.mock.calls[1]![1]).toBe("const value = 2;");
+  });
+
   it("keeps an unsaved draft when another file is selected and restores it on return", async () => {
     const otherFile = { ...file, path: "/repo/other.ts", contents: "other" };
     const saveFile = vi.fn();

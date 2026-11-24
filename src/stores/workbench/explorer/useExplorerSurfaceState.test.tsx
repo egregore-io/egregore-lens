@@ -12,6 +12,7 @@ import {
 
 const {
   mockBeginWorkspaceFileEdit,
+  mockProbeNativeFileManager,
   mockFileManagerInvoke,
   mockFileManagerRefresh,
   mockExplorerPort,
@@ -22,6 +23,7 @@ const {
   mockScaffoldState,
 } = vi.hoisted(() => ({
   mockBeginWorkspaceFileEdit: vi.fn(),
+  mockProbeNativeFileManager: vi.fn(),
   mockFileManagerInvoke: vi.fn(),
   mockFileManagerRefresh: vi.fn(),
   mockExplorerPort: {
@@ -31,6 +33,7 @@ const {
     readWorkspaceTree: vi.fn(),
     beginWorkspaceFileEdit: vi.fn(),
     saveWorkspaceFileEdit: vi.fn(),
+    probeNativeFileManager: vi.fn(),
   },
   mockReadFile: vi.fn(),
   mockReadWorkspaceTree: vi.fn(),
@@ -134,6 +137,11 @@ describe("useExplorerSurfaceState", () => {
     mockExplorerPort.readWorkspaceTree = mockReadWorkspaceTree;
     mockExplorerPort.beginWorkspaceFileEdit = mockBeginWorkspaceFileEdit;
     mockExplorerPort.saveWorkspaceFileEdit = mockSaveWorkspaceFileEdit;
+    mockExplorerPort.probeNativeFileManager = mockProbeNativeFileManager;
+    // The backend's answer for THIS session at Edit: a live file_manager or none.
+    mockProbeNativeFileManager.mockImplementation(async () =>
+      mockScaffoldMode.cold ? "absent" : "bound",
+    );
     mockBeginWorkspaceFileEdit.mockImplementation(async (path: string) => ({
       path,
       editable: true,
@@ -438,7 +446,7 @@ describe("useExplorerSurfaceState", () => {
     });
     expect(result.current.sessionId).toBe("430733e419734156abab6d0e17c5e0b0");
     expect(result.current.canEditFile).toBe(true);
-    expect(result.current.fileEditWriter).toBe("workspace");
+    expect(result.current.fileEditWriter).toBeNull();
 
     let binding: Awaited<ReturnType<typeof result.current.openFileEdit>> | undefined;
     await act(async () => {
@@ -449,7 +457,10 @@ describe("useExplorerSurfaceState", () => {
       path: "/notes/notes.md",
       grantId: "grant:/notes/notes.md",
       baseContents: "exact on-disk text\n",
+      bom: false,
+      visitId: expect.any(String),
     });
+    expect(mockProbeNativeFileManager).toHaveBeenCalledWith("430733e419734156abab6d0e17c5e0b0");
 
     let saved: WorkspaceFileReadResult | undefined;
     await act(async () => {
@@ -462,6 +473,7 @@ describe("useExplorerSurfaceState", () => {
       path: "/notes/notes.md",
       content: "after",
       actionId: "action-earl",
+      visitId: binding!.writer === "workspace" ? binding!.visitId : null,
     });
     expect(saved?.contents).toBe("after");
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
@@ -572,7 +584,7 @@ describe("useExplorerSurfaceState", () => {
         }),
       { initialProps: { sessionId: "session-1" } },
     );
-    expect(view.result.current.fileEditWriter).toBe("session");
+    expect(view.result.current.fileEditWriter).toBeNull();
     const binding = await view.result.current.openFileEdit(fileResult("/repo/value.ts"));
     expect(binding).toMatchObject({ writer: "session", sessionId: "session-1" });
 
@@ -584,6 +596,72 @@ describe("useExplorerSurfaceState", () => {
     ).rejects.toThrow("no longer bound");
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
     expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
+  });
+
+  it("resolves the writer against this session at Edit: a cached files map is not proof", async () => {
+    // The cached record still shows a files map, but the backend says no live file_manager now.
+    mockProbeNativeFileManager.mockResolvedValueOnce("absent");
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
+    const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+    expect(mockProbeNativeFileManager).toHaveBeenCalledWith("session-1");
+    expect(binding.writer).toBe("workspace");
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("does not pick a writer when native authority is unknown, and offers disk editing explicitly", async () => {
+    mockProbeNativeFileManager.mockRejectedValueOnce(new Error("bridge unavailable"));
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
+    const unknown = await result.current
+      .openFileEdit(fileResult("/notes/notes.md"))
+      .then(() => null, (error: unknown) => error as { code?: string });
+    expect(unknown?.code).toBe("native_unknown");
+    expect(mockBeginWorkspaceFileEdit).not.toHaveBeenCalled();
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+
+    const chosen = await result.current.openWorkspaceFileEdit(fileResult("/notes/notes.md"));
+    expect(chosen.writer).toBe("workspace");
+  });
+
+  it("begins on the path the user selected in this visit, not the resolved preview", async () => {
+    mockScaffoldMode.cold = true;
+    mockReadFile.mockImplementation(async (path: string) => ({
+      ...fileResult(path === "/repo/link.md" ? "/repo/target.md" : path),
+    }));
+    mockBeginWorkspaceFileEdit.mockResolvedValueOnce({
+      path: "/repo/link.md",
+      editable: false,
+      reason: "It is a link. Open the file it points to and edit that.",
+      grant_id: null,
+      text: null,
+      size_bytes: null,
+      sha256: null,
+      line_ending: null,
+      bom: false,
+    });
+    const { result } = renderExplorerHook();
+    await act(async () => {
+      await result.current.openFile({ name: "link.md", path: "/repo/link.md", is_dir: false });
+    });
+    await waitFor(() => expect(result.current.activeFile?.path).toBe("/repo/target.md"));
+    const visitId = (mockReadFile.mock.calls[0]![1] as { visitId?: string }).visitId;
+    expect(visitId).toEqual(expect.any(String));
+
+    await expect(
+      result.current.openFileEdit(result.current.activeFile!),
+    ).rejects.toThrow("It is a link");
+    expect(mockBeginWorkspaceFileEdit).toHaveBeenCalledWith("/repo/link.md", visitId);
   });
 
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {
@@ -607,7 +685,7 @@ describe("useExplorerSurfaceState", () => {
       contextScopeSnapshot: {},
     });
     expect(result.current.canEditFile).toBe(true);
-    expect(result.current.fileEditWriter).toBe("session");
+    expect(result.current.fileEditWriter).toBeNull();
     const binding = await result.current.openFileEdit({
       ...fileResult("/repo/value.ts"),
       contents: "before",

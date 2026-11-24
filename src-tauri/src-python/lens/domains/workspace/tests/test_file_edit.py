@@ -24,8 +24,20 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+VISIT = "visit-1"
+
+
+def _open_in_files(path: Path) -> None:
+    """What the Files pane does before Edit: read the selected path in this visit."""
+    try:
+        _run(dispatch("workspace.read_workspace_file", {"path": str(path), "visit_id": VISIT}, object()))
+    except OSError:
+        pass  # a missing path or a directory cannot be read; begin must still decline it
+
+
 def _begin(path: Path) -> dict:
-    result = _run(dispatch("workspace.begin_file_edit", {"path": str(path)}, object()))
+    _open_in_files(path)
+    result = _run(dispatch("workspace.begin_file_edit", {"path": str(path), "visit_id": VISIT}, object()))
     return result.model_dump()
 
 
@@ -39,6 +51,7 @@ def _save(grant_id: str | None, path: Path, content: str, action_id: str, *, con
                 "content": content,
                 "action_id": action_id,
                 "confirmed": confirmed,
+                "visit_id": VISIT,
             },
             object(),
         )
@@ -47,11 +60,13 @@ def _save(grant_id: str | None, path: Path, content: str, action_id: str, *, con
 
 
 @pytest.fixture(autouse=True)
-def _door(monkeypatch):
+def _door(monkeypatch, tmp_path):
     """Register the workspace commands, reset the door's memory, count writes,
-    and make any native session or scaffold use fail the test."""
+    treat tmp_path as a folder linked to a project, and make any native session
+    or scaffold use fail the test."""
     WorkspaceService()
     file_edit.reset_for_tests()
+    monkeypatch.setattr(file_edit, "linked_workspace_roots", lambda: [(os.path.realpath(tmp_path), "ask")])
     writes: list[int] = []
     real_write_all = file_edit._write_all
 

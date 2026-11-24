@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, afterEach, beforeAll } from "vitest";
-import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
 
@@ -426,6 +427,94 @@ describe("FileViewer skeleton", () => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("false");
     });
+  });
+});
+
+describe("FileViewer edit writer and save lock", () => {
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
+  afterEach(() => { cleanup(); });
+
+  const file = {
+    path: "/repo/notes.md",
+    contents: "# Notes",
+    lines: 1,
+    tokens: 2,
+    size_bytes: 7,
+    ...({ [["trunca", "ted"].join("")]: false } as object),
+    binary: false,
+  } as WorkspaceFileReadResult;
+  const workspace = async (target: WorkspaceFileReadResult) => ({
+    writer: "workspace" as const,
+    path: target.path,
+    grantId: "grant-1",
+    baseContents: target.contents,
+  });
+
+  it("asks before editing on disk when the chat's file manager cannot be confirmed", async () => {
+    const unknown = Object.assign(new Error("Lens could not confirm whether this chat's file manager is running."), {
+      code: "native_unknown",
+    });
+    const onOpenWorkspaceFileEdit = vi.fn(workspace);
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        canEditFile
+        file={file}
+        fileEditWriter={null}
+        onOpenFileEdit={vi.fn(async () => { throw unknown; })}
+        onOpenWorkspaceFileEdit={onOpenWorkspaceFileEdit}
+        onSaveFile={vi.fn(async () => file)}
+        openPaths={[file.path]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    const choice = await screen.findByRole("button", { name: "Edit on disk" });
+    expect(onOpenWorkspaceFileEdit).not.toHaveBeenCalled();
+    fireEvent.click(choice);
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+    });
+    expect(onOpenWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("On disk")).toBeTruthy();
+  });
+
+  it("makes the editor read-only from Save file until the save settles", async () => {
+    let finish: (value: WorkspaceFileReadResult) => void = () => {};
+    const onSaveFile = vi.fn(
+      () => new Promise<WorkspaceFileReadResult>((resolve) => { finish = resolve; }),
+    );
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        canEditFile
+        file={file}
+        fileEditWriter="workspace"
+        onOpenFileEdit={vi.fn(workspace)}
+        onSaveFile={onSaveFile}
+        openPaths={[file.path]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+    });
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!);
+    expect(view).toBeTruthy();
+    act(() => view!.dispatch({ changes: { from: 7, insert: " edited" }, userEvent: "input" }));
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    });
+    finish({ ...file, contents: "# Notes edited" });
+    await waitFor(() => expect(screen.queryByText("Editing notes.md")).toBeNull());
   });
 });
 

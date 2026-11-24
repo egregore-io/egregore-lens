@@ -8,13 +8,17 @@ import {
   SessionBrief,
   type SessionBriefArtifact,
   type SessionBriefContract,
+  type SessionBriefMemberRow,
 } from "@/ui/features/sessionBrief";
 import type { NexusMember, NexusThread } from "./model";
 import { harnessKind, isLivePresence, memberIdentity } from "./model";
 import type { NexusUi } from "./runtime";
 import { useNexusSnapshot } from "./hooks";
 
+export const THREAD_BRIEF_HISTORY_LIMIT = 200;
+
 export type ThreadHistoryEntry = {
+  messageId?: string | null;
   from: string;
   when: number;
   summary: string | null;
@@ -25,26 +29,34 @@ export function ThreadBrief({ ui, name }: { ui: NexusUi; name: string }) {
   const snapshot = useNexusSnapshot(ui.store);
   const thread =
     snapshot.threads.find((candidate) => candidate.name === name) ?? null;
+  const revision = snapshot.conversationRevisions[`thread:${name}`] ?? 0;
   const [history, setHistory] = useState<readonly ThreadHistoryEntry[]>([]);
 
   useEffect(() => {
+    if (!snapshot.status) void ui.store.refresh();
+  }, [snapshot.status, ui.store]);
+
+  useEffect(() => {
     let cancelled = false;
-    void ui.store.threadHistory(name, 50).then((entries) => {
-      if (!cancelled) {
-        setHistory(
-          entries.map((entry) => ({
-            from: entry.from,
-            when: entry.when,
-            summary: entry.summary,
-            body: entry.body,
-          })),
-        );
-      }
-    });
+    void ui.store
+      .threadHistory(name, THREAD_BRIEF_HISTORY_LIMIT)
+      .then((entries) => {
+        if (!cancelled) {
+          setHistory(
+            entries.map((entry) => ({
+              messageId: entry.messageId ?? null,
+              from: entry.from,
+              when: entry.when,
+              summary: entry.summary,
+              body: entry.body,
+            })),
+          );
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [name, ui.store]);
+  }, [name, revision, ui.store]);
 
   const contract = useMemo(
     () =>
@@ -52,10 +64,19 @@ export function ThreadBrief({ ui, name }: { ui: NexusUi; name: string }) {
         thread: thread ?? { name, members: [], lastAt: null },
         members: snapshot.members,
         history,
+        historyLimit: THREAD_BRIEF_HISTORY_LIMIT,
+        localOperatorName: snapshot.status?.localOperatorName ?? null,
         openThread: () => ui.openConversation("thread", name),
         openAgentBrief: (agentName) => ui.openAgentBrief(agentName),
       }),
-    [history, name, snapshot.members, thread, ui],
+    [
+      history,
+      name,
+      snapshot.members,
+      snapshot.status?.localOperatorName,
+      thread,
+      ui,
+    ],
   );
 
   return <SessionBrief contract={contract} testId="nexus-thread-brief" />;
@@ -65,22 +86,69 @@ export function buildThreadBriefContract({
   thread,
   members,
   history,
+  historyLimit = THREAD_BRIEF_HISTORY_LIMIT,
+  localOperatorName = null,
   openThread,
   openAgentBrief,
 }: {
   thread: NexusThread;
   members: readonly NexusMember[];
   history: readonly ThreadHistoryEntry[];
+  historyLimit?: number;
+  localOperatorName?: string | null;
   openThread: () => void;
   openAgentBrief: (agentName: string) => void;
 }): SessionBriefContract {
-  const memberRows = thread.members
-    .map((name) => members.find((member) => member.name === name))
-    .filter((member): member is NexusMember => Boolean(member));
-  const latestEntries = history.slice(0, 4);
-  const latest = latestEntries.map((entry) => historyArtifact(entry, "latest"));
+  const memberNames = uniqueNames(thread.members);
+  const memberRows: SessionBriefMemberRow[] = memberNames.map((name) => {
+    const member = members.find((candidate) => candidate.name === name);
+    if (member) {
+      const isHuman =
+        member.kind === "human" || harnessKind(member.agent) === "human";
+      return {
+        id: member.name,
+        name: member.name,
+        handle: isHuman ? "human" : harnessKind(member.agent),
+        role: member.role ?? undefined,
+        presence:
+          member.presence === "busy"
+            ? "running"
+            : isLivePresence(member.presence)
+              ? "online"
+              : "offline",
+        detail: member.currentWork ?? undefined,
+        avatarSeed: memberIdentity(member),
+        ...(isHuman ? {} : { openBrief: () => openAgentBrief(member.name) }),
+      };
+    }
+    const isLocalHuman = Boolean(
+      localOperatorName && name === localOperatorName,
+    );
+    return {
+      id: name,
+      name,
+      ...(isLocalHuman ? { handle: "human" } : {}),
+      presence: isLocalHuman ? "online" : "offline",
+      avatarSeed: name,
+    };
+  });
+
+  // Gateway GET /threads/:name/history returns chronological (oldest-first)
+  // rows; sort newest-first with reverse-index tiebreaking so Latest, latestAt,
+  // Earlier, and search always surface the freshest posts first.
+  const orderedHistory = sortNewestFirst(history);
+  const latestEntries = orderedHistory.slice(0, 4);
+  const latestSet = new Set(latestEntries);
+  const latest = latestEntries.map((entry, index) =>
+    historyArtifact(entry, "latest", index, openThread),
+  );
   const dayAgo = Date.now() - 86_400_000;
-  const recent = history.filter((entry) => entry.when >= dayAgo);
+  const recent = orderedHistory.filter((entry) => entry.when >= dayAgo);
+  const trafficCapped =
+    historyLimit > 0 &&
+    orderedHistory.length >= historyLimit &&
+    recent.length === orderedHistory.length;
+  const newestAt = orderedHistory[0]?.when ?? thread.lastAt ?? null;
 
   return {
     hero: {
@@ -92,17 +160,15 @@ export function buildThreadBriefContract({
       },
       status: {
         state:
-          thread.lastAt != null && Date.now() - thread.lastAt < 86_400_000
+          newestAt != null && Date.now() - newestAt < 86_400_000
             ? "online"
             : "idle",
         label:
-          thread.lastAt != null
-            ? `active · last post ${relTime(thread.lastAt)}`
+          newestAt != null
+            ? `active · last post ${relTime(newestAt)}`
             : "idle",
       },
-      model: { id: "thread" },
-      project: projectForThread(thread.name),
-      worktree: `${thread.members.length} members`,
+      meta: [{ label: "Members", value: String(memberNames.length) }],
       provenance: {
         id: "nexus-thread",
         logo: { kind: "text", value: "NX" },
@@ -113,69 +179,59 @@ export function buildThreadBriefContract({
       kind: "traffic",
       label: "TRAFFIC",
       bars: trafficBars(recent),
-      countLabel: `${recent.length} msgs · 24h`,
+      countLabel: `${recent.length}${trafficCapped ? "+" : ""} msgs · 24h`,
       // No unread feed exists on the gateway — no pill, no mark-read
       // (fabricating either violates the honesty rule).
     },
     drilldown: {
-      ...(history[0] ? { latestAt: history[0].when } : {}),
+      ...(orderedHistory[0] ? { latestAt: orderedHistory[0].when } : {}),
       latest,
       history: {
         initial:
-          history.length > 4
+          orderedHistory.length > 4
             ? [
                 {
                   id: "earlier",
                   label: "EARLIER",
-                  artifacts: history
+                  artifacts: orderedHistory
                     .slice(4, 20)
-                    .map((entry) => historyArtifact(entry, "earlier")),
+                    .map((entry, index) =>
+                      historyArtifact(entry, "earlier", index + 4, openThread),
+                    ),
                 },
               ]
             : [],
-        total: history.length,
+        total: orderedHistory.length,
       },
       search: async (query) => {
         const needle = query.trim().toLowerCase();
         if (!needle) return [];
-        return history
+        return orderedHistory
           .filter((entry) =>
             `${entry.from} ${entry.summary ?? ""} ${entry.body}`
               .toLowerCase()
               .includes(needle),
           )
-          .map((entry) =>
+          .map((entry, index) =>
             historyArtifact(
               entry,
-              latestEntries.includes(entry) ? "latest" : "earlier",
+              latestSet.has(entry) ? "latest" : "earlier",
+              index,
+              openThread,
             ),
           );
       },
     },
     tasks: { subagents: [], background: [] },
     members: {
-      rows: memberRows.map((member) => ({
-        id: member.name,
-        name: member.name,
-        handle: harnessKind(member.agent),
-        role: member.role ?? undefined,
-        presence:
-          member.presence === "busy"
-            ? "running"
-            : isLivePresence(member.presence)
-              ? "online"
-              : "offline",
-        detail: member.currentWork ?? undefined,
-        avatarSeed: memberIdentity(member),
-        openBrief: () => openAgentBrief(member.name),
-      })),
+      rows: memberRows,
     },
     session: [
       {
         kind: "chips",
         id: "members",
         label: "Members",
-        items: thread.members.map((name) => ({ name, on: true })),
+        items: memberNames.map((name) => ({ name, on: true })),
       },
     ],
     details: [
@@ -184,10 +240,10 @@ export function buildThreadBriefContract({
         title: "Thread",
         rows: [
           { label: "Name", value: `#${thread.name}`, mono: true },
-          { label: "Members", value: thread.members.length },
+          { label: "Members", value: memberNames.length },
           {
             label: "Last post",
-            value: thread.lastAt != null ? relTime(thread.lastAt) : "—",
+            value: newestAt != null ? relTime(newestAt) : "—",
           },
         ],
         actions: [{ label: "Open", run: openThread }],
@@ -196,18 +252,40 @@ export function buildThreadBriefContract({
   };
 }
 
+function sortNewestFirst(
+  entries: readonly ThreadHistoryEntry[],
+): ThreadHistoryEntry[] {
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => right.entry.when - left.entry.when || right.index - left.index)
+    .map((item) => item.entry);
+}
+
+function uniqueNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
 function historyArtifact(
   entry: ThreadHistoryEntry,
   recency: SessionBriefArtifact["recency"],
+  index: number,
+  openThread: () => void,
 ): SessionBriefArtifact {
   return {
-    id: `${entry.when}:${entry.from}`,
+    id: entry.messageId || `${entry.when}:${entry.from}:${index}`,
     name: entry.from,
     kind: "post",
     recency,
     createdAt: entry.when,
     sub: entry.summary ?? entry.body,
-    actions: { primary: "view" },
+    actions: { primary: "view", view: openThread },
   };
 }
 
@@ -222,11 +300,6 @@ function trafficBars(
     buckets[11 - index] += 1;
   }
   return buckets;
-}
-
-function projectForThread(name: string): string {
-  const parts = name.split("-");
-  return parts.length > 1 ? parts.slice(0, -1).join("-") : "global";
 }
 
 function relTime(ms: number): string {

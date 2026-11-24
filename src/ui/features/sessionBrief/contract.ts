@@ -54,13 +54,15 @@ export type SessionBriefContract = {
     name: string;
     avatar: SessionBriefAvatar;
     status: { state: SessionBriefStatusState; label: string };
-    model: {
+    model?: {
       id: string;
       options?: readonly string[];
       onSwitch?: (model: string) => Promise<void> | void;
     };
     project?: string;
     worktree?: string;
+    /** Optional lane-specific hero facts (e.g. Members on a channel brief). */
+    meta?: readonly { label: string; value: string; mono?: boolean }[];
     provenance: { id: "egregore" | string; logo: SessionBriefLogo; title: string };
   };
   /** Context numbers are OPTIONAL: a lane that cannot read real usage from

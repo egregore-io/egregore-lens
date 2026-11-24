@@ -130,9 +130,9 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
 // --- hero (wire .hero) ------------------------------------------------------
 
 function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
-  const modelOptions = contract.hero.model.options ?? [];
-  const canSwitch =
-    Boolean(contract.hero.model.onSwitch) && modelOptions.length > 0;
+  const model = contract.hero.model;
+  const modelOptions = model?.options ?? [];
+  const canSwitch = Boolean(model?.onSwitch) && modelOptions.length > 0;
 
   const provenance = (
     <ProvenanceMark
@@ -155,38 +155,50 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
             />
             {contract.hero.status.label}
           </span>
-          <span className="lens-brief-meta-row">
-            <span className="lens-brief-k">Model</span>
-            {canSwitch ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="link" size="xs" className="lens-brief-model-act">
-                    <code>{contract.hero.model.id} ▾</code>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  {modelOptions.map((option) => (
-                    <DropdownMenuItem
-                      key={option}
-                      onSelect={() => void contract.hero.model.onSwitch?.(option)}
-                    >
-                      <code>{option}</code>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <code>{contract.hero.model.id}</code>
-            )}
-          </span>
-          <span className="lens-brief-meta-row">
-            <span className="lens-brief-k">Project</span>
-            <span>{contract.hero.project ?? "—"}</span>
-          </span>
-          <span className="lens-brief-meta-row">
-            <span className="lens-brief-k">Worktree</span>
-            <code>{contract.hero.worktree ?? "—"}</code>
-          </span>
+          {model ? (
+            <span className="lens-brief-meta-row">
+              <span className="lens-brief-k">Model</span>
+              {canSwitch ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="link" size="xs" className="lens-brief-model-act">
+                      <code>{model.id} ▾</code>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    {modelOptions.map((option) => (
+                      <DropdownMenuItem
+                        key={option}
+                        onSelect={() => void model.onSwitch?.(option)}
+                      >
+                        <code>{option}</code>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : (
+                <code>{model.id}</code>
+              )}
+            </span>
+          ) : null}
+          {contract.hero.project != null ? (
+            <span className="lens-brief-meta-row">
+              <span className="lens-brief-k">Project</span>
+              <span>{contract.hero.project}</span>
+            </span>
+          ) : null}
+          {contract.hero.worktree != null ? (
+            <span className="lens-brief-meta-row">
+              <span className="lens-brief-k">Worktree</span>
+              <code>{contract.hero.worktree}</code>
+            </span>
+          ) : null}
+          {contract.hero.meta?.map((row) => (
+            <span key={row.label} className="lens-brief-meta-row">
+              <span className="lens-brief-k">{row.label}</span>
+              {row.mono ? <code>{row.value}</code> : <span>{row.value}</span>}
+            </span>
+          ))}
         </div>
       </div>
       {contract.drilldown.harnessLink ? (

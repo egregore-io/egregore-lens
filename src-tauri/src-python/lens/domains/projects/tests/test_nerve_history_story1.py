@@ -1732,3 +1732,125 @@ def test_digest_changes_when_an_ignore_file_changes(home: Path) -> None:
     fx.write_outside(home / "plans" / ".gitignore", "other.md\n")
     third = nh.inventory(home, runner=runner).digest
     assert len({first, second, third}) == 3
+
+
+# --- Bob's hold at 83254fbe: boundaries, identity, bound inputs, counting --------------------
+
+
+def test_inventory_counts_listed_entries_2000_versus_2001(home: Path) -> None:
+    nh = door()
+    shutil.rmtree(home / "docs")
+    fx.many_pages(home / "docs", nh.MAX_INVENTORY_ENTRIES - len(fx.DEFAULT_PAGES) + 1)
+    (home / "templates").mkdir()  # an empty folder after the limit is reached adds no entry
+    exact = nh.inventory(home, runner=nh.GitRunner(home))
+    assert len(exact.tracked) + len(exact.excluded) == nh.MAX_INVENTORY_ENTRIES
+    assert (exact.truncated, exact.state) == (False, "not_enrolled")
+    fx.write_outside(home / "templates" / "one-more.md", "# the 2,001st entry\n")
+    over = nh.inventory(home, runner=nh.GitRunner(home))
+    assert over.truncated is True and over.state == "refused"
+
+
+def test_inventory_discovery_is_bounded_even_for_skipped_entries(home: Path) -> None:
+    nh = door()
+    for n in range(nh.MAX_INVENTORY_ENTRIES + nh.DISCOVERY_SLACK + 1):
+        (home / f".git.lens-tmp-{n:05d}").mkdir()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.truncated is True and result.state != "not_enrolled"
+
+
+def test_an_empty_tracked_folder_is_complete(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path, pages={})
+    for folder in fx.TRACKED_FOLDERS:
+        (home / folder).mkdir()
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert (result.tracked, result.excluded, result.truncated, result.state) == ([], [], False, "not_enrolled")
+
+
+def test_a_failed_top_level_listing_refuses(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nh = door()
+    real = nh._sorted_entries
+
+    def fault(path: Any) -> Any:
+        if path == home:
+            raise PermissionError("injected listing error")
+        return real(path)
+
+    monkeypatch.setattr(nh, "_sorted_entries", fault)
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "could not list" in result.reason
+    assert result.tracked == [], "an unlisted folder is never reported as empty and complete"
+
+
+def test_a_folder_replaced_by_a_link_mid_inventory_is_never_read_through(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nh = door()
+    elsewhere = tmp_path / "elsewhere"
+    fx.write_outside(elsewhere / "outside.md", "# lives outside the project\n")
+    real = nh._sorted_entries
+
+    def swap_after_top_level(path: Any) -> Any:
+        listed = real(path)
+        if path == home:  # the home was listed; now plans/ is replaced by a link before it is opened
+            (home / "plans").rename(home / "plans-old")
+            os.symlink(elsewhere, home / "plans")
+        return listed
+
+    monkeypatch.setattr(nh, "_sorted_entries", swap_after_top_level)
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert "plans/outside.md" not in {path for path, _s, _h in result.tracked}
+    assert result.state == "refused"
+
+
+def test_a_valid_unborn_lens_repository_reads_as_enrolled(home: Path) -> None:
+    fx.lens_made_unborn_repository(home)
+    before = fx.tree_digest(home)
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert (result.state, result.repository.repository, result.repository.history_branch) == ("enrolled", "lens", "main")
+    assert not (home / fx.GIT_DIR / "index").exists() and fx.branch_tip(home) is None, "unborn, no index"
+    assert fx.tree_digest(home) == before, "never adopted, repaired or changed"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["marker_only", "wrong_id", "extra_words", "no_branch", "other_branch", "no_head"],
+)
+def test_incomplete_lens_identity_is_refused_and_never_repaired(home: Path, broken: str) -> None:
+    kwargs: dict[str, Any] = {
+        "marker_only": {"format_text": "lens.nerve_history.v1"},
+        "wrong_id": {"format_text": "lens.nerve_history.v1 not-a-repository-id\n"},
+        "extra_words": {"format_text": f"lens.nerve_history.v1 {fx.LENS_REPOSITORY_ID} more\n"},
+        "no_branch": {"branch": None},
+        "other_branch": {"branch": "trunk\n"},
+        "no_head": {"head": False},
+    }[broken]
+    fx.lens_made_unborn_repository(home, **kwargs)
+    before = fx.tree_digest(home)
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and result.repository.repository == "invalid"
+    assert fx.tree_digest(home) == before
+
+
+@pytest.mark.parametrize("linked", [".git/lens", ".git/info", ".git"])
+def test_linked_metadata_folders_are_refused_without_reading_through(home: Path, tmp_path: Path, linked: str) -> None:
+    git_dir = fx.lens_made_unborn_repository(home)
+    target = tmp_path / "elsewhere-metadata"
+    source = home / linked
+    shutil.move(str(source), str(target))  # the real folder now lives elsewhere, still complete
+    os.symlink(target, source)
+    before = fx.tree_digest(tmp_path)
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and result.repository.repository == "invalid", "never read through a link"
+    assert fx.tree_digest(tmp_path) == before
+    assert git_dir.is_symlink() or git_dir.is_dir()
+
+
+def test_an_ignore_file_that_cannot_be_read_declines(home: Path) -> None:
+    os.mkfifo(home / "plans" / ".gitignore")
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "plans/.gitignore" in result.reason

@@ -995,3 +995,35 @@ def leave_interrupted_setup(home: Path) -> Path:
     (leftover / "lens" / "enrolling").write_text("attempt 7f3a9c\n", encoding="utf-8")
     (leftover / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     return leftover
+
+
+# --- Bob's hold at 83254fbe (CP1 inventory) ----------------------------------------------
+
+
+LENS_REPOSITORY_ID = "0123456789abcdef0123456789abcdef"
+
+
+def lens_made_unborn_repository(home: Path, *, format_text: str | None = None, branch: str | None = "main\n",
+                                head: bool = True) -> Path:
+    """What Lens's own set-up leaves: a plain repository, unborn main, no index, no commit, plus .git/lens.
+
+    The keyword arguments break one part of the identity at a time, for the refusal controls.
+    """
+    raw_git(home, "init", "-q", extra_env={"GIT_CEILING_DIRECTORIES": str(home.parent)})
+    home_git(home, "symbolic-ref", "HEAD", BRANCH_REF)
+    lens = home / GIT_DIR / "lens"
+    lens.mkdir()
+    (lens / "format").write_text(
+        f"lens.nerve_history.v1 {LENS_REPOSITORY_ID}\n" if format_text is None else format_text, encoding="utf-8"
+    )
+    if branch is not None:
+        (lens / "branch").write_text(branch, encoding="utf-8")
+    if not head:
+        (home / GIT_DIR / "HEAD").unlink()
+    return home / GIT_DIR
+
+
+def many_pages(folder: Path, count: int) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in range(count):
+        (folder / f"p{n}.md").write_bytes(b"")

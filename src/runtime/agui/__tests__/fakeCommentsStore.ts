@@ -10,6 +10,7 @@
 // <reason>", as lens/domains/comments/availability.py does. The send side
 // mirrors admission, frozen snapshots and latest receipt idempotency.
 import type {
+  CommentDecisionSummary,
   CommentEntry,
   CommentReceipt,
   CommentTaskSummariesResult,
@@ -28,13 +29,19 @@ type StoredThread = CommentThread & {
 
 export type FakeCommentsStore = ReturnType<typeof createFakeCommentsStore>;
 
+/** What the comments backend reads of a decision row: its alias and project. */
+type DecisionRow = { ref: string; project_id: string | null };
+
 export function createFakeCommentsStore({
   emitFrame,
   tasks,
+  decisions = new Map(),
   now,
 }: {
   emitFrame: (name: string, value: Record<string, unknown>) => void;
   tasks: Map<string, PersistedActionItem>;
+  /** action_decisions (C43): decision threads take each one's project and `D-<n>`. */
+  decisions?: ReadonlyMap<string, DecisionRow>;
   now: () => number;
 }) {
   const threads = new Map<string, StoredThread>();
@@ -74,6 +81,14 @@ export function createFakeCommentsStore({
     if (subject.kind === "task") {
       const taskId = String(subject.taskId ?? "");
       return { kind: "task", key: taskId, projectId: null, subjectRef: null, subject };
+    }
+    if (subject.kind === "decision") {
+      // As subjects.py: the decision id is the key; nothing else is accepted.
+      const decisionId = String(subject.decisionId ?? "").trim();
+      if (!decisionId) fail(command, "subject decisionId cannot be empty");
+      const extra = Object.keys(subject).filter((key) => !["kind", "v", "decisionId"].includes(key));
+      if (extra.length) fail(command, `decision subject has unknown fields: ${extra.sort().join(", ")}`);
+      return { kind: "decision", key: decisionId, projectId: null, subjectRef: null, subject };
     }
     if (subject.kind === "file_range") {
       const path = String(subject.path ?? "");
@@ -149,33 +164,20 @@ export function createFakeCommentsStore({
       case "comments.latest_entry_id":
         return { id: counters.entry ? `entry-${counters.entry}` : null };
       case "comments.task_summaries": {
+        const ids = args.task_ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 task ids");
         const summaries: (CommentTaskSummariesResult["summaries"][number] & {
           state: CommentThread["state"];
           only_thread: { id: string; created_at: number } | null;
-        })[] = [];
-        const ids = args.task_ids;
-        if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 task ids");
-        for (const taskId of new Set(ids)) {
-          const matching = [...threads.values()].filter(
-            (thread) => thread.subject_kind === "task" && thread.subject_key === taskId,
-          );
-          if (!matching.length) continue;
-          const entries = matching.flatMap((thread) => thread.entries);
-          // Fake entry ids carry the global insertion ordinal, just like SQL rowids.
-          const last = entries.sort((a, b) => Number(b.id.slice(6)) - Number(a.id.slice(6)))[0];
-          const state = last ? threads.get(last.thread_id)!.state : undefined;
-          const only = matching.length === 1 ? matching[0] : null;
-          summaries.push({
-            task_id: taskId, count: entries.length,
-            state: state ?? (matching.some((thread) => thread.state === "open") ? "open" : "closed"),
-            only_thread: only && { id: only.id, created_at: only.created_at },
-            latest: last ? {
-              id: last.id, preview: [...last.body].slice(0, 160).join(""), created_at: last.created_at,
-              source: last.source, kind: last.kind, author: last.author, relay: last.relay,
-              reply_to_entry_id: last.reply_to_entry_id, reply_capability_id: last.reply_capability_id,
-            } : null,
-          });
-        }
+        })[] = summariesOf("task", ids).map(({ key, open_threads: _open, ...row }) => ({ task_id: key, ...row }));
+        await maybeHold(command);
+        return clone({ summaries });
+      }
+      case "comments.decision_summaries": {
+        const ids = args.decision_ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 decision ids");
+        const summaries: CommentDecisionSummary[] = summariesOf("decision", ids)
+          .map(({ key, ...row }) => ({ decision_id: key, ...row }));
         await maybeHold(command);
         return clone({ summaries });
       }
@@ -234,11 +236,24 @@ export function createFakeCommentsStore({
       }
       case "comments.thread_open": {
         const subject = subjectOf(command, args.subject);
+        let label = "this comment subject";
         if (subject.kind === "task") {
           const task = tasks.get(subject.key);
           if (!task) fail(command, `action item not found: ${subject.key}`);
           subject.projectId = task.egregoreProjectId || null;
           subject.subjectRef = task.ref ?? null;
+          label = task.ref ?? "this task";
+        }
+        if (subject.kind === "decision") {
+          const decision = decisions.get(subject.key);
+          if (!decision) fail(command, `action decision not found: ${subject.key}`);
+          subject.projectId = decision.project_id;
+          subject.subjectRef = decision.ref;
+          label = decision.ref;
+        }
+        // As threads.py: the shown project must be the stored subject's, before any write.
+        if (typeof args.expect_project_id === "string" && args.expect_project_id !== subject.projectId) {
+          fail(command, `${label} belongs to another project`);
         }
         counters.thread += 1;
         const number = counters.thread;
@@ -287,6 +302,7 @@ export function createFakeCommentsStore({
         if (!allowed.has(String(args.kind))) fail(command, "invalid comment kind: must be note, ask or system");
         const body = String(args.body ?? "");
         if (!body.trim()) fail(command, "comment body cannot be empty");
+        requireDecision(command, thread);
         if (thread.state === "closed" && args.kind !== "system") {
           fail(command, `comment thread is closed: ${thread.id}`);
         }
@@ -347,6 +363,7 @@ export function createFakeCommentsStore({
         if (entry.source !== "local_user" || (entry.kind !== "note" && entry.kind !== "ask")) {
           fail(command, "only local note and ask comments are delivered");
         }
+        requireDecision(command, thread);
         const digest = JSON.stringify(recipients);
         const existing = admissions.get(entry.id);
         let replayed = false;
@@ -453,6 +470,41 @@ export function createFakeCommentsStore({
       }
       default:
         return undefined;
+    }
+  }
+
+  /** As threads._subject_summaries: per key of `kind` with a thread, in one snapshot. */
+  function summariesOf(kind: string, ids: readonly unknown[]) {
+    const rows: Array<Omit<CommentDecisionSummary, "decision_id"> & { key: string }> = [];
+    for (const key of new Set(ids.map(String))) {
+      const matching = [...threads.values()].filter(
+        (thread) => thread.subject_kind === kind && thread.subject_key === key,
+      );
+      if (!matching.length) continue;
+      const entries = matching.flatMap((thread) => thread.entries);
+      // Fake entry ids carry the global insertion ordinal, just like SQL rowids.
+      const last = entries.sort((a, b) => Number(b.id.slice(6)) - Number(a.id.slice(6)))[0];
+      const state = last ? threads.get(last.thread_id)!.state : undefined;
+      const only = matching.length === 1 ? matching[0] : null;
+      rows.push({
+        key, count: entries.length,
+        open_threads: matching.filter((thread) => thread.state === "open").length,
+        state: state ?? (matching.some((thread) => thread.state === "open") ? "open" : "closed"),
+        only_thread: only && { id: only.id, created_at: only.created_at },
+        latest: last ? {
+          id: last.id, preview: [...last.body].slice(0, 160).join(""), created_at: last.created_at,
+          source: last.source, kind: last.kind, author: last.author, relay: last.relay,
+          reply_to_entry_id: last.reply_to_entry_id, reply_capability_id: last.reply_capability_id,
+        } : null,
+      });
+    }
+    return rows;
+  }
+
+  /** As threads._require_decision: a decision thread's decision still exists. */
+  function requireDecision(command: string, thread: StoredThread) {
+    if (thread.subject_kind === "decision" && !decisions.has(thread.subject_key)) {
+      fail(command, `action decision not found: ${thread.subject_key}`);
     }
   }
 

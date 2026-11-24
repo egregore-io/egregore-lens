@@ -8,7 +8,8 @@ namespace `comments`). The shared UI consumes it through `CommentsPort`.
 Registry: [00-index.md](./00-index.md) (row C39)
 
 A comment thread is a core, reusable discussion attached to a typed subject:
-a task today, a range of a file, later other kinds. It is stored in the Lens
+a task, an Action Board decision, a file or a range of one, later other
+kinds. It is stored in the Lens
 store (`cache/ui-cache.sqlite3`) beside `projects` and `action_items`, as
 non-rebuildable product data under the same migration rules as the
 [Action Board store](./action-board-store.md): additive, one transaction,
@@ -111,6 +112,23 @@ derived from the subject at creation that never changes afterwards.
 - `task` v1: `{kind: "task", v: 1, taskId}`, the task's stable primary id.
   Key: the task id. Project: the task's project when the thread is opened.
   Reads add `subject_ref` (`T-<n>`).
+- `decision` v1: `{kind: "decision", v: 1, decisionId}`, an Action Board
+  decision's stable primary id ([C43](./action-board-decisions.md)); no
+  other field. Key: the decision id. The decision is read inside the open's
+  write transaction: a missing one is refused with `action decision not
+  found: <id>` and nothing is written; the thread's project is the
+  decision's `project_id` (`null` for a decision without a project).
+  Reads add `subject_ref` (`D-<n>`). Decisions have no delete verb, so their
+  threads are never deleted with them; if a decision row is gone anyway (a
+  damaged or replaced store), `subject_ref` is `null`, `entry_append` and
+  admission refuse with the same not-found text inside their transactions,
+  and neither the script nor an enveloped reply resolves `D-<n>/TH-<m>`.
+- `thread_open {expect_project_id?}`: the project the caller shows the
+  subject in. When given, the open is refused with `<T-n or D-n> belongs to
+  another project` before anything is written unless the project derived
+  from the stored subject in that same transaction is exactly that one
+  (a subject with no project never matches). It never sets the thread's
+  project. The Decisions Discuss panel sends it (C40); other hosts may.
 - `file_range` v1: `{kind: "file_range", v: 1, projectId?, resourceId?, path,
   range, quote, revision?, contentHash?, before?, after?, headingPath?,
   language?}`. Key: `"<projectId or empty>:<path>"`.
@@ -440,6 +458,12 @@ A task comment travels as one compact JSON object in an ordinary Nexus DM.
 
 The encoder writes keys in the order shown. The ID pairs the task's stable
 ref with the thread's stable ref. The subject type is an open string.
+A decision comment has the same shape and source, with the decision's ref
+and type `decision`:
+`{"type":"message-thread","source":"action-board","payload":{"id":"D-12/TH-3","type":"decision","seq":0,"content":"…","reply":"…","history":"…"}}`.
+An enveloped reply files on a decision thread only with `type: "decision"`
+(a task-typed reply naming `D-<n>/TH-<m>` is not filed), under the same
+accepted-send and current-link rules as a task's.
 Sequence starts at zero and follows the entry's position in the thread.
 The entire text, including line breaks, is encoded in `payload.content`.
 The encoder resolves the installed script and active data home to absolute paths
@@ -459,7 +483,13 @@ and defaults to `NEXUS_NAME`. A name is required. Both commands work with
 Lens running or closed.
 
 `lens_thread.py` opens the existing SQLite store under the specified data
-home. Reply takes the same immediate write transaction as Lens, with a busy
+home. It accepts `T-<n>/TH-<m>` (a task's discussion), `D-<n>/TH-<m>` (a
+decision's) and `TH-<m>` (a file comment); each resolves only to a thread
+about that kind of subject whose task or decision still exists, so a task
+ref never reaches a decision thread or the reverse. History's first line
+carries `type: "decision"` for a decision thread, and each entry line the
+decision envelope above without its command fields.
+Reply takes the same immediate write transaction as Lens, with a busy
 timeout. It resolves both readable refs, requires an open thread and appends
 one timestamped agent reply at the next ordinal. Success prints one
 confirmation after commit. An unknown ID gives one diagnostic and a nonzero
@@ -541,10 +571,11 @@ and a capability never answers another thread (`invalid_capability`).
 |---|---|---|
 | `comments.latest_entry_id` | `{}` | `{id}` with the last inserted comment's ID, or `{id: null}` for an empty store |
 | `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, state, only_thread, latest}]}` for tasks with at least one thread |
+| `comments.decision_summaries` | `{decision_ids}`, 1–200 stable decision IDs | `{summaries: [{decision_id, count, open_threads, state, only_thread, latest}]}` for decisions with at least one thread |
 | `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
 | `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
-| `comments.thread_open` | `{subject, title?, recipients?}` | `CommentThread` |
+| `comments.thread_open` | `{subject, title?, recipients?, expect_project_id?}` | `CommentThread` |
 | `comments.entry_append` | `{thread_id, kind, body, author?, metadata?}` | `CommentEntry` |
 | `comments.thread_close` / `comments.thread_reopen` | `{thread_id}` | `CommentThread` (idempotent) |
 | `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients}` |
@@ -563,6 +594,10 @@ the state is open if any is open. A task with exactly one comment thread
 also carries its ID and creation time in `only_thread: {id, created_at}`.
 For multiple comment threads, `only_thread` is null. Projects uses the
 existing subject-filtered `comments.threads_list` to distinguish those rows.
+`comments.decision_summaries` is the same read over `decision` subjects
+(one shared query; a key never counts threads of the other kind), with
+`open_threads`: how many of the decision's threads are open, counted in the
+same snapshot.
 
 No wire verb edits or deletes a comment, writes a relayed comment, or
 records an agent reply. The agent reply script writes to the local store.
@@ -601,9 +636,11 @@ lookup of the last entry by SQLite rowid.
 ## Runtime contract
 
 `LensRuntimeContract.comments` (`LensCommentsRuntime`) binds the verbs as
-`latestEntryId()`, `getReplyStatus()`, `listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
+`latestEntryId()`, `getReplyStatus()`, `listTaskSummaries(task_ids)`,
+`listDecisionSummaries(decision_ids)` (`comments.decision_summaries`),
+`listThreads({subject?, project_id?}, {entry_limit?, thread_limit?,
 threads_before?})`, `listEntries(thread_id, {before?, limit?})`,
-`openThread(subject, {title?, recipients?})`, `append(thread_id, {kind, body,
+`openThread(subject, {title?, recipients?, expect_project_id?})`, `append(thread_id, {kind, body,
 author?, metadata?})` (`kind` typed `note | ask | system`; `metadata` is
 `CommentMetadata` v1, sent only when given), `closeThread`,
 `reopenThread`, `listRecipients(thread_id, {include_removed?})`,
@@ -614,7 +651,8 @@ recipient_id)`, `admit(entry_id, [{thread_recipient_id, label}])`
 the receipt's own given fields; `CommentReceiptInput`). Omitted options are not sent; list results always carry
 arrays and a numeric cursor or `null`. Subject, thread, comment, recipient,
 snapshot and receipt types are exported from `src/runtime/types/comments.ts`,
-including `CommentMetadata`/`CommentMention`, `CommentEntrySource`
+including `CommentDecisionSubject`, `CommentDecisionSummary`/`CommentDecisionSummariesResult`,
+`CommentMetadata`/`CommentMention`, `CommentEntrySource`
 (`local_user | relay | local_reply_door | local_script`), the reply fields
 (`reply_to_entry_id`, `reply_capability_id`), the snapshot's `origin`,
 `mention_ordinal`, `link_id` and frozen `label`, and the `reply` change.

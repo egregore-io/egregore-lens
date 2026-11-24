@@ -110,6 +110,14 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
       </div>
     );
   }
+  if (subject.kind === "decision") {
+    return (
+      <div className="lens-comments-subject" data-kind="decision" aria-label="Comment subject">
+        <span className="lens-comments-subject-alias">{subject.alias || "Decision"}</span>
+        <span className="lens-comments-subject-title">{subject.title || "Untitled decision"}</span>
+      </div>
+    );
+  }
   if (subject.kind === "file") {
     const placement = subject.placement;
     return (

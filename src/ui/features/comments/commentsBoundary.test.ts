@@ -49,6 +49,7 @@ describe("core comments boundary", () => {
       .filter(Boolean);
     expect(names).toEqual([
       "CommentThreads",
+      "DecisionDiscussion",
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
       "type CommentRange",

@@ -29,6 +29,7 @@ import {
   COMMENT_STORE_UNAVAILABLE,
   deleteActionItem,
   isCommentStoreUnavailableError,
+  listCommentDecisionSummaries,
   listCommentEntries,
   listCommentRecipients,
   listCommentThreads,
@@ -109,6 +110,23 @@ describe("comments runtime domain", () => {
       ["comments.recipients_list", { thread_id: "thread-1", include_removed: true }],
       ["comments.recipient_add", { thread_id: "thread-1", recipient }],
       ["comments.recipient_remove", { thread_id: "thread-1", recipient_id: "recipient-1" }],
+    ]);
+  });
+
+  it("sends decision subjects, the expected project and decision summaries with exact arguments", async () => {
+    await listCommentThreads({ subject: { kind: "decision", decisionId: "decision-1" } });
+    await openCommentThread({ kind: "decision", v: 1, decisionId: "decision-1" });
+    await openCommentThread({ kind: "decision", v: 1, decisionId: "decision-1" }, { expect_project_id: "project-1" });
+    await listCommentDecisionSummaries(["decision-1", "decision-2"]);
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["comments.threads_list", { subject: { kind: "decision", decisionId: "decision-1" } }],
+      ["comments.thread_open", { subject: { kind: "decision", v: 1, decisionId: "decision-1" } }],
+      [
+        "comments.thread_open",
+        { subject: { kind: "decision", v: 1, decisionId: "decision-1" }, expect_project_id: "project-1" },
+      ],
+      ["comments.decision_summaries", { decision_ids: ["decision-1", "decision-2"] }],
     ]);
   });
 
@@ -252,6 +270,7 @@ describe("comments runtime domain", () => {
     await comments.getReplyStatus();
     await comments.latestEntryId();
     await comments.listTaskSummaries(["a", "b"]);
+    await comments.listDecisionSummaries(["d"]);
     await comments.listThreads({ project_id: "p" });
     await comments.listEntries("thread-1");
     await comments.openThread({ kind: "task", v: 1, taskId: "item-1" });
@@ -268,6 +287,7 @@ describe("comments runtime domain", () => {
       "comments.reply_status",
       "comments.latest_entry_id",
       "comments.task_summaries",
+      "comments.decision_summaries",
       "comments.threads_list",
       "comments.entries_list",
       "comments.thread_open",

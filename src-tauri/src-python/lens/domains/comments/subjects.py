@@ -7,6 +7,10 @@ Adding a kind is a code change here; the table needs no migration.
 
 ``task`` v1: ``{kind: "task", v: 1, taskId}``, the task's stable primary id.
 
+``decision`` v1: ``{kind: "decision", v: 1, decisionId}``, an Action Board
+decision's stable primary id (C43). Like a task, it carries no project: the
+thread's project is the decision's own, read when the thread opens.
+
 ``file_range`` v1: a CAPTURED reference to a span of a file. It is not
 permission to read the path and not proof that the file still matches; the
 ``quote`` is kept so the comment stays meaningful after the file changes.
@@ -45,7 +49,8 @@ The subject is the placement as captured and never changes; where the
 comment is NOW lives beside it (``file_comment_anchors``).
 
 Canonical keys (``subject_key``) make "threads for this task" and "threads
-for this file" one indexed lookup: task -> the task id; file_range ->
+for this file" one indexed lookup: task -> the task id; decision -> the
+decision id; file_range ->
 ``"<projectId or empty>:<path>"``; file -> the absolute path.
 """
 from __future__ import annotations
@@ -85,6 +90,7 @@ class Subject:
     value: dict[str, Any]
     project_id: str | None
     task_id: str | None = None
+    decision_id: str | None = None
 
     def json(self) -> str:
         return json.dumps(self.value, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
@@ -174,6 +180,13 @@ def _task_v1(raw: dict[str, Any]) -> Subject:
     _fields(raw, {"kind", "v", "taskId"}, set(), "task")
     task_id = entity_id(raw["taskId"], "subject taskId")
     return Subject("task", 1, task_id, {"kind": "task", "v": 1, "taskId": task_id}, None, task_id)
+
+
+def _decision_v1(raw: dict[str, Any]) -> Subject:
+    _fields(raw, {"kind", "v", "decisionId"}, set(), "decision")
+    decision_id = entity_id(raw["decisionId"], "subject decisionId")
+    value = {"kind": "decision", "v": 1, "decisionId": decision_id}
+    return Subject("decision", 1, decision_id, value, None, decision_id=decision_id)
 
 
 def _file_range_v1(raw: dict[str, Any]) -> Subject:
@@ -276,7 +289,12 @@ def _file_v1(raw: dict[str, Any]) -> Subject:
     return Subject("file", 1, value["path"], value, project_id)
 
 
-_VALIDATORS = {("task", 1): _task_v1, ("file_range", 1): _file_range_v1, ("file", 1): _file_v1}
+_VALIDATORS = {
+    ("task", 1): _task_v1,
+    ("decision", 1): _decision_v1,
+    ("file_range", 1): _file_range_v1,
+    ("file", 1): _file_v1,
+}
 
 
 def validate_subject(raw: Any) -> Subject:
@@ -302,6 +320,9 @@ def subject_filter(raw: Any) -> tuple[str, str]:
     if kind == "task":
         _fields(raw, {"kind", "taskId"}, {"v"}, "task filter")
         return "task", entity_id(raw["taskId"], "subject taskId")
+    if kind == "decision":
+        _fields(raw, {"kind", "decisionId"}, {"v"}, "decision filter")
+        return "decision", entity_id(raw["decisionId"], "subject decisionId")
     if kind == "file_range":
         _fields(raw, {"kind", "path"}, {"v", "projectId"}, "file_range filter")
         project_id = ""

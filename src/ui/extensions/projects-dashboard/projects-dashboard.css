@@ -583,6 +583,12 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-projects-decision-discuss {
+    grid-column: 2 / -1;
+    min-width: 0;
+    padding-bottom: var(--lens-space-2);
+  }
+
   .lens-projects-decision-write {
     display: flex;
     gap: var(--lens-space-1);

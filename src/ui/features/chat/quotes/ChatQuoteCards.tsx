@@ -9,7 +9,6 @@ import {
   type ChatQuote,
   type ParsedChatQuote,
 } from "./chatQuotes";
-import { listItemLabel } from "./listItemSource";
 import "./chat-quotes.css";
 
 /** How a quote card reaches the message it quotes in the open transcript. */
@@ -101,12 +100,12 @@ export function ChatItemReplyTray({
   return (
     <div className="lens-chat-item-reply-tray" role="list" aria-label="Replies to list items">
       {items.map((item) => {
-        const label = itemReplyLabel(item);
+        const label = item.label;
         return (
           <div
             className="lens-chat-item-reply"
             data-item-reply-id={item.id}
-            key={item.id}
+            key={item.instance}
             role="listitem"
           >
             <div className="lens-chat-item-reply-quote" title={item.quote.text}>
@@ -151,13 +150,6 @@ export function ChatItemReplyTray({
       })}
     </div>
   );
-}
-
-// A nested item's quote opens with its parent's line (one line more than its
-// own source lines); its own first line names it.
-function itemReplyLabel(item: ChatItemReply): string {
-  const nested = item.quote.text.split("\n").length > item.end - item.start + 1;
-  return listItemLabel({ text: item.quote.text, depth: nested ? 2 : 1 });
 }
 
 /** The quote cards a sent message opens with. */

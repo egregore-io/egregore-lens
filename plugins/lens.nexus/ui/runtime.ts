@@ -59,6 +59,8 @@ export type NexusConversationIdentity = Readonly<{
   sessionId: string;
   surfaceId: string;
   agentId?: string;
+  /** The source visit the shown transcript was read in (ChatIdentityContract.sourceKey). */
+  sourceKey?: string;
 }>;
 
 export function deriveNexusConversationIdentity(input: {

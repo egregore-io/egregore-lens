@@ -225,6 +225,11 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    // The source visit the shown thread or DM rows were read in: their
+    // Gateway, and a count of moves between Gateways in this pane (A, B and
+    // back to A are three visits). Answers to list items are bound to it.
+    const [rowsSource, setRowsSource] = useState<{ gateway: string; visit: number } | null>(null);
+    const sourceVisitRef = useRef<{ gateway: string | null; visit: number }>({ gateway: null, visit: 0 });
     const [loadError, setLoadError] = useState<{
       laneKey: string;
       message: string;
@@ -453,6 +458,13 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
+        // The Gateway these rows are read from: connected before the read
+        // and still the same after it, or the rows prove no source.
+        const connectedGateway = () => {
+          const current = ui.store.getSnapshot().status;
+          return current?.connected === true && current.gatewayUrl ? current.gatewayUrl : null;
+        };
+        const readFrom = connectedGateway();
         const nextRows = await ui.conversationRows(
           mode,
           target,
@@ -460,7 +472,13 @@ export function makeConversation(
           linkedThreadGateway ?? undefined,
         );
         if (!isCurrent()) return;
+        const source = readFrom !== null && connectedGateway() === readFrom ? readFrom : null;
+        // Each move to another Gateway, back again included, is a new visit.
+        if (source !== null && source !== sourceVisitRef.current.gateway) {
+          sourceVisitRef.current = { gateway: source, visit: sourceVisitRef.current.visit + 1 };
+        }
         setRows(nextRows);
+        setRowsSource(source !== null ? { ...sourceVisitRef.current, gateway: source } : null);
         setLoadError(null);
       } catch (error) {
         if (!isCurrent()) return;
@@ -475,7 +493,10 @@ export function makeConversation(
                 : `Could not load ${target}`,
           detail: errorMessage(error),
         });
-        if (mode !== "session") setRows([]);
+        if (mode !== "session") {
+          setRows([]);
+          setRowsSource(null);
+        }
       }
     }, [
       linkedGatewayUrl,
@@ -503,9 +524,29 @@ export function makeConversation(
     // inactive, and clearing here blanked that main transcript.
     useEffect(() => {
       setRows(null);
+      setRowsSource(null);
       setLoadError(null);
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
+
+    // Rows read before the store knew its Gateway prove no source: read them
+    // again once it reports a connected one (or a different one).
+    const connectedGatewayUrl =
+      snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
+    const rowsLoaded = rows !== null;
+    const provedGateway = rowsSource?.gateway ?? null;
+    // One read again per Gateway the rows are not proved for, never a loop.
+    const reReadFor = useRef<string | null>(null);
+    useEffect(() => {
+      if (mode === "session" || !rowsLoaded || !connectedGatewayUrl) return;
+      if (provedGateway === connectedGatewayUrl) {
+        reReadFor.current = null;
+        return;
+      }
+      if (reReadFor.current === connectedGatewayUrl) return;
+      reReadFor.current = connectedGatewayUrl;
+      void load();
+    }, [connectedGatewayUrl, load, mode, provedGateway, rowsLoaded]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -608,13 +649,29 @@ export function makeConversation(
       () => projectNexusInteractive(transcriptRows, { mode }),
       [mode, transcriptRows],
     );
+    // The bound source visit, only while the store is still connected to the
+    // Gateway the shown rows came from: #Nexus on Gateway A and #Nexus on
+    // Gateway B share a chat id, never a source.
+    const sourceKey =
+      mode !== "session" &&
+      rowsSource &&
+      status?.connected === true &&
+      status.gatewayUrl === rowsSource.gateway
+        ? `${rowsSource.gateway}#${rowsSource.visit}`
+        : undefined;
+    const boundSource = useRef<{ key: string; gateway: string } | null>(null);
+    boundSource.current = sourceKey && rowsSource ? { key: sourceKey, gateway: rowsSource.gateway } : null;
+    const contractIdentity = useMemo(
+      () => (conversationIdentity && sourceKey ? { ...conversationIdentity, sourceKey } : conversationIdentity),
+      [conversationIdentity, sourceKey],
+    );
     const contract = useMemo(
       () =>
         buildNexusChatContract({
           chatPlane: ui.ctx.chatPlane!,
           mode,
           target: displayTarget,
-          ...(conversationIdentity ? { identity: conversationIdentity } : {}),
+          ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
           rows: transcriptRows,
           interactive,
@@ -765,8 +822,16 @@ export function makeConversation(
                 },
               }
             : {}),
-          onSubmit: async (text, preparedClientMessageId) => {
+          onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            // Answers to list items go only to the source visit they were
+            // written in: still bound now, and (for a thread) fenced to its
+            // Gateway on the wire.
+            const bound = boundSource.current;
+            if (answersSource !== undefined && (!bound || bound.key !== answersSource)) {
+              throw new Error("This conversation moved to another Gateway since these answers were written; nothing was sent.");
+            }
+            const answersGateway = answersSource !== undefined && bound ? bound.gateway : null;
             const usesPrompt =
               mode === "session" &&
               ui.sessionTextUsesPrompt(target, text, sessionAuthority);
@@ -812,9 +877,10 @@ export function makeConversation(
                     // catalog and authority, never the name.
                     sessionAuthority
                     ? { sessionAuthority }
-                    : // A linked thread posts only to its captured Gateway.
-                      mode === "thread" && linkedGatewayUrl
-                      ? { gatewayUrl: linkedGatewayUrl }
+                    : // A linked thread posts only to its captured Gateway, and
+                      // answers only to the Gateway they were written on.
+                      mode === "thread" && (linkedGatewayUrl || answersGateway)
+                      ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
                       : undefined,
               );
               setReplyTarget(null);
@@ -838,7 +904,7 @@ export function makeConversation(
         }),
       [
         mode,
-        conversationIdentity,
+        contractIdentity,
         target,
         operator,
         transcriptRows,

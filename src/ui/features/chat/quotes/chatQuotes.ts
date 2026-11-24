@@ -97,6 +97,13 @@ function quoteBlock(quote: ChatQuote): string {
 export type ChatItemReply = {
   /** The row and the item's source lines: identical words in two items, or two messages, are two replies. */
   id: string;
+  /**
+   * This reply itself, new each time the item is added: an item removed and
+   * added again is another reply, which no earlier send can clear.
+   */
+  instance: string;
+  /** One line naming the item, for its row in the tray. */
+  label: string;
   rowId: string;
   /** The bus message id the item was read from. */
   messageId: string;
@@ -143,7 +150,9 @@ const UNPROVED_HARNESS = new Set(["human", "other"]);
  * they would quote. Only what is proved: a whole Nexus post in a channel or
  * a DM (never a live session row, never one still streaming), written by a
  * member who is an agent (a known harness, not a person and not an unknown
- * name), and not the operator's own message.
+ * name), not the operator's own message, and carrying the producer's own
+ * message id (a row without one keeps the key Lens made up for it, which no
+ * one else can look up, so it offers nothing).
  */
 export function listItemAnswerProof(row: {
   role: string;
@@ -160,8 +169,8 @@ export function listItemAnswerProof(row: {
   const harness = text(author.harness);
   if (!harness || UNPROVED_HARNESS.has(harness)) return null;
   if (nexus.mode !== "thread" && nexus.mode !== "dm") return null;
-  const messageId = text(nexus.messageId);
-  return messageId ? { messageId } : null;
+  const producerId = text(nexus.producerMessageId);
+  return producerId && text(nexus.messageId) === producerId ? { messageId: producerId } : null;
 }
 
 function parseAttribution(raw: string): Omit<ParsedChatQuote, "text"> {

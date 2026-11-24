@@ -518,6 +518,10 @@ export type ChatIdentityContract = {
   branchId?: string | null;
   /** Surface presentation mode; absent ⇒ `"conversation"`. */
   presentation?: ChatPresentation;
+  /** The source visit the shown transcript was read in (its Gateway, and
+   * which visit to it), when the owner can prove one. Answers to list items
+   * are bound to it: absent, none are offered. */
+  sourceKey?: string;
 };
 
 export type ChatTranscriptContract = {

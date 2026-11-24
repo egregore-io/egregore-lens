@@ -24,6 +24,8 @@ import {
   listItemLabel,
   listItemSource,
   messageListSource,
+  sectionStart,
+  type LineRange,
   type ListItemSourceText,
   type MessageListSource,
 } from "./listItemSource";
@@ -51,10 +53,17 @@ type Scope = { messageId: string; source: MessageListSource };
 
 const ScopeContext = createContext<Scope | null>(null);
 const SectionContext = createContext<{ index: number; content: string } | null>(null);
-const ItemContext = createContext<{ depth: number; item: ListItemSourceText | null }>({
-  depth: 0,
-  item: null,
-});
+// The parsed item a list item sits in, with that item's own nested lists in
+// message lines: a nested item is offered only inside one of them.
+const ItemContext = createContext<{
+  depth: number;
+  item: ListItemSourceText | null;
+  nested: readonly LineRange[];
+}>({ depth: 0, item: null, nested: [] });
+// Inside a quote (Markdown or HTML) the words are someone else's: no replies.
+const QuotedContext = createContext(false);
+
+const LINE_BREAKS = /\r\n|\r|\n/g;
 
 /**
  * One message's list items, read from `visible` (what the renderer is
@@ -75,7 +84,8 @@ export function ListItemReplyScope({
 }) {
   const scope = useMemo<Scope | null>(() => {
     if (!messageId || !visible.trim()) return null;
-    if (!original.replace(/\r\n?/g, "\n").includes(visible)) return null;
+    // Line endings aside, the shown text is the message's own words.
+    if (!original.replace(LINE_BREAKS, "\n").includes(visible.replace(LINE_BREAKS, "\n"))) return null;
     return { messageId, source: messageListSource(visible) };
   }, [messageId, original, visible]);
   return <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>;
@@ -94,13 +104,15 @@ export function ListItemReplyBlock(props: BlockProps) {
 
 type HastNode = NonNullable<ExtraProps["node"]>;
 
-function nestedListStart(node: HastNode): number | null {
+/** The item's own nested lists (direct children), in lines of its section. */
+function nestedLists(node: HastNode): LineRange[] {
+  const ranges: LineRange[] = [];
   for (const child of node.children) {
-    if (child.type === "element" && (child.tagName === "ul" || child.tagName === "ol")) {
-      return child.position?.start.line ?? null;
-    }
+    if (child.type !== "element" || (child.tagName !== "ul" && child.tagName !== "ol")) continue;
+    const position = child.position;
+    if (position) ranges.push({ start: position.start.line, end: position.end.line });
   }
-  return null;
+  return ranges;
 }
 
 function ListItemReplyItem({
@@ -112,22 +124,32 @@ function ListItemReplyItem({
   const scope = useContext(ScopeContext);
   const section = useContext(SectionContext);
   const parent = useContext(ItemContext);
+  const quoted = useContext(QuotedContext);
   const depth = parent.depth + 1;
   const position = node?.position;
+  const nested = node ? nestedLists(node) : [];
+  const base = scope && section ? sectionStart(scope.source, section.index, section.content) : null;
   const item =
-    replies.enabled && scope && section && node && position && depth <= 2
+    replies.enabled && !quoted && scope && section && node && position && depth <= 2
       ? listItemSource(scope.source, {
           blockIndex: section.index,
           blockContent: section.content,
           start: position.start.line,
           end: position.end.line,
-          nestedStart: nestedListStart(node),
+          nested,
           depth,
           parent: parent.item,
+          parentNested: parent.nested,
         })
       : null;
+  const own = {
+    depth,
+    item,
+    nested:
+      base === null ? [] : nested.map((range) => ({ start: base + range.start - 1, end: base + range.end - 1 })),
+  };
   return (
-    <ItemContext.Provider value={{ depth, item }}>
+    <ItemContext.Provider value={own}>
       <li
         data-streamdown="list-item"
         {...rest}
@@ -157,5 +179,28 @@ function ListItemReplyButton({ item, messageId }: { item: ListItemSourceText; me
   );
 }
 
+/**
+ * A quote, Markdown or HTML, drawn as the renderer's own (its marker
+ * attribute; its Tailwind names have no stylesheet in Lens), marking what it
+ * holds as quoted words.
+ */
+function ListItemReplyQuote({
+  node,
+  children,
+  ...rest
+}: JSX.IntrinsicElements["blockquote"] & ExtraProps) {
+  void node;
+  return (
+    <QuotedContext.Provider value={true}>
+      <blockquote data-streamdown="blockquote" {...rest}>
+        {children}
+      </blockquote>
+    </QuotedContext.Provider>
+  );
+}
+
 /** The overrides a message that may offer replies passes to the renderer. */
-export const LIST_ITEM_REPLY_COMPONENTS: AssistantMarkdownComponents = { li: ListItemReplyItem };
+export const LIST_ITEM_REPLY_COMPONENTS: AssistantMarkdownComponents = {
+  blockquote: ListItemReplyQuote,
+  li: ListItemReplyItem,
+};

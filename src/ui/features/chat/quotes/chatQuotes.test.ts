@@ -203,6 +203,8 @@ const POSTED = Date.UTC(2026, 10, 24, 8, 21, 40);
 function itemReply(start: number, text: string, answer: string, overrides: Partial<ChatItemReply> = {}): ChatItemReply {
   return {
     id: `row-7:${start}-${start}`,
+    instance: `row-7:${start}-${start}#1`,
+    label: text.split("\n").pop()!.trim(),
     rowId: "row-7",
     messageId: "m_7c41d2e9",
     start,

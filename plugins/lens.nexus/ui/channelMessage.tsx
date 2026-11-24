@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
@@ -18,7 +18,6 @@ import {
   parseQuotedMessage,
 } from "@/ui/features/chat/quotes/chatQuotes";
 import {
-  ChatListItemRepliesContext,
   LIST_ITEM_REPLY_COMPONENTS,
   ListItemReplyBlock,
   ListItemReplyScope,
@@ -92,12 +91,11 @@ export function ChannelMessageTurn({
   const { quotes, body: visibleContent } = parseQuotedMessage(
     stripNexusAttachmentBlock(content),
   );
-  // An agent's whole post in a channel or DM may offer a reply per list item,
-  // while this chat has a chat bar; anything unproved renders as before.
-  const listItemReplies = useContext(ChatListItemRepliesContext);
-  const replyProof = listItemReplies.enabled
-    ? listItemAnswerProof({ role, metadata, streaming })
-    : null;
+  // An agent's whole post in a channel or DM may offer a reply per list item;
+  // anything unproved renders as before. A proved post always draws through
+  // the reply overrides, which show buttons only while the chat has a chat
+  // bar and a bound source visit, so neither arriving redraws the text.
+  const replyProof = listItemAnswerProof({ role, metadata, streaming });
   return (
     <div className="nx-channel-row-shell">
       <ChatMessageItem

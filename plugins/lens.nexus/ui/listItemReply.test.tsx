@@ -492,6 +492,8 @@ describe("answering an agent's list item by item", () => {
     const accepted: Record<string, unknown>[] = [];
     const threads = { Nexus: [entry("m_A", "trisha", AT, LIST)] };
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    // An earlier test's spy on the same method may still hold its calls.
+    refresh.mockClear();
     const { Surface } = await harness({
       gateway: () => gateway,
       threads,

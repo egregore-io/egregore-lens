@@ -2878,6 +2878,7 @@ describe("NexusSessionStreamStore", () => {
     const beforeBatched = batched.getSnapshot("otto");
     const beforeRowsSize = beforeBatched.rows.size;
     const beforeRevsSize = beforeBatched.rowRevisions.size;
+    const beforeSettledSize = beforeBatched.settledRowRevisions.size;
     const beforeSeenSize = beforeBatched.seenSourceEvents.size;
 
     const mutations = [];
@@ -2928,6 +2929,7 @@ describe("NexusSessionStreamStore", () => {
     expect(notifications).toHaveBeenCalledTimes(1);
     expect(beforeBatched.rows.size).toBe(beforeRowsSize);
     expect(beforeBatched.rowRevisions.size).toBe(beforeRevsSize);
+    expect(beforeBatched.settledRowRevisions.size).toBe(beforeSettledSize);
     expect(beforeBatched.seenSourceEvents.size).toBe(beforeSeenSize);
 
     const afterBatched = batched.getSnapshot("otto");
@@ -2936,6 +2938,9 @@ describe("NexusSessionStreamStore", () => {
     expect([...afterBatched.rows.entries()]).toEqual([...afterSingle.rows.entries()]);
     expect([...afterBatched.rowRevisions.entries()]).toEqual([
       ...afterSingle.rowRevisions.entries(),
+    ]);
+    expect([...afterBatched.settledRowRevisions.entries()]).toEqual([
+      ...afterSingle.settledRowRevisions.entries(),
     ]);
     expect([...afterBatched.openRowIds]).toEqual([...afterSingle.openRowIds]);
     expect([...afterBatched.seenSourceEvents]).toEqual([

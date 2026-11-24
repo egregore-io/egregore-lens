@@ -695,6 +695,7 @@ class NexusObserveEvent(_Camel):
     when: int
     text: str
     tool: NexusObserveToolCall | None = None
+    settled: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class NexusObserveTailResult(_Camel):

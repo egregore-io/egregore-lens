@@ -293,6 +293,55 @@ describe("LensMessageView autoscroll", () => {
 
   it("never mounts all turns unvirtualized on first render when above the virtualization threshold", () => {
     vi.useFakeTimers();
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    // Give the scroll container nonzero geometry before mount so
+    // @tanstack/react-virtual computes a real bounded window on attach.
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.hasAttribute("data-lens-copilot-messages")) {
+        return {
+          width: 800,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return {
+        width: 800,
+        height: 80,
+        top: 0,
+        left: 0,
+        bottom: 80,
+        right: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.hasAttribute("data-lens-copilot-messages") ? 600 : 80;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get() {
+        return this.hasAttribute("data-lens-copilot-messages") ? 600 : 80;
+      },
+    });
     try {
       const manyRows: Array<ChatMessage & { kind: "message" }> = Array.from(
         { length: 200 },
@@ -315,13 +364,39 @@ describe("LensMessageView autoscroll", () => {
           })}
         />,
       );
+      const renderedTurns = document.querySelectorAll(".lens-copilot__turn");
+      expect(transform.mock.calls.length).toBeGreaterThan(0);
       expect(transform.mock.calls.length).toBeLessThan(manyRows.length);
-      expect(document.querySelectorAll(".lens-copilot__turn").length).toBeLessThan(
-        manyRows.length,
-      );
+      expect(renderedTurns.length).toBeGreaterThan(0);
+      expect(renderedTurns.length).toBeLessThan(manyRows.length);
+      // Verify the bounded virtual window actually paints known turns under
+      // nonzero layout (not an empty container) while leaving off-screen turns
+      // unmounted.
+      const renderedText = view.container.textContent ?? "";
+      expect(renderedText).toContain("Turn 0");
+      expect(renderedText).not.toContain("Turn 199");
       view.unmount();
       vi.runOnlyPendingTimers();
     } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      if (originalClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          originalClientHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+      }
+      if (originalOffsetHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "offsetHeight",
+          originalOffsetHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+      }
       vi.useRealTimers();
     }
   });

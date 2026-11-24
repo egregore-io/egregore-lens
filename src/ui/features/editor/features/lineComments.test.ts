@@ -6,11 +6,13 @@ import {
   chooseLines,
   commentOnSelectedLines,
   lineCommentsAvailable,
+  lineCommentsBlocked,
   chosenLines,
   lineCommentsFeature,
   lineRangeOf,
   lineThreadsNow,
   setLineChoice,
+  setLineComments,
   setLineThreads,
   type LineThread,
 } from "./lineComments";
@@ -89,11 +91,11 @@ describe("choosing lines", () => {
   it("a drag upward from line 7 to line 4 chooses lines 4 to 7", () => {
     const { view } = mount();
     numberCell(view, 7).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 4) }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 4), buttons: 1 }));
     document.dispatchEvent(new MouseEvent("mouseup"));
     expect(chosenLines(view.state)).toEqual({ start: 4, end: 7 });
     // After release, moving the mouse changes nothing.
-    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 9) }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 9), buttons: 1 }));
     expect(chosenLines(view.state)).toEqual({ start: 4, end: 7 });
   });
 
@@ -134,9 +136,9 @@ describe("the comment control and thread marks", () => {
     expect(chosenLines(view.state)).toEqual({ start: 7, end: 8 });
   });
 
-  it("a refresh from disk places the host's numbers on the new text, whichever arrives first", () => {
+  it("a refresh from disk (a remote change) places the host's numbers on the new text, whichever arrives first", () => {
     const refresh = (view: EditorView) =>
-      view.dispatch({ changes: { from: 0, insert: "a\nb\nc\n" }, annotations: Transaction.addToHistory.of(false) });
+      view.dispatch({ changes: { from: 0, insert: "a\nb\nc\n" }, annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)] });
     // Seen live: the relocated thread (now 8-9) arrives, then the file reloads.
     const first = mount().view;
     first.dispatch({ effects: setLineThreads.of([thread({ start: 8, end: 9 })]) });
@@ -166,6 +168,153 @@ describe("the comment control and thread marks", () => {
     expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 6, end: 6 });
   });
 
+  it("a chosen line stays on its text when a whole line is inserted at its start", () => {
+    const { view } = mount();
+    view.dispatch({ effects: setLineChoice.of({ anchor: 4, head: 4 }) });
+    view.dispatch({ changes: { from: view.state.doc.line(4).from, insert: "inserted\n" } });
+    expect(chosenLines(view.state)).toEqual({ start: 5, end: 5 });
+    expect(view.state.doc.line(5).text).toBe("line 4");
+  });
+
+  it("host data that only changes words keeps the mapped mark; a host move places it again", () => {
+    const { view } = mount();
+    view.dispatch({ effects: setLineThreads.of([thread({ start: 5, end: 5 })]) });
+    view.dispatch({ changes: { from: 0, insert: "new\n" } });
+    view.dispatch({ effects: setLineThreads.of([thread({ start: 5, end: 5, label: "2 comments on L5", state: "resolved" })]) });
+    expect(lineThreadsNow(view.state).map(({ start, state }) => ({ start, state }))).toEqual([{ start: 6, state: "resolved" }]);
+    view.dispatch({ effects: setLineThreads.of([thread({ start: 9, end: 9 })]) });
+    expect(lineThreadsNow(view.state)[0]!.start).toBe(9);
+  });
+});
+
+describe("the drag", () => {
+  function dragFrom(view: EditorView, line: number) {
+    numberCell(view, line).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  }
+  const moveTo = (view: EditorView, line: number) =>
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, line), buttons: 1 }));
+
+  it("stops following the mouse on window blur, on Escape and when the button is found released", () => {
+    const { view } = mount();
+    dragFrom(view, 3);
+    window.dispatchEvent(new Event("blur"));
+    moveTo(view, 6);
+    expect(chosenLines(view.state)).toEqual({ start: 3, end: 3 });
+
+    dragFrom(view, 5);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    moveTo(view, 8);
+    expect(chosenLines(view.state)).toEqual({ start: 5, end: 5 });
+
+    dragFrom(view, 2);
+    document.dispatchEvent(new MouseEvent("mousemove", { clientY: middleOf(view, 4), buttons: 0 }));
+    moveTo(view, 7);
+    expect(chosenLines(view.state)).toEqual({ start: 2, end: 2 });
+  });
+
+  it("removes every document and window listener when the view is destroyed mid-drag", () => {
+    const { view } = mount();
+    const added: Array<[EventTarget, string, unknown]> = [];
+    const removed: Array<[EventTarget, string, unknown]> = [];
+    for (const target of [document, window] as EventTarget[]) {
+      const add = target.addEventListener.bind(target);
+      const remove = target.removeEventListener.bind(target);
+      vi.spyOn(target, "addEventListener").mockImplementation((type, listener, options) => {
+        added.push([target, type, listener]);
+        add(type, listener, options);
+      });
+      vi.spyOn(target, "removeEventListener").mockImplementation((type, listener, options) => {
+        removed.push([target, type, listener]);
+        remove(type, listener, options);
+      });
+    }
+    dragFrom(view, 3);
+    expect(added.length).toBeGreaterThan(0);
+    views.splice(views.indexOf(view), 1);
+    view.destroy();
+    for (const [target, type, listener] of added) {
+      expect(removed.some(([t, ty, l]) => t === target && ty === type && l === listener)).toBe(true);
+    }
+    vi.restoreAllMocks();
+  });
+});
+
+describe("when comments are off or blocked", () => {
+  it("the host turning comments off removes the affordance; turning them on brings it back", () => {
+    const { view, onLineRangeComment } = mount();
+    expect(view.dom.classList.contains("cm-lens-line-comments-on")).toBe(true);
+    view.dispatch({ effects: [setLineChoice.of({ anchor: 2, head: 2 }), setLineComments.of(null)] });
+    expect(view.dom.classList.contains("cm-lens-line-comments-on")).toBe(false);
+    expect(chosenLines(view.state)).toBeNull();
+    expect(view.dom.querySelector(".cm-lens-line-comments")).toBeNull();
+    expect(view.contentDOM.hasAttribute("tabindex")).toBe(false);
+    expect(lineCommentsAvailable(view)).toBe(false);
+    numberCell(view, 4).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(chosenLines(view.state)).toBeNull();
+    expect(onLineRangeComment).not.toHaveBeenCalled();
+
+    view.dispatch({ effects: setLineComments.of({ threads: [thread({})] }) });
+    expect(view.dom.classList.contains("cm-lens-line-comments-on")).toBe(true);
+    expect(view.dom.querySelectorAll(".cm-lens-line-comment-mark")).toHaveLength(1);
+  });
+
+  it("while the host blocks new comments the control says why and does nothing; marks still open", () => {
+    const { view, onLineRangeComment } = mount();
+    view.dispatch({
+      effects: [
+        setLineComments.of({ threads: [thread({})], blocked: "Save the file to comment on its lines" }),
+        setLineChoice.of({ anchor: 5, head: 5 }),
+      ],
+    });
+    const add = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!;
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(add.title).toBe("Save the file to comment on its lines");
+    add.click();
+    expect(lineCommentsBlocked(view.state)).toBe("Save the file to comment on its lines");
+    expect(onLineRangeComment).not.toHaveBeenCalled();
+    view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-mark")!.click();
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 2, end: 3 }, "TH-1");
+
+    view.dispatch({ effects: setLineComments.of({ threads: [thread({})], blocked: null }) });
+    view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!.click();
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 5, end: 5 });
+
+    // The menu's route is refused the same way (it still chooses the lines).
+    view.dispatch({ effects: setLineComments.of({ threads: [], blocked: "Save the file to comment on its lines" }) });
+    const calls = onLineRangeComment.mock.calls.length;
+    expect(commentOnSelectedLines(view)).toBe(false);
+    expect(onLineRangeComment).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("keyboard and assistive technology", () => {
+  it("read-only code is a tab stop, gutter buttons are not, and Ctrl+Alt+C focuses the control outside the hidden gutter", () => {
+    const { view, onLineRangeComment } = mount();
+    view.dispatch({ effects: setLineThreads.of([thread({ start: 3, end: 3 })]) });
+    expect(view.contentDOM.getAttribute("tabindex")).toBe("0");
+    view.contentDOM.focus();
+    expect(document.activeElement).toBe(view.contentDOM);
+    const { doc } = view.state;
+    view.dispatch({ selection: { anchor: doc.line(3).from, head: doc.line(4).from + 1 } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", keyCode: 67, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(chosenLines(view.state)).toEqual({ start: 3, end: 4 });
+    const add = document.activeElement as HTMLButtonElement;
+    expect(add.classList.contains("cm-lens-line-comment-add")).toBe(true);
+    expect(add.closest("[aria-hidden=true]")).toBeNull();
+    expect(add.getAttribute("aria-label")).toBe("Comment on lines 3 to 4, 1 comment thread");
+    // Nothing focusable is left inside the gutters, which CodeMirror hides.
+    for (const hidden of view.dom.querySelectorAll("[aria-hidden=true]")) {
+      for (const button of hidden.querySelectorAll<HTMLElement>("button, [tabindex]")) expect(button.tabIndex).toBe(-1);
+    }
+    add.click();
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 3, end: 4 });
+    add.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(chosenLines(view.state)).toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+});
+
+describe("inert hosts", () => {
   it("stays inert while the host offers no comments", () => {
     const { view, onLineRangeComment } = mount(false);
     numberCell(view, 4).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));

@@ -179,17 +179,22 @@ def record_visit_read(
 
 
 def linked_workspace_roots() -> list[tuple[str, str]]:
-    """(canonical folder, trust) for every folder or repo currently linked to a project (C44)."""
+    """(canonical folder, trust) for every folder or repo currently linked to a project (C44).
+
+    Fails closed: an unreadable link policy raises PolicyUnavailable. It is
+    never taken as "no links" (which could hide a read-only restriction).
+    """
     from lens.domains.projects.folders import _is_workspace_row
-    from lens.stores.scaffold_cache import _connect_ui_cache_db
+    from lens.domains.workspace.project_documents import PolicyUnavailable
+    from lens.stores import scaffold_cache
 
     try:
-        with _connect_ui_cache_db() as conn:
+        with scaffold_cache._connect_ui_cache_db() as conn:
             rows = conn.execute(
                 "SELECT kind, role, path, trust_level, metadata_json FROM project_resources WHERE path IS NOT NULL"
             ).fetchall()
-    except sqlite3.Error:
-        return []
+    except sqlite3.Error as error:
+        raise PolicyUnavailable(str(error)) from error
     return [
         (os.path.realpath(str(path)), str(trust or "ask"))
         for kind, role, path, trust, metadata in rows
@@ -240,6 +245,12 @@ def _admission_reason(selected: str, visit_id: str | None) -> str | None:
     return _link_reason(canonical)
 
 
+_POLICY_UNAVAILABLE = (
+    "Lens could not read the project settings just now, so it cannot confirm this file "
+    "may be edited. Try again in a moment."
+)
+
+
 def admit_file_edit(
     raw_path: str,
     visit_id: str | None,
@@ -248,7 +259,12 @@ def admit_file_edit(
     default_cwd: str | None = None,
 ) -> str | None:
     """Why the host does not admit this selected path for editing, or None."""
-    return _admission_reason(_absolute(raw_path, cwd, default_cwd), visit_id)
+    from lens.domains.workspace.project_documents import PolicyUnavailable
+
+    try:
+        return _admission_reason(_absolute(raw_path, cwd, default_cwd), visit_id)
+    except PolicyUnavailable:
+        return _POLICY_UNAVAILABLE
 
 
 # --- bytes, text and metadata --------------------------------------------------
@@ -538,7 +554,12 @@ def _named_target_refusal(grant: _Grant, requested: str, name: str) -> Workspace
     ):
         return _refused(requested, "target_changed", f"{name} is not the file you opened for editing. {_unchanged(name)}")
     if grant.admitted:
-        reason = _admission_reason(grant.selected_path, grant.visit_id)
+        from lens.domains.workspace.project_documents import PolicyUnavailable
+
+        try:
+            reason = _admission_reason(grant.selected_path, grant.visit_id)
+        except PolicyUnavailable:
+            return _refused(grant.path, "policy_unavailable", f"{_POLICY_UNAVAILABLE} {_unchanged(name)}")
         if reason:
             return _refused(grant.path, "not_admitted", f"{reason} {_unchanged(name)}")
     return None
@@ -636,11 +657,12 @@ def _stage(grant: _Grant, source_stat: os.stat_result, new_bytes: bytes) -> tupl
 
 
 def _discard(staged: str | None) -> None:
+    """Remove a staging file. Best effort: cleanup never raises over a result."""
     if staged is None:
         return
     try:
         os.unlink(staged)
-    except FileNotFoundError:
+    except OSError:
         pass
 
 
@@ -686,7 +708,6 @@ def save_file_edit(
         staged: str | None = None
         staged_fd: int | None = None
         published = False
-        close_failed = False
         try:
             refusal, state, source_stat = _publication_refusal(grant, requested, new_bytes, name, None)
             if refusal is not None:
@@ -715,14 +736,11 @@ def save_file_edit(
             if _state_name != "ok":
                 return _state_refusal("stale", grant, name)
             identity = os.fstat(staged_fd)
-            # Close the synced staging file before publishing it. A late close
-            # error (a deferred write-back report) no longer escapes after the
-            # rename: the bytes were synced, so it is published as uncertain.
+            # Close the synced staging file before publishing it. A close error
+            # (a deferred write-back report) is known before the rename, so the
+            # save stops here: the stage is discarded and nothing is published.
             closing, staged_fd = staged_fd, None
-            try:
-                os.close(closing)
-            except OSError:
-                close_failed = True
+            os.close(closing)
             os.replace(staged, grant.path)
             published = True
         except _MetadataNotKept:
@@ -730,15 +748,18 @@ def save_file_edit(
         except OSError as error:
             return _failed(grant.path, name, error)
         finally:
+            # Owned until the rename or its removal, on every exit: a failing
+            # close during an earlier refusal must not skip the cleanup.
             if staged_fd is not None:
-                os.close(staged_fd)
+                try:
+                    os.close(staged_fd)
+                except OSError:
+                    pass
             if not published:
                 _discard(staged)
         grant.published = (identity.st_dev, identity.st_ino, hashlib.sha256(new_bytes).hexdigest())
         try:
             _sync_directory(os.path.dirname(grant.path))
-            if close_failed:
-                raise OSError("the staged file reported a write error when closed")
         except OSError:
             return _record(action_id, request_key, WorkspaceFileEditSaveResult(
                 path=grant.path, status="uncertain", written=True, size_bytes=len(new_bytes),

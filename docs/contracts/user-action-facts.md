@@ -87,7 +87,9 @@ baseline. The host admits a file for a workspace edit only when both hold:
    selected one, so a link opened in Files is still declined. A tab Files
    shows from a scaffold or context cache was never read by the host. Before
    a disk Begin, Files takes the exact visit-tagged preview of the selected
-   path, and cached bytes never count as a host read.
+   path, and cached bytes never count as a host read. Edit is exposed only
+   when the grant names the file the pane displayed. If the path now names
+   another file, Files shows that file and requires a new explicit Edit.
 2. **Either a project's own page, or inside a folder currently linked to a
    project, writable.**
    - *Project-document admission* (host-owned, separate from C44
@@ -114,6 +116,13 @@ baseline. The host admits a file for a workspace edit only when both hold:
 This is the linked-folder first slice Bob ruled on, plus project pages. A
 file outside both (for example in `~/Downloads`) stays readable, and Edit
 says why disk editing is unavailable. Lens never links a folder by itself.
+
+The link and project policy is read fail-closed, at Begin and at
+publication. A successful read with no links lets the project-page case
+stand. A failed read (for example a locked database) never counts as "no
+restriction": Begin declines and Save refuses (`policy_unavailable`), saying
+it could not read the project settings and to try again. Nothing is
+published.
 
 ### The rule
 
@@ -175,16 +184,18 @@ BOM, the line-ending kind, the visit and whether the host admitted it.
    every exit, including an I/O error in any later check, removes it and
    returns `failed`.
 4. It evaluates every condition again (the rule), including condition 9.
-5. It closes the synced staging file, publishes with one rename over the
-   target, then syncs the folder. A close error at this point (a deferred
-   write-back report) does not escape after the rename. The bytes were
-   synced, so the save is published and reported `uncertain`, never as an
-   ordinary failure.
+5. It closes the synced staging file, then publishes with one rename over
+   the target, then syncs the folder. A close error is known before the
+   rename. The save stops there: the stage is discarded, nothing is renamed,
+   the original keeps its identity and bytes, and the result is `failed` with
+   `written: false`; the draft is kept. Cleanup runs on every exit, even when
+   closing a stage during an earlier refusal fails.
 
 Outcomes: `refused` or `failed` happen before the rename, so the file on disk
-is unchanged and the message says so. `uncertain` means the rename
-happened but the folder sync failed. The new bytes are in place, but
-durability is unknown. `saved` means published and synced.
+is unchanged and the message says so. `uncertain` means the rename happened
+but the folder sync after it failed. The new bytes are in place, but
+durability is unknown; the same request replays `uncertain`. `saved` means
+published and synced.
 
 A later request whose bytes are already in place (a retry after a lost reply,
 with a new `action_id`) never renames again. It reports `saved` only if a new
@@ -224,6 +235,19 @@ UI work binds to one live selection and one edit attempt:
   own action: its result and fact.
 - Every selection transition moves the visit: opening or selecting a file, a
   new blank tab, closing the shown tab, a session rebind and unmounting.
+- A close that awaits the file manager touches nothing after the await if the
+  pane rebound or unmounted meanwhile: not the tabs, cache, selection or
+  visit. In the same pane it replaces the selection only if no other
+  selection happened during the await.
+- Context sync and remove failures toast only while the same pane is mounted
+  and bound to the same session.
+- A draft, its grant and its writer belong to the pane visit (pane mount and
+  bound session) they were made in. Under another pane visit, for example the
+  same path reopened after a session rebind, the binding is stale. Its text is
+  kept and offered to copy or discard, but it is not shown as the editor, not
+  editable, and never dispatched. The explorer also refuses a stale binding
+  before any port call. The same owner (for example a version view and back
+  to Current) keeps editing as before.
 - Every begin, discard, completed save and unmount moves the edit
   generation, and every new selection moves the visit. A late open,
   refusal, error, success or writer-choice result from an older generation or

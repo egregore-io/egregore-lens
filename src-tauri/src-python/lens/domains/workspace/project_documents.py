@@ -28,6 +28,11 @@ from __future__ import annotations
 import os
 import sqlite3
 
+class PolicyUnavailable(Exception):
+    """A project or link policy read failed. Admission fails closed on it, with a
+    retryable reason; it is never read as "no restriction"."""
+
+
 # Statuses that retire a project for this purpose.
 _RETIRED = {"archived", "retired", "deleted", "closed"}
 _NOT_A_PAGE = (
@@ -67,7 +72,10 @@ def project_document_reason(canonical: str) -> tuple[bool, str | None]:
         helpers._validate_project_id(project_id)
     except Exception:
         return True, _NOT_A_PAGE
-    project = helpers._read_project(project_id)
+    try:
+        project = helpers._read_project(project_id)
+    except Exception as error:
+        raise PolicyUnavailable(str(error)) from error
     if project is None or str(project.status or "active").strip().lower() in _RETIRED:
         return True, "Its project no longer exists or has been retired."
     home = os.path.join(root, project_id)
@@ -86,10 +94,10 @@ def project_document_reason(canonical: str) -> tuple[bool, str | None]:
 
 def _has_matching_internal_record(project_id: str, home: str) -> bool:
     from lens.domains.projects._helpers import _json_object
-    from lens.stores.scaffold_cache import _connect_ui_cache_db
+    from lens.stores import scaffold_cache
 
     try:
-        with _connect_ui_cache_db() as conn:
+        with scaffold_cache._connect_ui_cache_db() as conn:
             rows = conn.execute(
                 """
                 SELECT path, trust_level, metadata_json
@@ -98,8 +106,8 @@ def _has_matching_internal_record(project_id: str, home: str) -> bool:
                 """,
                 (project_id,),
             ).fetchall()
-    except sqlite3.Error:
-        return False
+    except sqlite3.Error as error:
+        raise PolicyUnavailable(str(error)) from error
     for path, trust, metadata_json in rows:
         metadata = _json_object(metadata_json)
         if (

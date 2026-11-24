@@ -20,7 +20,14 @@ import { fileEditOpenFailureMessage, fileSaveFailureMessage } from "./fileSaveFa
 export type FileEditWriter = "session" | "workspace";
 
 export type FileEditBinding =
-  | { writer: "session"; path: string; sessionId: string; baseContents: string }
+  | {
+      writer: "session";
+      path: string;
+      sessionId: string;
+      baseContents: string;
+      /** The pane visit (pane mount and bound session) this edit belongs to. */
+      owner?: string | null;
+    }
   | {
       writer: "workspace";
       path: string;
@@ -31,6 +38,8 @@ export type FileEditBinding =
       bom?: boolean;
       /** The Files visit the host admitted this edit in. */
       visitId?: string | null;
+      /** The pane visit (pane mount and bound session) this edit belongs to. */
+      owner?: string | null;
     };
 
 export type OpenFileEdit = (file: WorkspaceFileReadResult) => Promise<FileEditBinding>;
@@ -73,6 +82,7 @@ export function useFileEditing({
   openWorkspaceEdit,
   saveFile,
   visit,
+  owner,
 }: {
   canEdit: boolean;
   file: WorkspaceFileReadResult | null;
@@ -82,6 +92,12 @@ export function useFileEditing({
   saveFile?: SaveFileEdit;
   /** Changes on every new visit of a file, even of the same path. */
   visit?: number | string;
+  /**
+   * The current pane visit (pane mount and bound session). A binding made under
+   * another owner is stale: its text is kept, but it is neither shown as the
+   * editor, nor editable, nor sendable from here.
+   */
+  owner?: string | null;
 }) {
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [binding, setBinding] = useState<FileEditBinding | null>(null);
@@ -106,7 +122,11 @@ export function useFileEditing({
   const baseContents = binding?.baseContents ?? "";
   // While editing is unavailable (a historical version is shown) the edit is
   // suspended, not discarded: its draft and error return with Current.
-  const editing = Boolean(editingPath && editingPath === filePath && binding && canEdit);
+  const stale = Boolean(owner && binding?.owner && binding.owner !== owner);
+  const staleRef = useRef(stale);
+  staleRef.current = stale;
+  const editing = Boolean(editingPath && editingPath === filePath && binding && canEdit && !stale);
+  const staleDraft = Boolean(editingPath && editingPath === filePath && binding && stale);
   const dirty = editing && draft !== baseContents;
 
   // Unmounting retires every pending open, save outcome and writer choice.
@@ -286,6 +306,7 @@ export function useFileEditing({
       !editingPath ||
       !binding ||
       !saveFile ||
+      staleRef.current || // a binding from another pane owner is never dispatched
       savePendingRef.current ||
       openingRef.current || // a writer choice is in flight: one attempt at a time
       !actionIdRef.current ||
@@ -445,6 +466,7 @@ export function useFileEditing({
       error,
       hasPendingEdit: Boolean(editingPath),
       openError,
+      staleDraft,
       opening,
       pendingPath: editingPath,
       requestSave,
@@ -472,6 +494,7 @@ export function useFileEditing({
       requestSave,
       savePending,
       setDraft,
+      staleDraft,
     ],
   );
 }

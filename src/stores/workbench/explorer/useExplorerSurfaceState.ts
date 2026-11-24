@@ -190,8 +190,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // the result belong to that visit only: a read that returns after the user
   // moved on changes nothing.
   // Unmounting retires every pending completion of this pane.
+  const paneAliveRef = useRef(true);
   useEffect(() => {
+    paneAliveRef.current = true;
     return () => {
+      paneAliveRef.current = false;
       fileVisitRef.current += 1;
     };
   }, []);
@@ -484,7 +487,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       // a scaffold or context cache was never read by the host, and cached
       // bytes never count as a host read: take the exact visit-tagged preview
       // of the selected path first.
-      await readSelected(
+      const fresh = await readSelected(
         selectedPath,
         treeResult?.working_dir ?? treeResult?.active_directory ?? null,
         visit,
@@ -495,6 +498,16 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       if (!opened.editable || !opened.grant_id || opened.text == null) {
         throw new Error(opened.reason ?? "It cannot be edited here.");
       }
+      // The grant must name the file this pane DISPLAYED. (The host already
+      // binds the grant to what the tagged read showed.) If the path now names
+      // another file, show that file and require a new explicit Edit.
+      if (opened.path !== file.path) {
+        setPreviewCache((current) => ({ ...current, [fresh.path]: fresh }));
+        setActiveFile(fresh);
+        throw new Error(
+          "This path now names a different file than the one shown. It is shown now. Press Edit again.",
+        );
+      }
       return {
         writer: "workspace",
         path: selectedPath,
@@ -502,6 +515,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         baseContents: opened.text,
         bom: opened.bom,
         visitId,
+        owner: visitId,
       };
     },
     [assertLiveSelection, explorer, readSelected, treeResult?.active_directory, treeResult?.working_dir],
@@ -533,6 +547,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           path: file.path,
           sessionId: sessionAtStart,
           baseContents: file.contents,
+          owner: visitIdRef.current,
         };
       }
       return openWorkspaceFileEdit(file);
@@ -552,6 +567,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       const sessionAtStart = sessionIdRef.current;
       const owns = () =>
         fileVisitRef.current === visitAtStart && sessionIdRef.current === sessionAtStart;
+      // Dispatch-time proof: the binding belongs to this pane visit. A binding
+      // made in another pane mount or session is refused before any port call.
+      const bindingOwner = binding.owner ?? (binding.writer === "workspace" ? binding.visitId : null);
+      if (bindingOwner && bindingOwner !== paneVisitId) {
+        throw new Error(
+          "This edit belongs to an earlier visit of this file (another chat or pane). Your text is still here.",
+        );
+      }
       if (binding.writer === "session") {
         if (sessionIdRef.current !== binding.sessionId) {
           throw new Error(
@@ -631,14 +654,19 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const closeOpenFile = useCallback(
     async (path: string) => {
       // Closing the shown file is a selection transition: it retires that
-      // file's pending reads and edits at once.
+      // file's pending reads and edits at once (synchronously, at the click).
+      const paneAtStart = visitIdRef.current;
       if (activePathRef.current === path) nextFileVisit();
+      const visitAtStart = fileVisitRef.current;
       if (contextOpenPathsRef.current.has(path)) {
         try {
           await fileManagerControl.invoke("close", { path });
         } catch (error) {
           console.error("file_manager.close failed", error);
         }
+        // After the await: a rebound or unmounted pane is someone else's now.
+        // Touch nothing: not its tabs, cache, selection or visit.
+        if (!paneAliveRef.current || visitIdRef.current !== paneAtStart) return;
       }
       const currentPaths = openPathsRef.current;
       const closingIndex = currentPaths.indexOf(path);
@@ -652,7 +680,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         delete nextCache[path];
         return nextCache;
       });
-      if (activePathRef.current === path) {
+      // The selection is replaced only if it is still this close's own
+      // transition (no other selection happened during the await).
+      if (activePathRef.current === path && fileVisitRef.current === visitAtStart) {
         const replacementPath =
           nextPaths[Math.min(closingIndex, nextPaths.length - 1)] ?? null;
         const replacement = replacementPath
@@ -705,7 +735,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           target: { kind: "file", id: path },
           toast: false,
           setError: (message) => {
-            if (sessionIdRef.current === sessionAtStart) showToast({ kind: "error", message });
+            if (paneAliveRef.current && sessionIdRef.current === sessionAtStart) {
+              showToast({ kind: "error", message });
+            }
           },
         },
       );
@@ -727,7 +759,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           target: { kind: "file", id: path },
           toast: false,
           setError: (message) => {
-            if (sessionIdRef.current === sessionAtStart) showToast({ kind: "error", message });
+            if (paneAliveRef.current && sessionIdRef.current === sessionAtStart) {
+              showToast({ kind: "error", message });
+            }
           },
         },
       );
@@ -742,6 +776,8 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     // still loading never offers the previous file.
     canEditFile: !fileLoading,
     closeOpenFile,
+    // The pane visit an edit started now would belong to.
+    editOwner: visitIdRef.current,
     fileEditWriter,
     fileVisit,
     openFileEdit,

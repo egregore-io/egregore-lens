@@ -670,6 +670,7 @@ describe("useExplorerSurfaceState", () => {
       baseContents: "exact on-disk text\n",
       bom: false,
       visitId: expect.any(String),
+      owner: expect.any(String),
     });
     expect(mockProbeNativeFileManager).toHaveBeenCalledWith("430733e419734156abab6d0e17c5e0b0");
 
@@ -807,9 +808,10 @@ describe("useExplorerSurfaceState", () => {
     view.rerender({ sessionId: "session-2" });
     await waitFor(() => expect(view.result.current.sessionId).toBe("session-2"));
 
+    // The pane rebind retires the binding's owner: refused before any port call.
     await expect(
       view.result.current.saveFile(binding, "after", "action-retired"),
-    ).rejects.toThrow("no longer bound");
+    ).rejects.toThrow(/earlier visit|no longer bound/);
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
     expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
   });
@@ -1065,6 +1067,7 @@ describe("useExplorerSurfaceState", () => {
       path: "/repo/value.ts",
       sessionId: "session-1",
       baseContents: "before",
+      owner: expect.any(String),
     });
 
     let saved: WorkspaceFileReadResult | undefined;

@@ -78,6 +78,7 @@ WorkspaceFileLineEnding = Literal["lf", "crlf", "cr", "none"]
 WorkspaceFileEditRefusal = Literal[
     "retired",
     "not_admitted",
+    "policy_unavailable",
     "read_only",
     "other_host",
     "target_changed",

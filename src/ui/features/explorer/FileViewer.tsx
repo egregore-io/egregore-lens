@@ -82,6 +82,7 @@ export function FileViewer({
   onOpenFileVersions,
   canEditFile = false,
   fileEditWriter = "workspace",
+  fileEditOwner,
   fileVisit,
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
@@ -130,6 +131,8 @@ export function FileViewer({
   fileEditWriter?: FileEditWriter | null;
   /** Moves on every new visit of a file; fences late edit results. */
   fileVisit?: number;
+  /** The pane visit (mount and session) edits started now belong to. */
+  fileEditOwner?: string | null;
   onOpenFileEdit?: OpenFileEdit;
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
@@ -156,6 +159,7 @@ export function FileViewer({
     openWorkspaceEdit: onOpenWorkspaceFileEdit,
     saveFile: onSaveFile,
     visit: fileVisit,
+    owner: fileEditOwner,
   });
   // Locked from Save file until the save settles.
   const editorWritable = fileEditing.editing && !fileEditing.savePending;
@@ -403,6 +407,7 @@ export function FileViewer({
                   !onSaveFile ||
                   !onOpenFileEdit ||
                   fileEditing.opening ||
+                  fileEditing.staleDraft ||
                   (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
                 }
                 onClick={beginEditing}
@@ -411,6 +416,8 @@ export function FileViewer({
                     ? "Editing is not available here"
                     : file.binary || file.truncated
                       ? "Only complete text files can be edited"
+                      : fileEditing.staleDraft
+                        ? "Copy or discard the kept text first"
                       : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
                         ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
                       : fileEditing.openError
@@ -441,6 +448,35 @@ export function FileViewer({
           onCancelRestore={onCancelVersionRestore}
           onConfirmRestore={onConfirmVersionRestore}
         />
+      ) : null}
+      {fileEditing.staleDraft && file ? (
+        <div className="file-edit-bar" role="status">
+          <div className="file-edit-label">
+            <Pencil aria-hidden="true" size={13} />
+            <span>
+              Unsaved text from an earlier visit of {fileName(file.path)} (another chat or pane) is
+              kept. It cannot be saved from here.
+            </span>
+          </div>
+          <div className="file-edit-actions">
+            <Button
+              aria-label="Discard kept text"
+              onClick={() => fileEditing.cancel("stale-discarded")}
+              size="xs"
+              variant="ghost"
+            >
+              Discard
+            </Button>
+            <Button
+              aria-label="Copy kept text"
+              onClick={() => void navigator.clipboard?.writeText(fileEditing.draft)}
+              size="xs"
+              variant="primary"
+            >
+              Copy text
+            </Button>
+          </div>
+        </div>
       ) : null}
       {!fileEditing.editing && fileEditing.diskChoice && file ? (
         <div className="file-edit-bar" role="status">

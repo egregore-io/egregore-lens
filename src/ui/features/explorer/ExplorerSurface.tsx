@@ -162,6 +162,7 @@ export function ExplorerSurface({
           canEditFile={explorer.canEditFile}
           fileEditWriter={explorer.fileEditWriter}
           fileVisit={explorer.fileVisit}
+          fileEditOwner={explorer.editOwner}
           onOpenFileEdit={explorer.openFileEdit}
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onSaveFile={explorer.saveFile}

@@ -169,6 +169,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C30 workspace file edit, fifth pass (Bob held 8a87220c): a
+  staging close error stops the save before the rename (discard, failed,
+  written false, zero renames); cleanup survives a failing close on every
+  exit. Edit is exposed only when the grant names the displayed file;
+  otherwise the fresh preview is shown and a new Edit is required. Drafts,
+  grants and writers belong to their pane visit; a stale binding is kept to
+  copy or discard but never shown as the editor, edited or dispatched, and
+  the explorer refuses it before any port call. A close is fenced across its
+  await by pane owner; sync and remove toasts need a live pane. The link and
+  project policy is read fail-closed (`policy_unavailable`, retryable).
+
 - 2026-11-24 — C30 workspace file edit, fourth pass (Bob held 7b98e172):
   Begin binds to exactly what Files showed (no lexical `..` collapse; the
   visit record keeps the target the reader showed and Begin must match it); a

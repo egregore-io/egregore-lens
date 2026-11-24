@@ -438,16 +438,16 @@ source `baseline`.
   publication (`EINVAL`) is refused the same way, after Lens removes its
   own sibling.
 - The sibling is opened by name right after it is made, checked once
-  against the name, and that descriptor is held until the run ends. Its
-  guarantee starts at that acquisition: if the name was replaced between
-  mkdir and the open, the descriptor pins the replacement, and the proof
-  before the rename fails because it lacks what Lens wrote. From then on
-  the folder's inode cannot be reused while the descriptor is open, so
-  device and inode read through it identify the folder through
-  publication and clean-up; Lens's own writes go through it, and what git
-  writes by path is read back through it and through git. If it cannot be
-  opened, the result names the folder, says it is left for a person, and
-  stops; it never says nothing was written.
+  against the name, and that descriptor is held until the run ends. The
+  descriptor identifies the folder it acquired, not who created it: if the
+  name was replaced between mkdir and the open, it pins the replacement,
+  and nothing later proves otherwise. From acquisition on, the folder's
+  inode cannot be reused while the descriptor is open, so device and inode
+  read through it identify that folder through publication and clean-up;
+  Lens's own writes go through it, and what git writes by path is read
+  back through it and through git. If it cannot be opened, the result
+  names the folder, says it is left for a person, and stops; it never says
+  nothing was written.
 - Inside the sibling: `init -q --template=` (no hooks, samples or
   template excludes); `core.worktree`, which git writes for a git dir
   outside `<home>/.git`, is dropped so the published repository is an

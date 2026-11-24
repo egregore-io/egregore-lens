@@ -1373,16 +1373,15 @@ def _write_new(dir_fd: int, name: str, data: bytes) -> None:
 class _Stage:
     """Lens's own temporary sibling, pinned by a descriptor held from just after it was made.
 
-    What the descriptor guarantees starts when it is acquired: it is
-    opened by name right after mkdir and checked once against the name.
-    If someone replaced the name in between, it pins their folder, and the
-    proof before publication fails because their folder lacks what Lens
-    wrote. From acquisition on, while it is open, the folder's inode cannot
-    be reused, so device and inode read through it identify the folder
-    through publication and clean-up, with or without a birth time, and
-    every write Lens makes itself goes through it. git writes by path; what
-    git wrote is read back through the descriptor and through git before
-    the rename.
+    The descriptor identifies the folder it acquired, not who created it:
+    it is opened by name right after mkdir and checked once against the
+    name, so if someone replaced the name in between, it pins their folder
+    and nothing later proves otherwise. From acquisition on, while it is
+    open, the folder's inode cannot be reused, so device and inode read
+    through it identify that folder through publication and clean-up, with
+    or without a birth time, and every write Lens makes itself goes
+    through it. git writes by path; what git wrote is read back through the
+    descriptor and through git before the rename.
     """
 
     name: str

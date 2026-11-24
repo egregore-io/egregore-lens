@@ -28,8 +28,14 @@ another folder with identical contents or a replacement at the same path.
 enroll re-inventories under the home's lock and refuses unless the digest
 is the same; it reads every page again, baselines only bytes whose SHA-256
 is the approved one, checks that git stored exactly those bytes, and takes
-one more inventory just before publishing. Nothing is fsynced: the
-guarantees are about a process that dies, not about power loss.
+one more inventory just before publishing. Where the file system keeps no
+birth time for the reviewed folders, nothing binds the approval to them,
+so enrollment is declined before anything is built (a failed statx is an
+inspection failure, not "no birth time"). Before the rename the stage must
+prove the promised result (HEAD, main, tree, index, objects, the one
+enrollment receipt); it is pinned by a descriptor held from just after it
+was made. Nothing is fsynced: the guarantees are about a process that
+dies, not about power loss.
 
 The directory boundary is established before anything below it is
 inspected: the home's parent (`projects/`) is opened without following a
@@ -120,6 +126,7 @@ LENS_COMMITTER = ("Lens", "lens@lens.invalid")
 _SIBLING_NAME = re.compile(r"^" + re.escape(TEMPORARY_SIBLING_PREFIX) + r"[0-9a-f]{6,64}$")
 _DIGEST_TEXT = re.compile(r"^[0-9a-f]{64}$")
 _BUILD_INDEX = "index.baseline"
+_ARGV_CHUNK = 256
 
 # Refusals, word for word as the contract states them.
 ALREADY_ENROLLED = "this folder is already enrolled"
@@ -267,6 +274,8 @@ _READS: dict[str, tuple[frozenset[str], tuple[str, ...], int, bool]] = {
     "diff": (frozenset({"--name-only", "--no-ext-diff", "--no-textconv", "--no-color", "-z", "--no-renames"}),
              ("--unified=",), 2, True),
 }
+# Lens's own check of the repository it is building may read it whole: the tree recursively, the index whole.
+_SIBLING_READ_FLAGS = {"ls-tree": frozenset({"-r", "--full-tree"})}
 _WRITES = frozenset({"init", "symbolic-ref", "hash-object", "read-tree", "write-tree", "update-index", "commit-tree",
                      "update-ref", "merge-base", "cat-file"})
 _INDEX_SUBCOMMANDS = frozenset({"read-tree", "write-tree", "update-index"})
@@ -289,8 +298,10 @@ def _identity(who: tuple[str, str]) -> tuple[str, str]:
     return name, email
 
 
-def _read_args(subcommand: str, args: list[str]) -> list[str]:
+def _read_args(subcommand: str, args: list[str], kind: str = "home") -> list[str]:
     exact, prefixes, most_revisions, paths_allowed = _READS[subcommand]
+    if kind == "sibling":
+        exact = exact | _SIBLING_READ_FLAGS.get(subcommand, frozenset())
     options, paths = (args[: args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
     revisions = 0
     for arg in options:
@@ -305,7 +316,7 @@ def _read_args(subcommand: str, args: list[str]) -> list[str]:
         raise _forbid(f"git {subcommand} {arg!r} is not on Lens's list")
     if revisions > most_revisions or (paths and not paths_allowed):
         raise _forbid(f"git {subcommand} with these arguments is not on Lens's list")
-    if subcommand in ("ls-tree", "check-ignore") and not paths:
+    if subcommand in ("ls-tree", "ls-files", "check-ignore") and not paths and kind != "sibling":
         raise _forbid(f"git {subcommand} needs page paths")
     for path in paths:
         _page_path(subcommand, path)
@@ -461,7 +472,7 @@ class GitRunner:
                 if word in ("-C", "-c") or any(word == name or word.startswith(name + "=") for name in _SMUGGLED):
                     if not (subcommand == "check-ignore" and word == "--no-index"):
                         raise _forbid(f"{word.split('=', 1)[0]} is never passed to git by a caller")
-            checked = _read_args(subcommand, words)
+            checked = _read_args(subcommand, words, kind)
         else:
             checked = _write_args(subcommand, words, kind, index)
         if self.git is None:
@@ -950,6 +961,7 @@ class _Reviewed:
 
     modes: dict[str, str]
     home_identity: tuple[int, int, int | None] | None
+    only_birth_time_missing: bool = False  # refused only because no birth time binds the folders
 
 
 def _identity_of(st: os.stat_result) -> tuple[int, int]:
@@ -967,11 +979,17 @@ def _c_library() -> ctypes.CDLL:
     return _C_LIBRARY[0]
 
 
+_UNSUPPORTED = frozenset({errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)})
+
+
 def _born_ns(fd: int) -> int | None:
-    """The folder's birth time from statx(2), or None where the system does not keep one.
+    """The folder's birth time from statx(2); None only where the system does not keep one.
 
     A folder deleted and made again at the same path can get the same
-    inode (ext4 reuses it at once); its birth time differs.
+    inode (ext4 reuses it at once); its birth time differs. "Not kept" (no
+    statx in the C library, ENOSYS or EOPNOTSUPP, or an answer without a
+    birth time) is a fact about the file system. Any other error is a
+    failed inspection and raises OSError: it is never read as "not kept".
     """
     call = getattr(_c_library(), "statx", None)
     if call is None:
@@ -980,7 +998,10 @@ def _born_ns(fd: int) -> int | None:
     call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
     call.restype = ctypes.c_int
     if call(fd, b"", _AT_EMPTY_PATH, _STATX_BTIME, buffer) != 0:
-        return None
+        code = ctypes.get_errno()
+        if code in _UNSUPPORTED:
+            return None
+        raise OSError(code, os.strerror(code) if code else "statx failed")
     mask = int.from_bytes(buffer.raw[0:4], sys.byteorder)
     if not mask & _STATX_BTIME:
         return None
@@ -1180,6 +1201,10 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
     elif truncated:
         incomplete = f"the folder has more than {MAX_INVENTORY_ENTRIES} entries to review; the inventory is incomplete"
 
+    no_birth_time = [
+        f"{name}/" for name, _dev, _ino, born in [(".", *(home_identity or (0, 0, 0))), *folder_ids] if born is None
+    ]
+    only_birth_time_missing = False
     state: InventoryState
     reason: str | None
     if incomplete is not None:
@@ -1211,6 +1236,12 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
             reason = "this folder's .git is not a complete Lens repository; Lens neither adopts nor repairs it"
         elif repo_kind != "absent":
             reason = "Lens could not establish whether this folder has a .git; nothing may be concluded"
+        elif no_birth_time:
+            reason = (
+                f"this file system keeps no birth time for {no_birth_time[0]}, so an approval could not tell "
+                "this folder from one put in its place; Lens declines to enroll it"
+            )
+            only_birth_time_missing = True
         else:
             state = "not_enrolled"
 
@@ -1254,7 +1285,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         truncated=truncated,
         digest=digest,
     )
-    return record, _Reviewed(modes=modes, home_identity=home_identity)
+    return record, _Reviewed(modes=modes, home_identity=home_identity, only_birth_time_missing=only_birth_time_missing)
 
 
 # --- section 4: set-up and enrollment (a folder with no .git only) -------------------------------
@@ -1308,11 +1339,17 @@ def _runner_is_for(runner: object, home: Path) -> bool:
     return runner_home is not None and os.path.abspath(runner_home) == str(home)
 
 
-def _refusal_for(found: Inventory) -> str | None:
-    """None only for a complete inventory of a folder confirmed to have no .git; otherwise why not."""
+def _refusal_for(found: Inventory, reviewed: _Reviewed | None = None, *, binds_approval: bool = True) -> str | None:
+    """None only for a complete inventory of a folder confirmed to have no .git; otherwise why not.
+
+    Set-up binds no approval, so a folder refused only because no birth
+    time can bind an approval to it may still be set up.
+    """
     if found.state == "enrolled":
         return ALREADY_ENROLLED
-    if found.state != "not_enrolled":
+    if found.state != "not_enrolled" and not (
+        not binds_approval and reviewed is not None and reviewed.only_birth_time_missing
+    ):
         return found.reason or "Lens cannot set up this folder"
     if found.repository.repository != "absent" or found.truncated:
         return "Lens could not establish that this folder has no .git; nothing may be concluded"
@@ -1330,51 +1367,84 @@ def _write_new(dir_fd: int, name: str, data: bytes) -> None:
         os.close(fd)
 
 
-_StageIdentity = tuple[int, int, "int | None"]
+@dataclass(frozen=True)
+class _Stage:
+    """Lens's own temporary sibling, pinned by a descriptor held from just after it was made.
+
+    While the descriptor is open the folder's inode cannot be reused, so
+    device and inode read through it identify the folder through
+    publication and clean-up, with or without a birth time.
+    """
+
+    name: str
+    fd: int
+    ident: tuple[int, int]
 
 
-def _make_sibling(home_fd: int) -> tuple[str, _StageIdentity]:
+def _make_stage(home: Path, home_fd: int) -> _Stage | str:
+    """A new temporary sibling, or the refusal: naming any folder made but not proved Lens's."""
     for _attempt in range(8):
         name = TEMPORARY_SIBLING_PREFIX + secrets.token_hex(8)
         try:
             os.mkdir(name, 0o777, dir_fd=home_fd)
         except FileExistsError:
             continue
-        fd = _open_dir_at(home_fd, name)
+        except OSError as exc:
+            return f"could not make a temporary folder: {exc.strerror}; nothing was written"
+        left = (
+            f"; it is left for a person to remove, since Lens cannot prove it is the folder it made; "
+            "nothing was published"
+        )
         try:
-            return name, _folder_identity(fd)
-        finally:
+            fd = _open_dir_at(home_fd, name)
+        except OSError as exc:
+            return f"Lens made {home / name} but could not open it ({exc.strerror})" + left
+        try:
+            held = _identity_of(os.fstat(fd))
+            named = os.stat(name, dir_fd=home_fd, follow_symlinks=False)
+        except OSError as exc:
             os.close(fd)
-    raise OSError(errno.EEXIST, "no free name for a temporary folder")
+            return f"Lens made {home / name} but could not read it ({exc.strerror})" + left
+        if not stat.S_ISDIR(named.st_mode) or _identity_of(named) != held:
+            os.close(fd)
+            return f"{home / name} changed right after Lens made it" + left
+        return _Stage(name=name, fd=fd, ident=held)
+    return "no free name for a temporary folder; nothing was written"
 
 
-def _remove_own(home_fd: int, name: str, ident: _StageIdentity) -> str:
-    """Remove the temporary folder this run made, and only if it is still that folder. Returns a note.
+def _remove_own(home_fd: int, stage: _Stage) -> str:
+    """Remove this run's own stage, only while its name still names the pinned folder. Returns a note.
 
-    "That folder" is its device, inode and birth time: a folder someone
-    deleted and made again under the same name is not Lens's, even with
-    the same inode.
+    The contents are removed through the held descriptor, so nothing
+    outside the pinned folder is touched; the folder itself is removed by
+    name only after one more identity check.
     """
+    def is_ours() -> bool | None:
+        try:
+            st = os.stat(stage.name, dir_fd=home_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return stat.S_ISDIR(st.st_mode) and _identity_of(st) == stage.ident
+
+    gone = f"; {stage.name} is no longer the folder Lens made and was left as it is"
     try:
-        fd = _open_dir_at(home_fd, name)
-    except FileNotFoundError:
-        return ""
+        ours = is_ours()
+        if ours is None:
+            return ""
+        if not ours:
+            return gone
+        with os.scandir(stage.fd) as entries:
+            names = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for entry_name, is_dir in names:
+            if is_dir:
+                shutil.rmtree(entry_name, dir_fd=stage.fd)
+            else:
+                os.unlink(entry_name, dir_fd=stage.fd)
+        if not is_ours():
+            return gone
+        os.rmdir(stage.name, dir_fd=home_fd)
     except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            return f"; {name} is no longer the folder Lens made and was left as it is"
-        return f"; Lens could not check its temporary folder {name}: {exc.strerror}"
-    try:
-        same = _folder_identity(fd) == ident
-    except OSError as exc:
-        return f"; Lens could not check its temporary folder {name}: {exc.strerror}"
-    finally:
-        os.close(fd)
-    if not same:
-        return f"; {name} is no longer the folder Lens made and was left as it is"
-    try:
-        shutil.rmtree(name, dir_fd=home_fd)
-    except OSError as exc:
-        return f"; Lens could not remove its temporary folder {name}: {exc.strerror}"
+        return f"; Lens could not remove its temporary folder {stage.name}: {exc.strerror}"
     return ""
 
 
@@ -1435,27 +1505,48 @@ def _approved_bytes(home_fd: int, rel: str, size: int, sha256: str, mode: str) -
     return data
 
 
+def _chunks(items: list[str]) -> list[list[str]]:
+    """Bounded argument lists: every git call stays far below the smallest argument limit."""
+    return [items[start:start + _ARGV_CHUNK] for start in range(0, len(items), _ARGV_CHUNK)]
+
+
 def _ignored_by_git(runner: GitRunner, sibling: Path, paths: list[str]) -> set[str]:
     """The person's own ignore rules, asked of git inside the temporary sibling (Lens's block included)."""
-    if not paths:
-        return set()
-    try:
-        out = runner.run("check-ignore", "--no-index", "--", *paths, git_dir=sibling)
-    except GitFailed as exc:
-        if exc.returncode == 1:  # nothing is ignored
-            return set()
-        raise
-    ignored = {line for line in out.decode("utf-8", "replace").splitlines() if line}
-    if not ignored <= set(paths):
-        raise _Abort("git named an ignored path Lens did not ask about; nothing was published")
+    ignored: set[str] = set()
+    for chunk in _chunks(paths):
+        try:
+            out = runner.run("check-ignore", "--no-index", "--", *chunk, git_dir=sibling)
+        except GitFailed as exc:
+            if exc.returncode == 1:  # nothing in this chunk is ignored
+                continue
+            raise
+        named = {line for line in out.decode("utf-8", "replace").splitlines() if line}
+        if not named <= set(chunk):
+            raise _Abort("git named an ignored path Lens did not ask about; nothing was published")
+        ignored |= named
     return ignored
+
+
+@dataclass(frozen=True)
+class _Baseline:
+    """What enrollment promised: the commit, its tree, its pages, and the receipt lines that record it."""
+
+    commit: str
+    tree: str
+    rows: list[tuple[str, str, str, str]]  # (path, mode, blob, sha256)
+    deferred: list[str]
+    receipt: list[dict[str, object]]
+
+
+def _receipt_lines(lines: list[dict[str, object]]) -> bytes:
+    return "".join(json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n" for line in lines).encode("utf-8")
 
 
 def _baseline(
     runner: GitRunner, home_fd: int, sibling: Path, sibling_fd: int, lens_fd: int,
-    pages: list[tuple[str, int, str, str]], repository_id: str,
-) -> str:
-    """One root commit of exactly the approved pages, and an index holding exactly those entries."""
+    pages: list[tuple[str, int, str, str]], deferred: list[str], repository_id: str,
+) -> _Baseline:
+    """One root commit of exactly the approved pages, an index holding exactly those entries, one receipt."""
     index = sibling / "lens" / _BUILD_INDEX
     runner.run("read-tree", "--empty", index_file=index, git_dir=sibling)
     rows: list[tuple[str, str, str, str]] = []
@@ -1466,109 +1557,183 @@ def _baseline(
             raise _Abort(f"git stored {rel} as {oid}, which is not the approved bytes; nothing was published")
         rows.append((rel, mode, oid, sha256))
     if rows:
-        entries = [word for rel, mode, oid, _sha in rows for word in ("--cacheinfo", f"{mode},{oid},{rel}")]
-        runner.run("update-index", "--add", *entries, index_file=index, git_dir=sibling)
+        entries = [f"{mode},{oid},{rel}" for rel, mode, oid, _sha in rows]
+        for chunk in _chunks(entries):
+            runner.run("update-index", "--add", *[word for entry in chunk for word in ("--cacheinfo", entry)],
+                       index_file=index, git_dir=sibling)
         # Entries made by object id carry no stat data, so plumbing would call every page modified.
         # The refresh reads the pages and records stat data only where the bytes match the entry.
         runner.run("update-index", "-q", "--refresh", index_file=index, git_dir=sibling)
     tree = _oid("write-tree", runner.run("write-tree", index_file=index, git_dir=sibling))
-    saved_at = int(time.time() * 1000)
-    message = "Baseline at enrollment\n\nLens-Source: baseline\nLens-Writer: unknown" + "".join(
-        f"\nLens-Path: {rel}" for rel, *_rest in rows
-    )
+    recorded_at = int(time.time() * 1000)
+    # Bounded whatever the number of pages; the page details are in the receipt.
+    message = f"Baseline at enrollment\n\nLens-Source: baseline\nLens-Writer: unknown\nLens-Pages: {len(rows)}"
     commit = _oid("commit-tree", runner.run(
-        "commit-tree", tree, "-m", message, git_dir=sibling, author=UNKNOWN_WRITER, author_time_ms=saved_at,
+        "commit-tree", tree, "-m", message, git_dir=sibling, author=UNKNOWN_WRITER, author_time_ms=recorded_at,
     ))
     runner.run("update-ref", "-m", "lens: baseline at enrollment", BRANCH_REF, commit, "0" * len(commit), git_dir=sibling)
     os.rename(_BUILD_INDEX, "index", src_dir_fd=lens_fd, dst_dir_fd=sibling_fd)
-    if rows:
-        ledger = "".join(
-            json.dumps(
-                {"repository": repository_id, "ref": BRANCH_REF, "commit": commit, "parent": None, "path": rel,
-                 "action_id": "enrollment", "seq": 0, "sha256": sha256, "mode": mode, "writer": "unknown",
-                 "saved_at": saved_at},
-                sort_keys=True, separators=(",", ":"),
-            ) + "\n"
-            for rel, mode, _oid_hex, sha256 in rows
-        )
-        _write_new(lens_fd, "ledger.jsonl", ledger.encode("utf-8"))
-    return commit
+    enrollment_id = secrets.token_hex(16)
+    receipt: list[dict[str, object]] = [{
+        "kind": "enrollment", "enrollment_id": enrollment_id, "repository": repository_id, "ref": BRANCH_REF,
+        "commit": commit, "parent": None, "tree": tree, "source": "baseline", "writer": "unknown",
+        "recorded_at": recorded_at, "pages": len(rows), "deferred": deferred,
+    }]
+    receipt += [
+        {"kind": "baseline_page", "enrollment_id": enrollment_id, "repository": repository_id, "commit": commit,
+         "path": rel, "mode": mode, "blob": oid, "sha256": sha256}
+        for rel, mode, oid, sha256 in rows
+    ]
+    _write_new(lens_fd, "ledger.jsonl", _receipt_lines(receipt))
+    return _Baseline(commit=commit, tree=tree, rows=rows, deferred=deferred, receipt=receipt)
 
 
-def _verify_stage(home_fd: int, name: str, ident: _StageIdentity, repository_id: str, with_index: bool) -> None:
-    """The temporary folder is still the one this run made, and holds what this run put there."""
-    st = _lstat_at(home_fd, name, name)
-    if st is None or not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident[:2]:
+def _split_records(out: bytes) -> list[tuple[str, str]]:
+    records = []
+    for record in out.split(b"\x00"):
+        if record:
+            meta, _tab, path = record.partition(b"\t")
+            records.append((meta.decode("ascii", "replace"), path.decode("utf-8", "replace")))
+    return records
+
+
+def _prove_stage(
+    runner: GitRunner, home: Path, home_fd: int, stage: _Stage, repository_id: str, baseline: _Baseline | None,
+) -> None:
+    """The stage holds exactly the promised result, read through the pinned folder and through git itself.
+
+    Set-up: HEAD names main, main is unborn, no index, no receipt.
+    Enrollment: HEAD names main, main is the baseline commit, whose tree,
+    parents and identities are the promised ones; the tree and the stage-0
+    index hold exactly the approved entries; every blob is present; the
+    receipt is exactly the one written. Anything else is incomplete.
+    """
+    def incomplete(what: str) -> _Abort:
+        return _Abort(f"the repository Lens prepared is incomplete ({what}); nothing was published")
+
+    named = _lstat_at(home_fd, stage.name, stage.name)
+    if named is None or not stat.S_ISDIR(named.st_mode) or _identity_of(named) != stage.ident:
         raise _Abort(R_STAGE)
-    sibling_fd = _open_dir_at(home_fd, name)
+    fd = stage.fd
+    config = _read_at(fd, "config", None, 64 * 1024, "config") or b""
+    if b"worktree" in config or not (_real_dir_at(fd, "objects") and _real_dir_at(fd, "refs")):
+        raise incomplete("its configuration or layout")
+    if _read_at(fd, "HEAD", None, 256, "HEAD") != f"ref: {BRANCH_REF}\n".encode():
+        raise incomplete("HEAD does not name main")
+    for folder, entries in (
+        ("lens", {"format": f"{FORMAT_MARKER} {repository_id}\n", "branch": f"{DEFAULT_BRANCH}\n"}),
+        ("info", {"exclude": EXCLUDE_BLOCK}),
+    ):
+        folder_fd = _open_dir_at(fd, folder)
+        try:
+            for entry, want in entries.items():
+                if _read_at(folder_fd, entry, None, 64 * 1024, entry) != want.encode():
+                    raise incomplete(f"{folder}/{entry}")
+        finally:
+            os.close(folder_fd)
+    sibling = home / stage.name
     try:
-        if _folder_identity(sibling_fd) != ident:
-            raise _Abort(R_STAGE)
-        config = _read_at(sibling_fd, "config", None, 64 * 1024, "config") or b""
-        if (
-            _read_at(sibling_fd, "HEAD", None, 256, "HEAD") != f"ref: {BRANCH_REF}\n".encode()
-            or b"worktree" in config
-            or not (_real_dir_at(sibling_fd, "objects") and _real_dir_at(sibling_fd, "refs"))
-            or (_lstat_at(sibling_fd, "index", "index") is not None) != with_index
-        ):
-            raise _Abort(R_STAGE)
-        for folder, entries in (
-            ("lens", {"format": f"{FORMAT_MARKER} {repository_id}\n", "branch": f"{DEFAULT_BRANCH}\n"}),
-            ("info", {"exclude": EXCLUDE_BLOCK}),
-        ):
-            folder_fd = _open_dir_at(sibling_fd, folder)
-            try:
-                for entry, want in entries.items():
-                    if _read_at(folder_fd, entry, None, 64 * 1024, entry) != want.encode():
-                        raise _Abort(R_STAGE)
-            finally:
-                os.close(folder_fd)
+        head = runner.run("symbolic-ref", "-q", "HEAD", git_dir=sibling).decode("utf-8", "replace").strip()
+    except GitFailed as exc:
+        raise incomplete("git does not read HEAD as a branch") from exc
+    if head != BRANCH_REF:
+        raise incomplete("HEAD does not name main")
+    lens_fd = _open_dir_at(fd, "lens")
+    try:
+        written = _read_at(lens_fd, "ledger.jsonl", None, 8 * 1024 * 1024, "lens/ledger.jsonl")
     finally:
-        os.close(sibling_fd)
+        os.close(lens_fd)
+    has_index = _lstat_at(fd, "index", "index") is not None
+    if baseline is None:
+        try:
+            runner.run("rev-parse", "--verify", "-q", BRANCH_REF, git_dir=sibling)
+        except GitFailed as exc:
+            if exc.returncode != 1:
+                raise
+        else:
+            raise incomplete("main is not unborn")
+        if has_index or written is not None or _lstat_at(fd, "packed-refs", "packed-refs") is not None:
+            raise incomplete("set-up holds an index, a receipt or packed refs")
+        return
+    if not has_index:
+        raise incomplete("no index")
+    try:
+        tip = runner.run("rev-parse", "--verify", "-q", BRANCH_REF, git_dir=sibling).decode("ascii", "replace").strip()
+        fields = runner.run(
+            "log", "--max-count=1", "--format=%T%x00%P%x00%an <%ae>%x00%cn <%ce>", baseline.commit, git_dir=sibling,
+        ).decode("utf-8", "replace").rstrip("\n").split("\x00")
+        listing = _split_records(runner.run("ls-tree", "-r", "-z", "--full-tree", baseline.tree, git_dir=sibling))
+        staged = _split_records(runner.run("ls-files", "-s", "-z", git_dir=sibling))
+    except GitFailed as exc:
+        raise incomplete(f"git could not read it back: {exc.detail}") from exc
+    if tip != baseline.commit:
+        raise incomplete("main is not the baseline commit")
+    if fields != [baseline.tree, "", f"{UNKNOWN_WRITER[0]} <{UNKNOWN_WRITER[1]}>", f"{LENS_COMMITTER[0]} <{LENS_COMMITTER[1]}>"]:
+        raise incomplete("the baseline commit's tree, parents or identities")
+    want = sorted((path, mode, oid) for path, mode, oid, _sha in baseline.rows)
+    tree_rows: list[tuple[str, str, str]] = []
+    for meta, path in listing:  # "<mode> <type> <object>"
+        mode, kind, oid = (meta.split(" ") + ["", "", ""])[:3]
+        if kind != "blob":
+            raise incomplete("the tree")
+        tree_rows.append((path, mode, oid))
+    if sorted(tree_rows) != want:
+        raise incomplete("the tree")
+    index_rows: list[tuple[str, str, str]] = []
+    for meta, path in staged:  # "<mode> <object> <stage>"
+        mode, oid, stage_number = (meta.split(" ") + ["", "", ""])[:3]
+        if stage_number != "0":
+            raise incomplete("the stage-0 index")
+        index_rows.append((path, mode, oid))
+    if sorted(index_rows) != want:
+        raise incomplete("the stage-0 index")
+    objects_fd = _open_dir_at(fd, "objects")
+    try:
+        for _path, _mode, oid in want:
+            if _lstat_at(objects_fd, f"{oid[:2]}/{oid[2:]}", "a page's object") is None:
+                raise incomplete("a page's object")
+    finally:
+        os.close(objects_fd)
+    if written != _receipt_lines(baseline.receipt):
+        raise incomplete("the enrollment receipt")
 
 
 def _build(
-    home: Path, home_fd: int, name: str, ident: _StageIdentity, runner: GitRunner,
-    found: Inventory, reviewed: _Reviewed, digest: str | None,
-) -> tuple[str | None, list[str], str]:
-    """Everything inside the temporary sibling: (baseline commit, deferred pages, repository id)."""
-    sibling = home / name
+    home: Path, home_fd: int, stage: _Stage, runner: GitRunner, found: Inventory, reviewed: _Reviewed,
+    digest: str | None,
+) -> tuple[_Baseline | None, str]:
+    """Everything inside the pinned temporary sibling: (the baseline, for enrollment; repository id)."""
+    sibling = home / stage.name
     runner.run("init", "-q", "--template=", git_dir=sibling)
-    sibling_fd = _open_dir_at(home_fd, name)
+    _drop_work_tree_setting(stage.fd)
+    runner.run("symbolic-ref", "HEAD", BRANCH_REF, git_dir=sibling)
+    repository_id = secrets.token_hex(16)
+    os.mkdir("lens", 0o777, dir_fd=stage.fd)
+    os.mkdir("info", 0o777, dir_fd=stage.fd)
+    lens_fd = _open_dir_at(stage.fd, "lens")
     try:
-        if _folder_identity(sibling_fd) != ident:
-            raise _Abort(R_STAGE)
-        _drop_work_tree_setting(sibling_fd)
-        runner.run("symbolic-ref", "HEAD", BRANCH_REF, git_dir=sibling)
-        repository_id = secrets.token_hex(16)
-        os.mkdir("lens", 0o777, dir_fd=sibling_fd)
-        os.mkdir("info", 0o777, dir_fd=sibling_fd)
-        lens_fd = _open_dir_at(sibling_fd, "lens")
+        _write_new(lens_fd, "format", f"{FORMAT_MARKER} {repository_id}\n".encode())
+        _write_new(lens_fd, "branch", f"{DEFAULT_BRANCH}\n".encode())
+        info_fd = _open_dir_at(stage.fd, "info")
         try:
-            _write_new(lens_fd, "format", f"{FORMAT_MARKER} {repository_id}\n".encode())
-            _write_new(lens_fd, "branch", f"{DEFAULT_BRANCH}\n".encode())
-            info_fd = _open_dir_at(sibling_fd, "info")
-            try:
-                _write_new(info_fd, "exclude", EXCLUDE_BLOCK.encode())
-            finally:
-                os.close(info_fd)
-            if digest is None:
-                return None, [], repository_id
-            ignored = _ignored_by_git(runner, sibling, [path for path, _size, _sha in found.tracked])
-            pages = [(path, size, sha, reviewed.modes[path]) for path, size, sha in found.tracked if path not in ignored]
-            commit = _baseline(runner, home_fd, sibling, sibling_fd, lens_fd, pages, repository_id)
-            return commit, sorted(ignored), repository_id
+            _write_new(info_fd, "exclude", EXCLUDE_BLOCK.encode())
         finally:
-            os.close(lens_fd)
+            os.close(info_fd)
+        if digest is None:
+            return None, repository_id
+        ignored = _ignored_by_git(runner, sibling, [path for path, _size, _sha in found.tracked])
+        pages = [(path, size, sha, reviewed.modes[path]) for path, size, sha in found.tracked if path not in ignored]
+        baseline = _baseline(runner, home_fd, sibling, stage.fd, lens_fd, pages, sorted(ignored), repository_id)
+        return baseline, repository_id
     finally:
-        os.close(sibling_fd)
+        os.close(lens_fd)
 
 
 def _before_publication(
-    home: Path, home_fd: int, name: str, ident: _StageIdentity, runner: GitRunner, digest: str | None,
-    repository_id: str,
+    home: Path, home_fd: int, name: str, stage: _Stage, runner: GitRunner, digest: str | None,
+    repository_id: str, baseline: _Baseline | None,
 ) -> None:
-    """The last look: the folder as reviewed (Lens's own stage left out), the stage intact, the home the same."""
+    """The last look: the folder as reviewed (this run's stage left out), the promised result, the same home."""
     if _lstat_at(home_fd, GIT_DIR, ".git") is not None:
         raise _Abort(R_APPEARED)
     again, reviewed = _inventory(home, runner, own_sibling=name)
@@ -1576,13 +1741,13 @@ def _before_publication(
         raise _Abort(R_APPEARED)
     if digest is not None and again.digest != digest:
         raise _Abort(f"{R_CHANGED}; nothing was published")
-    refusal = _refusal_for(again)
+    refusal = _refusal_for(again, reviewed, binds_approval=digest is not None)
     if refusal is not None:
         raise _Abort(f"{refusal}; nothing was published")
     held = _folder_identity(home_fd)
     if reviewed.home_identity != held:
         raise _Abort(R_REPLACED)
-    _verify_stage(home_fd, name, ident, repository_id, with_index=digest is not None)
+    _prove_stage(runner, home, home_fd, stage, repository_id, baseline)
     named, _linked, _problem = _open_home(home)  # the path, once more, without following a link
     if named is None:
         raise _Abort(R_REPLACED)
@@ -1609,7 +1774,7 @@ def _create(home: Path | str, runner: GitRunner, digest: str | None) -> tuple[st
 
     Only an Exception becomes a refusal. A process that dies (a
     BaseException) leaves its temporary folder for a person, and the home
-    lock goes with the process.
+    lock and the stage's descriptor go with the process.
     """
     home = Path(os.path.abspath(home))
     if not _runner_is_for(runner, home):
@@ -1631,31 +1796,47 @@ def _create(home: Path | str, runner: GitRunner, digest: str | None) -> tuple[st
             return f"could not take the project folder's lock: {exc.strerror}; nothing was written", None, []
         try:
             found, reviewed = _inventory(home, runner)
-            refusal = _refusal_for(found)
+            refusal = _refusal_for(found, reviewed, binds_approval=digest is not None)
             if refusal is not None:
                 return refusal, None, []
             if digest is not None and found.digest != digest:
                 return R_CHANGED, None, []
             if reviewed.home_identity != _folder_identity(home_dir.fd):
                 return R_REPLACED, None, []
-            name, ident = _make_sibling(home_dir.fd)
         except Exception as exc:  # nothing exists yet that could need removing
             detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc) or type(exc).__name__
             return f"set-up could not start: {detail}; nothing was written", None, []
+        made = _make_stage(home, home_dir.fd)
+        if isinstance(made, str):
+            return made, None, []
+        stage = made
         try:
-            commit, deferred, repository_id = _build(home, home_dir.fd, name, ident, runner, found, reviewed, digest)
-            _before_publication(home, home_dir.fd, name, ident, runner, digest, repository_id)
-            _publish(home_dir.fd, name)
-            return None, commit, deferred
-        except _Abort as exc:
-            reason = exc.reason
-        except (GitFailed, InspectionFailed) as exc:
-            reason = f"{exc}; nothing was published"
-        except OSError as exc:
-            reason = f"set-up failed: {exc.strerror or exc}; nothing was published"
-        except Exception as exc:  # every other failure is still an outcome, never a half-made repository
-            reason = f"set-up failed: {type(exc).__name__}: {exc}; nothing was published"
-        return reason + _remove_own(home_dir.fd, name, ident), None, []
+            try:
+                baseline, repository_id = _build(home, home_dir.fd, stage, runner, found, reviewed, digest)
+                _before_publication(home, home_dir.fd, stage.name, stage, runner, digest, repository_id, baseline)
+                _publish(home_dir.fd, stage.name)
+            except _Abort as exc:
+                reason = exc.reason
+            except (GitFailed, InspectionFailed) as exc:
+                reason = f"{exc}; nothing was published"
+            except OSError as exc:
+                reason = f"set-up failed: {exc.strerror or exc}; nothing was published"
+            except Exception as exc:  # every other failure is still an outcome, never a half-made repository
+                reason = f"set-up failed: {type(exc).__name__}: {exc}; nothing was published"
+            else:
+                try:
+                    published = _identity_of(os.stat(GIT_DIR, dir_fd=home_dir.fd, follow_symlinks=False))
+                except OSError:
+                    published = None
+                if published != stage.ident:
+                    return (
+                        "the folder that became .git is not the one Lens built; Lens leaves it as it is and "
+                        "records nothing", None, [],
+                    )
+                return None, baseline.commit if baseline else None, baseline.deferred if baseline else []
+            return reason + _remove_own(home_dir.fd, stage), None, []
+        finally:
+            os.close(stage.fd)
     finally:
         os.close(home_dir.fd)
 
@@ -1675,8 +1856,11 @@ def enroll(home: Path | str, *, digest: str, confirmed: bool, runner: GitRunner)
 
     Publishes, in one no-replace rename, a repository whose main holds one
     root commit of exactly the approved pages (source baseline, writer
-    unknown) and whose index holds exactly those entries. Pages ignored by
-    the person's own rules are left out and listed in `deferred`.
+    unknown), whose index holds exactly those entries, and whose ledger
+    holds one enrollment receipt for that commit. Pages ignored by the
+    person's own rules are left out and listed in `deferred`. Declined
+    before anything is built where no birth time can bind the approval to
+    the reviewed folders.
     """
     if confirmed is not True:
         return EnrollResult("refused", R_UNCONFIRMED, None, [])

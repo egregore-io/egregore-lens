@@ -666,25 +666,26 @@ def test_a_failure_never_removes_a_stage_that_is_no_longer_its_own(
     assert not os.path.lexists(home / fx.GIT_DIR)
 
 
-def test_a_stage_with_its_inode_but_another_birth_time_is_not_removed(home: Path) -> None:
-    """The comparison itself: a folder made again under the stage's name may reuse its inode, not its birth."""
-    name = ".git.lens-tmp-0123456789abcdef"
-    (home / name).mkdir()
-    (home / name / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
-    if not fx.reports_birth_time(home / name):
-        pytest.skip("this file system keeps no birth time")
+def test_a_stage_remade_under_its_name_is_never_removed_as_lens_s(home: Path) -> None:
+    """The stage is pinned by a descriptor held from just after it was made: its inode cannot be reused."""
     home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        stage_fd = os.open(home / name, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            dev, ino, born = nh._folder_identity(stage_fd)
-        finally:
-            os.close(stage_fd)
-        note = nh._remove_own(home_fd, name, (dev, ino, born + 1))
-        assert "no longer the folder Lens made" in note
-        assert (home / name / "someone-else.txt").exists()
-        assert nh._remove_own(home_fd, name, (dev, ino, born)) == ""
-        assert not os.path.lexists(home / name), "its own stage, and only that, is removed"
+        made = nh._make_stage(home, home_fd)
+        assert isinstance(made, nh._Stage), made
+        shutil.rmtree(home / made.name)  # someone deletes Lens's stage and makes a folder under its name
+        (home / made.name).mkdir()
+        (home / made.name / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
+        assert os.stat(home / made.name).st_ino != made.ident[1], "the held descriptor keeps the old inode taken"
+        assert "no longer the folder Lens made" in nh._remove_own(home_fd, made)
+        assert (home / made.name / "someone-else.txt").exists()
+        os.close(made.fd)
+        shutil.rmtree(home / made.name)
+        own = nh._make_stage(home, home_fd)
+        assert isinstance(own, nh._Stage)
+        (home / own.name / "objects").mkdir()
+        assert nh._remove_own(home_fd, own) == ""
+        assert not os.path.lexists(home / own.name), "its own stage, and only that, is removed"
+        os.close(own.fd)
     finally:
         os.close(home_fd)
 

@@ -170,6 +170,24 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 second pin revised after Bob's hold at aa05b964 (same
+  branch, not landed). Birth time: a `statx` failure is an inspection
+  failure, never "unsupported"; where no birth time is kept for the home
+  or a tracked folder, the inventory says so and enrollment is declined
+  before anything is built (set-up, which binds no approval, may
+  proceed). The stage is pinned by a descriptor held from just after it
+  is made; a stage that cannot be opened is named and left, never "nothing
+  was written". Before the rename Lens proves the promised result (HEAD,
+  `main`, the commit's tree, parents and identities, the tree and stage-0
+  index entries, the objects, the receipt; set-up: unborn, no index), and
+  after it that `.git` is the held folder. One enrollment receipt per
+  baseline commit (`kind` `enrollment`, `enrollment_id`, `recorded_at`,
+  `pages`, `deferred`), page lines as a supplement, no save keys; sections
+  1, 4, 11 and I5 aligned. The baseline message is bounded (`Lens-Pages`)
+  and path lists go to git in chunks of 256, so 2,000 pages with
+  128-character names enroll. Section 3 and I5 no longer promise an
+  unconditionally quiet `git status`.
+
 - 2026-11-24 — C45 second implementation pin, `set_up_new` and `enroll`
   (feature branch `feature/c45-setup-enroll-cp2-20261124`, not landed),
   on Bob's gate after he passed the inventory at 07df00f9. Section 4 gains

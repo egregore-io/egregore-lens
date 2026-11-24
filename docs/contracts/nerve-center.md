@@ -222,7 +222,29 @@ class HistoryDiff:
     removed: int
     truncated: bool
 
-class LedgerEntry:             # one line of .git/lens/ledger.jsonl, read back by ledger(home)
+class EnrollmentReceipt:       # kind "enrollment": exactly one per enrollment, also with zero pages
+    enrollment_id: str         # 32 hex; never a save's action id
+    repository: str
+    ref: str
+    commit: str                # the baseline commit
+    parent: None
+    tree: str
+    source: Literal["baseline"]
+    writer: Literal["unknown"]
+    recorded_at: int           # when Lens recorded the baseline; a baseline has no save time
+    pages: int                 # how many pages the commit holds
+    deferred: list[str]        # pages left out: ignored by git
+
+class BaselinePage:            # kind "baseline_page": one per committed page, a supplement to the receipt
+    enrollment_id: str
+    repository: str
+    commit: str
+    path: str
+    mode: str
+    blob: str
+    sha256: str
+
+class LedgerEntry:             # kind "save": one line of .git/lens/ledger.jsonl, read back by ledger(home)
     repository: str
     ref: str
     commit: str
@@ -312,7 +334,8 @@ version only when its path passes rules 1 to 5, its mode is `100644` or
   `HEAD`, and never rewrites a commit.
 - At set-up and enrollment only, Lens writes this block into
   `.git/info/exclude` (not a `.gitignore`), so `git status` stays quiet
-  about everything outside the tracking set:
+  about everything outside the tracking set that the block can express
+  (see the note after it):
 
   ```text
   # lens-nerve-center:begin
@@ -390,7 +413,7 @@ entries and reasons, the `.gitignore` files with SHA-256, and the absence of
 `.git` and of any leftover sibling. The baseline's writer is `unknown`,
 source `baseline`.
 
-**How it is built (second implementation pin).**
+**How it is built (second implementation pin, revised after Bob's hold at aa05b964).**
 
 - The approval is for one folder. The digest (schema
   `lens.nerve_history.inventory.v3`) also binds the home's absolute path,
@@ -398,16 +421,27 @@ source `baseline`.
   inode and birth time, and each page's mode, so an identical copy
   elsewhere, a replacement at the same path (also one deleted and rebuilt,
   which ext4 gives the same inode) or a changed executable bit voids it.
-  On a file system that keeps no birth time and reuses the inode, a folder
-  deleted and rebuilt with identical pages cannot be told apart. `confirmed` must be exactly
-  `True`. A refused, `unknown`, contradictory, truncated or failed
-  inspection authorises nothing.
+  `confirmed` must be exactly `True`. A refused, `unknown`, contradictory,
+  truncated or failed inspection authorises nothing.
+- Birth time unsupported is not a failure, and a failure is not
+  "unsupported". A `statx` error other than "no such call" or "not
+  supported" is an inspection failure: the inventory refuses. Where the
+  file system keeps no birth time for the home or a tracked folder, the
+  inventory refuses with that reason ("this file system keeps no birth
+  time for <folder>, ... Lens declines to enroll it"), and enrollment is
+  declined before anything is built: there is no proof that the folder
+  is the one reviewed. Set-up binds no approval and may proceed.
 - The home's exclusion is a non-blocking `flock` on the home folder's own
   descriptor (it writes nothing). The runner given must be for this home.
 - The no-replace call is probed before anything is built (`ENOSYS`:
   refused, nothing built). A file system that rejects the flag at
   publication (`EINVAL`) is refused the same way, after Lens removes its
   own sibling.
+- The sibling is opened right after it is made, and that descriptor is
+  held until the run ends: while it is open the folder's inode cannot be
+  reused, so its device and inode identify it through publication and
+  clean-up. If it cannot be opened, the result names the folder, says it
+  is left for a person, and stops; it never says nothing was written.
 - Inside the sibling: `init -q --template=` (no hooks, samples or
   template excludes); `core.worktree`, which git writes for a git dir
   outside `<home>/.git`, is dropped so the published repository is an
@@ -418,22 +452,32 @@ source `baseline`.
   its bytes, size and mode are the approved ones, hashes those bytes with
   `hash-object -w --no-filters --stdin` and checks the object id against
   the bytes, builds the index from object ids in `lens/`, refreshes its
-  stat data (entries never change), writes the tree, one root commit
-  (author `Unknown writer <unknown@lens.invalid>`, committer `Lens
-  <lens@lens.invalid>`, `Lens-Source: baseline`, `Lens-Writer: unknown`,
-  one `Lens-Path` per page), moves `main` to it from absent, moves the
-  index into place, and writes one ledger line per page (`action_id`
-  `enrollment`, `seq` 0).
+  stat data in that private index only (entries and bytes never change),
+  writes the tree, one root commit (author `Unknown writer
+  <unknown@lens.invalid>`, committer `Lens <lens@lens.invalid>`, a bounded
+  message: "Baseline at enrollment", `Lens-Source: baseline`,
+  `Lens-Writer: unknown`, `Lens-Pages: <count>`), moves `main` to it from
+  absent, moves the index into place, and writes the enrollment receipt
+  (section 11). Path lists go to git in bounded chunks (at most 256 paths
+  per call), so any accepted inventory fits the argument limits.
 - Just before the rename: no `.git` (else "something appeared at .git
   during set-up; nothing was published"); a fresh inventory, leaving out
   only this run's own sibling, with the same digest (set-up: still
-  enrollable); the sibling still the folder this run made, holding what it
-  put there; the home path still naming the locked folder. An edit after
-  this last look and before the rename is not prevented: the baseline
-  still holds the approved bytes, and git reports the page as modified.
+  enrollable); the home path still naming the locked folder; and proof of
+  the promised result, read through the held descriptor and through git
+  in the sibling. Set-up: HEAD names `main`, `main` is unborn, no index,
+  no receipt. Enrollment: HEAD names `main`, `main` is the baseline
+  commit, whose tree, parents (none) and identities are the promised ones;
+  the tree and the stage-0 index hold exactly the approved entries; every
+  page's object is present; the receipt is exactly the one written.
+  Anything less is incomplete and never published. An edit after this
+  last look and before the rename is not prevented: the baseline still
+  holds the approved bytes, and git reports the page as modified.
+- After the rename, `.git` must be the held folder; if it is not, the
+  result says so and Lens leaves what was published as it is.
 - A failure that is an `Exception` removes only this run's own sibling,
-  and only while it is still the folder this run made (device, inode and
-  birth time); a process that dies leaves it.
+  and only while its name still names the held folder (the contents are
+  removed through the held descriptor); a process that dies leaves it.
 
 **Failure model.** Before step 4 nothing is published: a process that dies
 leaves only the sibling, which is no one's repository. The inventory then
@@ -723,8 +767,11 @@ take no lock and never retry, recover or publish.
 - Allowed: set-up and enrollment (in the temporary sibling only): `init -q
   --template=`, `symbolic-ref HEAD refs/heads/main`, and the capture
   plumbing for the baseline, where one `update-index --add` may carry
-  several `--cacheinfo` page entries and `update-index -q --refresh` may
-  record stat data in the index being built; capture and finish:
+  several `--cacheinfo` page entries (at most 256 per call) and
+  `update-index -q --refresh` may record stat data in the index being
+  built, and Lens's proof of the result may read the sibling whole
+  (`ls-tree -r -z --full-tree <tree>`, `ls-files -s -z`, `log
+  --max-count=1 --format=... <commit>`); capture and finish:
   `hash-object -w --no-filters --stdin`,
   `read-tree`/`write-tree` (a Lens index file only), `update-index --add
   --cacheinfo` and `update-index --force-remove` (a Lens index file, one
@@ -784,7 +831,11 @@ take no lock and never retry, recover or publish.
   any commit not in Lens's ledger (`<its git author name> (claimed)`, or
   `unknown` when empty).
 
-Whether Lens made a commit, and its `saved_at`, come only from the ledger.
+Whether Lens made a commit comes only from the ledger: a save receipt
+(`kind` `save`, with its `action_id`, `seq` and `saved_at`) or the enrollment
+receipt (`kind` `enrollment`, keyed by `enrollment_id`, with `recorded_at`;
+a baseline has no save time, and its `baseline_page` lines are detail, not
+receipts). A save time comes only from a save receipt.
 Git authors, dates, messages and trailers (copied ones included), command
 names, file names and header fields are claims: never proof that Lens made
 a save, who wrote it or when; never a person, a C35 identity, a comment
@@ -830,8 +881,12 @@ and adds section 9's for the home's own `.git` only.
 - **I4** Set-up creates a plain repository with no commit and no index, only
   in the creation action.
 - **I5** Enrollment: a folder with no `.git` only; a confirmed action
-  matching a fresh inventory; baseline labelled `unknown`; `git status`
-  quiet after.
+  matching a fresh inventory of the same folder (declined where no birth
+  time can bind it); baseline labelled `unknown`, with one enrollment
+  receipt; `git status` shows nothing of the tracking set or of what the
+  block of section 3 can express (a `.md` failing rules 4, 6 or 7 may show
+  as untracked; Lens never changes user files or the ignore policy to
+  hide it).
 - **I6** An existing repository Lens did not create, a parent repository, a
   link on the way or a leftover sibling: refused, everything byte-identical;
   publication never replaces anything that appears at `.git`.
@@ -893,7 +948,11 @@ and `src/testing/fixtures/nerveCenter/tracking-set-cases.json`. Tests:
 (the set-up and enrollment gate Bob set after the inventory pin: independent
 git reads of tree and index, approval bound to the folder, a real second
 process holding the home lock, SIGKILL before and right after publication,
-the restricted runner against a poisoned caller) and
+the restricted runner against a poisoned caller; after his hold at aa05b964
+also birth time failed or unsupported, a stage that cannot be opened, the
+proof before the rename, one receipt per enrollment, the largest accepted
+enrollment), Bob's controls `test_cp2_review_local.py` and
+`test_cp2_identity.py`, and
 `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
 Each Python rule test is expected to fail only because its door does not

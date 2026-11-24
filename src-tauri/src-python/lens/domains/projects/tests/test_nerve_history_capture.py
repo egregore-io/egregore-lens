@@ -1154,3 +1154,84 @@ def test_a_partial_report_claims_only_what_the_index_proves(
     assert report.state == "partial" and report.commit == fx.branch_tip(home)
     assert "earlier version" not in report.reason, report.reason
     assert report.commit in report.reason and "not confirmed" in report.reason
+
+
+# --- Bob's hold at a6166f33 -----------------------------------------------------------------------
+
+
+def _drain_right_after_admission(monkeypatch: pytest.MonkeyPatch, home: Path, then: Any = None) -> list[Any]:
+    """Another publisher closes the entry the moment it is admitted, before its caller takes the exclusion."""
+    admit = nh._admit
+    closed: list[Any] = []
+
+    def drained(*args: Any, **kwargs: Any) -> Any:
+        result = admit(*args, **kwargs)
+        closed.extend(nh.capture_pending(home, runner=nh.GitRunner(home)))
+        if then is not None:
+            then()
+        return result
+
+    monkeypatch.setattr(nh, "_admit", drained)
+    return closed
+
+
+@pytest.mark.parametrize("after", ["nothing", "rewound", "git_unavailable"])
+def test_an_admitted_save_closed_by_another_publisher_is_resolved_by_one_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    home, _runner = enrolled_home(tmp_path)
+    baseline = fx.branch_tip(home)
+    origin = nh.GitRunner(home)
+    then = {
+        "nothing": None,
+        "rewound": lambda: fx.rewind_main(home, baseline),
+        "git_unavailable": lambda: setattr(origin, "git", None),
+    }[after]
+    closed = _drain_right_after_admission(monkeypatch, home, then)
+    result = host_save(home, PAGE, "# Plan A\n\nsaved once\n", "act-once", origin)
+    assert [o.state for o in closed] == ["recorded"]
+    if after == "nothing":
+        assert result == closed[0], "the original receipt"
+    elif after == "rewound":
+        assert result.state == "unknown" and "no longer on main" in result.reason, result
+    else:
+        assert result.state == "pending" and "cannot be checked" in result.reason, result
+    assert len(save_lines(home)) == 1 and names(home, "queue") == []
+
+
+def test_a_save_closed_before_the_exclusion_and_then_rewound_is_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    baseline = fx.branch_tip(home)
+    original = nh._exclusion
+
+    def late(repo: Any) -> Any:
+        monkeypatch.setattr(nh, "_exclusion", original)
+        nh.capture_pending(home, runner=runner)
+        fx.rewind_main(home, baseline)
+        return original(repo)
+
+    monkeypatch.setattr(nh, "_exclusion", late)
+    result = host_save(home, PAGE, "# Plan A\n\nchanged\n", "act-rewound", runner)
+    assert result.state == "unknown" and "no longer on main" in result.reason, result
+
+
+def test_the_private_index_is_changed_and_read_in_the_same_folder(tmp_path: Path) -> None:
+    home, runner = enrolled_home(tmp_path)
+    ops = home / fx.GIT_DIR / "lens" / "ops"
+    seen = [0]
+
+    def swap_ops(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == "update-index":
+            seen[0] += 1
+            if seen[0] == 2:  # the copy of git's index is about to get the page's row
+                ops.rename(ops.with_name("ops-moved"))
+                ops.mkdir()
+
+    outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-ops", fx.InterceptingRunner(runner, before=swap_ops))
+    assert seen[0] >= 2
+    assert outcome.state == "recorded", outcome
+    assert fx.index_rows(home, PAGE) == [("0", "100644", fx.blob_id_at(home, outcome.commit, PAGE))], (
+        "the published index carries the page's new row"
+    )

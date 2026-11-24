@@ -14,6 +14,7 @@ import type {
 } from "@/runtime/types/projects";
 import {
   createActionItem,
+  currentActionItemsDoor,
   createExtensionStorage,
   deleteActionItem,
   listActionItems,
@@ -282,9 +283,15 @@ async function runRefreshLoop(): Promise<void> {
 }
 
 async function readBackendOnce(): Promise<void> {
+  const owner = currentBoardOwner();
   const startedAtRevision = localRevision;
   const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
   const { items: next, failure } = await loadBackendItems();
+  // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
+  if (currentBoardOwner() !== owner) {
+    refreshRequested = true;
+    return;
+  }
   setReadFailure(failure);
   if (pendingPersists > 0) {
     refreshAfterPersists = true;
@@ -384,48 +391,98 @@ async function loadBackendItems(): Promise<{
 // cache only if no later write of the same item was cached first, so a late
 // answer to an older write never puts an older row back (its outcome is still
 // returned to its caller as it was).
-const itemWritesSent = new Map<string, number>();
-const itemWritesCached = new Map<string, number>();
+// Every awaited item reply is applied only by its OWNER (the runtime's
+// action-items door it was sent to, still current) and only when no later
+// write of the same item, to the same owner, was applied first.
+type BoardOwner = LensRuntimeContract["actionItems"];
+
+/** The door board reads and writes go to right now; null without a runtime. */
+export function currentBoardOwner(): BoardOwner | null {
+  try {
+    return currentActionItemsDoor();
+  } catch {
+    return null;
+  }
+}
+
+/** A reply that arrived after Lens switched runtime: committed there, never applied here. */
+export class OwnerRetiredError extends Error {
+  constructor(readonly committed: PersistedActionItem | null) {
+    super("Lens switched to another runtime while this was saving; it was not applied here.");
+  }
+}
+
+const writesSent = new WeakMap<object, Map<string, number>>();
+const writesApplied = new WeakMap<object, Map<string, number>>();
+
+function ledger(table: WeakMap<object, Map<string, number>>, owner: object): Map<string, number> {
+  let entries = table.get(owner);
+  if (!entries) {
+    entries = new Map();
+    table.set(owner, entries);
+  }
+  return entries;
+}
+
+/** The next write number of an item for an owner. */
+function sendWrite(owner: object, id: string): number {
+  const sent = ledger(writesSent, owner);
+  const order = (sent.get(id) ?? 0) + 1;
+  sent.set(id, order);
+  return order;
+}
+
+/** Apply a reply when its owner is current and no later write of the item was applied. */
+function applyReply(owner: object, id: string, order: number, reply: PersistedActionItem): boolean {
+  if (currentBoardOwner() !== owner) return false;
+  const applied = ledger(writesApplied, owner);
+  if (order <= (applied.get(id) ?? 0)) return false;
+  applied.set(id, order);
+  try {
+    applyPersistedItem(reply);
+  } catch (error) {
+    console.warn("Action Board could not cache a saved item.", error);
+  }
+  return true;
+}
 
 export async function updateActionBoardItem(
   id: string,
   patch: Partial<PersistedActionItem>,
 ): Promise<PersistedActionItem> {
-  const order = (itemWritesSent.get(id) ?? 0) + 1;
-  itemWritesSent.set(id, order);
+  const owner = currentBoardOwner();
+  if (!owner) return updateActionItem(id, patch);
+  const order = sendWrite(owner, id);
   beginPersist();
   try {
-    const updated = await updateActionItem(id, patch);
-    // The backend write succeeded; failing to cache it is not a failed write.
-    try {
-      if (order > (itemWritesCached.get(id) ?? 0)) {
-        itemWritesCached.set(id, order);
-        applyPersistedItem(updated);
-      }
-    } catch (error) {
-      console.warn("Action Board could not cache an updated item.", error);
-    }
+    const updated = await owner.update(id, patch);
+    // The backend write succeeded; applying it is the owner's and the newest write's alone.
+    applyReply(owner, id, order, updated);
     return updated;
   } finally {
     endPersist();
   }
 }
 
-/** Persist a whole board item through the store writer (see updateActionBoardItem). */
 /**
- * Create one item through the store's create door and cache what the store
- * answered (its served status, its alias). A refusal (an unknown column, an
- * existing id) rejects with the store's error and caches nothing.
+ * Create one item through the store's create door of `owner` (by default the
+ * current one) and cache what it answered (its served status, its alias). A
+ * refusal (an unknown column, an existing id) rejects with the store's error
+ * and caches nothing. A reply after the owner was retired is not applied
+ * (OwnerRetiredError carries what was committed there); a reply older than
+ * an already applied write of the same item never replaces it.
  */
-export async function createActionBoardItem(item: PersistedActionItem): Promise<PersistedActionItem> {
+export async function createActionBoardItem(
+  item: PersistedActionItem,
+  owner: BoardOwner | null = currentBoardOwner(),
+): Promise<PersistedActionItem> {
+  if (!owner) return createActionItem(item);
+  const order = sendWrite(owner, item.id);
   beginPersist();
   try {
-    const created = await createActionItem(item);
-    try {
-      applyPersistedItem(created);
-    } catch (error) {
-      console.warn("Action Board could not cache a created item.", error);
-    }
+    const created = await owner.create(item);
+    if (currentBoardOwner() !== owner) throw new OwnerRetiredError(created);
+    applyReply(owner, item.id, order, created);
     return created;
   } finally {
     endPersist();
@@ -447,9 +504,12 @@ export async function deleteActionBoardItem(
   id: string,
   options: { delete_threads?: boolean } = {},
 ): Promise<void> {
+  const owner = currentBoardOwner();
   beginPersist();
   try {
     await deleteActionItem(id, options);
+    // Only the owner it was sent to, still current, drops it from the cache.
+    if (currentBoardOwner() !== owner) return;
     try {
       localRevision += 1;
       writeCachedItems(readCachedItems().filter((item) => item.id !== id));

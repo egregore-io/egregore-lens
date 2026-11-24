@@ -20,7 +20,7 @@ import {
   type ProjectMeta,
   type RestoredMessage,
 } from "@/ui/extensions/host";
-import { createActionPatchesWithAssistant, createAssistantItems } from "./actionBoardAssistant";
+import { CaptureIncompleteError, createActionPatchesWithAssistant, createAssistantItems } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
   countedItems,
@@ -49,6 +49,7 @@ import {
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
   createActionBoardItem,
+  currentBoardOwner,
   saveActionBoardItem,
   updateActionBoardItem,
   usePersistentActionItems,
@@ -372,34 +373,58 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     [setItems],
   );
 
+  // The unresolved remainder of a capture that stopped part way (see createAssistantItems).
+  const pendingCapture = useRef<{ text: string; remaining: Partial<DraftAction>[] } | null>(null);
   const createActionsFromAssistant = useCallback(
     async (submittedText: string) => {
       const text = submittedText.trim();
       if (!text) return;
       setAssistantError(null);
       setAssistantRunning(true);
+      // The capture's owner (runtime) is taken first; the flow never writes,
+      // caches or opens anything for another one.
+      const owner = currentBoardOwner();
       try {
-        const patches = await createActionPatchesWithAssistant({
-          assistantMessages,
-          assistantSessionId,
-          filter,
-          projects,
-          text,
-        });
-        writeActionBoardAssistantSessionId(patches.sessionId);
-        setAssistantSessionId(patches.sessionId);
-        setAssistantMessages(patches.messages);
+        // A capture that stopped part way retries only its unresolved
+        // remainder (same text): the committed tickets are never created again.
+        const unresolved = pendingCapture.current?.text === text ? pendingCapture.current.remaining : null;
+        let actions = unresolved;
+        if (!actions) {
+          const patches = await createActionPatchesWithAssistant({
+            assistantMessages,
+            assistantSessionId,
+            filter,
+            projects,
+            text,
+          });
+          if (currentBoardOwner() !== owner) throw new Error("Lens switched runtime during the capture; nothing was created.");
+          writeActionBoardAssistantSessionId(patches.sessionId);
+          setAssistantSessionId(patches.sessionId);
+          setAssistantMessages(patches.messages);
+          actions = patches.actions;
+        }
         // Through the store's create door, not an optimistic row: the store
         // decides the status (an absent one is its project's start column) and
         // a refusal leaves no ticket, keeps the capture open and says why.
-        const created = await createAssistantItems(patches.actions, projectDefaults, createActionBoardItem);
+        const created = await createAssistantItems(actions, projectDefaults, createActionBoardItem);
+        pendingCapture.current = null;
+        if (currentBoardOwner() !== owner) return;
         if (created[0]) openActionDetail(created[0].id);
         setCaptureMode("idle");
       } catch (error) {
+        if (error instanceof CaptureIncompleteError) {
+          pendingCapture.current = error.remaining.length ? { text, remaining: error.remaining } : null;
+          const done = error.committed.length ? `${error.committed.length} created; ` : "";
+          if (currentBoardOwner() !== owner) return;
+          setAssistantError(`${done}${error.message}`);
+          setCaptureMode("aided");
+          return;
+        }
         const message =
           error instanceof Error
             ? error.message
             : "Action Board assistant failed.";
+        if (currentBoardOwner() !== owner) return;
         setAssistantError(message);
         setCaptureMode("aided");
       } finally {

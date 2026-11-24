@@ -24,6 +24,7 @@ import {
   type DraftAction,
 } from "./actionBoardModel";
 import { columnsFor, columnsState } from "./actionBoardColumns";
+import { OwnerRetiredError, currentBoardOwner } from "./actionBoardStore";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -393,31 +394,86 @@ function boardColumnsForPrompt(scope: string) {
 }
 
 /**
- * The assistant's tickets through the store's create door, one by one: an
- * absent status is sent empty (the store applies the project's own start
- * column), an explicit one exactly as written (no alias guessed here). A
- * refusal rejects with the store's own message; nothing refused is kept, and
- * the caller keeps the capture open with that message.
+ * A capture that stopped part way: `committed` were created (never created
+ * again: a retry of the same patches skips them), `remaining` were not, and
+ * the message is the store's own (or the runtime switch that stopped it).
+ */
+export class CaptureIncompleteError extends Error {
+  constructor(
+    message: string,
+    readonly committed: PersistedActionItem[],
+    readonly remaining: Partial<DraftAction>[],
+  ) {
+    super(message);
+  }
+}
+
+// What each patch became, and the id it was first sent with: a retry of the
+// same patch reuses both, so an accepted ticket is never created twice.
+const committedPatches = new WeakMap<object, PersistedActionItem>();
+const patchIds = new WeakMap<object, string>();
+
+type CreateDoor = (item: PersistedActionItem, owner?: ReturnType<typeof currentBoardOwner>) => Promise<PersistedActionItem>;
+
+/**
+ * The assistant's tickets through the store's create door, one by one, all
+ * to the OWNER current when the capture started: it stops before any further
+ * write once Lens switched runtime. An absent status is sent empty (the store
+ * applies the project's own start column), an explicit one exactly as
+ * written. A refusal or a switch rejects with CaptureIncompleteError, naming
+ * the committed prefix and the unresolved remainder; nothing refused is kept.
  */
 export async function createAssistantItems(
   patches: Partial<DraftAction>[],
   defaults: Partial<DraftAction>,
-  create: (item: PersistedActionItem) => Promise<PersistedActionItem>,
+  create: CreateDoor,
   now = Date.now(),
 ): Promise<PersistedActionItem[]> {
+  const owner = currentBoardOwner();
   const created: PersistedActionItem[] = [];
   for (const [index, patch] of patches.entries()) {
+    const done = committedPatches.get(patch);
+    if (done) {
+      created.push(done);
+      continue;
+    }
+    if (currentBoardOwner() !== owner) {
+      throw new CaptureIncompleteError(
+        `Lens switched runtime: ${created.length} of ${patches.length} created; the rest were not sent.`,
+        created,
+        patches.slice(index),
+      );
+    }
+    let id = patchIds.get(patch);
+    if (!id) {
+      id = `action-${now}-${index}`;
+      patchIds.set(patch, id);
+    }
     const item = {
       ...EMPTY_DRAFT,
       ...patch,
       ...defaults,
-      id: `action-${now}-${index}`,
+      id,
       title: patch.title?.trim() || "",
       source: patch.source ?? "lens",
       createdAt: now + index,
       updatedAt: now + index,
     } as PersistedActionItem;
-    created.push(await create({ ...item, status: patch.status ?? "" }));
+    try {
+      const result = await create({ ...item, status: patch.status ?? "" }, owner);
+      committedPatches.set(patch, result);
+      created.push(result);
+    } catch (error) {
+      if (error instanceof OwnerRetiredError) {
+        if (error.committed) committedPatches.set(patch, error.committed);
+        throw new CaptureIncompleteError(
+          `Lens switched runtime: ${created.length + (error.committed ? 1 : 0)} of ${patches.length} created there; the rest were not sent.`,
+          error.committed ? [...created, error.committed] : created,
+          patches.slice(index + 1),
+        );
+      }
+      throw new CaptureIncompleteError(error instanceof Error ? error.message : String(error), created, patches.slice(index));
+    }
   }
   return created;
 }

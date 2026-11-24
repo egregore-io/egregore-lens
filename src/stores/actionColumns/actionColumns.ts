@@ -76,6 +76,8 @@ type Entry = {
   shown: number;
   /** Writes sent and not answered: a read issued meanwhile may predate their commit. */
   writing: number;
+  /** A read dropped because it was issued during a write carried data: read again once writes settle. */
+  deferred: boolean;
 };
 
 const bySource = new WeakMap<ColumnsSource, Map<string, Entry>>();
@@ -98,7 +100,7 @@ function entryOf(source: ColumnsSource, scope: string): Entry {
   }
   let entry = scopes.get(scope);
   if (!entry) {
-    entry = { result: null, state: "pending", issued: 0, shown: 0, writing: 0 };
+    entry = { result: null, state: "pending", issued: 0, shown: 0, writing: 0, deferred: false };
     scopes.set(scope, entry);
   }
   return entry;
@@ -132,30 +134,50 @@ function publish(source: ColumnsSource, entry: Entry, ticket: number, result: Ac
 }
 
 /**
- * A read. Its answer shows unless a later operation's answer already does,
- * and never when a write was in flight when it was issued (it may predate
- * that commit). A failed read keeps the last answer for display but takes
- * its authority away: the state is unavailable (no administration).
+ * A read, ordered with every other operation on its entry:
+ * - its answer, success OR failure, shows only when no later operation's
+ *   answer already does (a newer failure keeps authority away from an older
+ *   late success; an older failure never takes it from a newer answer);
+ * - a read issued while a write was in flight may predate that commit: its
+ *   failure is ignored, its data is not shown but marks the entry to be read
+ *   again once the writes settle (an external change it carried is not lost,
+ *   whether the write is acknowledged or refused).
  */
 function read(source: ColumnsSource, scope: string) {
   const entry = entryOf(source, scope);
   const ticket = ++entry.issued;
   const duringWrite = entry.writing > 0;
-  source.listColumns(scope).then(
+  Promise.resolve(source.listColumns(scope)).then(
     (result) => {
-      if (duringWrite) return;
+      if (duringWrite) {
+        entry.deferred = true;
+        if (entry.writing === 0) settle(source, scope, entry);
+        return;
+      }
+      if (!result || !Array.isArray(result.columns)) return;
       publish(source, entry, ticket, result);
     },
     () => {
-      // An older failure never takes authority from a later answer already shown.
-      if (ticket < entry.shown) return;
+      if (duringWrite || ticket <= entry.shown) return;
+      entry.shown = ticket;
       entry.state = "unavailable";
       if (source === currentSource) changed();
     },
   );
 }
 
-/** A write: numbered when sent; its answer shows unless a later operation's answer already does. */
+/** When the last write settles, a deferred read is made again (fresh, after every commit). */
+function settle(source: ColumnsSource, scope: string, entry: Entry) {
+  if (entry.writing > 0 || !entry.deferred) return;
+  entry.deferred = false;
+  read(source, scope);
+}
+
+/**
+ * A write: numbered when sent; its answer shows unless a later operation's
+ * answer already does. A refused write changes nothing it would have shown
+ * and invents no authority; either way a read deferred by it is made again.
+ */
 function write(source: ColumnsSource, scope: string, pending: Promise<ActionColumnsResult>): Promise<ActionColumnsResult> {
   const entry = entryOf(source, scope);
   const ticket = ++entry.issued;
@@ -164,11 +186,12 @@ function write(source: ColumnsSource, scope: string, pending: Promise<ActionColu
     (result) => {
       entry.writing -= 1;
       publish(source, entry, ticket, result);
+      settle(source, scope, entry);
       return result;
     },
     (error: unknown) => {
-      // A refused write changes nothing that is shown.
       entry.writing -= 1;
+      settle(source, scope, entry);
       throw error;
     },
   );

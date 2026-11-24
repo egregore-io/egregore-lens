@@ -95,6 +95,8 @@ export const resolveProjectPlanComment: ProjectsRuntime["resolveComment"] = (...
   getLensRuntime().projects.resolveComment(...args);
 export const listActionItems: ActionItemsRuntime["list"] = (...args) =>
   getLensRuntime().actionItems.list(...args);
+/** The action-items door of the runtime installed now (the owner a board write goes to). */
+export const currentActionItemsDoor = (): ActionItemsRuntime => getLensRuntime().actionItems;
 export const createActionItem: ActionItemsRuntime["create"] = (...args) =>
   getLensRuntime().actionItems.create(...args);
 export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>

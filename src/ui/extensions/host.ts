@@ -35,6 +35,7 @@ export {
   resolveProjectPlanComment,
   writeProjectDashboardLayout,
   createActionItem,
+  currentActionItemsDoor,
   updateActionItem,
   deleteActionItem,
   type PersistedActionItem,

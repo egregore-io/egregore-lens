@@ -217,9 +217,12 @@ nothing enumerates other projects' columns for them.
   - A ticket whose column is unknown (not read, or unreadable) is shown
     "Unplaced", never as a built-in. A project board whose columns are
     unavailable says so and offers no administration.
-  - Operations are numbered when sent: an answer never replaces a later
+  - Operations are numbered when sent: an answer (success or failure) never replaces a later
     operation's answer, and a read issued while a write was in flight is
-    dropped (it may predate that commit). A refused write changes nothing.
+    not shown (it may predate that commit): its failure is ignored, and if it
+    carried data the scope is read again once the writes settle, so an
+    external change is not lost even when the write is refused. A refused
+    write changes nothing and invents no authority.
   - A failed refresh keeps the same runtime's last answer for display but
     takes its authority (state `unavailable`: no administration). A runtime
     without a columns door shows nothing of a former runtime.
@@ -244,6 +247,22 @@ nothing enumerates other projects' columns for them.
   Reopen go to its first done column and its start column. Rings and dots
   draw the column's kind. Counts read kinds: open or done, progress, the
   rail, the widget, the Projects dashboard and the concierge digest.
+- **Owner and generation on every awaited reply.**
+  - A board write goes to the action-items door of the runtime current when
+    it starts (its owner).
+  - The reply is applied only while that owner is still current, and only
+    when no later write of the same item, to the same owner, was applied
+    first. This covers create, update, delete and the item list read.
+  - A reply from a replaced runtime is never cached. Under a new owner the
+    list is read again.
+  - Column operations are ordered per runtime and scope (above).
+- **A capture is owned by its runtime.**
+  - An assistant capture writes only to the owner current when it started,
+    and stops before any further write once Lens switches.
+  - A capture that stops part way names its committed prefix. Resubmitting
+    the same text sends only the unresolved remainder, so an accepted ticket
+    is never created twice. Nothing is cached or opened for a retired
+    runtime.
 - **The assistant** is given each project's columns (id, name, kind). Its
   tickets go through the store's create door one by one:
   - an absent status is sent absent, so the store applies the project's own

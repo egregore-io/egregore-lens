@@ -389,6 +389,8 @@ function BrowserWebView({
   const [attempt, setAttempt] = useState(0);
   // The guest's current owned load (see `navigate`): a later request or a commit advances it.
   const requestRef = useRef(0);
+  // The main-frame address the guest is navigating to or on (did-start, redirect, commit).
+  const navigationRef = useRef<string | null>(null);
   const surfaceId = webviewKey(paneId ?? "browser", tab.id);
   // The guest's binding, fixed when this webview mounts: the page it opened
   // on and that page's scope. Later navigations (links, redirects, Back)
@@ -470,6 +472,10 @@ function BrowserWebView({
       };
       // -3 is an aborted load (a redirect or a newer navigation), not a failure.
       if (failure.isMainFrame === false || failure.errorCode === -3) return;
+      // A failure of an address the guest has since left (another navigation
+      // started, redirected or committed) is stale: never shown, never retried.
+      const current = navigationRef.current;
+      if (current && failure.validatedURL && failure.validatedURL !== current) return;
       setLoadFailure({
         reason: failure.errorDescription || `Error ${failure.errorCode ?? ""}`.trim(),
         url: failure.validatedURL || webview.getURL?.() || tab.source.url,
@@ -499,11 +505,26 @@ function BrowserWebView({
       });
       return true;
     };
-    const committed = () => {
+    // A main-frame page commit, full or in-page (pushState, a hash): every
+    // earlier owned load is retired, and it is now the guest's navigation.
+    const committed = (event: Event) => {
+      const page = event as Event & { url?: string; isMainFrame?: boolean };
+      if (page.isMainFrame === false) return;
       requestRef.current += 1;
+      if (page.url) navigationRef.current = page.url;
+    };
+    // The navigation the guest is on now (started, or redirected to): only a
+    // failure of that address is current.
+    const navigating = (event: Event) => {
+      const start = event as Event & { url?: string; isMainFrame?: boolean; isInPlace?: boolean };
+      if (start.isMainFrame === false || !start.url) return;
+      navigationRef.current = start.url;
     };
     navigators.set(surfaceId, navigate);
+    webview.addEventListener("did-start-navigation", navigating);
+    webview.addEventListener("did-redirect-navigation", navigating);
     webview.addEventListener("did-navigate", committed);
+    webview.addEventListener("did-navigate-in-page", committed);
     webview.addEventListener("did-navigate", commitNavigation);
     webview.addEventListener("did-navigate-in-page", commitNavigation);
     webview.addEventListener("page-title-updated", commitNavigation);
@@ -512,6 +533,9 @@ function BrowserWebView({
     return () => {
       if (navigators.get(surfaceId) === navigate) navigators.delete(surfaceId);
       unregisterBrowserWebview(surfaceId, webview);
+      webview.removeEventListener("did-start-navigation", navigating);
+      webview.removeEventListener("did-redirect-navigation", navigating);
+      webview.removeEventListener("did-navigate-in-page", committed);
       webview.removeEventListener("did-navigate", committed);
       webview.removeEventListener("did-navigate", commitNavigation);
       webview.removeEventListener("did-navigate-in-page", commitNavigation);

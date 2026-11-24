@@ -176,7 +176,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   separate contract, a Story 1 contract and fixtures first, later stories
   reviewed separately. The two existing C44 rows
   (interactive-chat-elements.md, project-workspace-links.md) keep their
-  number.
+  number. Its required fixtures (unrelated staged work, concurrent and
+  outside edits, missing git, busy git, save success with commit failure)
+  and expected-fail rule tests are in
+  `lens/domains/projects/tests/test_nerve_history_story1.py` and
+  `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
 - 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
   project's own Nerve Center folder belongs to that project whatever project

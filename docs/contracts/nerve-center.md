@@ -352,7 +352,8 @@ moved or deleted, `GIT_OPTIONAL_LOCKS=0`.
   HEAD refs/heads/history`; capture `hash-object -w --stdin`, `read-tree`,
   `update-index --add --cacheinfo`, `update-index --force-remove`,
   `write-tree`, `commit-tree`, `update-ref refs/heads/history <new> <old>`
-  (always with the old value), `rev-parse`, `log`; reads as in section 6.
+  (always with the old value, the all-zero id while the branch is unborn),
+  `rev-parse`, `log`; reads as in section 6.
   Anything else, and any `--work-tree` or `update-ref -d`, raises
   `ForbiddenGitCommand` before a process starts. Never: `add`, `commit`,
   `checkout`, `reset`, `stash`, `rm`, `mv`, `gc`, `prune`, `repack`,
@@ -496,20 +497,24 @@ and `src/testing/fixtures/nerveCenter/tracking-set-cases.json`. Tests:
 `src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_story1.py`
 and `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
-Each rule test is marked expected-fail (`pytest.mark.xfail(strict=True,
-raises=ModuleNotFoundError)`; vitest `it.fails`) only because its door does
-not exist yet. Any other failure is a real failure, and a test that starts
-passing fails the run until its mark is removed. The fixture self-tests and
-the C29 guard run green now.
+Each Python rule test is marked expected-fail only because its door does
+not exist yet (`pytest.mark.xfail(strict=True, raises=ModuleNotFoundError)`,
+and the test's import helper refuses any other missing module): any other
+failure is a real failure, and a test that starts passing fails the run
+until its mark is removed. The vitest tests use `it.fails`, which accepts
+any failure, so they only load the absent model and assert; when the model
+lands, `.fails` comes off and they must pass as written. The fixture
+self-tests and the C29 guard run green now (8 passed, 26 expected-fail;
+vitest 4 expected-fail).
 
 | Fixture Bob required | Test |
 |---|---|
-| unrelated staged work | `test_fixture_unrelated_staged_work_is_staged`, `test_enrollment_refuses_inside_another_repository_and_leaves_it_untouched` (I6), `test_capture_ignores_and_preserves_staged_work_in_the_history_repository` (I7) |
-| concurrent edits | `test_concurrent_captures_in_one_project_serialise_and_lose_nothing`, `test_moved_tip_is_rebuilt_on_not_overwritten` (I12) |
-| outside edits | `test_observer_records_one_settled_version_with_unknown_writer` (I13), `test_save_capture_records_published_bytes_not_later_disk_bytes` (I14) |
+| unrelated staged work | `test_fixture_unrelated_staged_work_is_staged`, `test_fixture_stray_history_index_is_staged`, `test_enrollment_refuses_inside_another_repository_and_leaves_it_untouched` (I6), `test_capture_ignores_and_preserves_staged_work_in_the_history_repository` (I7) |
+| concurrent edits | `test_fixture_runner_wrappers_fail_and_move_the_tip`, `test_concurrent_captures_in_one_project_serialise_and_lose_nothing`, `test_moved_tip_is_rebuilt_on_not_overwritten` (I12) |
+| outside edits | `test_fixture_outside_write_sets_its_time`, `test_observer_records_one_settled_version_with_unknown_writer` (I13), `test_save_capture_records_published_bytes_not_later_disk_bytes` (I14) |
 | missing git | `test_fixture_missing_git_hides_git`, `test_missing_git_keeps_the_page_and_the_capture_pending`, `test_history_read_without_git_claims_nothing` (I10) |
 | busy git (lock held) | `test_fixture_busy_lock_is_held`, `test_held_history_lock_leaves_capture_pending_and_the_lock_untouched` (I11) |
-| save success, commit failure | `test_commit_failure_keeps_the_saved_page_and_reports_capture_failed` (I8), `test_retry_after_failure_records_the_save_exactly_once` (I9) |
+| save success, commit failure | `test_fixture_runner_wrappers_fail_and_move_the_tip`, `test_commit_failure_keeps_the_saved_page_and_reports_capture_failed` (I8), `test_retry_after_failure_records_the_save_exactly_once` (I9), `test_capture_never_raises_for_history_failures` (I20) |
 
 The other rules: `test_fixture_tracking_cases_are_well_formed`,
 `test_tracking_set_tracks_only_pages_and_templates` (I1),

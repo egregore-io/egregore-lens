@@ -119,6 +119,8 @@ type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 
 /** An explicitly chosen agent is no longer linked: the draft waits for a new choice. */
 const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
+/** A click whose authority ended (comments refused, even if recovered, or the panel moved on) before it was sent. */
+const STALE_CLICK = "Comments became read-only or this panel moved on before this was sent: nothing was sent. Send again.";
 /** Several registered recipients: each comment names who it goes to (no group send by default). */
 const CHOOSE_SEVERAL = "Several agents are on this thread. Choose who this comment goes to.";
 /** Who the thread goes to could not be read: never "no one", so never a default. */
@@ -372,15 +374,13 @@ function CommentThreadsPanel({
   /** link id → thread recipient row, for the thread's registered recipients (sent through their rows). */
   const registeredOf = (entry: CommentThreadState | null): Record<string, string> =>
     entry ? Object.fromEntries(membersOf(entry).map((member) => [member.target.linkId, member.rowId])) : {};
-  // Suggestions (Bob 2026-11-24): an Add chip, bound to the exact linked
-  // identity, from authorised source data only: an agent that replied here
-  // (relay or reply door: "replied here"; a script reply only names someone:
-  // "suggested from reply name", never verified authorship), the recipients
-  // of the newest other thread here, and the agent of the last accepted send
-  // (both exact identities). A replier is stored by author id only (its
-  // gateway source is not recorded and is not rebuilt), so its chip keeps the
-  // exact identity it was first shown for in this panel: after a relink, a
-  // different source's namesake never gets a newly rendered chip. Missing,
+  // Suggestions (Bob 2026-11-24): an Add chip from source data: an agent
+  // whose reply names it (an UNVERIFIED match: "suggested from reply id" for
+  // a relay or reply-door author id, "suggested from reply name" for a script
+  // name; never "replied here"), the recipients of the newest other thread
+  // here, and the agent of the last accepted send (both exact identities).
+  // Each chip keeps the exact identity it was first shown for in this panel:
+  // replaced by a namesake (another source or agent), it disappears. Missing,
   // ambiguous (a namesake) or unlinked: no chip. A chip adds; it never sends.
   type Suggestion = { target: CommentDeliveryTarget; why: string };
   const suggestionsOf = (entry: CommentThreadState): Suggestion[] => {
@@ -392,22 +392,29 @@ function CommentThreadsPanel({
       found.set(target.linkId, { target, why });
     };
     const bindings = replierBindings.current.bound;
+    // Reply evidence is UNBOUND (Bob 2026-11-24: no relay-time binding): a
+    // reply names an author id (relay, reply door) or a name (script), never
+    // a proven identity. It is offered only as an explicitly unverified match
+    // ("suggested from reply id" or "… name", never "replied here"), with the
+    // destination's own avatar and source shown before Add. A chip keeps the
+    // exact identity it was first shown for: when that identity is replaced
+    // (a namesake on another source), the chip disappears and a deliberate
+    // new choice is needed from the project's current agents.
     for (const replier of entry.repliers) {
-      if (replier.via === "script") {
-        const named = targets.filter((target) => target.label === replier.authorId);
-        if (named.length === 1) offer(named[0], "suggested from reply name");
-        continue;
-      }
+      const script = replier.via === "script";
+      const why = script ? "suggested from reply name" : "suggested from reply id";
       const bindingKey = [entry.thread.id, replier.via, replier.authorId].join("\u0000");
       const bound = bindings.get(bindingKey);
       if (bound !== undefined) {
-        offer(targets.find((target) => identityKey(target.recipient) === bound), "replied here");
+        offer(targets.find((target) => identityKey(target.recipient) === bound), why);
         continue;
       }
-      const matches = targets.filter((target) => target.recipient.targetId === replier.authorId);
+      const matches = script
+        ? targets.filter((target) => target.label === replier.authorId)
+        : targets.filter((target) => target.recipient.targetId === replier.authorId);
       if (matches.length !== 1) continue;
       bindings.set(bindingKey, identityKey(matches[0]!.recipient));
-      offer(matches[0], "replied here");
+      offer(matches[0], why);
     }
     const other = state.threads.find((candidate) => candidate.thread.id !== entry.thread.id && candidate.membershipKnown);
     if (other) for (const member of membersOf(other)) offer(member.target, "on another thread here");
@@ -540,11 +547,14 @@ function CommentThreadsPanel({
             size="xs"
             className="lens-comments-suggestion"
             aria-label={`Add ${target.label} to thread (${why})`}
-            title={`${joinsThreadText(target.label)} (${why})`}
+            // The destination and its source, before Add (an unverified match names both).
+            title={`${joinsThreadText(target.label)} (${why}: ${target.label} at ${target.recipient.source})`}
+            data-source={target.recipient.source}
             onClick={() => addToThread(entry, target)}
           >
             <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            {/* The avatar of the exact identity (source and agent), so a namesake looks different. */}
+            <Identicon seed={identityKey(target.recipient)} className="lens-comments-avatar" />
             {marks ? null : <span>{target.label}</span>}
           </Button>
         )) : null}
@@ -646,12 +656,27 @@ function CommentThreadsPanel({
     const body = readCommentDraft(drafts, newKey);
     // The host's refusal as of this render: checked again at the moment of saving.
     if (!body.trim() || chosen === undefined || newThreadBlocked || checkingNew) return;
+    // The CLICK's authority, audience and owner, taken BEFORE any await (the
+    // host's preflight check included): after each await they are checked
+    // again, and a stale intent opens, appends, adds and sends nothing; the
+    // draft stays and a fresh click is needed.
+    const click = threads.captureClick();
+    const audience = chosen.map((target) => identityKey(target.recipient));
+    const ownerAtStart = owner;
+    const keyAtStart = newKey;
+    const stale = (): string | null => {
+      const now = latestRef.current;
+      if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return "";
+      if (!click || !click.live()) return STALE_CLICK;
+      // The exact targets chosen are still linked here, as those identities.
+      const linked = new Set(targetsRef.current.map((target) => identityKey(target.recipient)));
+      if (audience.some((key) => !linked.has(key))) return CHOOSE_AGAIN;
+      return null;
+    };
     if (checkBeforeNew) {
       // A fresh check of what the thread is about, before anything is written.
-      // Its answer counts only if the panel is still on the same owner and
-      // selection when it arrives; either way the draft stays until saved.
-      const ownerAtStart = owner;
-      const keyAtStart = newKey;
+      // Its answer counts only if the click still stands when it arrives;
+      // either way the draft stays until saved.
       setCheckingNew(true);
       let reason: string | null;
       try {
@@ -661,13 +686,16 @@ function CommentThreadsPanel({
       } finally {
         setCheckingNew(false);
       }
-      const now = latestRef.current;
-      if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return;
+      const why = stale();
+      if (why !== null) {
+        if (why) setNewRefusal({ key: keyAtStart, reason: why });
+        return;
+      }
       setNewRefusal(reason ? { key: keyAtStart, reason } : null);
       if (reason) return;
     }
     const intent = sendIntent.capture();
-    const result = await threads.startThread(body, chosen.length && delivery ? { targets: chosen, delivery } : undefined);
+    const result = await threads.startThread(body, chosen.length && delivery ? { targets: chosen, delivery } : undefined, click);
     sendIntent.settle(intent, result);
     if (compact && result.threadId) {
       const id = result.threadId;

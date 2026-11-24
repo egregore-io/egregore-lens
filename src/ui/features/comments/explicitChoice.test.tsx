@@ -164,7 +164,7 @@ describe("Bob's decisive sequence", () => {
 
     // 2. "Add bob to thread" sends nothing; after reload both are registered
     //    and there is no automatic group send.
-    fireEvent.click(await screen.findByRole("button", { name: "Add bob to thread (replied here)" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add bob to thread (suggested from reply id)" }));
     await waitFor(async () => expect(await members(th.id)).toEqual(["a_trisha", "a_bob"]));
     await flush();
     expect(host.send).not.toHaveBeenCalled();
@@ -250,10 +250,10 @@ describe("suggestions bind to the exact linked identity", () => {
     const host = delivery();
     const view = panel(host);
     await reply("TH-1", "Draft");
-    await screen.findByRole("button", { name: "Add bob to thread (replied here)" });
+    await screen.findByRole("button", { name: "Add bob to thread (suggested from reply id)" });
     const newSource = agent("other bob", BOB.recipient.targetId, "other-link", { source: "local-new-source" });
     view.rerender(<Bridge><CommentThreads subject={subject} delivery={{ ...host, targets: [TRISHA, newSource] }} presentation="discussion" marks /></Bridge>);
-    expect(screen.queryByRole("button", {name: "Add other bob to thread (replied here)"})?.getAttribute("aria-label") ?? null).toBeNull();
+    expect(screen.queryByRole("button", {name: "Add other bob to thread (suggested from reply id)"})?.getAttribute("aria-label") ?? null).toBeNull();
   });
   it("scratch: multiple registered even if only one linked still requires a choice", async () => {
     const th = await savedThread();
@@ -314,7 +314,7 @@ describe("suggestions bind to the exact linked identity", () => {
     const addsBefore = wire("comments.recipient_add").length;
     const view = panel(host);
     await reply("TH-1", "Hello");
-    const chip = await screen.findByRole("button", { name: "Add bob to thread (replied here)" });
+    const chip = await screen.findByRole("button", { name: "Add bob to thread (suggested from reply id)" });
     // Bob is unlinked; a namesake on another source is linked now.
     const namesake = agent("bob", "a_bob", "link-bob-2", { source: "http://127.0.0.1:4200" });
     view.rerender(

@@ -2859,101 +2859,91 @@ def test_send_boundary_records_sent_command_envelope_with_exact_client_command_i
 
 def test_observe_tail_marks_settled_only_after_end_for_text_and_reasoning() -> None:
     from lens_nexus_plugin.bridge_models import NexusObserveEvent
+    from lens_nexus_plugin.tests.test_observe_recorder import (
+        FakeRecorder,
+        _bound_reader,
+        _opaque_cursor,
+    )
 
+    # 1. Unbound / cursorless reader cannot prove source/boot/occurrence -> stays
+    #    unsettled even after END.
+    unbound_mutations: list[dict] = []
+    unbound = _reader(unbound_mutations)
+    for event in (
+        {"type": "TEXT_MESSAGE_START", "messageId": "u-text", "role": "assistant", "streamEventId": "1"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "u-text", "delta": "Unbound **text", "streamEventId": "2"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "u-text", "streamEventId": "3"},
+    ):
+        unbound._consume_message(json.dumps(event))
+    assert "settled" not in unbound.tail()[0]
+    assert all(
+        m.get("row", {}).get("settled") is not True
+        for m in unbound_mutations
+        if m.get("op") == "upsert"
+    )
+
+    # 2. Bound reader with matching cursor + epoch proves source, boot,
+    #    occurrence, and displayed version for both text and reasoning.
     mutations: list[dict] = []
-    reader = _reader(mutations)
+    reader = _bound_reader(FakeRecorder())
+    reader._separate_recording = True
+    reader._on_mutation = mutations.append
 
-    reader._consume_message(
-        json.dumps(
+    def stamped(seq: int, payload: dict) -> str:
+        return json.dumps(
             {
-                "type": "TEXT_MESSAGE_START",
-                "messageId": "m-text",
-                "role": "assistant",
-                "streamEventId": "1",
+                **payload,
+                "streamEventId": seq,
+                "cursor": _opaque_cursor("boot-A", seq),
+                "epoch": "boot-A",
+                "timestamp": 123,
             }
         )
-    )
-    reader._consume_message(
-        json.dumps(
-            {
-                "type": "TEXT_MESSAGE_CONTENT",
-                "messageId": "m-text",
-                "delta": "Streaming **text",
-                "streamEventId": "2",
-            }
-        )
-    )
-    reader._consume_message(
-        json.dumps(
-            {
-                "type": "REASONING_MESSAGE_START",
-                "messageId": "m-reason",
-                "role": "assistant",
-                "streamEventId": "3",
-            }
-        )
-    )
-    reader._consume_message(
-        json.dumps(
-            {
-                "type": "REASONING_MESSAGE_CONTENT",
-                "messageId": "m-reason",
-                "delta": "Streaming **thought",
-                "streamEventId": "4",
-            }
-        )
-    )
-    reader._consume_message(
-        json.dumps(
-            {
-                "type": "CUSTOM_NOTE",
-                "text": "Unqualified **note",
-                "streamEventId": "5",
-            }
-        )
-    )
 
-    midstream_tail = {row["id"]: row for row in reader.tail()}
-    assert "settled" not in midstream_tail["m-text"]
-    assert "settled" not in midstream_tail["m-reason"]
-    unqualified_id = next(key for key in midstream_tail if key.startswith("event:"))
-    assert "settled" not in midstream_tail[unqualified_id]
-    for row in midstream_tail.values():
+    reader._consume_message(stamped(1, {"type": "TEXT_MESSAGE_START", "messageId": "m-text", "role": "assistant"}))
+    reader._consume_message(stamped(2, {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-text", "delta": "Streaming **text"}))
+    reader._consume_message(stamped(3, {"type": "REASONING_MESSAGE_START", "messageId": "m-reason", "role": "assistant"}))
+    reader._consume_message(stamped(4, {"type": "REASONING_MESSAGE_CONTENT", "messageId": "m-reason", "delta": "Streaming **thought"}))
+    reader._consume_message(stamped(5, {"type": "CUSTOM_NOTE", "text": "Unqualified **note"}))
+
+    midstream_tail = reader.tail()
+    assert len(midstream_tail) == 3
+    for row in midstream_tail:
+        assert "settled" not in row
         dumped = NexusObserveEvent.model_validate(row).model_dump(by_alias=True)
         assert "settled" not in dumped
 
-    reader._consume_message(
-        json.dumps(
-            {
-                "type": "TEXT_MESSAGE_END",
-                "messageId": "m-text",
-                "streamEventId": "6",
-            }
-        )
-    )
+    # Legitimate END with streamEventId (mid-turn endOpenChannel) AND without
+    # streamEventId (turn_end closeRun bracket with monotonic cursor + epoch).
+    reader._consume_message(stamped(6, {"type": "TEXT_MESSAGE_END", "messageId": "m-text"}))
     reader._consume_message(
         json.dumps(
             {
                 "type": "REASONING_MESSAGE_END",
                 "messageId": "m-reason",
-                "streamEventId": "7",
+                "cursor": _opaque_cursor("boot-A", 7),
+                "epoch": "boot-A",
+                "timestamp": 123,
             }
         )
     )
 
-    settled_tail = {row["id"]: row for row in reader.tail()}
-    assert settled_tail["m-text"].get("settled") is True
-    assert settled_tail["m-reason"].get("settled") is True
-    assert "settled" not in settled_tail[unqualified_id]
+    settled_by_mid = {row.get("messageId") or row["id"]: row for row in reader.tail()}
+    assert settled_by_mid["m-text"].get("settled") is True
+    assert settled_by_mid["m-reason"].get("settled") is True
+    unqualified = next(row for row in reader.tail() if row["id"].startswith("event:"))
+    assert "settled" not in unqualified
     assert (
-        NexusObserveEvent.model_validate(settled_tail["m-text"]).model_dump(
-            by_alias=True
-        )["settled"]
+        NexusObserveEvent.model_validate(settled_by_mid["m-text"]).model_dump(by_alias=True)["settled"]
         is True
     )
     assert (
-        NexusObserveEvent.model_validate(settled_tail["m-reason"]).model_dump(
-            by_alias=True
-        )["settled"]
+        NexusObserveEvent.model_validate(settled_by_mid["m-reason"]).model_dump(by_alias=True)["settled"]
         is True
     )
+    attested_upserts = [
+        m["row"]
+        for m in mutations
+        if m.get("op") == "upsert" and m.get("row", {}).get("settled") is True
+    ]
+    assert {r["messageId"] for r in attested_upserts} == {"m-text", "m-reason"}

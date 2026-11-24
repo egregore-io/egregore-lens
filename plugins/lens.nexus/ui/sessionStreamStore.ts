@@ -256,8 +256,10 @@ export type NexusSessionStreamState = {
   commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
-  /** Exact rowRevision affirmatively settled via `op: "settle"`. Absence means
-   * settlement is unknown (e.g. mid-stream snapshot or unqualified upsert). */
+  /** Exact rowRevision affirmatively settled by an accepted attested final
+   * redraw (`upsert` with `row.settled === true` and a non-null `sourceSeq`)
+   * or an affirmatively attested warm tail `seed`. Absence means settlement is
+   * unknown (e.g. mid-stream snapshot, unqualified upsert, or unstamped settle). */
   settledRowRevisions: ReadonlyMap<string, number>;
   openRowIds: ReadonlySet<string>;
   revision: number;
@@ -639,7 +641,7 @@ export class NexusSessionStreamStore {
       rowRevisions.set(id, nextRev);
       if (row.tool?.status === "running") {
         openRowIds.add(id);
-      } else if (row.settled === true) {
+      } else if (row.settled === true && row.sourceSeq != null) {
         settledRowRevisions.set(id, nextRev);
       }
     }
@@ -687,10 +689,14 @@ export class NexusSessionStreamStore {
         }
       } else if (
         snapshot &&
+        sameLedger &&
         wasAffirmativelySettled &&
         !openRowIds.has(id) &&
-        sameCanonicalContent(row, snapshot) &&
-        snapshot.sourceSeq === row.sourceSeq
+        row.sourceSeq != null &&
+        snapshot.sourceSeq != null &&
+        snapshot.sourceSeq === row.sourceSeq &&
+        (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null) &&
+        sameCanonicalContent(row, snapshot)
       ) {
         const snapRev = rowRevisions.get(id);
         if (snapRev !== undefined) settledRowRevisions.set(id, snapRev);
@@ -1568,40 +1574,20 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "settle") {
-      const existing = mutation.rowId
-        ? current.rows.get(mutation.rowId)
-        : undefined;
-      if (existing && isSourceNewer(existing.sourceSeq, mutation.sourceSeq)) {
-        this.commit(mutation.session, {
-          ...current,
-          seenSourceEvents: commitSeen(),
-        });
-        return;
-      }
+      // Unstamped terminal / settle markers only close openRowIds; Markdown
+      // static settlement requires an accepted final redraw carrying its own
+      // exact-version attestation so a rejected older redraw can never settle
+      // a newer version currently on screen.
       let openRowIds: ReadonlySet<string> = current.openRowIds;
       if (mutation.rowId && current.openRowIds.has(mutation.rowId)) {
         const nextOpen = this.writableSet(current.openRowIds);
         nextOpen.delete(mutation.rowId);
         openRowIds = nextOpen;
       }
-      let settledRowRevisions: ReadonlyMap<string, number> =
-        current.settledRowRevisions;
-      if (mutation.rowId && existing) {
-        const rowRev = current.rowRevisions.get(mutation.rowId);
-        if (
-          rowRev !== undefined &&
-          settledRowRevisions.get(mutation.rowId) !== rowRev
-        ) {
-          const nextSettled = this.writableMap(current.settledRowRevisions);
-          nextSettled.set(mutation.rowId, rowRev);
-          settledRowRevisions = nextSettled;
-        }
-      }
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents: commitSeen(),
         openRowIds,
-        settledRowRevisions,
       });
       return;
     }
@@ -1632,19 +1618,32 @@ export class NexusSessionStreamStore {
       if (!previous || !isSourceNewer(previous.sourceSeq, incomingSourceSeq)) {
         // Upsert is an authoritative row snapshot, not a delta. Reconnect and
         // settled replays redraw incomplete rows by stable message/tool id.
+        const nextRev = current.revision + 1;
         rows.set(id, {
           ...mutation.row,
           sourceSeq: incomingSourceSeq,
         });
-        rowRevisions.set(id, current.revision + 1);
-        clearSettled(id);
-        if (
-          mutation.row.tool?.status === "running" ||
-          (Boolean(mutation.row.messageId) && mutation.row.text === "")
-        ) {
-          openRowIds.add(id);
-        } else if (mutation.row.tool) {
+        rowRevisions.set(id, nextRev);
+        const canAttestSettled =
+          mutation.row.settled === true &&
+          mutation.row.tool?.status !== "running" &&
+          incomingSourceSeq != null &&
+          !(Boolean(mutation.row.messageId) && mutation.row.text === "");
+        if (canAttestSettled) {
           openRowIds.delete(id);
+          const nextSettled = this.writableMap(settledRowRevisions);
+          nextSettled.set(id, nextRev);
+          settledRowRevisions = nextSettled;
+        } else {
+          clearSettled(id);
+          if (
+            mutation.row.tool?.status === "running" ||
+            (Boolean(mutation.row.messageId) && mutation.row.text === "")
+          ) {
+            openRowIds.add(id);
+          } else if (mutation.row.tool) {
+            openRowIds.delete(id);
+          }
         }
         artifactsChanged = Boolean(mutation.row.tool);
       }

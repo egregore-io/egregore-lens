@@ -41,6 +41,7 @@ import shutil
 import signal
 import subprocess
 import time
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1173,3 +1174,113 @@ def test_the_largest_accepted_enrollment_publishes_with_a_bounded_message(tmp_pa
     message = fx.message_of(home, result.baseline_commit)
     assert len(message.encode()) < 1024 and "Lens-Source: baseline" in message, "bounded; page details in the receipt"
     assert len([line for line in _ledger(home) if line.get("kind") == "baseline_page"]) == nh.MAX_INVENTORY_ENTRIES
+
+
+# --- Bob's hold at 9c95b30e: the last check reads the data, not the names --------------------------
+
+
+def _object_path(home: Path, stage: str, oid: str) -> Path:
+    return home / stage / "objects" / oid[:2] / oid[2:]
+
+
+def _damage_object(path: Path, how: str) -> None:
+    path.chmod(0o600)
+    if how == "truncated":
+        path.write_bytes(b"")
+    elif how == "removed":
+        path.unlink()
+    elif how == "other_blob":  # a well-formed blob object, with other bytes, under the approved name
+        other = b"not the approved bytes\n"
+        path.write_bytes(zlib.compress(b"blob %d\x00" % len(other) + other))
+    elif how == "not_a_blob":  # a well-formed object of another type under the approved name
+        body = b"0" * 0
+        path.write_bytes(zlib.compress(b"tree %d\x00" % len(body) + body))
+    else:  # pragma: no cover
+        raise ValueError(how)
+
+
+@pytest.mark.parametrize("how", ["truncated", "removed", "other_blob", "not_a_blob"])
+@pytest.mark.parametrize("which", ["first", "shared"])
+def test_every_approved_blob_is_read_back_as_a_blob_with_the_approved_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, which: str
+) -> None:
+    pages = {"docs/a.md": "same bytes\n", "plans/b.md": "same bytes\n", "reports/c.md": "other bytes\n"}
+    home = fx.make_home(tmp_path, pages=pages)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = nh._prove_stage
+
+    def damaged(runner_arg: Any, home_arg: Path, home_fd: int, stage: Any, repository_id: str, baseline: Any) -> Any:
+        rows = {path: oid for path, _mode, oid, _sha in baseline.rows}
+        oid = rows["docs/a.md"] if which == "shared" else rows["reports/c.md"]
+        _damage_object(_object_path(home_arg, stage.name, oid), how)
+        return before(runner_arg, home_arg, home_fd, stage, repository_id, baseline)
+
+    monkeypatch.setattr(nh, "_prove_stage", damaged)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=runner)
+    assert got.status == "refused" and "incomplete" in got.reason, got.reason
+    assert not os.path.lexists(home / fx.GIT_DIR) and fx.temporary_siblings(home) == []
+
+
+def test_a_shared_blob_is_valid_and_read_back_once(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path, pages={"docs/a.md": "same bytes\n", "plans/b.md": "same bytes\n"})
+    fx.make_executable(home, "plans/b.md")
+    spy = fx.InterceptingRunner(nh.GitRunner(home))
+    result = nh.enroll(home, digest=nh.inventory(home, runner=spy).digest, confirmed=True, runner=spy)
+    assert result.status == "enrolled", result.reason
+    tree = fx.tree_entries(home, result.baseline_commit)
+    assert tree["docs/a.md"][2] == tree["plans/b.md"][2] and (tree["docs/a.md"][0], tree["plans/b.md"][0]) == (
+        "100644", "100755",
+    )
+    reads = [args for sub, args in spy.calls if sub == "cat-file"]
+    assert reads == [("blob", tree["docs/a.md"][2])], "every distinct blob read back as a blob, once"
+
+
+@pytest.mark.parametrize("kind", ["directory", "dangling_link", "link_to_nothing_useful", "fifo", "empty_file"])
+def test_set_up_requires_the_receipt_to_be_truly_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    home = fx.make_home(tmp_path, pages={})
+    before = nh._prove_stage
+
+    def damaged(runner_arg: Any, home_arg: Path, home_fd: int, stage: Any, repository_id: str, baseline: Any) -> Any:
+        ledger = home_arg / stage.name / "lens" / "ledger.jsonl"
+        if kind == "directory":
+            ledger.mkdir()
+        elif kind == "dangling_link":
+            os.symlink(home_arg / "nowhere", ledger)
+        elif kind == "link_to_nothing_useful":
+            os.symlink("/dev/null", ledger)
+        elif kind == "fifo":
+            os.mkfifo(ledger)
+        else:
+            ledger.write_bytes(b"")
+        return before(runner_arg, home_arg, home_fd, stage, repository_id, baseline)
+
+    monkeypatch.setattr(nh, "_prove_stage", damaged)
+    got = nh.set_up_new(home, runner=nh.GitRunner(home))
+    assert got.status == "refused" and not os.path.lexists(home / fx.GIT_DIR), got
+    assert fx.temporary_siblings(home) == []
+
+
+@pytest.mark.parametrize("kind", ["link_to_exact_copy", "directory"])
+def test_enrollment_requires_the_exact_receipt_as_a_regular_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = nh._prove_stage
+
+    def damaged(runner_arg: Any, home_arg: Path, home_fd: int, stage: Any, repository_id: str, baseline: Any) -> Any:
+        ledger = home_arg / stage.name / "lens" / "ledger.jsonl"
+        copy = tmp_path / "receipt-copy.jsonl"
+        copy.write_bytes(ledger.read_bytes())
+        ledger.unlink()
+        if kind == "directory":
+            ledger.mkdir()
+        else:
+            os.symlink(copy, ledger)
+        return before(runner_arg, home_arg, home_fd, stage, repository_id, baseline)
+
+    monkeypatch.setattr(nh, "_prove_stage", damaged)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=runner)
+    assert got.status == "refused" and not os.path.lexists(home / fx.GIT_DIR), got

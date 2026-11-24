@@ -212,9 +212,18 @@ class CommentThreadsListArgs(BaseModel):
     threads_before: int | None = None
 
 
+class CommentLastSent(BaseModel):
+    """The agent of the newest accepted comment send (any thread): a suggestion only."""
+
+    recipient: CommentRecipientIdentity
+    label: str = ""
+    sent_at: int
+
+
 class CommentThreadsListResult(BaseModel):
     threads: list[CommentThreadPage] = []
     threads_before: int | None = None
+    last_sent: CommentLastSent | None = None
 
 
 class CommentTaskSummariesArgs(BaseModel):
@@ -308,9 +317,25 @@ class CommentRecipientsListArgs(BaseModel):
     include_removed: bool = False
 
 
+class CommentReplier(BaseModel):
+    """An agent that replied on a thread: a SUGGESTION source only (the
+    explicit-choice cut, Bob 2026-11-24). No identity is bound here and a
+    reply never makes its author a recipient."""
+
+    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
+    #: or ``local_script`` (a name given to the board script).
+    source: str
+    author_id: str
+    author_label: str = ""
+    #: The newest reply of this author and way of arriving (epoch ms).
+    last_reply_at: int
+
+
 class CommentRecipientsListResult(BaseModel):
     thread_id: str
     recipients: list[CommentThreadRecipient] = []
+    #: Who replied on the thread, newest first (at most 32, over its newest 500 agent replies).
+    repliers: list[CommentReplier] = []
 
 
 class CommentRecipientAddArgs(BaseModel):

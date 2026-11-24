@@ -63,6 +63,7 @@ from lens.schemas import (
     CommentEntryAppendArgs,
     CommentEntryPreview,
     CommentEntryRecipient,
+    CommentLastSent,
     CommentReceipt,
     CommentReceiptArgs,
     CommentRecipientAddArgs,
@@ -70,6 +71,7 @@ from lens.schemas import (
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentReplier,
     CommentRelayRef,
     CommentTaskSummariesArgs,
     CommentThread,
@@ -576,9 +578,11 @@ async def comment_threads_list_impl(
         for thread in threads:
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
             pages.append(CommentThreadPage(thread=thread, entries=entries, entries_before=entries_before))
+        last_sent = _last_sent(conn)
     return CommentThreadsListResult(
         threads=pages,
         threads_before=int(threads[-1].ref[3:]) if more and threads else None,
+        last_sent=last_sent,
     )
 
 
@@ -612,9 +616,62 @@ async def comment_recipients_list_impl(
             """,
             (thread_id, 1 if body.include_removed else 0),
         ).fetchall()
+        repliers = _repliers(conn, thread_id)
     return CommentRecipientsListResult(
-        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows]
+        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows], repliers=repliers,
     )
+
+
+#: At most this many of a thread's newest agent replies are read for its repliers.
+_REPLIER_ROWS_MAX = 500
+
+
+def _repliers(conn: Any, thread_id: str) -> list[CommentReplier]:
+    """Who replied on the thread, one per way of arriving and stored author id,
+    with the newest time and label of its own replies; newest first. A
+    SUGGESTION source only (Bob 2026-11-24): nothing here binds an identity,
+    and no reply makes its author a recipient. A script row is a relay row
+    under the script's provider whose message id is its own entry id."""
+    rows = conn.execute(
+        """
+        SELECT id, source, relay_provider_id, relay_message_id, author_id, author_label, created_at
+        FROM comment_entries
+        WHERE thread_id = ? AND author_type = 'agent' AND author_id IS NOT NULL AND author_id <> ''
+        ORDER BY created_at DESC, number DESC
+        LIMIT ?
+        """,
+        (thread_id, _REPLIER_ROWS_MAX),
+    ).fetchall()
+    groups: dict[tuple[str, str], CommentReplier] = {}
+    for entry_id, source, provider, message_id, author_id, label, created_at in rows:
+        how = "local_script" if source == "relay" and provider == SCRIPT_PROVIDER_ID and message_id == entry_id else str(source)
+        key = (how, str(author_id))
+        if key in groups:
+            continue
+        groups[key] = CommentReplier(source=how, author_id=str(author_id), author_label=str(label or ""),
+                                     last_reply_at=_project_ms(created_at))
+        if len(groups) >= _ACTIVE_RECIPIENTS_MAX:
+            break
+    return list(groups.values())
+
+
+def _last_sent(conn: Any) -> CommentLastSent | None:
+    """The newest snapshot recipient whose send the bus accepted (any thread): a suggestion only."""
+    row = conn.execute(
+        """
+        SELECT s.project_id, s.kind, s.source, s.target_id, s.label, r.recorded_at
+        FROM comment_entry_receipts r
+        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+        WHERE r.state = 'accepted_by_bus'
+        ORDER BY r.recorded_at DESC, r.rowid DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return None
+    project_id, kind, source, target_id, label, sent_at = row
+    return CommentLastSent(recipient=_identity(project_id, kind, source, target_id), label=str(label or ""),
+                           sent_at=_project_ms(sent_at))
 
 
 # ---------------------------------------------------------------------------

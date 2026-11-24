@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
-import { useFileEditing } from "./useFileEditing";
+import { useFileEditing, type FileEditBinding } from "./useFileEditing";
 
 const file = {
   binary: false,
@@ -15,24 +15,52 @@ const file = {
   ...({ [["trunca", "ted"].join("")]: false } as object),
 } as WorkspaceFileReadResult;
 
+function sessionBinding(target: WorkspaceFileReadResult, sessionId = "session-1"): FileEditBinding {
+  return {
+    writer: "session",
+    path: target.path,
+    sessionId,
+    baseContents: target.contents,
+  };
+}
+
+function workspaceBinding(target: WorkspaceFileReadResult, baseContents = target.contents): FileEditBinding {
+  return {
+    writer: "workspace",
+    path: target.path,
+    grantId: `grant:${target.path}`,
+    baseContents,
+  };
+}
+
+const openAsSession = () => vi.fn(async (target: WorkspaceFileReadResult) => sessionBinding(target));
+const openAsWorkspace = () => vi.fn(async (target: WorkspaceFileReadResult) => workspaceBinding(target));
+
+async function begin(result: { current: { begin: () => Promise<void> } }) {
+  await act(async () => {
+    await result.current.begin();
+  });
+}
+
+async function confirm(result: { current: { confirmSave: () => Promise<void> } }) {
+  await act(async () => {
+    await result.current.confirmSave();
+  });
+}
+
 describe("useFileEditing", () => {
-  it("keeps the draft local and saves one confirmed file.edit lifecycle", async () => {
+  it("keeps the draft local and saves one confirmed file.edit lifecycle on the session writer", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
-    const saveFile = vi.fn(async (_path, contents) => ({
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
       ...file,
       contents,
     }));
     const { result } = renderHook(() =>
-      useFileEditing({
-        canEdit: true,
-        file,
-        saveFile,
-        sessionId: "session-1",
-      }),
+      useFileEditing({ canEdit: true, file, openEdit: openAsSession(), saveFile }),
     );
 
-    act(() => result.current.begin());
+    await begin(result);
     act(() => result.current.setDraft("const value = 2;"));
     expect(saveFile).not.toHaveBeenCalled();
     expect(facts.map((fact) => fact.phase)).toEqual(["intent"]);
@@ -41,14 +69,11 @@ describe("useFileEditing", () => {
     expect(result.current.confirmingSave).toBe(true);
     expect(saveFile).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await result.current.confirmSave();
-    });
+    await confirm(result);
 
     expect(saveFile).toHaveBeenCalledWith(
-      "/repo/value.ts",
+      sessionBinding(file),
       "const value = 2;",
-      "const value = 1;",
       expect.any(String),
     );
     expect(facts.map((fact) => fact.phase)).toEqual([
@@ -58,20 +83,84 @@ describe("useFileEditing", () => {
     ]);
     expect(new Set(facts.map((fact) => fact.action_id)).size).toBe(1);
     expect(facts.every((fact) => fact.action === "file.edit")).toBe(true);
+    expect(facts.every((fact) => fact.session_id === "session-1")).toBe(true);
+    expect(facts.every((fact) => fact.details?.mode === "session")).toBe(true);
     expect(JSON.stringify(facts)).not.toContain("const value");
     expect(result.current.editing).toBe(false);
     unsubscribe();
   });
 
-  it("discards a local draft without mutating the file", () => {
+  it("a workspace save emits the same bounded lifecycle with no session identity", async () => {
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({
+      ...file,
+      contents,
+    }));
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file,
+        openEdit: openAsWorkspace(),
+        saveFile,
+      }),
+    );
+
+    await begin(result);
+    act(() => result.current.setDraft("const value = 7;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(facts.map((fact) => fact.phase)).toEqual(["intent", "started", "succeeded"]);
+    expect(facts.some((fact) => "session_id" in fact)).toBe(false);
+    expect(facts.every((fact) => fact.details?.mode === "workspace")).toBe(true);
+    unsubscribe();
+  });
+
+  it("enters edit mode on the exact text the door opened, not the lossy preview", async () => {
+    const saveFile = vi.fn();
+    const openEdit = vi.fn(async (target: WorkspaceFileReadResult) =>
+      workspaceBinding(target, "const value = 1;\r\n"),
+    );
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit, saveFile }),
+    );
+
+    await begin(result);
+    expect(openEdit).toHaveBeenCalledWith(file);
+    expect(result.current.editing).toBe(true);
+    expect(result.current.draft).toBe("const value = 1;\r\n");
+    expect(result.current.dirty).toBe(false);
+  });
+
+  it("a declined open leaves edit mode off and says why", async () => {
+    const saveFile = vi.fn();
+    const openEdit = vi.fn(async () => {
+      throw new Error("Only UTF-8 text files can be edited here.");
+    });
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit, saveFile }),
+    );
+
+    await begin(result);
+    expect(result.current.editing).toBe(false);
+    expect(result.current.hasPendingEdit).toBe(false);
+    expect(result.current.openError).toBe(
+      "Can't edit value.ts here. Only UTF-8 text files can be edited here.",
+    );
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it("discards a local draft without mutating the file", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
     const saveFile = vi.fn();
     const { result } = renderHook(() =>
-      useFileEditing({ canEdit: true, file, saveFile, sessionId: "session-1" }),
+      useFileEditing({ canEdit: true, file, openEdit: openAsSession(), saveFile }),
     );
 
-    act(() => result.current.begin());
+    await begin(result);
     act(() => result.current.setDraft("discard me"));
     act(() => result.current.cancel());
 
@@ -81,31 +170,27 @@ describe("useFileEditing", () => {
     unsubscribe();
   });
 
-  it("retains the draft when the confirmed mutation fails", async () => {
+  it("retains the draft when the confirmed mutation fails and retries on the same binding", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
     const saveFile = vi.fn(async () => {
       throw new Error("disk conflict");
     });
     const { result } = renderHook(() =>
-      useFileEditing({ canEdit: true, file, saveFile, sessionId: "session-1" }),
+      useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), saveFile }),
     );
 
-    act(() => result.current.begin());
+    await begin(result);
     act(() => result.current.setDraft("const value = 3;"));
     act(() => result.current.requestSave());
-    await act(async () => {
-      await result.current.confirmSave();
-    });
+    await confirm(result);
 
     await waitFor(() => expect(result.current.error).toContain("disk conflict"));
     expect(result.current.editing).toBe(true);
     expect(result.current.draft).toBe("const value = 3;");
 
     act(() => result.current.requestSave());
-    await act(async () => {
-      await result.current.confirmSave();
-    });
+    await confirm(result);
     const attempts = facts.reduce<Record<string, string[]>>((byId, fact) => {
       (byId[fact.action_id] ??= []).push(fact.phase);
       return byId;
@@ -114,12 +199,43 @@ describe("useFileEditing", () => {
       ["intent", "started", "failed"],
       ["intent", "started", "failed"],
     ]);
+    // Never another writer: both attempts used the binding chosen at begin.
+    expect(saveFile.mock.calls.map((call) => call[0])).toEqual([
+      workspaceBinding(file),
+      workspaceBinding(file),
+    ]);
     unsubscribe();
   });
 
+  it("a double confirmation saves once", async () => {
+    let finish: (value: WorkspaceFileReadResult) => void = () => {};
+    const saveFile = vi.fn(
+      () => new Promise<WorkspaceFileReadResult>((resolve) => { finish = resolve; }),
+    );
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), saveFile }),
+    );
+
+    await begin(result);
+    act(() => result.current.setDraft("const value = 8;"));
+    act(() => result.current.requestSave());
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.confirmSave();
+      second = result.current.confirmSave();
+    });
+    await act(async () => {
+      finish({ ...file, contents: "const value = 8;" });
+      await Promise.all([first, second]);
+    });
+
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(result.current.editing).toBe(false);
+  });
+
   it("says in a plain sentence that the chat's agent is not running and keeps the draft", async () => {
-    // The exact failure the owner hit: the Files pane is bound to a session
-    // whose file_manager state loads, but the session has no live agent.
+    // The exact failure the owner hit before the workspace route existed.
     const saveFile = vi.fn(async () => {
       throw new Error(
         "Error invoking remote method 'lens:invoke': Error: scaffolds.invoke_scaffold: no live agent for session '430733e419734156abab6d0e17c5e0b0'; send a message first",
@@ -129,17 +245,17 @@ describe("useFileEditing", () => {
       useFileEditing({
         canEdit: true,
         file,
+        openEdit: vi.fn(async (target: WorkspaceFileReadResult) =>
+          sessionBinding(target, "430733e419734156abab6d0e17c5e0b0"),
+        ),
         saveFile,
-        sessionId: "430733e419734156abab6d0e17c5e0b0",
       }),
     );
 
-    act(() => result.current.begin());
+    await begin(result);
     act(() => result.current.setDraft("const value = 4;"));
     act(() => result.current.requestSave());
-    await act(async () => {
-      await result.current.confirmSave();
-    });
+    await confirm(result);
 
     await waitFor(() =>
       expect(result.current.error).toBe(
@@ -159,15 +275,13 @@ describe("useFileEditing", () => {
       );
     });
     const { result } = renderHook(() =>
-      useFileEditing({ canEdit: true, file, saveFile, sessionId: "session-1" }),
+      useFileEditing({ canEdit: true, file, openEdit: openAsSession(), saveFile }),
     );
 
-    act(() => result.current.begin());
+    await begin(result);
     act(() => result.current.setDraft("const value = 5;"));
     act(() => result.current.requestSave());
-    await act(async () => {
-      await result.current.confirmSave();
-    });
+    await confirm(result);
 
     await waitFor(() =>
       expect(result.current.error).toBe(
@@ -177,21 +291,22 @@ describe("useFileEditing", () => {
     expect(result.current.draft).toBe("const value = 5;");
   });
 
-  it("keeps an unsaved draft when another file is selected and restores it on return", () => {
+  it("keeps an unsaved draft when another file is selected and restores it on return", async () => {
     const otherFile = { ...file, path: "/repo/other.ts", contents: "other" };
     const saveFile = vi.fn();
+    const openEdit = openAsWorkspace();
     const view = renderHook(
       ({ selectedFile }) =>
         useFileEditing({
           canEdit: true,
           file: selectedFile,
+          openEdit,
           saveFile,
-          sessionId: "session-1",
         }),
       { initialProps: { selectedFile: file } },
     );
 
-    act(() => view.result.current.begin());
+    await begin(view.result);
     act(() => view.result.current.setDraft("const value = 9;"));
     view.rerender({ selectedFile: otherFile });
     expect(view.result.current.editing).toBe(false);

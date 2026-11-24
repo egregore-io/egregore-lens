@@ -11,13 +11,17 @@ import {
 } from "@/ui/workbench/protocol";
 
 const {
+  mockBeginWorkspaceFileEdit,
   mockFileManagerInvoke,
   mockFileManagerRefresh,
   mockExplorerPort,
   mockReadFile,
   mockReadWorkspaceTree,
+  mockSaveWorkspaceFileEdit,
+  mockScaffoldMode,
   mockScaffoldState,
 } = vi.hoisted(() => ({
+  mockBeginWorkspaceFileEdit: vi.fn(),
   mockFileManagerInvoke: vi.fn(),
   mockFileManagerRefresh: vi.fn(),
   mockExplorerPort: {
@@ -25,9 +29,15 @@ const {
     getUserHomePath: vi.fn(),
     readFile: vi.fn(),
     readWorkspaceTree: vi.fn(),
+    beginWorkspaceFileEdit: vi.fn(),
+    saveWorkspaceFileEdit: vi.fn(),
   },
   mockReadFile: vi.fn(),
   mockReadWorkspaceTree: vi.fn(),
+  mockSaveWorkspaceFileEdit: vi.fn(),
+  // `cold` is what scaffolds.get_scaffold_state returns for a session with no
+  // live agent: a successful read of `{}`.
+  mockScaffoldMode: { cold: false },
   mockScaffoldState: {
     files: {},
     working_dir: "/repo",
@@ -49,7 +59,7 @@ vi.mock("@/stores/ai/scaffolds", () => ({
     refresh: mockFileManagerRefresh,
   }),
   useScaffoldState: () => ({
-    state: mockScaffoldState,
+    state: mockScaffoldMode.cold ? {} : mockScaffoldState,
     status: "ready",
   }),
 }));
@@ -119,8 +129,31 @@ describe("useExplorerSurfaceState", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockScaffoldMode.cold = false;
     mockExplorerPort.readFile = mockReadFile;
     mockExplorerPort.readWorkspaceTree = mockReadWorkspaceTree;
+    mockExplorerPort.beginWorkspaceFileEdit = mockBeginWorkspaceFileEdit;
+    mockExplorerPort.saveWorkspaceFileEdit = mockSaveWorkspaceFileEdit;
+    mockBeginWorkspaceFileEdit.mockImplementation(async (path: string) => ({
+      path,
+      editable: true,
+      reason: null,
+      grant_id: `grant:${path}`,
+      text: "exact on-disk text\n",
+      size_bytes: 19,
+      sha256: "0".repeat(64),
+      line_ending: "lf",
+      bom: false,
+    }));
+    mockSaveWorkspaceFileEdit.mockImplementation(async (input: { path: string }) => ({
+      path: input.path,
+      status: "saved",
+      refusal: null,
+      message: null,
+      written: true,
+      replayed: false,
+      size_bytes: 5,
+    }));
     mockExplorerPort.getUserHomePath.mockResolvedValue("/home/tester");
     mockScaffoldState.files = {};
     mockScaffoldState.working_dir = "/repo";
@@ -225,7 +258,9 @@ describe("useExplorerSurfaceState", () => {
     await waitFor(() => {
       expect(result.current.activeFile?.path).toBe("/repo/src/example.ts");
     });
-    expect(result.current.canEditFile).toBe(false);
+    // An unbound pane still offers the session-independent workspace edit.
+    expect(result.current.canEditFile).toBe(true);
+    expect(result.current.fileEditWriter).toBe("workspace");
     expect(result.current.openPaths).toEqual([
       "/repo/src/example.ts",
     ]);
@@ -388,6 +423,169 @@ describe("useExplorerSurfaceState", () => {
     expect(mockReadWorkspaceTree).not.toHaveBeenCalledWith("/");
   });
 
+  it("Earl's case: a session whose file_manager reads {} edits through the workspace door, never a scaffold", async () => {
+    mockScaffoldMode.cold = true;
+    mockReadFile.mockImplementation(async (path: string) => ({
+      ...fileResult(path),
+      contents: "after",
+    }));
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "430733e419734156abab6d0e17c5e0b0" },
+      },
+      contextScopeSnapshot: {},
+    });
+    expect(result.current.sessionId).toBe("430733e419734156abab6d0e17c5e0b0");
+    expect(result.current.canEditFile).toBe(true);
+    expect(result.current.fileEditWriter).toBe("workspace");
+
+    let binding: Awaited<ReturnType<typeof result.current.openFileEdit>> | undefined;
+    await act(async () => {
+      binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+    });
+    expect(binding).toEqual({
+      writer: "workspace",
+      path: "/notes/notes.md",
+      grantId: "grant:/notes/notes.md",
+      baseContents: "exact on-disk text\n",
+    });
+
+    let saved: WorkspaceFileReadResult | undefined;
+    await act(async () => {
+      saved = await result.current.saveFile(binding!, "after", "action-earl");
+    });
+
+    expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+    expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledWith({
+      grantId: "grant:/notes/notes.md",
+      path: "/notes/notes.md",
+      content: "after",
+      actionId: "action-earl",
+    });
+    expect(saved?.contents).toBe("after");
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+    expect(mockFileManagerRefresh).not.toHaveBeenCalled();
+  });
+
+  it("an unbound pane edits through the workspace door", async () => {
+    const { result } = renderExplorerHook();
+    expect(result.current.sessionId).toBeNull();
+    let binding: Awaited<ReturnType<typeof result.current.openFileEdit>> | undefined;
+    await act(async () => {
+      binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+    });
+    expect(binding?.writer).toBe("workspace");
+    await act(async () => {
+      await result.current.saveFile(binding!, "after", "action-unbound");
+    });
+    expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("declines to open an edit the door cannot keep byte-exact, with its reason", async () => {
+    mockBeginWorkspaceFileEdit.mockResolvedValueOnce({
+      path: "/notes/mixed.txt",
+      editable: false,
+      reason: "This file mixes line endings; editing it here could change them.",
+      grant_id: null,
+      text: null,
+      size_bytes: 9,
+      sha256: null,
+      line_ending: null,
+      bom: false,
+    });
+    const { result } = renderExplorerHook();
+    await expect(
+      result.current.openFileEdit(fileResult("/notes/mixed.txt")),
+    ).rejects.toThrow("mixes line endings");
+  });
+
+  it("refuses stale bytes from the workspace door without trying another writer", async () => {
+    mockScaffoldMode.cold = true;
+    mockSaveWorkspaceFileEdit.mockResolvedValueOnce({
+      path: "/notes/notes.md",
+      status: "refused",
+      refusal: "stale",
+      message: "notes.md changed on disk since you started editing. Your text is still here.",
+      written: false,
+      replayed: false,
+      size_bytes: null,
+    });
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
+    const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+
+    await expect(
+      result.current.saveFile(binding, "my draft", "action-stale"),
+    ).rejects.toThrow("changed on disk since you started editing");
+    expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("a lost reply is retried on the same workspace binding, never on another writer", async () => {
+    mockScaffoldMode.cold = true;
+    mockSaveWorkspaceFileEdit.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'lens:invoke': Error: reply timed out"),
+    );
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
+    const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+
+    await expect(
+      result.current.saveFile(binding, "after", "attempt-1"),
+    ).rejects.toThrow("timed out");
+    // The session becomes live meanwhile: the edit still saves on its own writer.
+    mockScaffoldMode.cold = false;
+    await act(async () => {
+      await result.current.saveFile(binding, "after", "attempt-2");
+    });
+
+    expect(mockSaveWorkspaceFileEdit.mock.calls.map(([input]) => input.grantId)).toEqual([
+      "grant:/notes/notes.md",
+      "grant:/notes/notes.md",
+    ]);
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses a session edit whose binding retired when the pane rebinds, with no second writer", async () => {
+    const { contract } = createFilesStateHarness(`files-test-${++filesSurfaceSequence}`);
+    const view = renderHook(
+      ({ sessionId }: { sessionId: string }) =>
+        useExplorerSurfaceState({
+          contextScopeBinding: {
+            mode: ["fix", "ed"].join("") as never,
+            target: { kind: "egregore.session", id: sessionId },
+          },
+          contextScopeSnapshot: {},
+          instanceState: contract,
+        }),
+      { initialProps: { sessionId: "session-1" } },
+    );
+    expect(view.result.current.fileEditWriter).toBe("session");
+    const binding = await view.result.current.openFileEdit(fileResult("/repo/value.ts"));
+    expect(binding).toMatchObject({ writer: "session", sessionId: "session-1" });
+
+    view.rerender({ sessionId: "session-2" });
+    await waitFor(() => expect(view.result.current.sessionId).toBe("session-2"));
+
+    await expect(
+      view.result.current.saveFile(binding, "after", "action-retired"),
+    ).rejects.toThrow("no longer bound");
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
+  });
+
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {
     mockFileManagerRefresh.mockResolvedValueOnce({
       state: {
@@ -409,15 +607,21 @@ describe("useExplorerSurfaceState", () => {
       contextScopeSnapshot: {},
     });
     expect(result.current.canEditFile).toBe(true);
+    expect(result.current.fileEditWriter).toBe("session");
+    const binding = await result.current.openFileEdit({
+      ...fileResult("/repo/value.ts"),
+      contents: "before",
+    });
+    expect(binding).toEqual({
+      writer: "session",
+      path: "/repo/value.ts",
+      sessionId: "session-1",
+      baseContents: "before",
+    });
 
     let saved: WorkspaceFileReadResult | undefined;
     await act(async () => {
-      saved = await result.current.saveFile(
-        "/repo/value.ts",
-        "after",
-        "before",
-        "action-1",
-      );
+      saved = await result.current.saveFile(binding, "after", "action-1");
     });
 
     expect(mockFileManagerInvoke).toHaveBeenCalledWith("read", {
@@ -433,6 +637,8 @@ describe("useExplorerSurfaceState", () => {
       { actionId: "action-1" },
     );
     expect(saved?.contents).toBe("after");
+    expect(mockBeginWorkspaceFileEdit).not.toHaveBeenCalled();
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
   });
 
   it("blocks an edit when disk content changed since editing began", async () => {
@@ -450,14 +656,14 @@ describe("useExplorerSurfaceState", () => {
       contextScopeSnapshot: {},
     });
 
+    const binding = await result.current.openFileEdit({
+      ...fileResult("/repo/value.ts"),
+      contents: "before",
+    });
     await expect(
-      result.current.saveFile(
-        "/repo/value.ts",
-        "after",
-        "before",
-        "action-2",
-      ),
+      result.current.saveFile(binding, "after", "action-2"),
     ).rejects.toThrow("changed on disk");
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
     expect(mockFileManagerInvoke).toHaveBeenCalledWith(
       "edit_exact",
       {

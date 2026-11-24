@@ -184,23 +184,81 @@ def test_fixture_hooks_signing_and_missing_identity_are_live(home: Path, tmp_pat
     assert b"name" in missing.value.stderr.lower() or b"identity" in missing.value.stderr.lower()
 
 
-def test_fixture_runner_wrappers_fail_and_move_the_tip(home: Path) -> None:
+def test_fixture_runner_wrappers_fail_crash_and_move_the_tip(home: Path) -> None:
     class Dummy:
         available = True
+        ran: list[str] = []
 
         def run(self, subcommand: str, *args: str, **kwargs: Any) -> bytes:
+            self.ran.append(subcommand)
             return b"ok"
 
     failing = fx.failing_at(Dummy(), "commit-tree", lambda: RuntimeError("injected"))
     assert failing.run("log") == b"ok" and failing.available is True
     with pytest.raises(RuntimeError, match="injected"):
         failing.run("commit-tree", "x")
+    dummy = Dummy()
+    crashing = fx.crash_after(dummy, "update-ref")
+    with pytest.raises(fx.SimulatedCrash):
+        crashing.run("update-ref", "x")
+    assert dummy.ran[-1] == "update-ref", "the step completed before the crash"
+    assert not issubclass(fx.SimulatedCrash, Exception)
+    assert crashing.run("update-ref", "x") == b"ok", "crashes once"
     first = fx.init_repository(home)
     mover = fx.moving_tip_at_update_ref(Dummy(), home, "docs/b.md", "competing\n")
     assert mover.runner.run("update-ref", fx.BRANCH_REF, "x", first) == b"ok"
     assert mover.competing_commit is not None and fx.branch_tip(home) == mover.competing_commit
     mover.runner.run("update-ref", fx.BRANCH_REF, "y", "z")
     assert fx.branch_tip(home) == mover.competing_commit, "moves the tip once"
+    switching = fx.switch_before(Dummy(), home, "commit-tree")
+    switching.run("commit-tree", "x")
+    assert fx.head_ref(home) == "refs/heads/other" and fx.head_commit(home) == fx.branch_tip(home)
+
+
+def test_fixture_executable_page_and_mode_only_staging(tmp_path: Path) -> None:
+    executable = fx.make_home(tmp_path / "x")
+    fx.init_repository(executable)
+    tip = fx.commit_executable_page(executable)
+    assert fx.tree_entry(executable, tip, "plans/a.md")[0] == "100755"
+    staged = fx.make_home(tmp_path / "s")
+    first = fx.init_repository(staged)
+    fx.stage_mode_only(staged)
+    rows = fx.index_rows(staged, "plans/a.md")
+    assert rows == [("0", "100755", fx.tree_entry(staged, first, "plans/a.md")[2])], "same blob, new mode"
+    assert fx.staged_names(staged) == ["plans/a.md"]
+
+
+def test_fixture_copied_trailer_commit(home: Path) -> None:
+    fx.init_repository(home)
+    commit = fx.copied_trailer_commit(home, "docs/b.md", "copied\n", "act-copied")
+    assert "Lens-Action: act-copied" in fx.message_of(home, commit)
+    assert fx.author_name(home, commit) == "Local user"
+
+
+def test_fixture_many_intervening_commits(home: Path) -> None:
+    first = fx.init_repository(home)
+    tip = fx.many_outside_commits(home, 250)
+    assert fx.commit_count(home) == 251 and fx.is_ancestor(home, first, tip)
+    assert fx.blob_at(home, tip, "docs/b.md") == b"# outside 249\n"
+
+
+def test_fixture_linked_kind_directory(home: Path, tmp_path: Path) -> None:
+    link = fx.link_kind_directory(home, tmp_path / "elsewhere")
+    assert link.is_symlink() and (home / "docs" / "elsewhere.md").exists()
+
+
+def test_fixture_page_ignored_by_git(home: Path) -> None:
+    fx.init_repository(home)
+    fx.ignore_page_by_git(home)
+    assert fx.home_git(home, "check-ignore", "--", "plans/secret.md") == "plans/secret.md"
+
+
+def test_fixture_out_of_bounds_history(home: Path) -> None:
+    fx.init_repository(home)
+    link_commit, big_commit = fx.out_of_bounds_history(home)
+    assert fx.tree_entry(home, link_commit, "plans/a.md")[0] == "120000"
+    big_blob = fx.tree_entry(home, big_commit, "docs/b.md")[2]
+    assert int(fx.home_git(home, "cat-file", "-s", big_blob)) > 2 * 1024 * 1024
 
 
 def test_fixture_outside_write_sets_its_time(home: Path) -> None:
@@ -429,10 +487,43 @@ def test_staged_change_to_the_same_page_defers_capture_and_touches_nothing(home:
     assert [(p.action_id, p.state) for p in page.pending] == [("act-same-staged", "pending")]
     fx.home_git(home, "commit", "-q", "-m", "my staged intent")  # the person commits what they staged
     mine = fx.branch_tip(home)
-    caught_up = nh.capture_pending(home, runner=runner)
-    assert [o.state for o in caught_up] == ["recorded"]
-    assert fx.parent_of(home, caught_up[0].commit) == mine
-    assert fx.blob_at(home, caught_up[0].commit, "plans/a.md") == b"# Plan A\n\nsaved in Lens\n"
+    after = nh.capture_pending(home, runner=runner)
+    assert [o.state for o in after] == ["superseded"], "a newer version reached history first"
+    assert fx.branch_tip(home) == mine, "the older save is never committed over it"
+
+
+@NOT_BUILT
+def test_mode_only_staged_change_defers_capture(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.stage_mode_only(home)
+    tip, index = fx.branch_tip(home), fx.index_digest(home)
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved in Lens\n", "act-mode-only", runner)
+    assert outcome.state == "pending" and "staged" in outcome.reason
+    assert (fx.branch_tip(home), fx.index_digest(home)) == (tip, index)
+
+
+@NOT_BUILT
+def test_tracked_executable_bit_is_preserved(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.commit_executable_page(home)
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nstill executable\n", "act-exec", runner)
+    assert outcome.state == "recorded"
+    assert fx.tree_entry(home, outcome.commit, "plans/a.md")[0] == "100755"
+    assert fx.index_rows(home, "plans/a.md")[0][1] == "100755"
+
+
+@NOT_BUILT
+def test_first_capture_on_an_unborn_branch_with_no_index(home: Path) -> None:
+    nh = door()
+    runner = nh.GitRunner(home)
+    assert nh.set_up_new(home, runner=runner).status == "set_up"
+    assert not (home / fx.GIT_DIR / "index").exists() and fx.branch_tip(home) is None
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nfirst version\n", "act-unborn", runner)
+    assert outcome.state == "recorded"
+    assert fx.parent_of(home, outcome.commit) is None and fx.branch_tip(home) == outcome.commit
+    assert list(fx.index_listing(home)) == ["plans/a.md:0"], "the index holds exactly that page"
 
 
 # --- I9 a commit made outside Lens ----------------------------------------------------
@@ -459,7 +550,7 @@ def test_commit_made_outside_lens_between_open_and_save_is_kept_as_parent(home: 
 
 @NOT_BUILT
 @pytest.mark.parametrize("move", ["switch", "detach"])
-def test_capture_waits_while_another_branch_or_a_detached_head_is_checked_out(home: Path, move: str) -> None:
+def test_a_save_made_on_another_branch_is_held_not_recorded(home: Path, move: str) -> None:
     nh = door()
     runner = enrolled(nh, home)
     main_tip = fx.branch_tip(home)
@@ -469,12 +560,57 @@ def test_capture_waits_while_another_branch_or_a_detached_head_is_checked_out(ho
         fx.detach_head(home)
     head, head_commit, index = fx.head_ref(home), fx.head_commit(home), fx.index_digest(home)
     outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved elsewhere\n", f"act-{move}", runner)
-    assert outcome.state == "pending"
-    assert ("another branch is checked out: other" if move == "switch" else "HEAD is detached") in outcome.reason
-    assert fx.branch_tip(home) == main_tip
+    assert outcome.state == "held"
+    assert ("other" if move == "switch" else "detached") in outcome.reason
     assert (fx.head_ref(home), fx.head_commit(home), fx.index_digest(home)) == (head, head_commit, index)
+    fx.switch_to(home, fx.BRANCH)
+    assert nh.capture_pending(home, runner=runner) == [], "a held save never crosses to the history branch"
+    assert fx.branch_tip(home) == main_tip
     page = nh.history(home, "plans/a.md", runner=runner)
-    assert page.state == "ok" and page.entries, "history still reads the history branch"
+    assert [(p.action_id, p.state) for p in page.pending] == [(f"act-{move}", "held")]
+
+
+@NOT_BUILT
+def test_branch_switch_to_the_same_tip_before_publication_defers(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    main_tip = fx.branch_tip(home)
+    switching = fx.switch_before(runner, home, "commit-tree")
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved on main\n", "act-same-tip", switching)
+    assert outcome.state == "pending" and "another branch is checked out: other" in outcome.reason
+    assert fx.branch_tip(home) == main_tip, "same tip, other checkout: nothing published"
+    assert fx.head_ref(home) == "refs/heads/other"
+    assert not (home / fx.GIT_DIR / "index.lock").exists()
+    fx.switch_to(home, fx.BRANCH)
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
+
+
+@NOT_BUILT
+def test_switching_to_a_different_tree_and_back_records_nothing(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.checkout_branch_with_different_tree(home)
+    t0 = SAVED_AT
+    assert nh.observe(home, now_ms=t0, runner=runner) == []
+    assert nh.observe(home, now_ms=t0 + nh.SETTLE_MS + 100, runner=runner) == []
+    fx.switch_to(home, fx.BRANCH)
+    assert nh.observe(home, now_ms=t0 + 10_000, runner=runner) == []
+    assert nh.observe(home, now_ms=t0 + 10_000 + nh.SETTLE_MS + 100, runner=runner) == []
+    page = nh.history(home, "plans/a.md", runner=runner)
+    assert page.pending == [] and len(page.entries) == 1, "only the baseline"
+
+
+@NOT_BUILT
+def test_merge_conflict_bytes_are_not_outside_edits(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.start_conflicting_merge(home, "plans/a.md")
+    tip = fx.branch_tip(home)
+    t0 = SAVED_AT
+    nh.observe(home, now_ms=t0, runner=runner)
+    assert nh.observe(home, now_ms=t0 + nh.SETTLE_MS + 100, runner=runner) == []
+    assert fx.branch_tip(home) == tip
+    assert nh.history(home, "plans/a.md", runner=runner).pending == []
 
 
 @NOT_BUILT
@@ -570,18 +706,78 @@ def test_retry_after_failure_records_the_save_exactly_once(home: Path) -> None:
 
 @NOT_BUILT
 @pytest.mark.parametrize("step", ["hash-object", "write-tree", "commit-tree", "update-ref"])
-def test_capture_never_raises_for_history_failures(home: Path, step: str) -> None:
+def test_capture_never_raises_and_a_failed_queue_write_leaves_no_entry(home: Path, step: str) -> None:
     nh = door()
     runner = enrolled(nh, home)
     failing = fx.failing_at(runner, step, lambda: nh.GitFailed("injected failure"))
     outcome = save(nh, home, "docs/b.md", "# Doc B\n\nsaved\n", f"act-{step}", failing)
     assert outcome.state in {"failed", "pending"}
-    pending_dir = home / fx.GIT_DIR / "lens" / "pending"
-    shutil.rmtree(pending_dir)
-    pending_dir.write_text("not a folder\n", encoding="utf-8")
+    queue = home / fx.GIT_DIR / "lens" / "queue"
+    (queue / ".tmp-left-by-a-crash").write_bytes(b'{"seq": 1, "half": ')
+    page = nh.history(home, "docs/b.md", runner=runner)
+    assert [p.action_id for p in page.pending] == [f"act-{step}"], "a leftover temporary file is never an entry"
+    shutil.rmtree(queue)
+    queue.write_text("not a folder\n", encoding="utf-8")
     blocked = save(nh, home, "reports/c.md", "# Report C\n\nsaved\n", "act-queue", runner)
     assert blocked.state == "failed" and "could not be queued" in blocked.reason
     assert (home / "reports" / "c.md").read_text() == "# Report C\n\nsaved\n"
+    assert queue.read_text() == "not a folder\n", "no half entry anywhere"
+
+
+@NOT_BUILT
+def test_queue_keeps_per_page_order_and_never_puts_an_older_save_on_top(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    lock = fx.hold_index_lock(home)
+    assert save(nh, home, "plans/a.md", "older A\n", "act-a", runner).state == "pending"
+    assert save(nh, home, "plans/a.md", "newer B\n", "act-b", runner).state == "pending"
+    page = nh.history(home, "plans/a.md", runner=runner)
+    assert [p.action_id for p in sorted(page.pending, key=lambda p: p.seq)] == ["act-a", "act-b"]
+    lock.unlink()
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded", "recorded"]
+    assert fx.blob_at(home, fx.branch_tip(home), "plans/a.md") == b"newer B\n"
+    assert fx.blobs_for(home, "plans/a.md")[:2] == [b"newer B\n", b"older A\n"]
+    lock = fx.hold_index_lock(home)
+    assert save(nh, home, "plans/a.md", "saved C\n", "act-c", runner).state == "pending"
+    newer = fx.plumbing_commit(home, "plans/a.md", "committed by someone after C\n", "newer version")
+    lock.unlink()
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["superseded"]
+    assert fx.branch_tip(home) == newer, "C is kept, never committed over the newer version"
+
+
+@NOT_BUILT
+def test_retry_evidence_survives_more_than_200_intervening_commits(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    first = save(nh, home, "plans/a.md", "# Plan A\n\nonce\n", "act-early", runner)
+    assert first.state == "recorded"
+    fx.many_outside_commits(home, 250)
+    count = fx.commit_count(home)
+    again = save(nh, home, "plans/a.md", "# Plan A\n\nonce\n", "act-early", runner)
+    assert (again.state, again.commit) == ("recorded", first.commit), "the ledger, not a trailer window"
+    assert fx.commit_count(home) == count
+
+
+@NOT_BUILT
+def test_a_copied_trailer_is_not_evidence_of_a_recorded_save(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.copied_trailer_commit(home, "docs/b.md", "copied\n", "act-never-saved")
+    count = fx.commit_count(home)
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nreally saved\n", "act-never-saved", runner)
+    assert outcome.state == "recorded" and fx.commit_count(home) == count + 1
+    assert fx.blob_at(home, outcome.commit, "plans/a.md") == b"# Plan A\n\nreally saved\n"
+
+
+@NOT_BUILT
+def test_outside_commit_with_a_copied_trailer_is_a_claim(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    copied = fx.copied_trailer_commit(home, "docs/b.md", "copied\n", "act-copied")
+    entry = {e.commit: e for e in nh.history(home, "docs/b.md", runner=runner).entries}[copied]
+    assert (entry.recorded_by_lens, entry.writer_kind, entry.writer_label, entry.saved_at, entry.source) == (
+        False, "claimed", "Local user (claimed)", None, "outside_commit",
+    )
 
 
 # --- I15 missing git ---------------------------------------------------------------------
@@ -597,8 +793,8 @@ def test_missing_git_keeps_the_page_and_the_capture_pending(home: Path, tmp_path
     outcome = save(nh, home, "plans/a.md", "# Plan A\n\nno git\n", "act-nogit", no_git)
     assert outcome.state == "pending" and "git is not available" in outcome.reason
     assert (home / "plans" / "a.md").read_text() == "# Plan A\n\nno git\n"
-    queued = home / fx.GIT_DIR / "lens" / "pending"
-    assert (queued / "act-nogit.json").exists() and (queued / "act-nogit.bytes").exists()
+    entries = list((home / fx.GIT_DIR / "lens" / "queue").glob("*.entry"))
+    assert len(entries) == 1 and entries[0].read_bytes().endswith(b"# Plan A\n\nno git\n"), "one atomic entry"
     assert fx.branch_tip(home) == tip
     recorded = nh.capture_pending(home, runner=runner)
     assert [o.state for o in recorded] == ["recorded"]
@@ -850,4 +1046,200 @@ def test_repository_state_reports_a_dirty_tree_without_fixing_it(home: Path) -> 
     assert state.operation is None and state.index_locked is False
     assert state.staged_paths == ["reports/c.md"]
     assert "docs/b.md" in state.modified_pages
+    assert fx.tree_snapshot(home) == before
+
+
+# --- I14 crash after the ref moved, recovery only on proof (Bob's hold, point 1) ------------
+
+
+def _crash_after_ref_update(nh: Any, home: Path, runner: Any, action_id: str = "act-crash") -> str:
+    """Save, then the process dies right after the branch moved. Returns the commit it made."""
+    tip = fx.branch_tip(home)
+    with pytest.raises(fx.SimulatedCrash):
+        save(nh, home, "plans/a.md", "# Plan A\n\nsaved, then the process died\n", action_id, fx.crash_after(runner, "update-ref"))
+    moved = fx.branch_tip(home)
+    assert moved != tip, "the ref moved: this is a real commit, not 'no commit'"
+    assert fx.index_entry(home, "plans/a.md") == fx.blob_id_at(home, tip, "plans/a.md"), "old page still in the index"
+    assert (home / fx.GIT_DIR / "index.lock").exists(), "the prepared index sits in Lens's own lock"
+    page = nh.history(home, "plans/a.md", runner=runner)
+    assert [(p.action_id, p.state) for p in page.pending] == [(action_id, "partial")], "reported truthfully, not recorded"
+    return moved
+
+
+@NOT_BUILT
+def test_crash_after_ref_update_is_recovered_on_restart_from_proof(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    made = _crash_after_ref_update(nh, home, runner)
+    count = fx.commit_count(home)
+    restarted = nh.GitRunner(home)  # a new process
+    outcomes = nh.capture_pending(home, runner=restarted)
+    assert [(o.state, o.commit) for o in outcomes] == [("recorded", made)]
+    assert fx.commit_count(home) == count, "never retried blind"
+    assert fx.index_entry(home, "plans/a.md") == fx.blob_id_at(home, made, "plans/a.md")
+    assert fx.staged_names(home) == [] and not (home / fx.GIT_DIR / "index.lock").exists()
+
+
+@NOT_BUILT
+@pytest.mark.parametrize("staged_page", ["plans/a.md", "docs/b.md"])
+def test_crash_after_ref_update_with_later_staging_never_touches_it(home: Path, staged_page: str) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    made = _crash_after_ref_update(nh, home, runner)
+    (home / fx.GIT_DIR / "index.lock").unlink()  # a person clears the stale lock, as git tells them to
+    fx.stage(home, staged_page, "# newer human staging\n")
+    rows_before = fx.index_listing(home)
+    outcomes = nh.capture_pending(home, runner=nh.GitRunner(home))
+    assert fx.index_listing(home) == rows_before, "newer staging untouched"
+    assert fx.branch_tip(home) == made, "no second commit"
+    if staged_page == "plans/a.md":
+        assert [o.state for o in outcomes] == ["recorded"], "the person's newer staging stands"
+    else:
+        assert [o.state for o in outcomes] == ["partial"], "the old page is still staged as a reversal"
+        assert "staged" in outcomes[0].reason
+
+
+@NOT_BUILT
+def test_finishing_a_partial_capture_is_explicit_and_conditional(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    made = _crash_after_ref_update(nh, home, runner, "act-finish")
+    (home / fx.GIT_DIR / "index.lock").unlink()
+    fx.stage(home, "docs/b.md", "# another page staged meanwhile\n")
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"]
+    other_row = fx.index_entry(home, "docs/b.md")
+    assert nh.finish_partial(home, "act-finish", confirmed=False, runner=runner).state == "partial"
+    done = nh.finish_partial(home, "act-finish", confirmed=True, runner=runner)
+    assert (done.state, done.commit) == ("recorded", made)
+    assert fx.index_entry(home, "plans/a.md") == fx.blob_id_at(home, made, "plans/a.md")
+    assert fx.index_entry(home, "docs/b.md") == other_row
+
+
+@NOT_BUILT
+def test_interrupted_enrollment_is_reported_and_continued_only_by_enrolling_again(home: Path) -> None:
+    nh = door()
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    with pytest.raises(fx.SimulatedCrash):
+        nh.enroll(home, digest=approval.digest, confirmed=True, runner=fx.crash_after(runner, "update-ref"))
+    assert not (home / fx.GIT_DIR).exists(), "nothing published"
+    leftover = list(home.glob(".git.lens-tmp-*"))
+    assert len(leftover) == 1
+    before = fx.tree_snapshot(home)
+    again = nh.inventory(home, runner=runner)
+    assert again.state == "enrollment_interrupted"
+    nh.history(home, "plans/a.md", runner=runner)
+    assert fx.tree_snapshot(home) == before, "reads never clean up"
+    result = nh.enroll(home, digest=again.digest, confirmed=True, runner=runner)
+    assert result.status == "enrolled" and not list(home.glob(".git.lens-tmp-*"))
+
+
+# --- I5 enrollment approval binds the repository (point 4) --------------------------------
+
+
+@NOT_BUILT
+@pytest.mark.parametrize("change", ["new_tip", "branch_switch", "staging"])
+def test_enrollment_approval_binds_repository_branch_tip_and_staged_state(home: Path, change: str) -> None:
+    fx.init_repository(home)
+    nh = door()
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    if change == "new_tip":
+        fx.plumbing_commit(home, "reports/c.md", "# committed after the review\n", "after review")
+    elif change == "branch_switch":
+        fx.switch_branch(home, "other")
+    else:
+        fx.home_git(home, "update-index", "--chmod=+x", "--", "plans/a.md")
+    result = nh.enroll(home, digest=approval.digest, confirmed=True, runner=runner)
+    assert result.status == "refused" and "changed since the inventory" in result.reason
+    assert not (home / fx.GIT_DIR / "lens").exists()
+
+
+@NOT_BUILT
+def test_pages_ignored_by_git_are_not_recorded(home: Path) -> None:
+    fx.init_repository(home)
+    fx.ignore_page_by_git(home)
+    nh = door()
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert ("plans/secret.md", nh.IGNORED_BY_GIT) in inventory.excluded
+    assert nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner).status == "enrolled"
+    assert "plans/secret.md" not in fx.tree_paths(home, fx.branch_tip(home))
+    outcome = save(nh, home, "plans/secret.md", "# still private\n", "act-ignored", runner)
+    assert (outcome.state, outcome.reason) == ("not_tracked", nh.IGNORED_BY_GIT)
+    assert fx.index_entry(home, "plans/secret.md") is None, "never force-added"
+
+
+@NOT_BUILT
+def test_a_linked_kind_directory_is_never_recorded_and_enrollment_refuses(home: Path, tmp_path: Path) -> None:
+    fx.link_kind_directory(home, tmp_path / "elsewhere")
+    nh = door()
+    runner = nh.GitRunner(home)
+    assert (nh.classify(home, "docs/elsewhere.md").tracked, nh.classify(home, "docs/elsewhere.md").reason) == (False, "link")
+    inventory = nh.inventory(home, runner=runner)
+    assert "docs/" in inventory.linked_paths
+    result = nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner)
+    assert result.status == "refused" and "is a link" in result.reason
+    assert nh.set_up_new(home, runner=runner).status == "refused"
+    assert not (home / fx.GIT_DIR).exists()
+
+
+@NOT_BUILT
+def test_historical_blobs_are_bounded_by_path_type_and_size(home: Path) -> None:
+    fx.init_repository(home)
+    nh = door()
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner).status == "enrolled"
+    link_commit, big_commit = fx.out_of_bounds_history(home)
+    with pytest.raises(nh.HistoryRefused):
+        nh.diff(home, "plans/a.md", link_commit, runner=runner)
+    with pytest.raises(nh.HistoryRefused):
+        nh.diff(home, "docs/b.md", big_commit, runner=runner)
+    tip = fx.branch_tip(home)
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nover a link entry\n", "act-over-link", runner)
+    assert outcome.state == "pending" and fx.branch_tip(home) == tip, "never captures over a non-page entry"
+
+
+# --- I19 deletion, empty and unreadable pages (point 2) -------------------------------------
+
+
+@NOT_BUILT
+def test_deletion_is_not_confused_with_an_empty_or_unreadable_page(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    (home / "plans" / "a.md").unlink()
+    (home / "docs" / "b.md").write_bytes(b"")
+
+    def read_page(path: Path) -> bytes:
+        if path.name == "c.md":
+            raise PermissionError(13, "Permission denied", str(path))
+        return path.read_bytes()
+
+    t0 = SAVED_AT
+    nh.observe(home, now_ms=t0, runner=runner, read_page=read_page)
+    outcomes = nh.observe(home, now_ms=t0 + nh.SETTLE_MS + 100, runner=runner, read_page=read_page)
+    assert sorted(o.state for o in outcomes) == ["recorded", "recorded"]
+    tip = fx.branch_tip(home)
+    assert "plans/a.md" not in fx.tree_paths(home, tip), "a missing page is a deletion"
+    assert fx.blob_at(home, tip, "docs/b.md") == b"", "an empty page is an empty version"
+    assert fx.blob_at(home, tip, "reports/c.md") == b"# Report C\n\nfirst\n", "unreadable is neither"
+    assert "reports/c.md" in nh.repository_state(home, runner=runner).unreadable_pages
+
+
+# --- I27 staging against the actual checkout (point 3) ---------------------------------------
+
+
+@NOT_BUILT
+def test_staged_changes_are_reported_against_the_checkout_apart_from_divergence(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    fx.checkout_branch_with_different_tree(home)
+    fx.stage(home, "docs/b.md", "# staged on the other branch\n")
+    before = fx.tree_snapshot(home)
+    state = nh.repository_state(home, runner=runner)
+    assert (state.head_branch, state.history_branch) == ("other", fx.BRANCH)
+    assert state.head_commit != state.history_tip
+    assert state.staged_paths == ["docs/b.md"], "against HEAD, the actual checkout"
+    assert state.differs_from_history == ["plans/a.md"], "divergence reported on its own"
     assert fx.tree_snapshot(home) == before

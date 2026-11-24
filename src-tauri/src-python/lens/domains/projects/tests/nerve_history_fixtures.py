@@ -7,7 +7,12 @@ parent repository with staged work; a staged change to another page or to
 the same page; a commit made outside Lens; another branch or a detached
 HEAD; a merge or rebase in progress; a held index.lock or ref lock; hooks,
 signing and a missing identity; a missing git; a save whose commit fails;
-concurrent and outside edits.
+concurrent and outside edits. After Bob's hold at 562f0085 also: a process
+death right after a git step (SimulatedCrash, a BaseException), a branch
+switch to the same tip just before publication, a mode-only staged change
+and a tracked executable page, more than 200 intervening commits, a copied
+trailer, a different tree checked out, a linked kind folder, a page ignored
+by git, and history entries out of the path, type and size bounds.
 
 Everything is made under the caller's tmp_path. The test-side git below acts
 as the person or agent in the folder; it never stands in for the door. The
@@ -524,21 +529,56 @@ def write_outside(path: Path, text: str, *, mtime_ns: int | None = None) -> None
         os.utime(path, ns=(mtime_ns, mtime_ns))
 
 
+class SimulatedCrash(BaseException):
+    """The process dies here. A BaseException, so the door cannot turn it into an outcome."""
+
+
+def _no_op(_sub: str, _args: tuple[str, ...]) -> None:
+    return None
+
+
 @dataclass
 class InterceptingRunner:
-    """Wraps any runner; `before(subcommand, args)` runs ahead of each call."""
+    """Wraps any runner; `before` runs ahead of each call and `after` once it returned."""
 
     inner: Any
-    before: Callable[[str, tuple[str, ...]], None]
+    before: Callable[[str, tuple[str, ...]], None] = _no_op
+    after: Callable[[str, tuple[str, ...]], None] = _no_op
     calls: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
 
     def run(self, subcommand: str, *args: str, **kwargs: Any) -> bytes:
         self.calls.append((subcommand, args))
         self.before(subcommand, args)
-        return self.inner.run(subcommand, *args, **kwargs)
+        out = self.inner.run(subcommand, *args, **kwargs)
+        self.after(subcommand, args)
+        return out
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
+
+
+def crash_after(runner: Any, subcommand: str) -> InterceptingRunner:
+    """The process dies right after the named git step succeeded (once)."""
+    fired: list[bool] = []
+
+    def after(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand and not fired:
+            fired.append(True)
+            raise SimulatedCrash(f"died after {subcommand}")
+
+    return InterceptingRunner(runner, after=after)
+
+
+def switch_before(runner: Any, home: Path, subcommand: str, branch: str = "other") -> InterceptingRunner:
+    """A person switches to a new branch at the same tip just before the named step."""
+    fired: list[bool] = []
+
+    def before(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand and not fired:
+            fired.append(True)
+            switch_branch(home, branch)
+
+    return InterceptingRunner(runner, before=before)
 
 
 def failing_at(runner: Any, subcommand: str, exc_factory: Callable[[], BaseException]) -> InterceptingRunner:
@@ -548,7 +588,7 @@ def failing_at(runner: Any, subcommand: str, exc_factory: Callable[[], BaseExcep
         if sub == subcommand:
             raise exc_factory()
 
-    return InterceptingRunner(runner, before)
+    return InterceptingRunner(runner, before=before)
 
 
 @dataclass
@@ -565,5 +605,130 @@ def moving_tip_at_update_ref(runner: Any, home: Path, path: str, text: str) -> T
         if sub == "update-ref" and mover.competing_commit is None:
             mover.competing_commit = plumbing_commit(home, path, text, "Competing writer")
 
-    mover.runner = InterceptingRunner(runner, before)
+    mover.runner = InterceptingRunner(runner, before=before)
     return mover
+
+
+# --- more situations Bob required (hold at 562f0085) ----------------------------
+
+
+def tree_entry(home: Path, commit: str, path: str) -> tuple[str, str, str] | None:
+    """(mode, type, object) of path at commit, or None."""
+    out = home_git(home, "ls-tree", commit, "--", path)
+    if not out:
+        return None
+    meta, _name = out.split("\t", 1)
+    mode, kind, obj = meta.split()
+    return mode, kind, obj
+
+
+def index_rows(home: Path, rel: str) -> list[tuple[str, str, str]]:
+    """Every index row for rel as (stage, mode, blob)."""
+    out = home_git(home, "ls-files", "-s", "--", rel)
+    rows = []
+    for line in out.splitlines():
+        meta, _path = line.split("\t", 1)
+        mode, blob, stage_no = meta.split()
+        rows.append((stage_no, mode, blob))
+    return sorted(rows)
+
+
+def commit_executable_page(home: Path, rel: str = "plans/a.md") -> str:
+    """A person makes a tracked page executable and commits that."""
+    page = home / rel
+    page.chmod(page.stat().st_mode | stat.S_IXUSR)
+    home_git(home, "update-index", "--chmod=+x", "--", rel)
+    home_git(home, "commit", "-q", "-m", "make it executable")
+    return branch_tip(home) or ""
+
+
+def stage_mode_only(home: Path, rel: str = "plans/a.md") -> None:
+    """A person stages only an executable-bit change: same blob, new mode."""
+    home_git(home, "update-index", "--chmod=+x", "--", rel)
+
+
+def copied_trailer_commit(home: Path, rel: str, text: str, action_id: str) -> str:
+    """Someone commits with Lens's trailers and Lens's author copied into it."""
+    stage(home, rel, text)
+    message = (
+        "Saved in Lens\n\n"
+        f"Lens-Source: save\nLens-Writer: local_user\nLens-Path: {rel}\nLens-Action: {action_id}\n"
+    )
+    home_git(home, "commit", "-q", "-m", message, "--author=Local user <local-user@lens.invalid>")
+    return branch_tip(home) or ""
+
+
+def many_outside_commits(home: Path, count: int, rel: str = "docs/b.md") -> str:
+    """count commits on the history branch in one git fast-import (the real index is not touched)."""
+    tip = branch_tip(home)
+    parts: list[bytes] = []
+    for n in range(count):
+        body = f"# outside {n}\n".encode()
+        msg = f"outside commit {n}\n".encode()
+        parts.append(b"commit " + BRANCH_REF.encode() + b"\n")
+        parts.append(b"author neon <neon@agents.example> 1795500000 +0000\n")
+        parts.append(b"committer neon <neon@agents.example> 1795500000 +0000\n")
+        parts.append(b"data %d\n" % len(msg) + msg)
+        if n == 0 and tip:
+            parts.append(b"from " + tip.encode() + b"\n")
+        parts.append(b"M 100644 inline " + rel.encode() + b"\n")
+        parts.append(b"data %d\n" % len(body) + body + b"\n")
+    home_git(home, "fast-import", "--quiet", input=b"".join(parts))
+    return branch_tip(home) or ""
+
+
+def checkout_branch_with_different_tree(home: Path, rel: str = "plans/a.md", branch: str = "other") -> str:
+    """A branch where rel differs; the person switches to it (the file on disk changes)."""
+    home_git(home, "switch", "-q", "-c", branch)
+    stage(home, rel, "# a different tree\n")
+    home_git(home, "commit", "-q", "-m", "other branch content")
+    return branch_tip(home, branch) or ""
+
+
+def switch_to(home: Path, branch: str) -> None:
+    home_git(home, "switch", "-q", branch)
+
+
+def link_kind_directory(home: Path, outside: Path, folder: str = "docs") -> Path:
+    """The kind folder is a symbolic link to pages that live elsewhere."""
+    outside.mkdir(parents=True, exist_ok=True)
+    write_outside(outside / "elsewhere.md", "# lives outside the project\n")
+    target = home / folder
+    if target.exists():
+        shutil.rmtree(target)
+    os.symlink(outside, target)
+    return target
+
+
+def ignore_page_by_git(home: Path, rel: str = "plans/secret.md") -> None:
+    """A person's own .gitignore inside the kind folder ignores one page."""
+    folder, name = rel.split("/", 1)
+    write_outside(home / folder / ".gitignore", name + "\n")
+    write_outside(home / rel, "# a page the person keeps out of git\n")
+
+
+def out_of_bounds_history(home: Path) -> tuple[str, str]:
+    """Commits where plans/a.md is a symbolic link, and docs/b.md is over the size bound."""
+    tip = branch_tip(home)
+    index = home / GIT_DIR / "fixture-index"
+    env = {"GIT_INDEX_FILE": str(index)}
+    link_blob = home_git(home, "hash-object", "-w", "--stdin", input=b"../elsewhere.md")
+    try:
+        home_git(home, "read-tree", tip or "", extra_env=env)
+        home_git(home, "update-index", "--add", "--cacheinfo", f"120000,{link_blob},plans/a.md", extra_env=env)
+        tree = home_git(home, "write-tree", extra_env=env)
+    finally:
+        index.unlink(missing_ok=True)
+    link_commit = home_git(home, "commit-tree", tree, "-p", tip or "", "-m", "a page became a link")
+    home_git(home, "update-ref", BRANCH_REF, link_commit, tip or "")
+    big = b"a" * (2 * 1024 * 1024 + 1)
+    big_blob = home_git(home, "hash-object", "-w", "--stdin", input=big)
+    try:
+        home_git(home, "read-tree", link_commit, extra_env=env)
+        home_git(home, "update-index", "--add", "--cacheinfo", f"100644,{big_blob},docs/b.md", extra_env=env)
+        tree = home_git(home, "write-tree", extra_env=env)
+    finally:
+        index.unlink(missing_ok=True)
+    big_commit = home_git(home, "commit-tree", tree, "-p", link_commit, "-m", "a page grew too large")
+    home_git(home, "update-ref", BRANCH_REF, big_commit, link_commit)
+    return link_commit, big_commit

@@ -10,7 +10,11 @@ type BylineState =
   | { state: "pending"; savedAt: number }
   | { state: "failed"; savedAt: number; reason: string }
   | { state: "unavailable"; savedAt: number }
-  | { state: "not_enrolled"; savedAt: number };
+  | { state: "not_enrolled"; savedAt: number }
+  | { state: "partial"; savedAt: number; reason: string }
+  | { state: "unknown"; savedAt: number; reason: string }
+  | { state: "superseded"; savedAt: number; reason: string }
+  | { state: "held"; savedAt: number; reason: string };
 
 type EntryInput = {
   commit: string;
@@ -57,13 +61,17 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
     expect(notEnrolled.opensHistory).toBe(false);
   });
 
-  it.fails("never shows a pending or failed capture as recorded history", async () => {
+  it.fails("never shows anything short of recorded as recorded history", async () => {
     const model = await loadModel();
     for (const state of [
       { state: "pending", savedAt: AT },
       { state: "failed", savedAt: AT, reason: "history is busy" },
       { state: "unavailable", savedAt: AT },
       { state: "not_enrolled", savedAt: AT },
+      { state: "partial", savedAt: AT, reason: "git's index still holds the earlier version" },
+      { state: "unknown", savedAt: AT, reason: "the evidence cannot decide" },
+      { state: "superseded", savedAt: AT, reason: "a newer version reached history first" },
+      { state: "held", savedAt: AT, reason: "saved while branch other was checked out" },
     ] as BylineState[]) {
       expect(model.historyByline(state).text).not.toMatch(/^updated /);
     }

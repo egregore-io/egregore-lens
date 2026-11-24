@@ -1,5 +1,5 @@
-import { countedActionItems, isDone, itemKind } from "./actionBoardColumns";
-import { useCallback, useEffect, useState } from "react";
+import { countedActionItems, isDone, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
   CalendarCheck,
@@ -371,6 +371,10 @@ function useActionBoardCounts(): ActionBoardCounts {
     const refresh = () => setCounts(readActionBoardCounts());
     return subscribeActionBoardItems(refresh);
   }, []);
+  // Review and done counts read each board's columns: read the boards the tickets are on, and recount when they land.
+  const columnsRevision = useActionColumnsRevision();
+  useEffect(() => setCounts(readActionBoardCounts()), [columnsRevision]);
+  useActionColumnScopes(useMemo(() => ["", ...Object.keys(counts.projectIds)], [counts.projectIds]));
 
   return counts;
 }

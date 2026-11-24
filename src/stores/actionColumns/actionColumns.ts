@@ -3,11 +3,16 @@
 // column's KIND, never its name, so progress, open or done, totals and the
 // assistant keep working whatever the user calls a column.
 //
-// One core cache per scope, read by every surface through `columnsFor` and
-// `itemKind` (extensions reach it through the host); a scope not read yet
-// answers with the seven built-ins. The cache is filled by `useActionColumns`
-// (the runtime is read there, as for tracks) and re-read on every Action
-// Board change event (C38: the payload is not interpreted).
+// The cache is keyed by SOURCE INSTANCE (the runtime that read it) and scope.
+// Only the current source's entries are shown: a replaced runtime's late
+// answer lands in its own entry and never shows. Each entry knows its state:
+// "loaded" (authoritative), "pending" (not read yet: the built-ins stand in,
+// provisionally) or "unavailable" (the read failed: nothing stands in as
+// authoritative; a ticket of an unknown column is unplaced). Reads and writes
+// are fenced: a write's answer wins over any read issued before it resolved.
+// Surfaces retain the scopes they show (`useActionColumns`,
+// `useActionColumnScopes`); retained scopes are re-read on every Action Board
+// change through the Action Board store's one listener (C38).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
@@ -43,6 +48,7 @@ const BUILT_INS: ReadonlyArray<[string, string, ActionColumnKind]> = [
   ["done", "Done", "done"],
   ["cancelled", "Cancelled", "dropped"],
 ];
+const BUILT_IN_KIND = new Map(BUILT_INS.map(([id, , kind]) => [id, kind] as const));
 
 export function builtInColumns(scope: string): ActionColumnsResult {
   return {
@@ -52,19 +58,93 @@ export function builtInColumns(scope: string): ActionColumnsResult {
   };
 }
 
-const cache = new Map<string, ActionColumnsResult>();
+export type ActionColumnsState = "loaded" | "pending" | "unavailable";
+
+type ColumnsSource = Pick<
+  LensRuntimeContract["actionItems"],
+  "listColumns" | "createColumn" | "updateColumn" | "reorderColumns" | "deleteColumn" | "setColumnFallback"
+>;
+
+type Entry = {
+  result: ActionColumnsResult | null;
+  state: ActionColumnsState;
+  /** Operations issued on this entry (reads and writes). */
+  issued: number;
+  /** Answers of operations issued at or before this are stale. */
+  fence: number;
+};
+
+const bySource = new WeakMap<ColumnsSource, Map<string, Entry>>();
+// The source surfaces show: the one the most recent hook bound.
+let currentSource: ColumnsSource | null = null;
 const listeners = new Set<() => void>();
 let revision = 0;
 
-function publish(result: ActionColumnsResult) {
-  cache.set(result.project_scope, result);
+function changed() {
   revision += 1;
   for (const listener of [...listeners]) listener();
 }
 
-/** A scope's columns: as last read, or the built-ins until then. */
+function entryOf(source: ColumnsSource, scope: string): Entry {
+  let scopes = bySource.get(source);
+  if (!scopes) {
+    scopes = new Map();
+    bySource.set(source, scopes);
+  }
+  let entry = scopes.get(scope);
+  if (!entry) {
+    entry = { result: null, state: "pending", issued: 0, fence: 0 };
+    scopes.set(scope, entry);
+  }
+  return entry;
+}
+
+function bind(source: ColumnsSource | null) {
+  // During render: never notify here (reads of the new source notify when they land).
+  if (source) currentSource = source;
+}
+
+function currentEntry(scope: string): Entry | null {
+  return currentSource ? bySource.get(currentSource)?.get(scope) ?? null : null;
+}
+
+/** How authoritative a scope's columns are for the current source. */
+export function columnsState(scope: string): ActionColumnsState {
+  return currentEntry(scope)?.state ?? "pending";
+}
+
+/** A scope's columns: as read, or the built-ins standing in until then (see `columnsState`). */
 export function columnsFor(scope: string): ActionColumnsResult {
-  return cache.get(scope) ?? builtInColumns(scope);
+  return currentEntry(scope)?.result ?? builtInColumns(scope);
+}
+
+/** A read: shown only when nothing newer (a write's answer) was published since it was issued. */
+function read(source: ColumnsSource, scope: string) {
+  const entry = entryOf(source, scope);
+  const ticket = ++entry.issued;
+  source.listColumns(scope).then(
+    (result) => {
+      if (ticket <= entry.fence) return;
+      entry.fence = ticket;
+      entry.result = result;
+      entry.state = "loaded";
+      if (source === currentSource) changed();
+    },
+    () => {
+      if (ticket <= entry.fence || entry.result) return;
+      entry.state = "unavailable";
+      if (source === currentSource) changed();
+    },
+  );
+}
+
+/** A write's answer is the committed state: it wins over every read issued before it resolved. */
+function written(source: ColumnsSource, scope: string, result: ActionColumnsResult) {
+  const entry = entryOf(source, scope);
+  entry.fence = entry.issued;
+  entry.result = result;
+  entry.state = "loaded";
+  if (source === currentSource) changed();
 }
 
 export function itemScope(item: { egregoreProjectId?: string | null }): string {
@@ -76,12 +156,22 @@ export function actionColumnOf(item: { status: string; egregoreProjectId?: strin
   return columnsFor(itemScope(item)).columns.find((column) => column.id === item.status) ?? null;
 }
 
-/** What the ticket's column means: its kind (an unknown id reads as the fallback's). */
+/**
+ * What the ticket's column means, only when that is known: its scope's
+ * columns are loaded, or (until then) it is a built-in id. Null: unknown.
+ */
+export function knownItemKind(item: { status: string; egregoreProjectId?: string | null }): ActionColumnKind | null {
+  const scope = itemScope(item);
+  if (columnsState(scope) !== "loaded") return BUILT_IN_KIND.get(item.status) ?? null;
+  const board = columnsFor(scope);
+  const column = board.columns.find((entry) => entry.id === item.status)
+    ?? board.columns.find((entry) => entry.id === board.fallback_id);
+  return column?.kind ?? null;
+}
+
+/** What the ticket's column means for counting: its kind, an unknown one counted as not started (open). */
 export function itemKind(item: { status: string; egregoreProjectId?: string | null }): ActionColumnKind {
-  const scope = columnsFor(itemScope(item));
-  const column = scope.columns.find((entry) => entry.id === item.status)
-    ?? scope.columns.find((entry) => entry.id === scope.fallback_id);
-  return column?.kind ?? "not_started";
+  return knownItemKind(item) ?? "not_started";
 }
 
 export const isDone = (item: { status: string; egregoreProjectId?: string | null }) => itemKind(item) === "done";
@@ -89,7 +179,6 @@ export const isDropped = (item: { status: string; egregoreProjectId?: string | n
 /** Neither done nor dropped. */
 export const isOpen = (item: { status: string; egregoreProjectId?: string | null }) => !isDone(item) && !isDropped(item);
 
-/** The first column of a kind in a scope (for a "done" shortcut), or null. */
 /**
  * Stories and subtasks (C37): the tickets every total counts, stories and
  * standalone tickets, never subtasks too. A subtask whose story is not in
@@ -100,6 +189,7 @@ export function countedActionItems<T extends { id: string; parent_id?: string | 
   return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
 }
 
+/** The first column of a kind in a scope (for a "done" shortcut), or null. */
 export function firstColumnOfKind(scope: string, kind: ActionColumnKind): ActionColumn | null {
   return columnsFor(scope).columns.find((column) => column.kind === kind) ?? null;
 }
@@ -114,11 +204,6 @@ export function useActionColumnsRevision(): number {
   return useSyncExternalStore(subscribe, () => revision, () => revision);
 }
 
-type ColumnsSource = Pick<
-  LensRuntimeContract["actionItems"],
-  "listColumns" | "createColumn" | "updateColumn" | "reorderColumns" | "deleteColumn" | "setColumnFallback"
->;
-
 export type ActionColumnsAdmin = {
   create(input: ActionColumnCreateInput): Promise<ActionColumnsResult>;
   update(id: string, patch: ActionColumnUpdateInput): Promise<ActionColumnsResult>;
@@ -129,47 +214,86 @@ export type ActionColumnsAdmin = {
 
 const unavailable = () => Promise.reject(new Error("Columns are not available in this window."));
 
-// Scopes a mounted surface shows, with the runtime that reads them. They are
-// re-read on every Action Board change through the Action Board store's ONE
-// window listener (C38), never a listener of their own.
-const retained = new Map<string, { count: number; source: ColumnsSource }>();
+// Scopes mounted surfaces show, per source, counted.
+const retained = new WeakMap<ColumnsSource, Map<string, number>>();
 
-function read(scope: string, source: ColumnsSource) {
-  source.listColumns(scope).then(publish, () => undefined);
+/** Re-read every scope the current source's surfaces show (the Action Board store calls this on each change event). */
+export function refreshActionColumns(): void {
+  if (!currentSource) return;
+  for (const scope of retained.get(currentSource)?.keys() ?? []) read(currentSource, scope);
 }
 
-/** Re-read every shown scope's columns (called by the Action Board store on each change event). */
-export function refreshActionColumns(): void {
-  for (const [scope, entry] of retained) read(scope, entry.source);
+function retain(source: ColumnsSource, scopes: readonly string[]): () => void {
+  let counts = retained.get(source);
+  if (!counts) {
+    counts = new Map();
+    retained.set(source, counts);
+  }
+  for (const scope of scopes) {
+    const count = counts.get(scope) ?? 0;
+    counts.set(scope, count + 1);
+    if (count === 0 || entryOf(source, scope).state !== "loaded") read(source, scope);
+  }
+  return () => {
+    for (const scope of scopes) {
+      const count = (counts!.get(scope) ?? 1) - 1;
+      if (count <= 0) counts!.delete(scope);
+      else counts!.set(scope, count);
+    }
+  };
+}
+
+function useColumnsSource(enabled: boolean): ColumnsSource | null {
+  const runtime = useLensRuntimeOptional();
+  const source: ColumnsSource | null = enabled && runtime?.actionItems?.listColumns ? runtime.actionItems : null;
+  // Bound during render so the first paint already reads this source's entries.
+  bind(source);
+  return source;
+}
+
+/**
+ * The columns of every scope a surface shows (a global board, a list, the
+ * filters, the assistant): read when first shown and on every change.
+ */
+export function useActionColumnScopes(scopes: readonly string[], enabled = true): void {
+  const source = useColumnsSource(enabled);
+  useActionColumnsRevision();
+  const key = [...new Set(scopes)].sort().join("\u0000");
+  const unique = useMemo(() => (scopes.length === 0 ? [] : key.split("\u0000")), [key, scopes.length === 0]);
+  useEffect(() => {
+    if (!source) return;
+    return retain(source, unique);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, unique]);
 }
 
 /**
  * One scope's columns, kept current (read on mount and on every Action Board
- * change), and the administration verbs (the board's own door). A write
- * publishes the backend's answer; a refusal rejects unchanged.
+ * change), its state, and the administration verbs (the board's own door). A
+ * write publishes the backend's answer, fenced against older reads; a
+ * refusal rejects unchanged.
  */
-export function useActionColumns(scope: string, enabled = true): ActionColumnsResult & { admin: ActionColumnsAdmin } {
-  const runtime = useLensRuntimeOptional();
-  const source: ColumnsSource | null = enabled && runtime?.actionItems?.listColumns ? runtime.actionItems : null;
+export function useActionColumns(
+  scope: string,
+  enabled = true,
+): ActionColumnsResult & { admin: ActionColumnsAdmin; state: ActionColumnsState } {
+  const source = useColumnsSource(enabled);
   useActionColumnsRevision();
 
   useEffect(() => {
     if (!source) return;
-    const entry = retained.get(scope);
-    if (entry) entry.count += 1;
-    else retained.set(scope, { count: 1, source });
-    read(scope, source);
-    return () => {
-      const current = retained.get(scope);
-      if (!current) return;
-      current.count -= 1;
-      if (current.count <= 0) retained.delete(scope);
-    };
+    return retain(source, [scope]);
   }, [source, scope]);
 
   const admin = useMemo<ActionColumnsAdmin>(() => {
     if (!source) return { create: unavailable, update: unavailable, reorder: unavailable, remove: unavailable, setFallback: unavailable };
-    const write = (pending: Promise<ActionColumnsResult>) => pending.then((result) => { publish(result); return result; });
+    const write = (pending: Promise<ActionColumnsResult>) => {
+      entryOf(source, scope).issued += 1;
+      return pending.then((result) => {
+        written(source, scope, result);
+        return result;
+      });
+    };
     return {
       create: (input) => write(source.createColumn(scope, input)),
       update: (id, patch) => write(source.updateColumn(scope, id, patch)),
@@ -179,14 +303,26 @@ export function useActionColumns(scope: string, enabled = true): ActionColumnsRe
     };
   }, [source, scope]);
 
-  return { ...columnsFor(scope), admin };
+  return { ...columnsFor(scope), admin, state: source ? columnsState(scope) : "unavailable" };
 }
+
+// A test publishes as a read of a fixed source would.
+let testSource = {} as ColumnsSource;
 
 export const __actionColumnsTest = {
   reset() {
-    cache.clear();
-    revision += 1;
-    for (const listener of [...listeners]) listener();
+    currentSource = null;
+    testSource = {} as ColumnsSource;
+    changed();
   },
-  publish,
+  /** Load a scope's columns as the current source (binds a fixed test source when none is bound). */
+  publish(result: ActionColumnsResult) {
+    const source = currentSource ?? testSource;
+    currentSource = source;
+    const entry = entryOf(source, result.project_scope);
+    entry.fence = ++entry.issued;
+    entry.result = result;
+    entry.state = "loaded";
+    changed();
+  },
 };

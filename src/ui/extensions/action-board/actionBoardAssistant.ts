@@ -21,7 +21,7 @@ import {
   type ActionFilter,
   type DraftAction,
 } from "./actionBoardModel";
-import { columnsFor } from "./actionBoardColumns";
+import { columnsFor, columnsState } from "./actionBoardColumns";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -374,7 +374,7 @@ function buildActionBoardAssistantPrompt({
   );
 }
 
-function parseAssistantJsonActions(
+export function parseAssistantJsonActions(
   content: string,
   projects: ProjectMeta[],
 ): Partial<DraftAction>[] {
@@ -390,9 +390,21 @@ function boardColumnsForPrompt(scope: string) {
   return columnsFor(scope).columns.map((column) => ({ id: column.id, name: column.name, kind: column.kind }));
 }
 
+/**
+ * The status the assistant set, checked against the item's board: a column
+ * that board has is kept; none starts in the board's start column; an
+ * explicit status the (read) board does not have is refused, never turned
+ * into the start column. While the board is not read, an id is passed on
+ * for the store to accept or refuse.
+ */
 function assistantStatus(value: unknown, scope: string): string {
   const board = columnsFor(scope || "");
-  return typeof value === "string" && board.columns.some((column) => column.id === value) ? value : board.fallback_id;
+  if (value === undefined || value === null || value === "") return board.fallback_id;
+  if (typeof value === "string" && board.columns.some((column) => column.id === value)) return value;
+  if (typeof value === "string" && columnsState(scope || "") !== "loaded") return value;
+  throw new Error(
+    `The assistant chose a column its board does not have: ${JSON.stringify(value)}. Nothing was created; ask again or pick one of: ${board.columns.map((column) => column.name).join(", ")}.`,
+  );
 }
 
 function normalizeAssistantActionPatch(

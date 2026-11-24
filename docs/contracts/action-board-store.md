@@ -128,29 +128,47 @@ in `action_column_rules.py`; the verbs in `action_columns.py`.
   fallback. A new ticket created without a status takes it.
 - **Stored status is never rewritten silently.**
   - `item_json.status` and the SQL `status` mirror hold the stored value.
-    Reading never coerces it.
+  - Reading never coerces it, trims it or clips it. Only new values are
+    bounded (by being a column id).
   - A value that is not a column of the ticket's scope is served as its
     column: a legacy alias (`doing`, `review`, `staged`, `executing`) as the
     column it names, anything else as the scope's fallback. The stored value
-    is exposed as `statusRaw` (`null` when it is the served one).
-  - An unrelated edit, or an echo of the served value (the board sends whole
-    items back), keeps the stored value. Only a write naming a column
-    changes it.
+    is exposed, byte for byte, as `statusRaw` (`null` when it is the served
+    one).
+  - An unrelated edit keeps the stored value. So does an echo of the SERVED
+    value (the board sends whole items back).
+  - The stored value of an unknown or legacy status, sent explicitly, is a
+    request, refused like any unknown id.
 - **Ticket writes** (create, update; the assistant and agents use the same
   verbs) accept only a column id of the ticket's scope, checked before any
-  normalisation, inside the write transaction. An unknown id, an alias or
-  another scope's id is refused with "unknown column '…' for this board;
-  choose one of: …", listing only that scope's ids. `item_json`, the SQL
-  `status` and `completed_at` mirrors change together.
+  normalisation, inside the write transaction.
+  - An unknown id, an alias or another scope's id is refused with "unknown
+    column '…' for this board; choose one of: …", listing only that scope's
+    ids.
+  - `item_json`, the SQL `status` and `completed_at` mirrors change
+    together.
+  - Update merges the stored item with every key it holds, also ones this
+    version does not know.
+- **Create never replaces.** `action_item_create` with an existing id is
+  refused inside the transaction, with no write and no event. A change to an
+  existing ticket goes through update and its story, status and completion
+  checks.
 - **Completion follows the kind.**
   - Entering a `done` column stamps `completedAt`; a given time wins.
   - Moving between two `done` columns keeps it (never restamped).
   - Leaving `done` clears it. `dropped` is not done.
-- **Project moves.** A ticket moved to another project keeps its column id
-  when the new scope has it, else takes the new scope's fallback. When the
-  column or its kind changes (identical ids may carry different kinds in two
-  scopes), the update event reports `statusChanged {from, to, fromKind,
-  toKind}`, and the completion rule applies, leaving done included.
+- **Project moves** resolve the ACTUAL stored id in the destination:
+  - it is kept when it is a column there (exactly, or as a legacy alias);
+  - else the column the ticket showed is used, when the destination has it;
+  - else the destination's fallback.
+  - When the column, its kind or the stored value changes (identical ids may
+    carry different kinds in two scopes), the update event reports
+    `statusChanged {from, to, fromKind, toKind, fromRaw?}` and the
+    completion rule applies, leaving done included. `fromRaw` names a stored
+    value that differed from the one shown.
+- **One snapshot.** The item list reads tickets and the columns that serve
+  them in one read transaction: a column write in between never mixes
+  states.
 - **Bounds.** Name: trimmed, 1 to 64 code points, no control characters.
   Colour: `""` or a project colour token (`red`, `orange`, `amber`,
   `green`, `blue`, `indigo`, `purple`, `pink`: `--lens-project-*`). At most 40 columns per
@@ -175,6 +193,10 @@ nothing enumerates other projects' columns for them.
 - **Delete** moves the column's tickets (also those whose legacy alias reads
   as it) atomically to `destination_id`: another column of the same scope,
   required even when the column is empty. The completion rule applies.
+  Positions are compacted, and a new column always goes after the last one.
+- **Bulk writes own their fields.** Re-kind, delete and track clearing write
+  only `status`, `completedAt`, `updatedAt` (or `trackId`) and their SQL
+  mirrors. Every other stored byte of each item is kept.
 - Any refusal writes nothing and emits nothing.
 - After commit, every write emits `action_items_changed` with `{kind:
   "column", change: "created" | "updated" | "reordered" | "deleted" |
@@ -182,13 +204,24 @@ nothing enumerates other projects' columns for them.
   movedTaskCount?, rewrittenTaskCount?}` (C38: every listener re-reads).
 
 **Renderer.**
-- **One core cache per scope** (`src/stores/actionColumns`), exposed through
-  the host (`useActionColumns`, `actionItemKind`, `isActionItemDone`,
-  `isActionItemOpen`, ...), so the Action Board and the Projects dashboard
-  read the same columns. A scope not read yet answers with the built-ins.
-  `useActionColumns(scope)` reads on mount and on every Action Board change
-  event. Its administration verbs publish the backend's answer; a refusal
-  is shown on the board.
+- **One core cache, keyed by source instance and scope** (`src/stores/actionColumns`),
+  exposed through the host (`useActionColumns`, `useActionColumnScopes`,
+  `actionItemKind`, `knownActionItemKind`, `actionColumnsState`, ...), so
+  the Action Board and the Projects dashboard read the same columns.
+  - Only the current runtime's entries show: a replaced runtime's late answer
+    lands in its own entry.
+  - Each scope is `loaded`, `pending` (the built-ins stand in provisionally)
+    or `unavailable` (the read failed: nothing stands in as authoritative).
+  - A ticket whose column is unknown (not read, or unreadable) is shown
+    "Unplaced", never as a built-in. A project board whose columns are
+    unavailable says so and offers no administration.
+  - Reads and writes are fenced: a write's answer wins over every read issued
+    before it resolved.
+  - Every consumer reads the scopes it shows: boards, lists, the filters, the
+    rail counts and the assistant (all the project scopes). Retained scopes
+    are re-read on each Action Board change through the store's one listener.
+  - Administration publishes the backend's answer; a refusal is shown on the
+    board.
 - **A project board** (a project tab, or "No project" for scope `""`) shows
   its own columns in order and administers them on the board:
   - the column menu renames in place, sets the kind and the colour, moves
@@ -206,8 +239,9 @@ nothing enumerates other projects' columns for them.
   draw the column's kind. Counts read kinds: open or done, progress, the
   rail, the widget, the Projects dashboard and the concierge digest.
 - **The assistant** is given each project's columns (id, name, kind). It may
-  set only an existing column of the item's board; anything else starts in
-  the board's start column.
+  set only an existing column of the item's board. A missing status starts
+  in the board's start column; an explicit status a read board does not have
+  is reported and nothing is created (never quietly the start column).
 
 ## Stories and subtasks
 
@@ -238,13 +272,16 @@ the same verbs):
   the story or grants execution.
 - **Counting.** Totals count stories and standalone tickets, never subtasks
   as well. A subtask appears in Needs-you only through the explicit
-  human-wait signal (`metadata.waiting_on = "user"`).
+  human-wait signal (`metadata.waiting_on = "user"`). The concierge digest
+  counts the same way: open and in-progress totals are top-level tickets,
+  and a subtask waiting on the user stays in its waiting count.
 
 **Renderer.**
 - **Cards.** The board's list and kanban show stories and standalone tickets
   as cards. A subtask whose story is on the board is never its own card,
-  also under a filter; one whose story is gone shows as its own ticket.
-- **A story's card** carries a thin progress bar and `done/total` ("All
+  also under a filter; one whose story is gone shows as its own ticket. A
+  filter that keeps only a subtask shows its story with the subtasks revealed.
+- **A story's card or list row** carries a thin progress bar and `done/total` ("All
   dropped" when every subtask is dropped). The subtasks fold inside it: each
   row has a stage dot and opens in a task tab of its own, never replacing
   the board. The Overview's Action Board panel shows the project's own

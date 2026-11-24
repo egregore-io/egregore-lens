@@ -1,7 +1,7 @@
 import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
 import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
-import { columnsFor, firstColumnOfKind, isDone, useActionColumns, useActionColumnsRevision } from "./actionBoardColumns";
+import { columnsFor, firstColumnOfKind, isDone, itemScope, useActionColumns, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   CalendarDays,
@@ -21,7 +21,7 @@ import {
   actionDisplayTitle,
   addDays,
   byTriageOrder,
-  countedItems,
+  storyCards,
   subtasksByStory,
   toDateKey,
   waitingOnLabel,
@@ -103,6 +103,7 @@ export function TickTickActionList({
   onSelect,
   scope = null,
   allItems,
+  onCreateSubtask,
 }: {
   inline?: InlineTask;
   compact?: boolean;
@@ -115,12 +116,21 @@ export function TickTickActionList({
   scope?: string | null;
   /** The whole board (a filtered view still hides a subtask whose story is on it). */
   allItems?: ActionItem[];
+  /** Add a subtask under a top-level row. */
+  onCreateSubtask?: (story: ActionItem, title: string) => void;
 }) {
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
   );
+  const whole = allItems ?? items;
+  // Stories and standalone rows; a story whose subtask alone matched shows with it revealed.
+  const { cards, revealed } = storyCards(items, whole);
+  // A subtask opens in a task tab of its own when it has a ref (it has no row to open under).
+  const openTask = useOpenTaskTabOptional();
+  const stories = subtasksByStory(whole);
+  useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
   useActionColumnsRevision();
-  const groups = statusColumns(countedItems(items, allItems ?? items), scope)
+  const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
   return (
@@ -135,25 +145,39 @@ export function TickTickActionList({
             as="header"
             className="lens-board-triage-head"
             leading={<StatusRing status={group.status} scope={scope ?? ""} />}
-            title={group.column?.name ?? statusLabel(group.status)}
+            title={group.column?.name ?? group.label ?? statusLabel(group.status)}
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
           />
           {group.items.map((item) => (
             <Fragment key={item.id}>
-              <TriageRow
-                disclosureProps={disclosure(item, inline)}
-                item={item}
-                compact={compact}
-                projectColor={
-                  item.project ? (projectColors.get(item.project) ?? null) : null
-                }
-                selected={selectedId === item.id}
-                onMove={onMove}
-                onSelect={onSelect}
-              />
-              {inline?.openId === item.id && inline.content}
+              <div className="lens-board-triage-item">
+                <TriageRow
+                  disclosureProps={disclosure(item, inline)}
+                  item={item}
+                  compact={compact}
+                  projectColor={
+                    item.project ? (projectColors.get(item.project) ?? null) : null
+                  }
+                  selected={selectedId === item.id}
+                  onMove={onMove}
+                  onSelect={onSelect}
+                />
+                {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
+                {inline?.openId === item.id && inline.content}
+                <StorySubtasks
+                  story={item}
+                  subtasks={stories.get(item.id) ?? []}
+                  defaultOpen={revealed.has(item.id)}
+                  onOpen={(id) => {
+                    const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+                    if (subtask?.ref && openTask) openTask(subtask.ref);
+                    else onSelect(id);
+                  }}
+                  onCreate={onCreateSubtask ? (title) => onCreateSubtask(item, title) : undefined}
+                />
+              </div>
             </Fragment>
           ))}
         </section>
@@ -290,9 +314,13 @@ export function KanbanBoard({
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(setError);
-  // Stories and standalone tickets are cards; a story's subtasks fold inside it.
   const whole = allItems ?? items;
-  const cards = countedItems(items, whole);
+  // Stories and standalone tickets are cards; a story whose subtask alone matched a filter shows with it revealed.
+  const { cards, revealed } = storyCards(items, whole);
+  // The columns of every board these tickets are on (a cold global board reads them too).
+  useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
+  // Unreadable columns are never presented as the built-ins: no administration, and a notice.
+  const editable = board.state !== "unavailable";
   const stories = subtasksByStory(whole);
   // A subtask has no card: it opens in a task tab of its own (never replacing the board).
   const openTask = useOpenTaskTabOptional();
@@ -309,23 +337,24 @@ export function KanbanBoard({
   return (
     <>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+    {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
       columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
-      trailing={scope !== null ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
-      {({ status, items: columnItems, column }) => (
+      trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
+      {({ status, items: columnItems, column, label }) => (
         <>
           <SectionHeaderCount
             className="lens-board-kanban-col-header"
             leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
             title={column && admin.renaming === column.id
               ? <ColumnRename column={column} admin={board.admin} state={admin} />
-              : (column?.name ?? statusLabel(status))}
+              : (column?.name ?? label ?? statusLabel(status))}
             titleAs={column && admin.renaming === column.id ? "div" : "h2"}
             titleClassName="lens-board-kanban-col-title"
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
           >
-            {column ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
+            {column && editable ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
           </SectionHeaderCount>
           {column && admin.deleting === column.id ? (
             <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
@@ -355,6 +384,7 @@ export function KanbanBoard({
                   <StorySubtasks
                     story={item}
                     subtasks={stories.get(item.id) ?? []}
+                    defaultOpen={revealed.has(item.id)}
                     onOpen={(id) => {
                       const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
                       if (onOpenSubtask) onOpenSubtask(id);

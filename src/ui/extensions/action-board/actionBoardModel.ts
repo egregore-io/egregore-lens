@@ -740,6 +740,32 @@ export function countedItems(items: readonly ActionItem[], all: readonly ActionI
   return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
 }
 
+/**
+ * The cards a filtered view shows: its stories and standalone tickets, and
+ * the story of a subtask the filter kept without its story (a search that
+ * matched only the subtask). Those stories are `revealed`: shown with their
+ * subtasks open. Order follows `filtered`.
+ */
+export function storyCards(
+  filtered: readonly ActionItem[],
+  all: readonly ActionItem[] = filtered,
+): { cards: ActionItem[]; revealed: Set<string> } {
+  const byId = new Map(all.map((item) => [item.id, item]));
+  const kept = new Set(filtered.map((item) => item.id));
+  const cards: ActionItem[] = [];
+  const shown = new Set<string>();
+  const revealed = new Set<string>();
+  for (const item of filtered) {
+    const story = item.parent_id ? byId.get(item.parent_id) : undefined;
+    const card = story ?? item;
+    if (story && !kept.has(story.id)) revealed.add(story.id);
+    if (shown.has(card.id)) continue;
+    shown.add(card.id);
+    cards.push(card);
+  }
+  return { cards, revealed };
+}
+
 /** Derived display progress: done out of not-dropped subtasks; null without subtasks. */
 export function storyProgress(subtasks: readonly ActionItem[]): { done: number; total: number; allDropped: boolean } | null {
   if (!subtasks.length) return null;

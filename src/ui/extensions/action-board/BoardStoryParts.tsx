@@ -8,16 +8,19 @@ import { Input } from "@/ui/design/primitives";
 import { actionDisplayTitle, storyProgress, type ActionItem } from "./actionBoardModel";
 import { statusStage } from "./ActionBoardShared";
 
-export function StorySubtasks({ story, subtasks, onOpen, onCreate }: {
+export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen = false }: {
   story: ActionItem;
   subtasks: readonly ActionItem[];
   onOpen?: (id: string) => void;
   onCreate?: (title: string) => void;
+  /** Revealed from the start (a filter matched one of the subtasks). */
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [adding, setAdding] = useState(false);
   const title = actionDisplayTitle(story);
   const progress = storyProgress(subtasks);
+  if (!progress && !onCreate) return null;
   const add = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") setAdding(false);
     if (event.key !== "Enter") return;

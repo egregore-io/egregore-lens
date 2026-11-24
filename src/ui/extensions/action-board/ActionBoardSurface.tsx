@@ -1,4 +1,4 @@
-import { columnsFor, isDone, isDropped } from "./actionBoardColumns";
+import { columnsFor, isDone, isDropped, useActionColumnScopes } from "./actionBoardColumns";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
@@ -201,6 +201,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
   // The Projects view reads every project's tracks (the store's one read).
   const projectsView = view === "projects";
+  // Every board the tickets and projects are on: the filters, the counts and the assistant read their columns (C37).
+  useActionColumnScopes(useMemo(() => [...items.map((item) => item.egregoreProjectId || ""), ...projects.map((project) => project.id), ""], [items, projects]));
   const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
   const tracksOfProject = useMemo(
     () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
@@ -590,6 +592,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onMove={moveAction}
                     scope={boardScope}
                     allItems={items}
+                    onCreateSubtask={createSubtask}
                   />
                 ) : view === "kanban" ? (
                   <KanbanBoard

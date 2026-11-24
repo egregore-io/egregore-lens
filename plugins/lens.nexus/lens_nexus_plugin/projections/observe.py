@@ -346,6 +346,17 @@ class ObserveReader:
         self._open_messages: dict[str, dict[str, Any]] = {}
         self._open_message_chunks: dict[str, list[str]] = {}
         self._open_message_chars: dict[str, int] = {}
+        # Exact (bound_source, boot, open_seq, max_content_seq) for open text
+        # and reasoning rows whose Markdown settlement can be proved at END.
+        self._open_markdown_proof: dict[
+            str, tuple[tuple[str, str, str], str, int, int]
+        ] = {}
+        # Exact (bound_source, boot, occurrence_id, source_seq, text_sha256)
+        # keyed by id(row) for retained _events rows affirmatively proved by
+        # START -> TEXT_MESSAGE_END / REASONING_MESSAGE_END. Evicted with _events.
+        self._markdown_settled_rows: dict[
+            int, tuple[tuple[str, str, str], str, str, str, bytes]
+        ] = {}
         self._open_tool_arg_chunks: dict[str, list[str]] = {}
         self._open_tool_arg_chars: dict[str, int] = {}
         self._input_queue = _InputDeque()
@@ -467,6 +478,22 @@ class ObserveReader:
                 tool_id = tool.get("id") if isinstance(tool, dict) else None
                 if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
                     tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
+                bound = getattr(self, "_live_source_bound", None)
+                proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
+                source_seq = snapshot.get("sourceSeq")
+                if (
+                    proof is not None
+                    and bound is not None
+                    and row_id not in getattr(self, "_open_messages", ())
+                    and row_id not in self._open_message_chunks
+                    and source_seq is not None
+                    and proof[0] == bound
+                    and proof[2] == snapshot.get("occurrenceId")
+                    and proof[3] == str(source_seq)
+                    and proof[4]
+                    == hashlib.sha256(snapshot.get("text", "").encode("utf-8")).digest()
+                ):
+                    snapshot["settled"] = True
                 if snapshot.get("tool") or snapshot.get("text"):
                     rows.append(snapshot)
             return rows[-limit:]
@@ -2315,7 +2342,7 @@ class ObserveReader:
         normalized = _normalize(event)
         if normalized is not None:
             with self._lock:
-                self._events.append(normalized)
+                self._append_event_locked(normalized)
             self._emit_mutation(
                 {
                     "op": "upsert",
@@ -2371,12 +2398,22 @@ class ObserveReader:
             self._open_messages.clear()
             self._open_message_chunks.clear()
             self._open_message_chars.clear()
+            getattr(self, "_open_markdown_proof", {}).clear()
         for row in settled:
             snapshot = _snapshot_row(row)
             self._emit_mutation({"op": "upsert", "row": snapshot})
             row_id = snapshot.get("id")
             if isinstance(row_id, str) and row_id:
                 self._emit_mutation({"op": "settle", "rowId": row_id})
+
+    def _append_event_locked(self, row: dict[str, Any]) -> None:
+        if (
+            self._events.maxlen is not None
+            and len(self._events) >= self._events.maxlen
+        ):
+            evicted = self._events[0]
+            getattr(self, "_markdown_settled_rows", {}).pop(id(evicted), None)
+        self._events.append(row)
 
     def _consume_line(self, line: str) -> None:
         if not line.startswith("data:"):
@@ -2447,6 +2484,9 @@ class ObserveReader:
                 settled = self._open_messages.pop(message_id, None)
                 chunks = self._open_message_chunks.pop(message_id, [])
                 self._open_message_chars.pop(message_id, None)
+                open_proof = getattr(self, "_open_markdown_proof", {}).pop(
+                    message_id, None
+                )
                 if settled is not None:
                     settled["text"] = "".join(chunks)
                     self._close_text_occurrence(settled, event)
@@ -2466,10 +2506,54 @@ class ObserveReader:
                     settled["sourceSeq"] = getattr(
                         self, "_last_stream_id", None
                     )
+                    snapshot = _snapshot_row(settled)
+                    bound = getattr(self, "_live_source_bound", None)
+                    displayed_seq = snapshot.get("sourceSeq")
+                    displayed_seq_int = _parse_positive_int_seq(displayed_seq)
+                    event_stream_id = event.get("streamEventId")
+                    version_proved = False
+                    if (
+                        open_proof is not None
+                        and bound is not None
+                        and open_proof[0] == bound
+                        and identity is not None
+                        and identity[0] == open_proof[1]
+                        and settled.get("occurrenceId") == message_id
+                        and identity[1] >= open_proof[2]
+                        and identity[1] >= open_proof[3]
+                        and displayed_seq is not None
+                        and displayed_seq_int is not None
+                    ):
+                        if event_stream_id is not None:
+                            version_proved = (
+                                str(event_stream_id) == str(displayed_seq)
+                                and open_proof[3] <= displayed_seq_int <= identity[1]
+                            )
+                        else:
+                            version_proved = (
+                                open_proof[3] <= displayed_seq_int <= identity[1]
+                            )
+                    if version_proved:
+                        snapshot["settled"] = True
+                        if any(ev is settled for ev in self._events):
+                            settled_rows = getattr(
+                                self, "_markdown_settled_rows", None
+                            )
+                            if settled_rows is None:
+                                settled_rows = self._markdown_settled_rows = {}
+                            settled_rows[id(settled)] = (
+                                bound,
+                                identity[0],
+                                message_id,
+                                str(displayed_seq),
+                                hashlib.sha256(
+                                    snapshot.get("text", "").encode("utf-8")
+                                ).digest(),
+                            )
                     mutations.append(
                         {
                             "op": "upsert",
-                            "row": _snapshot_row(settled),
+                            "row": snapshot,
                             "sourceEventId": source_event_id,
                             "sourceSeq": getattr(
                                 self, "_last_stream_id", None
@@ -2527,6 +2611,7 @@ class ObserveReader:
                         self._open_message_chars.clear()
                         active.clear()
                         getattr(self, "_open_occurrence_sources", {}).clear()
+                        getattr(self, "_open_markdown_proof", {}).clear()
                     active[bracket_key] = message_id
                     if occurrence is not None:
                         if not hasattr(self, "_open_occurrence_sources"):
@@ -2534,10 +2619,27 @@ class ObserveReader:
                         self._open_occurrence_sources[bracket_key] = (
                             self._live_source_bound, identity[0]
                         )
+                        bound = getattr(self, "_live_source_bound", None)
+                        if (
+                            kind == "TEXT_MESSAGE_START"
+                            and isinstance(bound, tuple)
+                            and len(bound) == 3
+                            and all(isinstance(part, str) and part for part in bound)
+                            and identity is not None
+                        ):
+                            open_proofs = getattr(self, "_open_markdown_proof", None)
+                            if open_proofs is None:
+                                open_proofs = self._open_markdown_proof = {}
+                            open_proofs[message_id] = (
+                                bound,
+                                identity[0],
+                                identity[1],
+                                identity[1],
+                            )
                     self._open_messages[message_id] = row
                     self._open_message_chunks[message_id] = []
                     self._open_message_chars[message_id] = 0
-                    self._events.append(row)
+                    self._append_event_locked(row)
                     mutations.append(
                         {
                             "op": "upsert",
@@ -2547,6 +2649,23 @@ class ObserveReader:
                         }
                     )
                 if kind == "TEXT_MESSAGE_CONTENT":
+                    open_proofs = getattr(self, "_open_markdown_proof", None)
+                    if open_proofs is not None and message_id in open_proofs:
+                        p_bound, p_boot, p_open_seq, p_max_seq = open_proofs[message_id]
+                        if (
+                            getattr(self, "_live_source_bound", None) == p_bound
+                            and identity is not None
+                            and identity[0] == p_boot
+                            and identity[1] >= p_open_seq
+                        ):
+                            open_proofs[message_id] = (
+                                p_bound,
+                                p_boot,
+                                p_open_seq,
+                                max(p_max_seq, identity[1]),
+                            )
+                        else:
+                            open_proofs.pop(message_id, None)
                     delta = event.get("delta") or event.get("text")
                     if isinstance(delta, str):
                         chunks = self._open_message_chunks.setdefault(
@@ -2712,7 +2831,7 @@ class ObserveReader:
                     self._open_tools[tool_id] = row
                     self._open_tool_arg_chunks[tool_id] = []
                     self._open_tool_arg_chars[tool_id] = 0
-                    self._events.append(row)
+                    self._append_event_locked(row)
                     mutations.append(
                         {
                             "op": "upsert",
@@ -3408,6 +3527,15 @@ def _bounded_add(values: set[str], value: str, limit: int) -> None:
 def _bounded_update(values: set[str], additions, limit: int) -> None:
     for value in additions:
         _bounded_add(values, str(value), limit)
+
+
+def _parse_positive_int_seq(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, str) and value.isdigit():
+        parsed = int(value)
+        return parsed if parsed > 0 else None
+    return None
 
 
 def _snapshot_row(row: dict[str, Any]) -> dict[str, Any]:

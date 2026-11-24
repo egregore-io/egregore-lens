@@ -1922,6 +1922,10 @@ _ACTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
 _ENTRY_NAME = re.compile(r"^(\d{8,})\.entry$")
 _OPS_NAME = re.compile(r"^(\d{8,})\.json$")
 _MAX_INDEX_BYTES = 64 * 1024 * 1024
+MAX_QUEUE_ENTRIES = 256
+MAX_QUEUE_BYTES = 64 * 1024 * 1024
+_MAX_HEADER_BYTES = 64 * 1024
+_ADMISSION_WAIT_S = 2.0
 _CAPTURE_ROUNDS = 4  # the first attempt and at most three rebuilds after a proved compare-and-swap mismatch
 _CAS_MISMATCH = re.compile(r"is at [0-9a-f]{40,64} but expected|reference already exists|unable to resolve reference")
 _REF_LOCK_HELD = re.compile(r"Unable to create '[^']*\.lock': File exists")
@@ -1951,6 +1955,9 @@ R_MOVE_UNPROVED = (
     "never retried automatically"
 )
 R_NOT_ENROLLED = "this project's history is not set up"
+R_FULL = (f"history could not be queued: the queue is full ({MAX_QUEUE_ENTRIES} entries or "
+          f"{MAX_QUEUE_BYTES // (1024 * 1024)} MiB); the page stands")
+R_REPLACED_GIT = "the repository at .git was replaced; Lens works only on the one it opened"
 
 
 @dataclass(frozen=True)
@@ -2005,7 +2012,13 @@ class _Repo:
     home_fd: int
     git_fd: int
     lens_fd: int
-    repository: str
+    repository: str  # the id in .git/lens/format, written into every receipt
+    identity: str = ""  # the id, the device and inode of .git, and its real path: what a base binds
+
+    def git_still_named(self) -> bool:
+        """<home>/.git still names the folder this run opened (an identical copy is another folder)."""
+        st = _lstat_at(self.home_fd, GIT_DIR, ".git")
+        return st is not None and stat.S_ISDIR(st.st_mode) and _identity_of(st) == _identity_of(os.fstat(self.git_fd))
 
     def close(self) -> None:
         for fd in (self.lens_fd, self.git_fd, self.home_fd):
@@ -2043,6 +2056,10 @@ def _open_repo(home: Path) -> _Repo | None:
     if not _FORMAT_LINE.match(fmt):
         repo.close()
         return None
+    git_st = os.fstat(git_fd)
+    repo.identity = (
+        f"{repo.repository}:{git_st.st_dev}:{git_st.st_ino}:{os.path.realpath(Path(home_dir) / GIT_DIR)}"
+    )
     return repo
 
 
@@ -2075,31 +2092,48 @@ def _write_durable(dir_fd: int, name: str, data: bytes) -> None:
 
 
 def _ledger_lines(repo: _Repo) -> list[dict[str, object]]:
-    data = _read_at(repo.lens_fd, "ledger.jsonl", None, 256 * 1024 * 1024, ".git/lens/ledger.jsonl")
+    """Whole lines only: a final segment without its newline is a torn write, never a receipt."""
+    data = _read_at(repo.lens_fd, "ledger.jsonl", None, 256 * 1024 * 1024, ".git/lens/ledger.jsonl") or b""
+    segments = data.split(b"\n")
     lines: list[dict[str, object]] = []
-    for raw in (data or b"").splitlines():
+    for raw in segments[:-1]:  # the last segment is empty, or torn
         try:
             line = json.loads(raw)
         except ValueError:
-            continue  # a line being written by another process
+            continue  # a torn line, terminated by a later append
         if isinstance(line, dict):
             lines.append(line)
     return lines
 
 
-def _save_lines(repo: _Repo) -> list[dict[str, object]]:
+def _save_lines(repo: _Repo, *, confirmed: bool = True) -> list[dict[str, object]]:
+    """Save receipts of this repository. Confirmed: its queue entry is gone, which happens only after
+    the whole line was written and synced. A readable line whose entry is still queued proves nothing."""
+    pending = set(_seqs_in(repo, "queue", _ENTRY_NAME)) if confirmed else set()
     return [
         line for line in _ledger_lines(repo)
         if line.get("kind") == "save" and line.get("repository") == repo.repository and line.get("ref") == BRANCH_REF
+        and line.get("seq") not in pending
     ]
 
 
 def _append_ledger(repo: _Repo, line: dict[str, object]) -> None:
-    """One receipt line, appended and synced before the queue entry and the evidence go."""
-    fd = os.open("ledger.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+    """One whole receipt line, appended and synced; raises unless every byte was written and synced.
+
+    A torn line left by an earlier failure is ended first, so it can never
+    swallow this receipt.
+    """
+    fd = os.open("ledger.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
                  0o666, dir_fd=repo.lens_fd)
     try:
-        os.write(fd, json.dumps(line, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n")
+        size = os.fstat(fd).st_size
+        lead = b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+        view = memoryview(lead + json.dumps(line, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n")
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(errno.EIO, "the ledger write made no progress")
+            view = view[written:]
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -2172,6 +2206,33 @@ def _read_entries(repo: _Repo, folder: str) -> list[_Entry]:
     return entries
 
 
+def _read_headers(repo: _Repo, folder: str) -> list[tuple[int, dict, int]]:
+    """(seq, header, entry size) of every entry in a folder: bounded metadata, no body is read or hashed."""
+    folder_fd = _subdir(repo.lens_fd, folder, create=False)
+    if folder_fd is None:
+        return []
+    found: list[tuple[int, dict, int]] = []
+    try:
+        for name in sorted(os.listdir(folder_fd)):
+            match = _ENTRY_NAME.match(name)
+            if not match:
+                continue
+            st = _lstat_at(folder_fd, name, f"{folder}/{name}")
+            if st is None or not stat.S_ISREG(st.st_mode):
+                continue
+            raw = _read_at(folder_fd, name, st, _MAX_HEADER_BYTES, f"{folder}/{name}") or b""
+            head, newline, _rest = raw.partition(b"\n")
+            try:
+                header = json.loads(head) if newline else None
+            except ValueError:
+                header = None
+            if isinstance(header, dict):
+                found.append((int(match.group(1)), header, st.st_size))
+    finally:
+        os.close(folder_fd)
+    return found
+
+
 def _seqs_in(repo: _Repo, folder: str, pattern: re.Pattern[str]) -> list[int]:
     folder_fd = _subdir(repo.lens_fd, folder, create=False)
     if folder_fd is None:
@@ -2186,12 +2247,17 @@ def _next_seq(repo: _Repo) -> int:
     """Higher than every sequence in use. The queue is read first: an entry leaves it only after its ledger line."""
     seen = _seqs_in(repo, "queue", _ENTRY_NAME) + _seqs_in(repo, "held", _ENTRY_NAME)
     seen += _seqs_in(repo, "ops", _OPS_NAME)
-    seen += [int(line["seq"]) for line in _save_lines(repo) if isinstance(line.get("seq"), int)]
+    seen += [int(line["seq"]) for line in _save_lines(repo, confirmed=False) if isinstance(line.get("seq"), int)]
     return max(seen, default=0) + 1
 
 
-def _enqueue(repo: _Repo, header: dict[str, object], data: bytes, folder: str = "queue") -> int:
-    """One whole entry or none: written under tmp/, synced, linked exclusively as <seq>.entry, folder synced."""
+def _enqueue(repo: _Repo, header: dict[str, object], data: bytes, folder: str = "queue") -> tuple[int, str | None]:
+    """One whole entry or none: written under tmp/, synced, linked exclusively as <seq>.entry, folder synced.
+
+    Raises while nothing is visible. Once the link succeeded the entry is
+    visible and runnable; a failing folder sync is then returned as the
+    second value (its durability is unconfirmed), never raised.
+    """
     tmp_fd = _subdir(repo.lens_fd, "tmp", create=True)
     target_fd = _subdir(repo.lens_fd, folder, create=True)
     assert tmp_fd is not None and target_fd is not None
@@ -2209,15 +2275,72 @@ def _enqueue(repo: _Repo, header: dict[str, object], data: bytes, folder: str = 
                     os.close(fd)
                 os.link(temporary, f"{seq:08d}.entry", src_dir_fd=tmp_fd, dst_dir_fd=target_fd)
             except FileExistsError:
-                continue
-            finally:
                 os.unlink(temporary, dir_fd=tmp_fd)
-            os.fsync(target_fd)
-            return seq
+                continue
+            except BaseException:
+                os.unlink(temporary, dir_fd=tmp_fd)
+                raise
+            unsynced: str | None = None
+            try:
+                os.unlink(temporary, dir_fd=tmp_fd)
+                os.fsync(target_fd)
+            except OSError as exc:
+                unsynced = exc.strerror or str(exc)
+            return seq, unsynced
         raise OSError(errno.EEXIST, "no free queue sequence")
     finally:
         os.close(tmp_fd)
         os.close(target_fd)
+
+
+def _admit(
+    repo: _Repo, rel_path: str, sha256: str, header: dict[str, object], data: bytes, held_reason: str | None,
+) -> tuple[str, object]:
+    """Identity and capacity decided, and the entry written, as one step across callers.
+
+    Under the admission lock (a flock on queue/, waited for at most
+    _ADMISSION_WAIT_S): the action id is looked up in the queue, then held/,
+    then the confirmed receipts (in that order, so an entry closing
+    meanwhile is seen in one place or the other); then the queue's bound is
+    checked; then the entry is written. Returns ("queued", (seq,
+    unsynced)), ("existing", (seq, folder)), ("receipt", line) or
+    ("refused", reason). Raises OSError when nothing could be admitted.
+    """
+    action = header["action_id"]
+    queue_fd = _subdir(repo.lens_fd, "queue", create=True)
+    assert queue_fd is not None
+    try:
+        deadline = time.monotonic() + _ADMISSION_WAIT_S
+        while True:
+            try:
+                fcntl.flock(queue_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return "refused", "history could not be queued: another caller kept the queue busy; the page stands"
+                time.sleep(0.01)
+        queued, held = _read_headers(repo, "queue"), _read_headers(repo, "held")
+        for folder, rows in (("queue", queued), ("held", held)):
+            for seq, row, _size in rows:
+                if row.get("action_id") == action:
+                    if (row.get("path"), row.get("sha256")) != (rel_path, sha256):
+                        return "refused", R_DIFFERENT
+                    return "existing", (seq, folder)
+        for line in _save_lines(repo):
+            if line.get("action_id") == action:
+                if (line.get("path"), line.get("sha256")) != (rel_path, sha256):
+                    return "refused", R_DIFFERENT
+                return "receipt", line
+        names = _seqs_in(repo, "queue", _ENTRY_NAME) + _seqs_in(repo, "held", _ENTRY_NAME)
+        used = sum(size for _seq, _row, size in queued + held)
+        full_header = {**header, **({"held_reason": held_reason} if held_reason else {}), "seq": _next_seq(repo)}
+        size = len(json.dumps(full_header, sort_keys=True, separators=(",", ":")).encode("utf-8")) + 1 + len(data)
+        if len(names) + 1 > MAX_QUEUE_ENTRIES or used + size > MAX_QUEUE_BYTES:
+            return "refused", R_FULL
+        entry_header = {**header, **({"held_reason": held_reason} if held_reason else {})}
+        return "queued", _enqueue(repo, entry_header, data, folder="held" if held_reason else "queue")
+    finally:
+        os.close(queue_fd)
 
 
 def _hold(repo: _Repo, entry: _Entry, reason: str) -> None:
@@ -2279,8 +2402,10 @@ def _mark_unknown(repo: _Repo, entry: _Entry, reason: str) -> None:
         os.close(ops_fd)
 
 
-def _close_entry(repo: _Repo, entry: _Entry) -> None:
-    """After the ledger line is synced: the queue entry goes, then the evidence."""
+def _close_entry(repo: _Repo, entry: _Entry) -> bool:
+    """After the whole receipt is written and synced: the queue entry goes, which confirms the receipt;
+    then the evidence. False when the queue entry could not be removed (the receipt stays unconfirmed).
+    Later syncs and the evidence's removal are best effort: the receipt is already durable."""
     queue_fd = _subdir(repo.lens_fd, "queue", create=False)
     if queue_fd is not None:
         try:
@@ -2288,10 +2413,19 @@ def _close_entry(repo: _Repo, entry: _Entry) -> None:
                 os.unlink(f"{entry.name}.entry", dir_fd=queue_fd)
             except FileNotFoundError:
                 pass
-            os.fsync(queue_fd)
+            except OSError:
+                return False
+            try:
+                os.fsync(queue_fd)
+            except OSError:
+                pass
         finally:
             os.close(queue_fd)
-    _remove_ops(repo, entry)
+    try:
+        _remove_ops(repo, entry)
+    except OSError:
+        pass
+    return True
 
 
 def _checkout_state(repo: _Repo) -> tuple[str, bool, str | None]:
@@ -2389,7 +2523,7 @@ def _path_reason(repo: _Repo, path: str, data: bytes | None) -> str | None:
 def _order(repo: _Repo, runner: GitRunner, entry: _Entry, tip: str | None) -> str | None:
     """None when the save's order is proved (section 5.1); otherwise why not. A failed traversal proves nothing."""
     base = entry.base
-    if base.repository != repo.repository or base.source == "none":
+    if base.repository != repo.identity or base.source == "none":
         return f"{R_ORDER} (no base in this repository)"
     if tip is None:
         return None if base.tip is None else f"{R_ORDER} (main is gone)"
@@ -2442,6 +2576,8 @@ def _preconditions(repo: _Repo, entry: _Entry, runner: GitRunner, lock: "_Lock |
     if reason:
         _hold(repo, entry, reason)
         return _outcome("not_tracked", reason)
+    if not repo.git_still_named():
+        return _outcome("pending", R_REPLACED_GIT)
     if not runner.available:
         return _outcome("pending", R_NO_GIT)
     try:
@@ -2482,7 +2618,7 @@ def _preconditions(repo: _Repo, entry: _Entry, runner: GitRunner, lock: "_Lock |
             return _outcome("pending", R_STAGED)
     except GitFailed as exc:
         return _outcome("pending", f"git could not be read: {exc.detail}")
-    return _Pre(identity=(repo.repository, checkout, tip, tip_entry, tuple(rows)), tip=tip, tip_entry=tip_entry)
+    return _Pre(identity=(repo.identity, checkout, tip, tip_entry, tuple(rows)), tip=tip, tip_entry=tip_entry)
 
 
 @dataclass(frozen=True)
@@ -2636,13 +2772,10 @@ def _publish_index(repo: _Repo, lock: _Lock) -> bool:
 
 
 def _report_evidence(repo: _Repo, entry: _Entry, runner: GitRunner, evidence: dict) -> CaptureOutcome:
-    """An entry with evidence is reported, never attempted again: recorded if its receipt exists, else
-    partial when its commit is proved reachable from main, else unknown."""
+    """An entry with evidence is reported, never attempted, never upgraded and never cleaned up here:
+    partial when its commit is proved reachable from main, else unknown. A receipt line, however
+    readable, does not confirm a close whose queue entry is still there."""
     commit = evidence.get("new")
-    for line in _save_lines(repo):
-        if (line.get("action_id"), line.get("seq"), line.get("commit")) == (entry.action_id, entry.seq, commit):
-            _close_entry(repo, entry)  # the receipt is synced; only Lens's own records of the attempt remain
-            return _outcome("recorded", commit=str(commit))
     if evidence.get("phase") == "unknown":
         return _outcome("unknown", str(evidence.get("reason") or R_MOVE_UNPROVED))
     if not runner.available or not isinstance(commit, str):
@@ -2695,14 +2828,16 @@ def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, b
         if head != f"ref: {BRANCH_REF}":
             _mark_unknown(repo, entry, R_HEAD_CHANGED)
             return _outcome("unknown", R_HEAD_CHANGED)
-        _append_ledger(repo, {
+        _append_ledger(repo, {  # the whole line, synced, or it raises: partial
             "kind": "save", "repository": repo.repository, "ref": BRANCH_REF, "commit": built.commit,
             "parent": pre.tip, "path": entry.path, "action_id": entry.action_id, "seq": entry.seq,
             "sha256": entry.sha256, "mode": built.mode, "blob": built.blob, "writer": entry.writer.kind,
             "claim": entry.writer.claim, "saved_at": entry.saved_at_ms,
         })
         phase = "closed"
-        _close_entry(repo, entry)
+        if not _close_entry(repo, entry):
+            return _outcome("partial", f"committed as {built.commit}; its receipt is written but its queue entry "
+                                       "could not be removed, so the close is not confirmed", built.commit)
         return _outcome("recorded", commit=built.commit)
     except Exception as exc:
         detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
@@ -2717,7 +2852,7 @@ def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, b
             lock.release(repo)
             return _outcome("partial", f"committed as {built.commit}; Lens could not finish recording it: {detail}",
                             built.commit)
-        return _outcome("recorded", commit=built.commit)  # the receipt is synced; a leftover is Lens's own
+        return _outcome("partial", f"committed as {built.commit}; the close is not confirmed: {detail}", built.commit)
     finally:
         lock.close()
 
@@ -2761,41 +2896,58 @@ def _exclusion(repo: _Repo) -> int | None:
 def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase:
     """Read-only, taken BEFORE the save publishes the page (section 5.1). Writes nothing, takes no lock.
 
-    Without git, the tip and the page's entry come from the last commit
-    Lens's ledger holds (source "ledger"); with neither, source "none".
+    `repository` binds the repository identity: the id in .git/lens/format,
+    the device and inode of .git and its real path, so a base never proves
+    anything in another folder, an identical copy included. `queued` comes
+    from bounded entry headers. Without git, the tip and the entry come from
+    ONE confirmed receipt of this page (its last save receipt or baseline
+    line; for a page absent from the baseline, the enrollment receipt):
+    source "ledger"; with none, source "none".
     """
-    nothing = SaveBase(None, None, False, None, None, [], "none", R_NOT_ENROLLED)
     home = Path(os.path.abspath(home))
     try:
         repo = _open_repo(home)
     except (InspectionFailed, OSError) as exc:
         return SaveBase(None, None, False, None, None, [], "none", f"could not inspect the repository: {exc}")
     if repo is None:
-        return nothing
+        return SaveBase(None, None, False, None, None, [], "none", R_NOT_ENROLLED)
     try:
-        queued = [(e.action_id, e.seq, e.sha256) for e in _read_entries(repo, "queue") if e.path == rel_path]
+        queued = [
+            (str(row.get("action_id")), seq, str(row.get("sha256")))
+            for seq, row, _size in _read_headers(repo, "queue") if row.get("path") == rel_path
+        ]
         checkout, eligible, why = _checkout_state(repo)
         if runner.available and _runner_is_for(runner, home):
             try:
                 tip = _branch_tip(runner)
                 found = _tip_entry(runner, tip, rel_path) if _string_reason(rel_path) is None else None
                 entry = (found[0], found[2]) if found else None
-                return SaveBase(repo.repository, checkout, eligible, tip, entry, queued, "git", why)
+                return SaveBase(repo.identity, checkout, eligible, tip, entry, queued, "git", why)
             except (GitFailed, ForbiddenGitCommand):
-                pass  # fall back to Lens's own records
-        lines = [line for line in _ledger_lines(repo)
-                 if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)]
-        if not lines:
-            return SaveBase(repo.repository, checkout, eligible, None, None, queued, "none", why or R_NO_GIT)
-        page = [line for line in lines if line.get("path") == rel_path and line.get("kind") in ("save", "baseline_page")]
-        entry = None
-        if page and page[-1].get("blob"):
-            entry = (str(page[-1].get("mode")), str(page[-1].get("blob")))
-        return SaveBase(repo.repository, checkout, eligible, str(lines[-1]["commit"]), entry, queued, "ledger", why)
+                pass  # fall back to Lens's own receipts
+        confirmed_saves = {id(line) for line in _save_lines(repo)}
+        receipts = [
+            line for line in _ledger_lines(repo)
+            if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)
+            and (line.get("kind") != "save" or id(line) in confirmed_saves or _confirmed(repo, line))
+        ]
+        page = [line for line in receipts if line.get("kind") in ("save", "baseline_page") and line.get("path") == rel_path]
+        if page:
+            last = page[-1]
+            entry = (str(last.get("mode")), str(last.get("blob"))) if last.get("blob") else None
+            return SaveBase(repo.identity, checkout, eligible, str(last["commit"]), entry, queued, "ledger", why)
+        enrollment = [line for line in receipts if line.get("kind") == "enrollment"]
+        if enrollment:  # the baseline lists every page it holds; this one was not among them
+            return SaveBase(repo.identity, checkout, eligible, str(enrollment[0]["commit"]), None, queued, "ledger", why)
+        return SaveBase(repo.identity, checkout, eligible, None, None, queued, "none", why or R_NO_GIT)
     except (InspectionFailed, OSError) as exc:
         return SaveBase(None, None, False, None, None, [], "none", f"could not inspect the repository: {exc}")
     finally:
         repo.close()
+
+
+def _confirmed(repo: _Repo, line: dict[str, object]) -> bool:
+    return line.get("seq") not in set(_seqs_in(repo, "queue", _ENTRY_NAME))
 
 
 def capture_save(
@@ -2805,10 +2957,12 @@ def capture_save(
     """Record a save the host already published (section 5.2). The page is never touched.
 
     `content` is exactly the bytes the save published (None: a deletion);
-    `base` was taken before it published. Every Exception becomes an
-    outcome: nothing short of "recorded" claims history.
+    `base` was taken before it published. The action id, the queue's bound
+    and the entry are decided in one step across callers. Every Exception
+    becomes an outcome: nothing short of "recorded" claims history, and
+    "not_queued" means no entry is visible.
     """
-    queued = False
+    visible = False
     try:
         home = Path(os.path.abspath(home))
         if not _runner_is_for(runner, home):
@@ -2839,11 +2993,21 @@ def capture_save(
                 except GitFailed:
                     pass  # checked again on the attempt
             sha256 = "deletion" if content is None else hashlib.sha256(content).hexdigest()
-            for line in _save_lines(repo):
-                if line.get("action_id") != action_id:
-                    continue
-                if (line.get("path"), line.get("sha256")) != (rel_path, sha256):
-                    return _outcome("not_queued", R_DIFFERENT)
+            header = {
+                "action_id": action_id, "path": rel_path, "sha256": sha256, "saved_at_ms": saved_at_ms,
+                "writer": {"kind": writer.kind, "claim": writer.claim}, "source": "save", "base": _base_record(base),
+            }
+            held_reason = None
+            if base.repository is not None and not base.eligible:
+                held_reason = base.reason or "the checkout was not eligible when the page was saved"
+            try:
+                kind, found = _admit(repo, rel_path, sha256, header, content or b"", held_reason)
+            except OSError as exc:
+                return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
+            if kind == "refused":
+                return _outcome("not_queued", str(found))
+            if kind == "receipt":
+                line = found
                 if not runner.available:
                     return _outcome("pending", f"{R_NO_GIT}; the receipt of this save cannot be checked")
                 try:
@@ -2851,37 +3015,32 @@ def capture_save(
                 except GitFailed:
                     return _outcome("unknown", f"this save was recorded as {line.get('commit')}, which is no longer on main")
                 return _outcome("recorded", commit=str(line.get("commit")))
-            for existing in _read_entries(repo, "queue") + _read_entries(repo, "held"):
-                if existing.action_id != action_id:
-                    continue
-                if (existing.path, existing.sha256) != (rel_path, sha256):
-                    return _outcome("not_queued", R_DIFFERENT)
-                if existing.folder == "held":
-                    return _outcome("held", "this save is held and is never published by Lens")
-                return _attempt_with_exclusion(repo, existing, runner)
-            header = {
-                "action_id": action_id, "path": rel_path, "sha256": sha256, "saved_at_ms": saved_at_ms,
-                "writer": {"kind": writer.kind, "claim": writer.claim}, "source": "save", "base": _base_record(base),
-            }
-            if base.repository is not None and not base.eligible:
-                why = base.reason or "the checkout was not eligible when the page was saved"
-                try:
-                    _enqueue(repo, {**header, "held_reason": why}, content or b"", folder="held")
-                except OSError as exc:
-                    return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
-                return _outcome("held", why)
-            try:
-                seq = _enqueue(repo, header, content or b"")
-            except OSError as exc:
-                return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
-            queued = True
-            entry = next(e for e in _read_entries(repo, "queue") if e.seq == seq)
-            return _attempt_with_exclusion(repo, entry, runner)
+            visible = True
+            if kind == "existing":
+                seq, folder = found
+                unsynced = None
+            else:
+                seq, unsynced = found
+                folder = "held" if held_reason else "queue"
+            if folder == "held":
+                why = held_reason or "this save is held and is never published by Lens"
+                return _outcome("held", why if not unsynced else f"{why}; the held entry could not be synced ({unsynced})")
+            entry = next((e for e in _read_entries(repo, "queue") if e.seq == seq), None)
+            if entry is None:
+                return _outcome("pending", "this save is queued; capture_pending retries it")
+            outcome = _attempt_with_exclusion(repo, entry, runner)
+            if unsynced and outcome.state != "recorded":
+                note = (f"queued, but the queue could not be synced ({unsynced}): the entry is visible and "
+                        "capture_pending retries it, though it may not survive a power loss")
+                return _outcome(outcome.state, f"{note}; {outcome.reason}" if outcome.reason else note, outcome.commit)
+            return outcome
         finally:
             repo.close()
     except Exception as exc:  # I27: every Exception is an outcome
         detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
-        return _outcome("failed" if queued else "not_queued", f"capture failed: {detail}")
+        if visible:
+            return _outcome("failed", f"capture failed after the save was queued: {detail}; capture_pending retries it")
+        return _outcome("not_queued", f"capture failed: {detail}")
 
 
 def _attempt_with_exclusion(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
@@ -2934,6 +3093,8 @@ __all__ = [
     "ALREADY_ENROLLED",
     "CaptureOutcome",
     "IGNORED_BY_GIT",
+    "MAX_QUEUE_BYTES",
+    "MAX_QUEUE_ENTRIES",
     "SaveBase",
     "Writer",
     "capture_pending",

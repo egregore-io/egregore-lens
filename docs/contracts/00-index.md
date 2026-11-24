@@ -170,6 +170,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 writer pin revised after Bob's hold at bab92b80 (same
+  branch, not landed). Save base: the repository identity is the format id
+  with the device, inode and real path of `.git`, re-validated on every
+  attempt; offline, tip and entry come from one confirmed receipt of the
+  page. Queue admission: action id, bound (256 entries in `queue/` and
+  `held/`, 64 MiB) and write decided in one step under a `flock` on
+  `queue/`; `save_base` reads bounded headers; a visible entry whose sync
+  failed is reported queued, not `not_queued`. Ledger close: one whole
+  line, synced, or `partial`; a torn line is ended before the next append;
+  a receipt is confirmed only once its queue entry is gone; partial and
+  unknown are report-only.
+
 - 2026-11-24 — C45 third implementation pin, the writer (`save_base`,
   `capture_save`, `capture_pending`), domain only, on branch
   `feature/c45-capture-cp3-20261124` (not landed), on Bob's gate after he

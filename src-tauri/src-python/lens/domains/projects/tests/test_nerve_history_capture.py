@@ -94,9 +94,15 @@ def names(home: Path, folder: str) -> list[str]:
 
 
 def save_lines(home: Path) -> list[dict[str, Any]]:
+    """Whole ledger lines that parse, as a careful reader takes them: a torn tail is not a line."""
     path = home / fx.GIT_DIR / "lens" / "ledger.jsonl"
-    lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-    return [line for line in lines if line.get("kind") == "save"]
+    lines = []
+    for raw in (path.read_bytes().split(b"\n")[:-1] if path.exists() else []):
+        try:
+            lines.append(json.loads(raw))
+        except ValueError:
+            continue
+    return [line for line in lines if isinstance(line, dict) and line.get("kind") == "save"]
 
 
 def survivors(home: Path, rel: str = PAGE) -> dict[str, Any]:
@@ -885,8 +891,8 @@ def test_concurrent_arrivals_at_the_last_place_admit_exactly_one(tmp_path: Path,
     bases = {rel: nh.save_base(home, rel, runner=_offline(home)) for rel in pages}
     _together(monkeypatch, len(pages))
     with ThreadPoolExecutor(len(pages)) as pool:
-        outcomes = list(pool.map(lambda rel: host_save(home, rel, f"# {rel}\n", f"act-{rel}", _offline(home),
-                                                       base=bases[rel]), pages))
+        outcomes = list(pool.map(lambda rel: host_save(home, rel, f"# {rel}\n", "act-" + rel.replace("/", "-"),
+                                                       _offline(home), base=bases[rel]), pages))
     assert sorted(o.state for o in outcomes) == ["not_queued"] * 3 + ["pending"], outcomes
     assert len(names(home, "queue")) == 256
 
@@ -895,7 +901,7 @@ def test_the_queue_admits_up_to_64_mib_and_refuses_one_byte_more(tmp_path: Path)
     home, _runner = enrolled_home(tmp_path)
     offline = _offline(home)
     big = b"a" * (2 * 1024 * 1024 - 4096)
-    _fill_queue(home, 31, big)
+    _fill_queue(home, 32, big)  # leaves less than one page of room
     queue = home / fx.GIT_DIR / "lens" / "queue"
     used = sum(p.stat().st_size for p in queue.iterdir())
     probe = host_save(home, PAGE, "", "act-probe", offline)  # measures one entry's header
@@ -903,6 +909,7 @@ def test_the_queue_admits_up_to_64_mib_and_refuses_one_byte_more(tmp_path: Path)
     header_size = (queue / max(names(home, "queue"))).stat().st_size
     (queue / max(names(home, "queue"))).unlink()
     room = nh.MAX_QUEUE_BYTES - used - header_size
+    assert 0 < room < nh.MAX_PAGE_BYTES
     exact = host_save(home, PAGE, b"b" * room, "act-exact", offline)
     assert exact.state == "pending", exact.reason
     assert sum(p.stat().st_size for p in queue.iterdir()) == nh.MAX_QUEUE_BYTES
@@ -1009,19 +1016,20 @@ def test_a_receipt_whose_sync_failed_stays_partial_after_the_disk_recovers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home, runner = enrolled_home(tmp_path)
+    lock = fx.hold_index_lock(home)
+    assert host_save(home, PAGE, "# Plan A\n\nunsynced receipt\n", "act-unsynced", runner).state == "pending"
+    base_b = nh.save_base(home, PAGE, runner=runner)
+    assert [a for a, _s, _d in base_b.queued] == ["act-unsynced"]
+    assert host_save(home, PAGE, "# Plan A\n\nthe newer save\n", "act-newer", runner, base=base_b).state == "pending"
+    lock.unlink()
     with monkeypatch.context() as m:
         _failing_fsync(m, "/lens/ledger.jsonl")
-        first = host_save(home, PAGE, "# Plan A\n\nunsynced receipt\n", "act-unsynced", runner)
-        assert first.state == "partial"
-        assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"]
+        first, newer = nh.capture_pending(home, runner=runner)
+    assert first.state == "partial", first
+    assert newer.state == "pending" and "order unproved" in newer.reason, "an unconfirmed receipt proves no predecessor"
     for _again in range(2):  # the disk works again: still report-only, never upgraded
-        assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"]
+        assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial", "pending"]
         assert host_save(home, PAGE, "# Plan A\n\nunsynced receipt\n", "act-unsynced", runner).state == "partial"
     left = survivors(home)
-    assert len(left["evidence"]) == 1 and len(left["queue"]) == 1
-    other = host_save(home, "docs/b.md", "# Doc B\n\nlater\n", "act-later", runner, base=nh.save_base(home, "docs/b.md", runner=runner))
-    assert other.state == "recorded"
-    blocked = host_save(home, PAGE, "# Plan A\n\nnewer\n", "act-newer", runner)
-    assert blocked.state == "pending" and "order unproved" in blocked.reason, (
-        "an unconfirmed receipt proves no predecessor"
-    )
+    assert len(left["evidence"]) == 1 and len(left["queue"]) == 2
+    assert [line["action_id"] for line in save_lines(home)] == ["act-unsynced"], "readable, yet not a confirmed close"

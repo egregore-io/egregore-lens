@@ -112,7 +112,8 @@ class Writer:                  # Writer(kind, claim=None)
     claim: str | None          # claimed only: 1-64 characters, one line
 
 class SaveBase:                # save_base(home, rel_path): read-only, taken BEFORE the save publishes
-    repository: str | None     # repository identity, or None when not enrolled
+    repository: str | None     # repository identity (the id in .git/lens/format, the device and inode of
+                               # .git and its real path), or None when not enrolled
     checkout: str | None       # checkout identity
     eligible: bool
     tip: str | None            # the history branch's commit (None when unborn)
@@ -518,9 +519,14 @@ agents' command) calls `save_base(home, rel_path)` BEFORE it publishes the
 file, and passes the result to `capture_save`. `save_base` is read-only. It
 records the repository and checkout identity, whether the checkout is
 eligible, the history tip, the page's tree entry there, and the action ids
-of this page's saves already queued. Without git it takes the tip and entry
-from the last commit Lens's ledger holds for the page (`source="ledger"`);
-with neither, `source="none"`.
+of this page's saves already queued (read from bounded entry headers). A
+base proves nothing in any other repository, an identical copy at the same
+path included: every attempt re-validates the identity. Without git the tip
+and entry come from ONE confirmed receipt of this page (its last save
+receipt or baseline line; for a page absent from the baseline, the
+enrollment receipt), so plain git shows that entry at that tip and the
+traversal never starts past an unaccounted same-page commit
+(`source="ledger"`); with no such receipt, `source="none"`.
 
 A save's **order is proved** only when both hold, on every attempt:
 
@@ -569,9 +575,18 @@ payload: `not_queued`, "this action id already names a different save".
    the action, path, SHA-256 or deletion, `saved_at_ms`, writer, source and
    base, then the exact bytes) via `tmp/`, synced, renamed, folder synced;
    `seq` by exclusive creation. A reader sees a whole entry or none; a
-   leftover temporary file is never an entry. If this fails: `not_queued`,
-   "history could not be queued: <reason>"; the page stands, and there is
-   nothing to retry from the queue.
+   leftover temporary file is never an entry. The action id (step 2 and
+   the reuse rule of 5.1), the bound (at most 256 entries in `queue/` and
+   `held/` together, and 64 MiB of entry bytes) and the write are decided
+   in one step across callers, under the admission lock (a `flock` on
+   `queue/`, waited for at most 2 s); the lookup reads the queue, then
+   `held/`, then the confirmed receipts. Beyond the bound: `not_queued`,
+   "history could not be queued: the queue is full ...". If the write
+   fails before the entry is visible: `not_queued`, "history could not be
+   queued: <reason>"; the page stands, and there is nothing to retry from
+   the queue. Once the entry is linked it is visible and runnable: a
+   failing folder sync after that is reported in the outcome's reason
+   (queued, durability unconfirmed), never as `not_queued`.
 5. Attempt the capture (5.3, 5.4) once now; `capture_pending` attempts the
    queued entries later, oldest first. Neither runs from a read.
 
@@ -640,8 +655,14 @@ page has a change staged in git", index and `HEAD` untouched.
    that rewrites `HEAD` without the index lock is not excluded). Otherwise
    append the commit to `ledger.jsonl` (repository identity, ref, commit,
    parent, path, action, queue sequence, SHA-256 or deletion, mode, writer,
-   `saved_at_ms`), synced, BEFORE removing the queue entry and the evidence,
-   and return `recorded`.
+   `saved_at_ms`) as one whole line, synced, BEFORE removing the queue entry
+   and the evidence, and return `recorded`. A short or failed write, or a
+   failed sync, is `partial`: the evidence stays. A torn line left by an
+   earlier failure is ended before the next line is appended, so it never
+   swallows a later receipt; readers take whole lines only. Removing the
+   queue entry is what confirms the receipt: a readable line whose queue
+   entry remains is neither a receipt on retry nor proof of a
+   predecessor.
 
 The index lock stops git commands that take it (staging, committing,
 checking out, switching, merging) between steps 2 and 6. It does not stop
@@ -708,11 +729,10 @@ replays a `partial` or `unknown` capture.
   `unknown` with its reason once Lens has decided so).
 - **`capture_pending`** takes the publication exclusion first; when another
   Lens process holds it, every queued entry is reported `pending` and none
-  is inspected. An entry with evidence is reported, never attempted:
-  `recorded` when the ledger holds its receipt (its queue entry and
-  evidence, Lens's own, are then removed), `unknown` when the evidence says
-  so, `partial` when its commit is proved an ancestor of `main`, else
-  `unknown`. `capture_save` with an action already queued for the same
+  is inspected. An entry with evidence is report-only: never attempted,
+  upgraded or cleaned up; `unknown` when the evidence says so, `partial`
+  when its commit is proved an ancestor of `main`, else `unknown`, whatever
+  the ledger holds. `capture_save` with an action already queued for the same
   path and payload attempts or reports that entry and queues nothing new.
 - **The compare-and-swap.** git's refusals that prove the ref did not move
   ("is at ... but expected ...", "reference already exists", "unable to
@@ -722,6 +742,10 @@ replays a `partial` or `unknown` capture.
   ref lock reported by git is `pending`, busy, evidence removed. Anything
   else, the runner's own errors included, is a lost reply: Lens reads the
   branch once (step 5).
+- **The repository.** Every attempt checks that `<home>/.git` still names
+  the folder it opened, and a base binds the repository identity, so a
+  repository replaced by a copy at the same path is `pending` (order
+  unproved, or "the repository at .git was replaced").
 - **The real index.** The page's row in the published index is made from
   its object id and carries no stat data; git re-reads the page on its
   next status. No other row changes.

@@ -63,8 +63,15 @@ def act(action: str, home: Path, runner: Any, digest: str | None = None) -> Any:
     return nh.enroll(home, digest=digest, confirmed=True, runner=runner)
 
 
-def without_own_stage(snap: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in snap.items() if ".git.lens-tmp-" not in key}
+def without_own_stage(snap: dict[str, Any], own: set[str] | None = None) -> dict[str, Any]:
+    """The snapshot without Lens's own temporary folder (any temporary folder when `own` is not known)."""
+    def is_own(key: str) -> bool:
+        parts = key.split("/")
+        return any(part in own for part in parts) if own is not None else any(
+            part.startswith(".git.lens-tmp-") for part in parts
+        )
+
+    return {key: value for key, value in snap.items() if not is_own(key)}
 
 
 def outside_git(snap: dict[str, Any]) -> dict[str, Any]:
@@ -184,6 +191,7 @@ def test_enrollment_publishes_exactly_the_approved_pages_at_once(tmp_path: Path)
     config = (home / fx.GIT_DIR / "config").read_text(encoding="utf-8")
     assert "worktree" not in config and "bare = false" in config, "a plain repository that survives a move"
     fx.home_git(home, "fsck", "--strict", "--no-dangling", "--no-progress")
+    assert fx.git_bytes(home, "diff-files", "--name-only") == b"", "the index carries stat data: plumbing sees no change"
     # The ratified block re-includes every *.md of a tracked folder, so a page
     # that fails Lens's name rule shows as untracked; nothing else does.
     assert fx.status_porcelain(home).splitlines() == ["?? docs/Upper.md"]
@@ -339,6 +347,7 @@ def test_an_edit_during_private_preparation_publishes_nothing(tmp_path: Path, wh
 
     def edit(sub: str, _args: tuple[str, ...]) -> None:
         if sub == step and not seen:
+            seen["own"] = set(fx.temporary_siblings(home))
             _change(home, change, tmp_path)
             seen["snapshot"] = fx.tree_snapshot(tmp_path)
 
@@ -349,7 +358,8 @@ def test_an_edit_during_private_preparation_publishes_nothing(tmp_path: Path, wh
     assert got.status == "refused" and got.baseline_commit is None, got.reason
     assert CHANGED in got.reason or "is a link" in got.reason or "inside another git repository" in got.reason
     assert not os.path.lexists(home / fx.GIT_DIR)
-    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"]), "only Lens's own stage went away"
+    assert len(seen["own"]) == 1
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"], seen["own"]), "only Lens's own stage went"
 
 
 def _uninspectable(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -460,6 +470,7 @@ def test_a_git_entry_appearing_at_publication_is_never_replaced(
 
     def racing(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
         if src and not seen:
+            seen["own"] = {src}
             fx.late_git(home, kind)  # after every check, just before the rename
             seen["snapshot"] = fx.tree_snapshot(tmp_path)
         original(src_fd, src, dst_fd, dst)
@@ -467,7 +478,7 @@ def test_a_git_entry_appearing_at_publication_is_never_replaced(
     monkeypatch.setattr(nh, "_renameat2", racing)
     got = act(action, home, runner, digest=approval.digest)
     assert got.status == "refused" and got.reason == APPEARED
-    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"]), "the other .git exactly as made"
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"], seen["own"]), "the other .git as made"
     assert fx.temporary_siblings(home) == []
 
 
@@ -480,12 +491,13 @@ def test_a_git_folder_appearing_during_preparation_is_never_replaced(tmp_path: P
 
     def appear(sub: str, _args: tuple[str, ...]) -> None:
         if sub == "init" and not seen:
+            seen["own"] = set(fx.temporary_siblings(home))
             (home / fx.GIT_DIR).mkdir()
             seen["snapshot"] = fx.tree_snapshot(tmp_path)
 
     got = act(action, home, fx.InterceptingRunner(runner, after=appear), digest=approval.digest)
     assert got.status == "refused" and got.reason == APPEARED
-    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"])
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"], seen["own"])
 
 
 @pytest.mark.parametrize("where", ["probe", "publication"])
@@ -679,6 +691,7 @@ def test_a_process_killed_right_after_publication_leaves_the_whole_repository(tm
         tree = fx.tree_entries(home, tip)
         assert {p: (m, fx.blob_bytes(home, o)) for p, (m, _k, o) in tree.items()} == approved
         assert fx.stage0_index(home) == {p: (m, o) for p, (m, _k, o) in tree.items()}
+        assert fx.git_bytes(home, "diff-files", "--name-only") == b""
         fx.home_git(home, "fsck", "--strict", "--no-dangling", "--no-progress")
     else:
         tip = None
@@ -723,6 +736,7 @@ def test_forbidden_git_calls_never_start_a_process(home: Path, monkeypatch: pyte
          {"index_file": lens_index}),
         ("update-index", ("--add", "--cacheinfo", f"120000,{ZERO},plans/a.md"), {"index_file": lens_index}),
         ("update-index", ("--add", "plans/a.md"), {"index_file": lens_index}),
+        ("update-index", ("-q", "--refresh"), {"index_file": lens_index}),
         ("update-index", ("--add", "--cacheinfo", f"100644,{ZERO},plans/a.md"), {"index_file": home / fx.GIT_DIR / "index"}),
         ("read-tree", (ZERO,), {}),
         ("read-tree", ("-u", "-m", ZERO), {"index_file": lens_index}),

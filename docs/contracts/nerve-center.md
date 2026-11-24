@@ -4,7 +4,9 @@ Status: 🟦 RATIFIED by Bob on 2026-11-24 at 737477d4 as the contract and
 fixture baseline, not a working feature. (Earlier holds: 562f0085,
 2fc128fe, e051ac72, 234b95f0.) No implementation exists at ratification;
 later slices implement it one reviewed pin at a time, starting with the
-read-only pre-enrollment inventory.
+read-only pre-enrollment inventory (passed by Bob at 07df00f9). Second pin
+in build: set-up and enrollment with the restricted runner (section 4,
+"How it is built").
 Owner: Projects (trisha). Reviewer: Bob. Date: 2026-11-24.
 Registry: [00-index.md](./00-index.md) (row C45, reserved by this proposal).
 Plan: `/home/user/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`
@@ -86,8 +88,9 @@ Terms:
 
 ## 1. The records
 
-Python, host only (`lens/domains/projects/nerve_history.py`, not yet
-written). The tests in section 15 call exactly these names.
+Python, host only (`lens/domains/projects/nerve_history.py`; the
+inventory, set-up, enrollment and the runner are built, the rest is not
+yet). The tests in section 15 call exactly these names.
 
 ```python
 GIT_DIR = ".git"
@@ -248,8 +251,10 @@ ledger's lines in order). Errors: `ForbiddenGitCommand`,
 a process that dies (simulated by a `BaseException`) leaves its evidence.
 
 `GitRunner`: `available`, `argv(subcommand, *args, index_file=None,
-git_dir=None)`, `env(index_file=None)`, `run(subcommand, *args, input=None,
-index_file=None, git_dir=None) -> bytes`. `git_dir` may name only
+git_dir=None)`, `env(index_file=None, *, author=None, author_time_ms=None,
+committer=False)`, `run(subcommand, *args, input=None, index_file=None,
+git_dir=None, author=None, author_time_ms=None) -> bytes` (`author` is a
+`(name, email)` pair, given to `commit-tree` and nothing else). `git_dir` may name only
 `<home>/.git` (the default) or a Lens temporary sibling
 `<home>/.git.lens-tmp-*`. Set-up, enrollment, capture and finish make every
 git call through the runner they are given.
@@ -336,7 +341,10 @@ version only when its path passes rules 1 to 5, its mode is `100644` or
   # lens-nerve-center:end
   ```
 
-  Lens never deletes, moves or adds an excluded file.
+  Lens never deletes, moves or adds an excluded file. The block cannot
+  express rules 4, 6 and 7: a `.md` in a tracked folder that fails them
+  (for example `docs/Upper.md`, or a link) shows in `git status` as
+  untracked. Lens never records it.
 
 ## 4. Setting up and enrolling (a folder with no `.git` only)
 
@@ -382,10 +390,54 @@ entries and reasons, the `.gitignore` files with SHA-256, and the absence of
 `.git` and of any leftover sibling. The baseline's writer is `unknown`,
 source `baseline`.
 
+**How it is built (second implementation pin).**
+
+- The approval is for one folder. The digest (schema
+  `lens.nerve_history.inventory.v3`) also binds the home's absolute path,
+  device and inode, each tracked folder's device and inode, and each
+  page's mode, so an identical copy elsewhere, a replacement at the same
+  path or a changed executable bit voids it. `confirmed` must be exactly
+  `True`. A refused, `unknown`, contradictory, truncated or failed
+  inspection authorises nothing.
+- The home's exclusion is a non-blocking `flock` on the home folder's own
+  descriptor (it writes nothing). The runner given must be for this home.
+- The no-replace call is probed before anything is built (`ENOSYS`:
+  refused, nothing built). A file system that rejects the flag at
+  publication (`EINVAL`) is refused the same way, after Lens removes its
+  own sibling.
+- Inside the sibling: `init -q --template=` (no hooks, samples or
+  template excludes); `core.worktree`, which git writes for a git dir
+  outside `<home>/.git`, is dropped so the published repository is an
+  ordinary one; `symbolic-ref HEAD refs/heads/main`; `lens/format`,
+  `lens/branch` and `info/exclude` holding exactly the block of section 3.
+  Enrollment then asks `check-ignore --no-index` which pages the person's
+  own rules ignore (deferred), reads every other page again, refuses unless
+  its bytes, size and mode are the approved ones, hashes those bytes with
+  `hash-object -w --no-filters --stdin` and checks the object id against
+  the bytes, builds the index from object ids in `lens/`, refreshes its
+  stat data (entries never change), writes the tree, one root commit
+  (author `Unknown writer <unknown@lens.invalid>`, committer `Lens
+  <lens@lens.invalid>`, `Lens-Source: baseline`, `Lens-Writer: unknown`,
+  one `Lens-Path` per page), moves `main` to it from absent, moves the
+  index into place, and writes one ledger line per page (`action_id`
+  `enrollment`, `seq` 0).
+- Just before the rename: no `.git` (else "something appeared at .git
+  during set-up; nothing was published"); a fresh inventory, leaving out
+  only this run's own sibling, with the same digest (set-up: still
+  enrollable); the sibling still the folder this run made, holding what it
+  put there; the home path still naming the locked folder. An edit after
+  this last look and before the rename is not prevented: the baseline
+  still holds the approved bytes, and git reports the page as modified.
+- A failure that is an `Exception` removes only this run's own sibling,
+  and only while it is still the folder this run made; a process that
+  dies leaves it.
+
 **Failure model.** Before step 4 nothing is published: a process that dies
 leaves only the sibling, which is no one's repository. The inventory then
 reports `enrollment_interrupted` and refuses with the reason above until a
-person removes the sibling. After step 4 the repository exists whole.
+person removes the sibling. After step 4 the repository exists whole. Lens
+does not `fsync` before the rename: these are process-death guarantees,
+not claims about power loss.
 
 ## 5. Capture: the save comes first
 
@@ -655,11 +707,22 @@ take no lock and never retry, recover or publish.
 - Environment from scratch: `PATH`, `LC_ALL=C`, `GIT_CONFIG_NOSYSTEM=1`,
   `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`,
   `GIT_OPTIONAL_LOCKS=0`, `GIT_CEILING_DIRECTORIES=<home's parent>`,
-  `GIT_INDEX_FILE` only for a file under the git dir's `lens/`, and
-  `GIT_AUTHOR_*`/`GIT_COMMITTER_*` for `commit-tree`.
-- Allowed: set-up and enrollment (in the temporary sibling): `init`,
-  `symbolic-ref HEAD refs/heads/main`, and the capture plumbing for the
-  baseline; capture and finish: `hash-object -w --no-filters --stdin`,
+  `GIT_INDEX_FILE` only for a file under the git dir's `lens/`,
+  `GIT_AUTHOR_*`/`GIT_COMMITTER_*` for `commit-tree`, and
+  `GIT_COMMITTER_*` (Lens) for `update-ref`, whose reflog line names the
+  committer. Nothing else of the caller's environment is passed.
+- The runner also refuses before any process starts: an author on any call
+  but `commit-tree`, or none on it; stdin for anything but `hash-object`;
+  `-c`, `--output`, `--ext-diff`, `--textconv`, `--no-index` (except
+  `check-ignore`), `--stdin` and pathspec magic on reads; a path that is
+  not a page under rules 1 to 5; a `GIT_INDEX_FILE` that does not belong to
+  the git dir named; more than one parent on `commit-tree`.
+- Allowed: set-up and enrollment (in the temporary sibling only): `init -q
+  --template=`, `symbolic-ref HEAD refs/heads/main`, and the capture
+  plumbing for the baseline, where one `update-index --add` may carry
+  several `--cacheinfo` page entries and `update-index -q --refresh` may
+  record stat data in the index being built; capture and finish:
+  `hash-object -w --no-filters --stdin`,
   `read-tree`/`write-tree` (a Lens index file only), `update-index --add
   --cacheinfo` and `update-index --force-remove` (a Lens index file, one
   tracked path), `commit-tree --no-gpg-sign`, `update-ref -m <message>
@@ -822,8 +885,13 @@ and adds section 9's for the home's own `.git` only.
 
 Fixtures: `src-tauri/src-python/lens/domains/projects/tests/nerve_history_fixtures.py`
 and `src/testing/fixtures/nerveCenter/tracking-set-cases.json`. Tests:
-`src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_story1.py`
-and `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
+`src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_story1.py`,
+`src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_setup_enroll.py`
+(the set-up and enrollment gate Bob set after the inventory pin: independent
+git reads of tree and index, approval bound to the folder, a real second
+process holding the home lock, SIGKILL before and right after publication,
+the restricted runner against a poisoned caller) and
+`src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
 Each Python rule test is expected to fail only because its door does not
 exist yet (`pytest.mark.xfail(strict=True, raises=ModuleNotFoundError)`;

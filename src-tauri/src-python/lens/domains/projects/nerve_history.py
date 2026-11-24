@@ -1,14 +1,35 @@
-"""C45 Nerve Center document history: the read-only pre-enrollment inventory.
+"""C45 Nerve Center document history: inventory, set-up and enrollment.
 
 Contract: docs/contracts/nerve-center.md, ratified at 737477d4 as the
-contract and fixture baseline. This is its first implementation pin and
-nothing beyond it: classify() and inventory(), with the git availability
-check they need.
+contract and fixture baseline. Two implementation pins live here and
+nothing beyond them:
 
-Everything here only reads. It runs no git command in any repository, and
-never creates, initialises, repairs, adopts, moves or removes anything. It
-uses the standard library only, imports nothing from Lens and touches no
-data home.
+- the read-only pre-enrollment inventory (classify, inventory), passed by
+  Bob at 07df00f9;
+- set-up and enrollment (set_up_new, enroll) with section 9's restricted
+  git runner (GitRunner.argv, env, run).
+
+classify() and inventory() only read: they run no git command and never
+create, initialise, repair, adopt, move or remove anything. set_up_new()
+and enroll() write only inside a temporary sibling they create themselves,
+`<home>/.git.lens-tmp-<random>`, and publish it whole with one no-replace
+rename to `<home>/.git`; before that rename nothing is published, and
+after it the repository is complete. set_up_new publishes an unborn main
+with no index and no commit. enroll publishes, in the same rename, one
+root commit of exactly the approved pages and an index holding exactly
+those entries. Neither adopts a repository the other made, or any other.
+The module uses the standard library only, imports nothing from Lens and
+touches no data home.
+
+An approval is a digest of one inventory. It names the folder it reviewed
+(its absolute path, device and inode, and each tracked folder's device and
+inode) and the pages with their bytes and modes, so it never enrolls
+another folder with identical contents or a replacement at the same path.
+enroll re-inventories under the home's lock and refuses unless the digest
+is the same; it reads every page again, baselines only bytes whose SHA-256
+is the approved one, checks that git stored exactly those bytes, and takes
+one more inventory just before publishing. Nothing is fsynced: the
+guarantees are about a process that dies, not about power loss.
 
 The directory boundary is established before anything below it is
 inspected: the home's parent (`projects/`) is opened without following a
@@ -33,18 +54,23 @@ real folder with `HEAD`, `objects/` and `refs/`; `.git/lens/format` exactly
 "lens.nerve_history.v1 <32 lowercase hex>"; `.git/lens/branch` exactly
 "main". Anything less is reported as invalid and refused, never repaired.
 
-Set-up, enrollment, capture, finishing and the observer are later slices.
+Capture, finishing, the observer and the history reads are later slices.
 """
 from __future__ import annotations
 
+import ctypes
 import errno
+import fcntl
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
-from dataclasses import dataclass
+import subprocess
+import time
+from dataclasses import dataclass, field
 from pathlib import Path, PosixPath
 from typing import Literal
 
@@ -74,7 +100,37 @@ _MAX_NAME = 128
 _FORMAT_LINE = re.compile(rb"^" + re.escape(FORMAT_MARKER.encode()) + rb" [0-9a-f]{32}\n?$")
 _HEAD_LINE = re.compile(rb"^(ref: refs/heads/[A-Za-z0-9._/-]{1,200}|[0-9a-f]{40}|[0-9a-f]{64})\n?$")
 _DISCOVERY_LIMIT = MAX_INVENTORY_ENTRIES + DISCOVERY_SLACK
-_DIGEST_SCHEMA = "lens.nerve_history.inventory.v2"
+_DIGEST_SCHEMA = "lens.nerve_history.inventory.v3"
+EXCLUDE_BEGIN = "# lens-nerve-center:begin"
+EXCLUDE_END = "# lens-nerve-center:end"
+_EXCLUDE_RULES = (
+    "/*",
+    *(f"!/{folder}/" for folder in TRACKED_FOLDERS),
+    *(f"/{folder}/*" for folder in TRACKED_FOLDERS),
+    *(f"!/{folder}/*.md" for folder in TRACKED_FOLDERS),
+    *(f"/{folder}/*.md/" for folder in TRACKED_FOLDERS),
+    *(f"/{folder}/.*" for folder in TRACKED_FOLDERS),
+    "/plans/index.md",
+)
+EXCLUDE_BLOCK = "\n".join((EXCLUDE_BEGIN, *_EXCLUDE_RULES, EXCLUDE_END)) + "\n"
+BRANCH_REF = f"refs/heads/{DEFAULT_BRANCH}"
+UNKNOWN_WRITER = ("Unknown writer", "unknown@lens.invalid")
+LENS_COMMITTER = ("Lens", "lens@lens.invalid")
+_SIBLING_NAME = re.compile(r"^" + re.escape(TEMPORARY_SIBLING_PREFIX) + r"[0-9a-f]{6,64}$")
+_DIGEST_TEXT = re.compile(r"^[0-9a-f]{64}$")
+_BUILD_INDEX = "index.baseline"
+
+# Refusals, word for word as the contract states them.
+ALREADY_ENROLLED = "this folder is already enrolled"
+R_LOCKED = "another Lens process is setting up this project"
+R_APPEARED = "something appeared at .git during set-up; nothing was published"
+R_NO_REPLACE = "this system cannot publish the repository without risking replacing something"
+R_CHANGED = "the folder changed since the inventory; review it again"
+R_UNCONFIRMED = "enrollment needs a person's confirmation; nothing was written"
+R_NO_DIGEST = "enrollment needs the digest of a reviewed inventory; nothing was written"
+R_RUNNER = "the git runner given is for a different folder; nothing was written"
+R_REPLACED = "the project folder was replaced during set-up; nothing was published"
+R_STAGE = "Lens's temporary folder changed during set-up; nothing was published"
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 _FILE_FLAGS = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -133,23 +189,363 @@ class Inventory:
     digest: str
 
 
+@dataclass(frozen=True)
+class SetUpResult:
+    status: Literal["set_up", "refused"]
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class EnrollResult:
+    status: Literal["enrolled", "refused"]
+    reason: str | None
+    baseline_commit: str | None
+    deferred: list[str] = field(default_factory=list)
+
+
+# --- section 9: the restricted git runner ------------------------------------------------------
+
+
+class ForbiddenGitCommand(Exception):
+    """A git call outside section 9's list. Always raised before any process starts."""
+
+
+class GitFailed(Exception):
+    """git ran (or could not be started) and did not succeed. returncode is None when it never finished."""
+
+    def __init__(self, subcommand: str, returncode: int | None, detail: str) -> None:
+        how = f"exit {returncode}" if returncode is not None else "did not run"
+        super().__init__(f"git {subcommand} failed ({how}): {detail}")
+        self.subcommand = subcommand
+        self.returncode = returncode
+        self.detail = detail
+
+
+_CONFIG_ARGS = tuple(
+    word
+    for setting in (
+        "core.hooksPath=/dev/null",
+        "commit.gpgSign=false",
+        "core.fsmonitor=false",
+        "protocol.allow=never",
+        "gc.auto=0",
+        "core.autocrlf=false",
+        "core.splitIndex=false",
+        "core.untrackedCache=false",
+    )
+    for word in ("-c", setting)
+)
+_CALL_TIMEOUT_S = 4.0
+_MAX_OUTPUT = 2 * 1024 * 1024
+ZERO_OID = "0" * 40
+_OID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_REV = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}|HEAD|refs/heads/main)(?:\^\{(?:tree|commit)\}|\^)?$")
+_RANGE = re.compile(r"^([^.]+)\.\.([^.]+)$")
+# Options a caller may never hand git, whatever the subcommand: they would
+# move git to another repository or tree, run a program, or write a file.
+_SMUGGLED = (
+    "--git-dir", "--work-tree", "--exec-path", "--namespace", "--super-prefix", "--config-env", "--output",
+    "--ext-diff", "--textconv", "--upload-pack", "--receive-pack", "--exec", "--open-files-in-pager", "--paginate",
+    "--no-index", "--stdin", "--literal-pathspecs", "--glob-pathspecs", "--icase-pathspecs",
+)
+# The reads of section 8: (exact flags, flag prefixes, most revisions, paths allowed).
+_READS: dict[str, tuple[frozenset[str], tuple[str, ...], int, bool]] = {
+    "rev-parse": (frozenset({"--verify", "-q", "--quiet", "--end-of-options"}), (), 2, False),
+    "log": (
+        frozenset({"--first-parent", "-z", "--no-color", "--no-merges", "--topo-order", "--reverse", "--name-only",
+                   "--end-of-options"}),
+        ("--format=", "--max-count=", "--skip="), 2, True,
+    ),
+    "rev-list": (frozenset({"--merges", "--count", "--first-parent", "--reverse", "--topo-order", "--end-of-options"}),
+                 ("--max-count=",), 2, False),
+    "ls-tree": (frozenset({"-z"}), (), 1, True),
+    "ls-files": (frozenset({"-s", "--stage", "-z"}), (), 0, True),
+    "check-ignore": (frozenset({"--no-index", "-z"}), (), 0, True),
+    "diff-files": (frozenset({"--name-only", "-z", "--quiet"}), (), 0, True),
+    "diff-index": (frozenset({"--cached", "--name-only", "-z", "--quiet"}), (), 1, True),
+    "diff": (frozenset({"--name-only", "--no-ext-diff", "--no-textconv", "--no-color", "-z", "--no-renames"}),
+             ("--unified=",), 2, True),
+}
+_WRITES = frozenset({"init", "symbolic-ref", "hash-object", "read-tree", "write-tree", "update-index", "commit-tree",
+                     "update-ref", "merge-base", "cat-file"})
+_INDEX_SUBCOMMANDS = frozenset({"read-tree", "write-tree", "update-index"})
+
+
+def _forbid(message: str) -> ForbiddenGitCommand:
+    return ForbiddenGitCommand(message)
+
+
+def _page_path(subcommand: str, path: str) -> None:
+    if _string_reason(path) is not None:
+        raise _forbid(f"git {subcommand} on {path!r}, which is not a page of the tracking set")
+
+
+def _identity(who: tuple[str, str]) -> tuple[str, str]:
+    name, email = who
+    for value in (name, email):
+        if not isinstance(value, str) or not value or len(value) > 200 or any(c in value for c in "<>\n\r\x00"):
+            raise _forbid(f"an author must be a plain name and address, not {value!r}")
+    return name, email
+
+
+def _read_args(subcommand: str, args: list[str]) -> list[str]:
+    exact, prefixes, most_revisions, paths_allowed = _READS[subcommand]
+    options, paths = (args[: args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
+    revisions = 0
+    for arg in options:
+        if arg in exact and not (arg == "--no-index" and subcommand != "check-ignore"):
+            continue
+        if any(arg.startswith(prefix) for prefix in prefixes):
+            continue
+        match = _RANGE.match(arg)
+        if _REV.match(arg) or (match and _REV.match(match.group(1)) and _REV.match(match.group(2))):
+            revisions += 1
+            continue
+        raise _forbid(f"git {subcommand} {arg!r} is not on Lens's list")
+    if revisions > most_revisions or (paths and not paths_allowed):
+        raise _forbid(f"git {subcommand} with these arguments is not on Lens's list")
+    if subcommand in ("ls-tree", "check-ignore") and not paths:
+        raise _forbid(f"git {subcommand} needs page paths")
+    for path in paths:
+        _page_path(subcommand, path)
+    if subcommand == "diff":
+        forced = [flag for flag in ("--no-ext-diff", "--no-textconv") if flag not in options]
+        return [*forced, *args]
+    return args
+
+
+def _write_args(subcommand: str, args: list[str], kind: str, index_file: Path | None) -> list[str]:
+    if subcommand == "init":
+        if kind != "sibling":
+            raise _forbid("git init runs only inside Lens's own temporary sibling")
+        if args != ["-q", "--template="]:
+            raise _forbid("git init runs only as `init -q --template=`")
+        return args
+    if subcommand == "symbolic-ref":
+        if args in (["-q", "HEAD"], ["--quiet", "HEAD"]):
+            return args
+        if args == ["HEAD", BRANCH_REF] and kind == "sibling":
+            return args
+        raise _forbid("Lens never moves HEAD, except to name main in its own new repository")
+    if subcommand == "hash-object":
+        flags = set(args)
+        if "--stdin" not in flags or not flags <= {"-w", "--stdin", "--no-filters"} or len(flags) != len(args):
+            raise _forbid("git hash-object reads only the bytes Lens hands it on stdin")
+        return [*(["-w"] if "-w" in flags else []), "--no-filters", "--stdin"]
+    if subcommand in _INDEX_SUBCOMMANDS and index_file is None:
+        raise _forbid(f"git {subcommand} runs only on a Lens index file, never on the real index")
+    if subcommand == "read-tree":
+        if len(args) == 1 and (args[0] == "--empty" or _OID.match(args[0])):
+            return args
+        raise _forbid("git read-tree reads one tree into a Lens index and nothing else")
+    if subcommand == "write-tree":
+        if args:
+            raise _forbid("git write-tree takes no arguments here")
+        return args
+    if subcommand == "update-index":
+        if len(args) == 2 and args[0] == "--force-remove":
+            _page_path(subcommand, args[1])
+            return args
+        if args == ["-q", "--refresh"]:
+            # Records stat data where a page's bytes already match its entry; never changes an entry.
+            if kind != "sibling":
+                raise _forbid("git update-index --refresh runs only on the index Lens is building")
+            return args
+        pairs = list(zip(args[1::2], args[2::2]))
+        if len(args) >= 3 and len(args) % 2 == 1 and args[0] == "--add" and all(flag == "--cacheinfo" for flag, _ in pairs):
+            if len(pairs) > 1 and kind != "sibling":
+                raise _forbid("one page per index update, except inside Lens's own temporary sibling")
+            for _flag, triple in pairs:
+                parts = triple.split(",", 2)
+                if len(parts) != 3 or parts[0] not in ("100644", "100755") or not _OID.match(parts[1]):
+                    raise _forbid(f"git update-index --cacheinfo {triple!r} is not a regular page entry")
+                _page_path(subcommand, parts[2])
+            return args
+        raise _forbid("git update-index adds pages by object id or removes one page, and nothing else")
+    if subcommand == "commit-tree":
+        if not args or not _OID.match(args[0]):
+            raise _forbid("git commit-tree needs a tree object id first")
+        parents, message, rest = 0, None, args[1:]
+        if len(rest) % 2:
+            raise _forbid("git commit-tree takes -p <parent> and -m <message> pairs only")
+        for flag, value in zip(rest[0::2], rest[1::2]):
+            if flag == "-p" and _OID.match(value):
+                parents += 1
+            elif flag == "-m" and message is None:
+                message = value
+            else:
+                raise _forbid(f"git commit-tree {flag!r} is not on Lens's list")
+        if message is None or parents > 1:
+            raise _forbid("git commit-tree needs one message and at most one parent; Lens never makes a merge")
+        return ["--no-gpg-sign", *args]
+    if subcommand == "update-ref":
+        if (
+            len(args) == 5 and args[0] == "-m" and args[1].strip() and "\n" not in args[1]
+            and args[2] == BRANCH_REF and _OID.match(args[3]) and _OID.match(args[4])
+        ):
+            return args
+        raise _forbid("Lens moves only refs/heads/main, with a message, from a stated old value")
+    if subcommand == "merge-base":
+        if len(args) == 3 and args[0] == "--is-ancestor" and _REV.match(args[1]) and _REV.match(args[2]):
+            return args
+        raise _forbid("git merge-base runs only as --is-ancestor <a> <b>")
+    if subcommand == "cat-file":
+        if len(args) == 2 and args[0] in ("-e", "-t", "-s") and _REV.match(args[1]):
+            return args
+        raise _forbid("git cat-file runs only with -e, -t or -s")
+    raise _forbid(f"git {subcommand} is not on Lens's list")  # pragma: no cover - guarded by _WRITES
+
+
 class GitRunner:
-    """The door to git. In this slice it only answers whether git is available.
+    """The only door to git (C45 section 9).
 
     Git is looked up on the given PATH (the process's own when None) and is
     available only when it resolves to an absolute path, so a relative PATH
-    entry can never select a git planted in a project folder.
+    entry can never select a git planted in a project folder. Every call
+    has a fixed argv (no shell), names the home's `.git` or one of Lens's
+    temporary siblings, runs in the home with an environment built from
+    scratch, and is checked against section 9's list before any process
+    starts: anything else raises ForbiddenGitCommand.
     """
 
     def __init__(self, home: Path | str, *, path_env: str | None = None) -> None:
-        self.home = Path(home)
-        search = os.environ.get("PATH", "") if path_env is None else path_env
-        found = shutil.which("git", path=search)
+        self.home = Path(os.path.abspath(home))
+        self._path = os.environ.get("PATH", "") if path_env is None else path_env
+        found = shutil.which("git", path=self._path)
         self.git: str | None = found if found and os.path.isabs(found) else None
 
     @property
     def available(self) -> bool:
         return self.git is not None
+
+    def _git_dir(self, git_dir: Path | str | None) -> tuple[Path, str]:
+        if git_dir is None:
+            return self.home / GIT_DIR, "home"
+        path = Path(os.path.abspath(git_dir))
+        if path.parent == self.home and path.name == GIT_DIR:
+            return path, "home"
+        if path.parent == self.home and _SIBLING_NAME.match(path.name):
+            return path, "sibling"
+        raise _forbid(f"git runs only on {self.home / GIT_DIR} or Lens's temporary sibling, not {path}")
+
+    def _lens_index(self, index_file: Path | str) -> Path:
+        path = Path(os.path.abspath(index_file))
+        for ancestor in path.parents:
+            if ancestor.name == "lens" and ancestor.parent.parent == self.home and (
+                ancestor.parent.name == GIT_DIR or _SIBLING_NAME.match(ancestor.parent.name)
+            ):
+                return path
+        raise _forbid(f"GIT_INDEX_FILE may name only a file under the git dir's lens/, not {path}")
+
+    def _checked(
+        self, subcommand: str, args: tuple[object, ...], index_file: Path | str | None, git_dir: Path | str | None
+    ) -> tuple[list[str], Path | None]:
+        if not isinstance(subcommand, str) or (subcommand not in _READS and subcommand not in _WRITES):
+            raise _forbid(f"git {subcommand} is not on Lens's list")
+        directory, kind = self._git_dir(git_dir)
+        index: Path | None = None
+        if index_file is not None:
+            if subcommand not in _INDEX_SUBCOMMANDS:
+                raise _forbid(f"git {subcommand} never runs on a Lens index file")
+            index = self._lens_index(index_file)
+            if directory not in index.parents:
+                raise _forbid("the Lens index file must belong to the git dir it is used with")
+        words = [str(arg) for arg in args]
+        if any("\x00" in word for word in words):
+            raise _forbid("no argument may hold a NUL byte")
+        if subcommand in _READS:
+            for word in words:
+                if word == "--":
+                    break
+                if word in ("-C", "-c") or any(word == name or word.startswith(name + "=") for name in _SMUGGLED):
+                    if not (subcommand == "check-ignore" and word == "--no-index"):
+                        raise _forbid(f"{word.split('=', 1)[0]} is never passed to git by a caller")
+            checked = _read_args(subcommand, words)
+        else:
+            checked = _write_args(subcommand, words, kind, index)
+        if self.git is None:
+            raise GitFailed(subcommand, None, "git is not available")
+        argv = [
+            self.git, f"--git-dir={directory}", f"--work-tree={self.home}", "--no-pager", "--no-optional-locks",
+            *_CONFIG_ARGS, subcommand, *checked,
+        ]
+        return argv, index
+
+    def argv(
+        self, subcommand: str, *args: object, index_file: Path | str | None = None, git_dir: Path | str | None = None
+    ) -> list[str]:
+        return self._checked(subcommand, args, index_file, git_dir)[0]
+
+    def env(
+        self,
+        index_file: Path | str | None = None,
+        *,
+        author: tuple[str, str] | None = None,
+        author_time_ms: int | None = None,
+        committer: bool = False,
+    ) -> dict[str, str]:
+        """The whole environment of a git call, built from scratch: nothing of the caller's is inherited."""
+        env = {
+            "PATH": self._path,
+            "LC_ALL": "C",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_CEILING_DIRECTORIES": str(self.home.parent),
+        }
+        if index_file is not None:
+            env["GIT_INDEX_FILE"] = str(self._lens_index(index_file))
+        if author is not None:
+            env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"] = _identity(author)
+            if author_time_ms is not None:
+                env["GIT_AUTHOR_DATE"] = f"@{int(author_time_ms) // 1000} +0000"
+            committer = True
+        if committer:
+            env["GIT_COMMITTER_NAME"], env["GIT_COMMITTER_EMAIL"] = LENS_COMMITTER
+        return env
+
+    def run(
+        self,
+        subcommand: str,
+        *args: object,
+        input: bytes | None = None,
+        index_file: Path | str | None = None,
+        git_dir: Path | str | None = None,
+        author: tuple[str, str] | None = None,
+        author_time_ms: int | None = None,
+    ) -> bytes:
+        argv, index = self._checked(subcommand, args, index_file, git_dir)
+        if input is not None and subcommand != "hash-object":
+            raise _forbid("stdin stays closed except for hash-object --stdin")
+        if subcommand == "hash-object" and not isinstance(input, bytes):
+            raise _forbid("git hash-object reads only the bytes Lens hands it")
+        if (subcommand == "commit-tree") != (author is not None):
+            raise _forbid("commit-tree, and only commit-tree, takes an explicit author")
+        env = self.env(index, author=author, author_time_ms=author_time_ms,
+                       committer=subcommand in ("commit-tree", "update-ref"))
+        try:
+            completed = subprocess.run(
+                argv,
+                cwd=str(self.home),
+                input=input,
+                stdin=subprocess.DEVNULL if input is None else None,
+                capture_output=True,
+                env=env,
+                timeout=_CALL_TIMEOUT_S,
+                close_fds=True,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitFailed(subcommand, None, f"took longer than {_CALL_TIMEOUT_S:g} s") from exc
+        except OSError as exc:
+            raise GitFailed(subcommand, None, exc.strerror or type(exc).__name__) from exc
+        if len(completed.stdout) > _MAX_OUTPUT:
+            raise GitFailed(subcommand, completed.returncode, "more than 2 MiB of output")
+        if completed.returncode != 0:
+            detail = completed.stderr.decode("utf-8", "replace").strip()[-400:] or "no message"
+            raise GitFailed(subcommand, completed.returncode, detail)
+        return completed.stdout
 
 
 class InspectionFailed(Exception):
@@ -302,8 +698,15 @@ def _string_reason(rel_path: str) -> str | None:
     return None
 
 
-def _qualify_file(folder_fd: int, name: str, rel: str | None = None, listed: bool = False) -> tuple[str | None, int, str]:
-    """Rules 6 (the file) and 7 for one name inside an opened tracked folder.
+def _git_mode(st: os.stat_result) -> str:
+    """The mode git records for a regular file: executable when the owner may run it."""
+    return "100755" if st.st_mode & stat.S_IXUSR else "100644"
+
+
+def _qualify_file(
+    folder_fd: int, name: str, rel: str | None = None, listed: bool = False
+) -> tuple[str | None, int, str, str]:
+    """Rules 6 (the file) and 7 for one name inside an opened tracked folder: (reason, size, sha256, mode).
 
     `listed` means the name came from the folder's listing, so its absence
     now is a change during inspection, not a fact about the folder.
@@ -313,27 +716,27 @@ def _qualify_file(folder_fd: int, name: str, rel: str | None = None, listed: boo
     if st is None:
         if listed:
             raise InspectionFailed(label, "changed during inspection")
-        return "not_regular", 0, ""
+        return "not_regular", 0, "", ""
     if stat.S_ISLNK(st.st_mode):
-        return "link", 0, ""
+        return "link", 0, "", ""
     if not stat.S_ISREG(st.st_mode):
-        return "not_regular", 0, ""
+        return "not_regular", 0, "", ""
     if st.st_nlink != 1:
-        return "hard_linked", 0, ""
+        return "hard_linked", 0, "", ""
     if st.st_size > MAX_PAGE_BYTES:
-        return "too_large", 0, ""
+        return "too_large", 0, "", ""
     data = _read_at(folder_fd, name, st, MAX_PAGE_BYTES, label)
     if data is None:  # not reached: with `st` given, every non-fact raises
         raise InspectionFailed(label, "changed during inspection")
     if len(data) > MAX_PAGE_BYTES:
-        return "too_large", 0, ""
+        return "too_large", 0, "", ""
     if b"\x00" in data:
-        return "not_text", 0, ""
+        return "not_text", 0, "", ""
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
-        return "not_text", 0, ""
-    return None, len(data), hashlib.sha256(data).hexdigest()
+        return "not_text", 0, "", ""
+    return None, len(data), hashlib.sha256(data).hexdigest(), _git_mode(st)
 
 
 def _open_tracked_folder(home_fd: int, folder: str, listed_kind: str | None = None) -> tuple[int | None, str | None]:
@@ -389,7 +792,7 @@ def classify(home: Path | str, rel_path: str) -> Classification:
         if folder_fd is None:
             return Classification(False, folder_reason)
         try:
-            reason, _size, _sha = _qualify_file(folder_fd, name)
+            reason, _size, _sha, _mode = _qualify_file(folder_fd, name)
         finally:
             os.close(folder_fd)
         return Classification(reason is None, reason)
@@ -540,6 +943,18 @@ def _digest(payload: dict[str, object]) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
+@dataclass(frozen=True)
+class _Reviewed:
+    """What an inventory saw beyond its public record: page modes and the folder's own identity."""
+
+    modes: dict[str, str]
+    home_identity: tuple[int, int] | None
+
+
+def _identity_of(st: os.stat_result) -> tuple[int, int]:
+    return st.st_dev, st.st_ino
+
+
 def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     """The read-only pre-enrollment inventory of one project folder (C45 section 4, step 1).
 
@@ -550,21 +965,43 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     whether enrollment would be refused and why. A listing that fails or
     overflows makes the inventory incomplete and refused, never empty. It
     never runs git, never creates a temporary repository, and never reads
-    through a link.
+    through a link. The digest also names the folder reviewed (path, device,
+    inode, and each tracked folder's device and inode) and each page's mode,
+    so an approval is for this folder and these pages only.
     """
-    home = Path(home)
+    return _inventory(Path(home), runner)[0]
+
+
+def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) -> tuple[Inventory, _Reviewed]:
+    """inventory(), and what enrollment needs besides it.
+
+    `own_sibling` names the temporary folder this very process is building:
+    it is left out of the listing, so the check just before publication sees
+    the folder as the person reviewed it. Nothing else is ever left out.
+    """
+    home = Path(os.path.abspath(home))
     git_available = bool(runner.available)
     failure: InspectionFailed | None = None
     enclosing: str | None = None
     home_dir: _Dir | None = None
     linked: list[str] = []
     problem: str | None = None
+    home_identity: tuple[int, int] | None = None
     try:
         enclosing = _enclosing_repository(home)
         home_dir, linked, problem = _open_home(home)
+        if home_dir is not None:
+            try:
+                home_identity = _identity_of(os.fstat(home_dir.fd))
+            except OSError as exc:
+                os.close(home_dir.fd)
+                home_dir = None
+                raise InspectionFailed(str(home), exc) from exc
     except InspectionFailed as exc:
         failure = exc
 
+    modes: dict[str, str] = {}
+    folder_ids: list[tuple[str, int, int]] = []
     tracked: list[tuple[str, int, str]] = []
     excluded: list[tuple[str, str]] = []
     ignore_inputs: list[tuple[str, str]] = []
@@ -620,7 +1057,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                 repo_kind, history_branch = "unknown", None
             for entry in top:
                 name = entry.name
-                if name == GIT_DIR:
+                if name == GIT_DIR or (own_sibling is not None and name == own_sibling):
                     continue
                 if name.startswith(TEMPORARY_SIBLING_PREFIX):
                     leftovers.append(name)
@@ -642,6 +1079,10 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                             break
                         continue
                     try:
+                        try:
+                            folder_ids.append((name, *_identity_of(os.fstat(folder_fd))))
+                        except OSError as exc:
+                            raise InspectionFailed(f"{name}/", exc) from exc
                         folder_dir = _Dir(home / name, fd=folder_fd)
                         try:
                             subs, sub_overflow = _sorted_entries(folder_dir)
@@ -658,12 +1099,14 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                                     break
                                 continue
                             reason = _string_reason(rel)
-                            size, sha = 0, ""
+                            size, sha, mode = 0, "", ""
                             if reason is None:
-                                reason, size, sha = _qualify_file(folder_fd, sub.name, rel, listed=True)
+                                reason, size, sha, mode = _qualify_file(folder_fd, sub.name, rel, listed=True)
                             added = add((rel, size, sha), tracked) if reason is None else add((rel, reason), excluded)
                             if not added:
                                 break
+                            if reason is None:
+                                modes[rel] = mode
                     finally:
                         os.close(folder_fd)
                     if truncated:
@@ -726,6 +1169,8 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             reason = "this folder is already a git repository; Lens does not adopt existing repositories yet"
         elif repo_kind == "invalid":
             reason = "this folder's .git is not a complete Lens repository; Lens neither adopts nor repairs it"
+        elif repo_kind != "absent":
+            reason = "Lens could not establish whether this folder has a .git; nothing may be concluded"
         else:
             state = "not_enrolled"
 
@@ -735,6 +1180,11 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     digest = _digest(
         {
             "schema": _DIGEST_SCHEMA,
+            "home": None if home_identity is None else {
+                "path": str(home), "device": home_identity[0], "inode": home_identity[1],
+            },
+            "folders": sorted(folder_ids),
+            "modes": sorted(modes.items()),
             "boundary": problem or ("linked" if home_dir is None and linked else "ok"),
             "failure": str(failure) if failure is not None else None,
             "contradictions": contradictions,
@@ -752,7 +1202,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             "truncated": truncated,
         }
     )
-    return Inventory(
+    record = Inventory(
         state=state,
         reason=reason,
         git_available=git_available,
@@ -764,21 +1214,442 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
         truncated=truncated,
         digest=digest,
     )
+    return record, _Reviewed(modes=modes, home_identity=home_identity)
+
+
+# --- section 4: set-up and enrollment (a folder with no .git only) -------------------------------
+
+_RENAME_NOREPLACE = 1
+_AT_FDCWD = -100
+_libc: ctypes.CDLL | None = None
+_INIT_CONFIG_KEYS = frozenset({
+    "repositoryformatversion", "filemode", "bare", "logallrefupdates", "symlinks", "ignorecase", "precomposeunicode",
+})
+
+
+def _renameat2(src_dir_fd: int, src: str, dst_dir_fd: int, dst: str) -> None:
+    """renameat2(2) with RENAME_NOREPLACE: fails with EEXIST when anything is at dst. Raises OSError.
+
+    ENOSYS when the C library or the kernel has no such call; a file system
+    that cannot honour the flag answers EINVAL.
+    """
+    global _libc
+    if _libc is None:
+        _libc = ctypes.CDLL(None, use_errno=True)
+    call = getattr(_libc, "renameat2", None)
+    if call is None:
+        raise OSError(errno.ENOSYS, "renameat2 is not available")
+    call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    call.restype = ctypes.c_int
+    if call(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), _RENAME_NOREPLACE) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _no_replace_available() -> bool:
+    """Whether the call exists: renaming nothing must fail as "no such file", not as "no such call"."""
+    try:
+        _renameat2(_AT_FDCWD, "", _AT_FDCWD, "")
+    except OSError as exc:
+        return exc.errno == errno.ENOENT
+    return False
+
+
+class _Abort(Exception):
+    """Stop building; the reason is what the person reads."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _runner_is_for(runner: object, home: Path) -> bool:
+    runner_home = getattr(runner, "home", None)
+    return runner_home is not None and os.path.abspath(runner_home) == str(home)
+
+
+def _refusal_for(found: Inventory) -> str | None:
+    """None only for a complete inventory of a folder confirmed to have no .git; otherwise why not."""
+    if found.state == "enrolled":
+        return ALREADY_ENROLLED
+    if found.state != "not_enrolled":
+        return found.reason or "Lens cannot set up this folder"
+    if found.repository.repository != "absent" or found.truncated:
+        return "Lens could not establish that this folder has no .git; nothing may be concluded"
+    return None
+
+
+def _write_new(dir_fd: int, name: str, data: bytes) -> None:
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o666,
+                 dir_fd=dir_fd)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
+def _make_sibling(home_fd: int) -> tuple[str, tuple[int, int]]:
+    for _attempt in range(8):
+        name = TEMPORARY_SIBLING_PREFIX + secrets.token_hex(8)
+        try:
+            os.mkdir(name, 0o777, dir_fd=home_fd)
+        except FileExistsError:
+            continue
+        return name, _identity_of(os.stat(name, dir_fd=home_fd, follow_symlinks=False))
+    raise OSError(errno.EEXIST, "no free name for a temporary folder")
+
+
+def _remove_own(home_fd: int, name: str, ident: tuple[int, int]) -> str:
+    """Remove the temporary folder this run made, and only if it is still that folder. Returns a note."""
+    try:
+        st = os.stat(name, dir_fd=home_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"; Lens could not check its temporary folder {name}: {exc.strerror}"
+    if not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident:
+        return f"; {name} is no longer the folder Lens made and was left as it is"
+    try:
+        shutil.rmtree(name, dir_fd=home_fd)
+    except OSError as exc:
+        return f"; Lens could not remove its temporary folder {name}: {exc.strerror}"
+    return ""
+
+
+def _drop_work_tree_setting(sibling_fd: int) -> None:
+    """git init names the work tree in config when the git dir is not <home>/.git; Lens's is about to be.
+
+    The setting is dropped so the published repository is an ordinary one
+    that survives being moved. Anything else unexpected stops the build.
+    """
+    data = _read_at(sibling_fd, "config", None, 64 * 1024, "the new repository's config")
+    if data is None:
+        raise _Abort("git init left no configuration; nothing was published")
+    kept: list[str] = []
+    for line in data.decode("utf-8", "replace").splitlines(keepends=True):
+        text = line.strip()
+        key = text.split("=", 1)[0].strip().lower()
+        if key == "worktree":
+            continue
+        if not text:
+            kept.append(line)
+            continue
+        if text != "[core]" and key not in _INIT_CONFIG_KEYS:
+            raise _Abort(f"git init wrote an unexpected setting ({text!r}); nothing was published")
+        kept.append(line)
+    if not any(line.strip().replace(" ", "") == "bare=false" for line in kept):
+        raise _Abort("git init did not make a plain repository; nothing was published")
+    _write_new(sibling_fd, "config.lens-new", "".join(kept).encode("utf-8"))
+    os.rename("config.lens-new", "config", src_dir_fd=sibling_fd, dst_dir_fd=sibling_fd)
+
+
+def _blob_id(data: bytes, hex_length: int) -> str:
+    header = b"blob %d\x00" % len(data)
+    return (hashlib.sha1 if hex_length == 40 else hashlib.sha256)(header + data).hexdigest()
+
+
+def _oid(subcommand: str, out: bytes) -> str:
+    text = out.decode("ascii", "replace").strip()
+    if not _OID.match(text):
+        raise GitFailed(subcommand, 0, f"printed {text[:80]!r}, not an object id")
+    return text
+
+
+def _approved_bytes(home_fd: int, rel: str, size: int, sha256: str, mode: str) -> bytes:
+    """The page's bytes now, only if they are exactly the approved ones (bytes, size and mode)."""
+    folder, name = rel.split("/")
+    folder_fd, _reason = _open_tracked_folder(home_fd, folder)
+    if folder_fd is None:
+        raise _Abort(f"{R_CHANGED}; nothing was published")
+    try:
+        st = _lstat_at(folder_fd, name, rel)
+        if st is None or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != size:
+            raise _Abort(f"{R_CHANGED}; nothing was published")
+        data = _read_at(folder_fd, name, st, MAX_PAGE_BYTES, rel)
+    finally:
+        os.close(folder_fd)
+    if data is None or len(data) != size or hashlib.sha256(data).hexdigest() != sha256 or _git_mode(st) != mode:
+        raise _Abort(f"{R_CHANGED}; nothing was published")
+    return data
+
+
+def _ignored_by_git(runner: GitRunner, sibling: Path, paths: list[str]) -> set[str]:
+    """The person's own ignore rules, asked of git inside the temporary sibling (Lens's block included)."""
+    if not paths:
+        return set()
+    try:
+        out = runner.run("check-ignore", "--no-index", "--", *paths, git_dir=sibling)
+    except GitFailed as exc:
+        if exc.returncode == 1:  # nothing is ignored
+            return set()
+        raise
+    ignored = {line for line in out.decode("utf-8", "replace").splitlines() if line}
+    if not ignored <= set(paths):
+        raise _Abort("git named an ignored path Lens did not ask about; nothing was published")
+    return ignored
+
+
+def _baseline(
+    runner: GitRunner, home_fd: int, sibling: Path, sibling_fd: int, lens_fd: int,
+    pages: list[tuple[str, int, str, str]], repository_id: str,
+) -> str:
+    """One root commit of exactly the approved pages, and an index holding exactly those entries."""
+    index = sibling / "lens" / _BUILD_INDEX
+    runner.run("read-tree", "--empty", index_file=index, git_dir=sibling)
+    rows: list[tuple[str, str, str, str]] = []
+    for rel, size, sha256, mode in pages:
+        data = _approved_bytes(home_fd, rel, size, sha256, mode)
+        oid = _oid("hash-object", runner.run("hash-object", "-w", "--no-filters", "--stdin", input=data, git_dir=sibling))
+        if oid != _blob_id(data, len(oid)):
+            raise _Abort(f"git stored {rel} as {oid}, which is not the approved bytes; nothing was published")
+        rows.append((rel, mode, oid, sha256))
+    if rows:
+        entries = [word for rel, mode, oid, _sha in rows for word in ("--cacheinfo", f"{mode},{oid},{rel}")]
+        runner.run("update-index", "--add", *entries, index_file=index, git_dir=sibling)
+        # Entries made by object id carry no stat data, so plumbing would call every page modified.
+        # The refresh reads the pages and records stat data only where the bytes match the entry.
+        runner.run("update-index", "-q", "--refresh", index_file=index, git_dir=sibling)
+    tree = _oid("write-tree", runner.run("write-tree", index_file=index, git_dir=sibling))
+    saved_at = int(time.time() * 1000)
+    message = "Baseline at enrollment\n\nLens-Source: baseline\nLens-Writer: unknown" + "".join(
+        f"\nLens-Path: {rel}" for rel, *_rest in rows
+    )
+    commit = _oid("commit-tree", runner.run(
+        "commit-tree", tree, "-m", message, git_dir=sibling, author=UNKNOWN_WRITER, author_time_ms=saved_at,
+    ))
+    runner.run("update-ref", "-m", "lens: baseline at enrollment", BRANCH_REF, commit, "0" * len(commit), git_dir=sibling)
+    os.rename(_BUILD_INDEX, "index", src_dir_fd=lens_fd, dst_dir_fd=sibling_fd)
+    if rows:
+        ledger = "".join(
+            json.dumps(
+                {"repository": repository_id, "ref": BRANCH_REF, "commit": commit, "parent": None, "path": rel,
+                 "action_id": "enrollment", "seq": 0, "sha256": sha256, "mode": mode, "writer": "unknown",
+                 "saved_at": saved_at},
+                sort_keys=True, separators=(",", ":"),
+            ) + "\n"
+            for rel, mode, _oid_hex, sha256 in rows
+        )
+        _write_new(lens_fd, "ledger.jsonl", ledger.encode("utf-8"))
+    return commit
+
+
+def _verify_stage(home_fd: int, name: str, ident: tuple[int, int], repository_id: str, with_index: bool) -> None:
+    """The temporary folder is still the one this run made, and holds what this run put there."""
+    st = _lstat_at(home_fd, name, name)
+    if st is None or not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident:
+        raise _Abort(R_STAGE)
+    sibling_fd = _open_dir_at(home_fd, name)
+    try:
+        if _identity_of(os.fstat(sibling_fd)) != ident:
+            raise _Abort(R_STAGE)
+        config = _read_at(sibling_fd, "config", None, 64 * 1024, "config") or b""
+        if (
+            _read_at(sibling_fd, "HEAD", None, 256, "HEAD") != f"ref: {BRANCH_REF}\n".encode()
+            or b"worktree" in config
+            or not (_real_dir_at(sibling_fd, "objects") and _real_dir_at(sibling_fd, "refs"))
+            or (_lstat_at(sibling_fd, "index", "index") is not None) != with_index
+        ):
+            raise _Abort(R_STAGE)
+        for folder, entries in (
+            ("lens", {"format": f"{FORMAT_MARKER} {repository_id}\n", "branch": f"{DEFAULT_BRANCH}\n"}),
+            ("info", {"exclude": EXCLUDE_BLOCK}),
+        ):
+            folder_fd = _open_dir_at(sibling_fd, folder)
+            try:
+                for entry, want in entries.items():
+                    if _read_at(folder_fd, entry, None, 64 * 1024, entry) != want.encode():
+                        raise _Abort(R_STAGE)
+            finally:
+                os.close(folder_fd)
+    finally:
+        os.close(sibling_fd)
+
+
+def _build(
+    home: Path, home_fd: int, name: str, ident: tuple[int, int], runner: GitRunner,
+    found: Inventory, reviewed: _Reviewed, digest: str | None,
+) -> tuple[str | None, list[str], str]:
+    """Everything inside the temporary sibling: (baseline commit, deferred pages, repository id)."""
+    sibling = home / name
+    runner.run("init", "-q", "--template=", git_dir=sibling)
+    sibling_fd = _open_dir_at(home_fd, name)
+    try:
+        if _identity_of(os.fstat(sibling_fd)) != ident:
+            raise _Abort(R_STAGE)
+        _drop_work_tree_setting(sibling_fd)
+        runner.run("symbolic-ref", "HEAD", BRANCH_REF, git_dir=sibling)
+        repository_id = secrets.token_hex(16)
+        os.mkdir("lens", 0o777, dir_fd=sibling_fd)
+        os.mkdir("info", 0o777, dir_fd=sibling_fd)
+        lens_fd = _open_dir_at(sibling_fd, "lens")
+        try:
+            _write_new(lens_fd, "format", f"{FORMAT_MARKER} {repository_id}\n".encode())
+            _write_new(lens_fd, "branch", f"{DEFAULT_BRANCH}\n".encode())
+            info_fd = _open_dir_at(sibling_fd, "info")
+            try:
+                _write_new(info_fd, "exclude", EXCLUDE_BLOCK.encode())
+            finally:
+                os.close(info_fd)
+            if digest is None:
+                return None, [], repository_id
+            ignored = _ignored_by_git(runner, sibling, [path for path, _size, _sha in found.tracked])
+            pages = [(path, size, sha, reviewed.modes[path]) for path, size, sha in found.tracked if path not in ignored]
+            commit = _baseline(runner, home_fd, sibling, sibling_fd, lens_fd, pages, repository_id)
+            return commit, sorted(ignored), repository_id
+        finally:
+            os.close(lens_fd)
+    finally:
+        os.close(sibling_fd)
+
+
+def _before_publication(
+    home: Path, home_fd: int, name: str, ident: tuple[int, int], runner: GitRunner, digest: str | None,
+    repository_id: str,
+) -> None:
+    """The last look: the folder as reviewed (Lens's own stage left out), the stage intact, the home the same."""
+    if _lstat_at(home_fd, GIT_DIR, ".git") is not None:
+        raise _Abort(R_APPEARED)
+    again, reviewed = _inventory(home, runner, own_sibling=name)
+    if again.repository.repository in ("lens", "foreign", "invalid"):
+        raise _Abort(R_APPEARED)
+    if digest is not None and again.digest != digest:
+        raise _Abort(f"{R_CHANGED}; nothing was published")
+    refusal = _refusal_for(again)
+    if refusal is not None:
+        raise _Abort(f"{refusal}; nothing was published")
+    held = _identity_of(os.fstat(home_fd))
+    if reviewed.home_identity != held:
+        raise _Abort(R_REPLACED)
+    _verify_stage(home_fd, name, ident, repository_id, with_index=digest is not None)
+    try:
+        st = os.stat(home, follow_symlinks=False)
+    except OSError as exc:
+        raise _Abort(R_REPLACED) from exc
+    if not stat.S_ISDIR(st.st_mode) or _identity_of(st) != held:
+        raise _Abort(R_REPLACED)
+
+
+def _publish(home_fd: int, name: str) -> None:
+    try:
+        _renameat2(home_fd, name, home_fd, GIT_DIR)
+    except OSError as exc:
+        if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise _Abort(R_APPEARED) from exc
+        if exc.errno in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)):
+            raise _Abort(f"{R_NO_REPLACE}; nothing was published") from exc
+        raise _Abort(f"could not publish the repository: {exc.strerror or exc}; nothing was published") from exc
+
+
+def _create(home: Path | str, runner: GitRunner, digest: str | None) -> tuple[str | None, str | None, list[str]]:
+    """Set-up (digest None) or enrollment: (refusal reason, baseline commit, deferred pages).
+
+    Only an Exception becomes a refusal. A process that dies (a
+    BaseException) leaves its temporary folder for a person, and the home
+    lock goes with the process.
+    """
+    home = Path(os.path.abspath(home))
+    if not _runner_is_for(runner, home):
+        return R_RUNNER, None, []
+    if not _no_replace_available():
+        return f"{R_NO_REPLACE}; nothing was built", None, []
+    try:
+        home_dir, _linked, _problem = _open_home(home)
+    except InspectionFailed as exc:
+        return f"{exc}; nothing was written", None, []
+    if home_dir is None:
+        return _refusal_for(inventory(home, runner=runner)) or "Lens cannot set up this folder", None, []
+    try:
+        try:
+            fcntl.flock(home_dir.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return R_LOCKED, None, []
+        except OSError as exc:
+            return f"could not take the project folder's lock: {exc.strerror}; nothing was written", None, []
+        try:
+            found, reviewed = _inventory(home, runner)
+            refusal = _refusal_for(found)
+            if refusal is not None:
+                return refusal, None, []
+            if digest is not None and found.digest != digest:
+                return R_CHANGED, None, []
+            if reviewed.home_identity != _identity_of(os.fstat(home_dir.fd)):
+                return R_REPLACED, None, []
+            name, ident = _make_sibling(home_dir.fd)
+        except Exception as exc:  # nothing exists yet that could need removing
+            detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc) or type(exc).__name__
+            return f"set-up could not start: {detail}; nothing was written", None, []
+        try:
+            commit, deferred, repository_id = _build(home, home_dir.fd, name, ident, runner, found, reviewed, digest)
+            _before_publication(home, home_dir.fd, name, ident, runner, digest, repository_id)
+            _publish(home_dir.fd, name)
+            return None, commit, deferred
+        except _Abort as exc:
+            reason = exc.reason
+        except (GitFailed, InspectionFailed) as exc:
+            reason = f"{exc}; nothing was published"
+        except OSError as exc:
+            reason = f"set-up failed: {exc.strerror or exc}; nothing was published"
+        except Exception as exc:  # every other failure is still an outcome, never a half-made repository
+            reason = f"set-up failed: {type(exc).__name__}: {exc}; nothing was published"
+        return reason + _remove_own(home_dir.fd, name, ident), None, []
+    finally:
+        os.close(home_dir.fd)
+
+
+def set_up_new(home: Path | str, *, runner: GitRunner) -> SetUpResult:
+    """Make a new project folder a Lens repository: unborn main, no index, no commit (C45 section 4).
+
+    Only as a named step of the explicit project-creation action. Refused,
+    writing nothing, unless the folder is confirmed to have no `.git`.
+    """
+    reason, _commit, _deferred = _create(home, runner, None)
+    return SetUpResult("set_up", None) if reason is None else SetUpResult("refused", reason)
+
+
+def enroll(home: Path | str, *, digest: str, confirmed: bool, runner: GitRunner) -> EnrollResult:
+    """Enroll an existing folder with no `.git`, as a person confirmed after reviewing `digest`'s inventory.
+
+    Publishes, in one no-replace rename, a repository whose main holds one
+    root commit of exactly the approved pages (source baseline, writer
+    unknown) and whose index holds exactly those entries. Pages ignored by
+    the person's own rules are left out and listed in `deferred`.
+    """
+    if confirmed is not True:
+        return EnrollResult("refused", R_UNCONFIRMED, None, [])
+    if not isinstance(digest, str) or not _DIGEST_TEXT.match(digest):
+        return EnrollResult("refused", R_NO_DIGEST, None, [])
+    reason, commit, deferred = _create(home, runner, digest)
+    if reason is not None:
+        return EnrollResult("refused", reason, None, [])
+    return EnrollResult("enrolled", None, commit, deferred)
 
 
 __all__ = [
+    "ALREADY_ENROLLED",
+    "BRANCH_REF",
     "Classification",
-    "InspectionFailed",
     "DEFAULT_BRANCH",
     "DISCOVERY_SLACK",
+    "EXCLUDE_BEGIN",
+    "EXCLUDE_BLOCK",
+    "EXCLUDE_END",
     "EXCLUSION_REASONS",
+    "EnrollResult",
+    "ForbiddenGitCommand",
     "GIT_DIR",
+    "GitFailed",
     "GitRunner",
+    "InspectionFailed",
     "Inventory",
     "MAX_INVENTORY_ENTRIES",
     "MAX_PAGE_BYTES",
     "RepositoryState",
+    "SetUpResult",
     "TRACKED_FOLDERS",
     "classify",
+    "enroll",
     "inventory",
+    "set_up_new",
 ]

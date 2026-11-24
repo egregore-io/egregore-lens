@@ -669,7 +669,7 @@ describe("BrowserSurface", () => {
       Object.assign(new Error(`${code} (${errno}) loading '${url}'`), { code, errno, url });
 
     it("a guest navigation that STARTS (before it commits) retires a pending owned load; its own start does not", async () => {
-      const { view, webview } = await mounted();
+      const { webview } = await mounted();
       let rejectA!: (reason: Error) => void;
       webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectA = reject; }));
       typeAddress("https://example.com/A");
@@ -687,10 +687,25 @@ describe("BrowserSurface", () => {
       expect(screen.getByRole("alert").textContent).toContain("ERR_EMPTY_RESPONSE");
     });
 
+    it("the started guest navigation's own failure still shows, and the retired load's rejection never replaces it", async () => {
+      const { webview } = await mounted();
+      let rejectA!: (reason: Error) => void;
+      webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectA = reject; }));
+      typeAddress("https://example.com/A");
+      fire(webview, "did-start-navigation", { url: "https://example.com/A", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-start-navigation", { url: "https://example.com/B", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-fail-load", { errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://example.com/B", isMainFrame: true });
+      await act(async () => { rejectA(rejection("ERR_EMPTY_RESPONSE", -324, "https://example.com/A")); });
+      expect(screen.getByRole("alert").textContent).toContain("ERR_CONNECTION_REFUSED");
+      webview.loadURL = vi.fn(async () => undefined);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(webview.loadURL).toHaveBeenCalledWith("https://example.com/B");
+    });
+
     it.each(["did-fail-load first", "rejection first"])(
       "a typed address that redirects and fails keeps the failed target for Retry (%s)",
       async (order) => {
-        const { view, webview } = await mounted();
+        const { webview } = await mounted();
         let reject!: (reason: Error) => void;
         webview.loadURL = vi.fn(() => new Promise<void>((_, done) => { reject = done; }));
         typeAddress("https://example.com/redirect");

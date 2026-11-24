@@ -149,8 +149,9 @@ def test_a_missing_decision_or_another_projects_decision_refuses_before_any_writ
         open_decision_thread("d-missing")
     with pytest.raises(RuntimeError, match=f"{asked.ref} belongs to another project"):
         open_decision_thread(asked.id, expect_project_id=other.id)
-    with pytest.raises(RuntimeError, match=f"{asked.ref} belongs to another project"):
-        open_decision_thread(decision(None).id, expect_project_id=proj.id)
+    loose = decision(None)
+    with pytest.raises(RuntimeError, match=f"{loose.ref} belongs to another project"):
+        open_decision_thread(loose.id, expect_project_id=proj.id)
     assert {table: db_rows(store["db"], table) for table in before} == before
     assert not [p for name, p in store["events"] if name == "comment_threads_changed"]
     assert open_decision_thread(asked.id, expect_project_id=proj.id).project_id == proj.id
@@ -213,18 +214,23 @@ def test_decision_summaries_count_messages_open_threads_and_the_latest_entry(sto
     assert (summaries(asked.id)[asked.id].open_threads, summaries(asked.id)[asked.id].state) == (0, "closed")
 
 
-def test_decision_summaries_never_count_a_task_with_the_same_key(store) -> None:
+def test_decision_and_task_summaries_never_count_each_others_threads(store) -> None:
+    from lens.domains.comments.tests.test_comment_admission import open_thread
     from lens.domains.comments.threads import comment_task_summaries
     from lens.schemas import CommentTaskSummariesArgs
 
     work = task()
+    task_thread = open_thread(work.id)
+    append(task_thread.id, "About the task")
     asked = decision()
     open_decision_thread(asked.id)
     with closing(sqlite3.connect(store["db"])) as conn, conn:
-        # A task thread whose key collides with the decision id stays a task's.
+        # Keys that collide across kinds still belong to their own kind.
         conn.execute("UPDATE comment_threads SET subject_key = ? WHERE subject_kind = 'decision'", (work.id,))
-    assert summaries(work.id) == {}
-    assert len(comment_task_summaries(CommentTaskSummariesArgs(task_ids=[work.id])).summaries) == 0
+    row = summaries(work.id)[work.id]
+    assert (row.count, row.open_threads, row.latest) == (0, 1, None)
+    task_row, = comment_task_summaries(CommentTaskSummariesArgs(task_ids=[work.id])).summaries
+    assert (task_row.count, task_row.only_thread.id) == (1, task_thread.id)
 
 
 def test_decision_summaries_take_one_to_two_hundred_ids() -> None:

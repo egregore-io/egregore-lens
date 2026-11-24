@@ -60,8 +60,9 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
             discussion = thread.ref
             location = file_location(conn, thread.id)
         elif thread.subject_ref is None:
-            raise RuntimeError("Action Board comment delivery requires a task reference")
+            raise RuntimeError("Action Board comment delivery requires a task or decision reference")
         else:
+            # A task's T-<n>/TH-<m> or a decision's D-<n>/TH-<m>.
             discussion = f"{thread.subject_ref}/{thread.ref}"
         number, content = conn.execute(
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)

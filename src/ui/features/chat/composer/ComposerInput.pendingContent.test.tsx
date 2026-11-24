@@ -207,6 +207,29 @@ describe("Send with an empty box while answers wait", () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith({ text: "and one more thing" });
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves an input method's Enter to the input method, waiting answers or not (%o)",
+    async (ime) => {
+      const { contract, submit } = conversation();
+      render(
+        <ChatContractProvider contract={withPending(contract, () => true)}>
+          <ComposerInput />
+        </ChatContractProvider>,
+      );
+      expect(fireEvent.keyDown(box(), { key: "Enter", ...ime })).toBe(true);
+      fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true, shiftKey: true, ...ime });
+      fireEvent.change(box(), { target: { value: "変換中" } });
+      expect(fireEvent.keyDown(box(), { key: "Enter", ...ime })).toBe(true);
+      await act(async () => undefined);
+      expect(submit).not.toHaveBeenCalled();
+      // The Enter after the input method commits sends, once.
+      await act(async () => {
+        fireEvent.keyDown(box(), { key: "Enter" });
+      });
+      expect(submit).toHaveBeenCalledExactlyOnceWith({ text: "変換中" });
+    },
+  );
+
   it("keeps Stop for a running turn and the steer policy for an empty send", async () => {
     const stop = vi.fn(async () => undefined);
     const steer = vi.fn(async () => undefined);

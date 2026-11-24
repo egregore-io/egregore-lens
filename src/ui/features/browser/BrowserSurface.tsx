@@ -387,6 +387,8 @@ function BrowserWebView({
   const [guestError, setGuestError] = useState<string | null>(null);
   const [loadFailure, setLoadFailure] = useState<{ reason: string; url: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // The guest's current owned load (see `navigate`): a later request or a commit advances it.
+  const requestRef = useRef(0);
   const surfaceId = webviewKey(paneId ?? "browser", tab.id);
   // The guest's binding, fixed when this webview mounts: the page it opened
   // on and that page's scope. Later navigations (links, redirects, Back)
@@ -476,9 +478,13 @@ function BrowserWebView({
     const started = () => setLoadFailure(null);
     // A load this tab asks for (a typed same-site address, Try again) owns
     // its result: Electron's loadURL rejects on failure, and a newer or
-    // redirected navigation aborts it (-3), which is not a failure.
+    // redirected navigation aborts it (-3), which is not a failure. Its
+    // result counts only while it is still this guest's current request: a
+    // later load, or a page committing meanwhile, makes an earlier request's
+    // late rejection stale (never shown, never offered for retry).
     const navigate = (url: string): boolean => {
       if (typeof webview.loadURL !== "function") return false;
+      const request = ++requestRef.current;
       setLoadFailure(null);
       let pending: unknown;
       try {
@@ -487,12 +493,17 @@ function BrowserWebView({
         pending = Promise.reject(error);
       }
       void Promise.resolve(pending).catch((error: unknown) => {
+        if (request !== requestRef.current) return;
         const failure = loadRejection(error, url);
         if (failure) setLoadFailure(failure);
       });
       return true;
     };
+    const committed = () => {
+      requestRef.current += 1;
+    };
     navigators.set(surfaceId, navigate);
+    webview.addEventListener("did-navigate", committed);
     webview.addEventListener("did-navigate", commitNavigation);
     webview.addEventListener("did-navigate-in-page", commitNavigation);
     webview.addEventListener("page-title-updated", commitNavigation);
@@ -501,6 +512,7 @@ function BrowserWebView({
     return () => {
       if (navigators.get(surfaceId) === navigate) navigators.delete(surfaceId);
       unregisterBrowserWebview(surfaceId, webview);
+      webview.removeEventListener("did-navigate", committed);
       webview.removeEventListener("did-navigate", commitNavigation);
       webview.removeEventListener("did-navigate-in-page", commitNavigation);
       webview.removeEventListener("page-title-updated", commitNavigation);

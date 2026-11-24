@@ -23,6 +23,7 @@ data home or any repository outside the test.
 from __future__ import annotations
 
 import ast
+import errno
 import importlib
 import os
 import shutil
@@ -1871,3 +1872,75 @@ def test_inventory_starts_no_process(tmp_path: Path, scenario: str, monkeypatch:
     monkeypatch.setattr(os, "fork", refuse, raising=False)
     nh.inventory(home, runner=nh.GitRunner(home, path_env=path_env))
     nh.classify(home, "plans/a.md")
+
+
+# --- Bob's hold at e23002cb: an inspection failure is never an omission ----------------------
+
+
+def _fail_os(monkeypatch: pytest.MonkeyPatch, function: str, name: str, err: int = errno.EIO) -> None:
+    """Make one descriptor-relative os call fail for one name with a non-ENOENT error."""
+    real = getattr(os, function)
+
+    def fake(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if path == name and kwargs.get("dir_fd") is not None:
+            raise OSError(err, os.strerror(err))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, function, fake)
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["page_stat", "page_open", "ignore_open", "folder_stat", "lens_stat", "format_open", "head_open"],
+)
+def test_an_inspection_failure_is_a_refusal_not_an_omission(home: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    if where in {"lens_stat", "format_open", "head_open"}:
+        fx.lens_made_unborn_repository(home)
+    if where == "ignore_open":
+        fx.write_outside(home / "plans" / ".gitignore", "secret.md\n")
+    function, name = {
+        "page_stat": ("stat", "a.md"),
+        "page_open": ("open", "a.md"),
+        "ignore_open": ("open", ".gitignore"),
+        "folder_stat": ("stat", "plans"),
+        "lens_stat": ("stat", "lens"),
+        "format_open": ("open", "format"),
+        "head_open": ("open", "HEAD"),
+    }[where]
+    _fail_os(monkeypatch, function, name, errno.EACCES if where.endswith("open") else errno.EIO)
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "could not inspect" in result.reason, (result.state, result.reason)
+
+
+def test_an_unreadable_ancestor_is_not_proof_of_no_parent_repository(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = home.parent.parent / ".git"
+    real = os.lstat
+
+    def fake(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == target:
+            raise PermissionError(errno.EACCES, "cannot search")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fake)
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "could not inspect" in result.reason
+
+
+def test_classify_raises_on_an_inspection_failure(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fail_os(monkeypatch, "open", "a.md")
+    nh = door()
+    with pytest.raises(nh.InspectionFailed):
+        nh.classify(home, "plans/a.md")
+
+
+def test_confirmed_absence_and_ordinary_exclusions_stay_usable(home: Path) -> None:
+    fx.write_outside(home / "README.md", "# top level\n")
+    fx.write_outside(home / "plans" / "Draft_Plan.md", "# not a page name\n")
+    (home / "templates").mkdir()
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert (result.state, result.repository.repository) == ("not_enrolled", "absent")
+    assert ("README.md", "outside_tracked_folders") in result.excluded
+    assert ("plans/Draft_Plan.md", "name_rule") in result.excluded

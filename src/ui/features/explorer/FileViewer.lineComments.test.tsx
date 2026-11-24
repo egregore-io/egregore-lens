@@ -11,6 +11,7 @@ import type { CommentThreadView } from "@/ports/comments/CommentsPort";
 import type { FileCommentFocus, FileReaderComments } from "@/ui/features/comments/fileReader";
 import type { FileCommentMark } from "@/ui/features/comments/useFileComments";
 import { lineThreadsNow, setLineChoice } from "@/ui/features/editor/features/lineComments";
+import { CODE_LINE_REFUSALS } from "@/ui/features/comments/codeLineComments";
 import { FileViewer } from "./FileViewer";
 
 const baseProps = {
@@ -108,6 +109,36 @@ describe("code line comments in the Files view", () => {
       kind: "place", path: PATH, exact: true, threadAlias: "TH-1",
       block: { start: 2, end: 2 }, placement: { startLine: 2, endLine: 2, anchor: "const b = 2;" },
     });
+  });
+
+  it("while editing, a refresh of the saved file (no typing) makes what is shown differ: comments are refused", async () => {
+    const alpha = fileOf(PATH, "alpha\nsecond");
+    const onSourceBlock = vi.fn();
+    const { host, onFocus } = hostFor(PATH, []);
+    const props = {
+      ...baseProps, activePath: PATH, openPaths: [PATH], canEditFile: true,
+      onSaveFile: vi.fn(async () => alpha), userActionSessionId: "s-1",
+    };
+    const { container, rerender } = render(
+      <FileViewer {...props} file={alpha} fileComments={{ ...host, onSourceBlock }} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const view = await editorView(container);
+    // The same path is refreshed to "beta" on disk; the editor keeps showing alpha.
+    rerender(<FileViewer {...props} file={fileOf(PATH, "beta\nsecond")} fileComments={{ ...host, onSourceBlock }} />);
+    expect(view.state.doc.line(1).text).toBe("alpha");
+    act(() => view.dispatch({ effects: setLineChoice.of({ anchor: 1, head: 1 }) }));
+    const add = await waitFor(() => {
+      const control = container.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add");
+      expect(control?.getAttribute("aria-disabled")).toBe("true");
+      return control!;
+    });
+    expect(add.title).toBe(CODE_LINE_REFUSALS.changedOnDisk);
+    fireEvent.click(add);
+    expect(onFocus).not.toHaveBeenCalled();
+    // A panel opened earlier hears the same refusal (checked again at save).
+    expect(onSourceBlock).toHaveBeenLastCalledWith(CODE_LINE_REFUSALS.changedOnDisk);
   });
 
   it("a new comment is placed on the saved file's exact lines", async () => {

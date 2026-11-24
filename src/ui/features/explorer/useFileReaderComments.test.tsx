@@ -2,7 +2,7 @@
 // The file reader host picks whose agents a file's comments go to: the
 // project whose linked folder holds the file, else the window's active
 // project once the backend has said the file is in none.
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
@@ -92,6 +92,28 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe("the reader's comment panel", () => {
+  it("says a change log's thread is not among the loaded threads instead of showing nothing", async () => {
+    hoisted.port = portWith(null);
+    const { result } = renderReader();
+    await waitFor(() => expect(result.current.margin).not.toBeNull());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => result.current.margin?.onFocus({ kind: "thread", path: PATH, threadAlias: "TH-404" }));
+    render(<>{result.current.panel}</>);
+    expect(screen.getByRole("status").textContent).toContain("TH-404");
+  });
+
+  it("hands the viewer's refusal to the panel, so a panel opened earlier refuses at save", async () => {
+    hoisted.port = portWith(null);
+    const { result } = renderReader();
+    await waitFor(() => expect(result.current.margin).not.toBeNull());
+    act(() => result.current.margin?.onSourceBlock?.("Save the file to comment on its lines"));
+    expect(openPanel(result).sourceBlocked).toBe("Save the file to comment on its lines");
+  });
 });
 
 describe("file comment recipients", () => {

@@ -392,11 +392,12 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     );
     await screen.findByRole("region", { name: "Task comments" });
     await within(panel()).findByRole("button", { name: "Save comment" });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Change recipient" }));
-    const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send to" });
-    expect(picker.value).toBe("");
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Change recipient/ }));
+    const picker = await screen.findByRole("group", { name: "Send to" });
+    // Nothing preselected: Save only.
+    expect(within(picker).getAllByRole<HTMLInputElement>("checkbox").every((box) => !box.checked)).toBe(true);
 
-    fireEvent.change(picker, { target: { value: "link-trisha" } });
+    fireEvent.click(within(picker).getByRole("checkbox", { name: "trisha" }));
     fireEvent.keyDown(picker, { key: "Escape" });
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
     fireEvent.click(within(panel()).getByRole("button", { name: "Send to trisha" }));

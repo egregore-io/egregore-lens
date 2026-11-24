@@ -1,6 +1,7 @@
 import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
 import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
+import { backendRefusalText } from "./actionBoardStore";
 import { columnsFor, firstColumnOfKind, isDone, itemScope, useActionColumns, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
@@ -90,6 +91,18 @@ function disclosure(item: ActionItem, inline?: InlineTask) {
   };
 }
 
+/**
+ * A write the board starts that the store may refuse (a move to a column,
+ * a subtask): the refusal is shown on the board, never swallowed, and
+ * nothing is shown as done before the store answered (board split (a)).
+ */
+function boardAttempt(setError: (message: string | null) => void) {
+  return (pending: void | Promise<void>) => {
+    setError(null);
+    void Promise.resolve(pending).catch((error: unknown) => setError(backendRefusalText(error)));
+  };
+}
+
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
@@ -110,14 +123,15 @@ export function TickTickActionList({
   items: ActionItem[];
   projects?: ProjectMeta[];
   selectedId: string | null;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why (board split (a)). */
+  onMove: (id: string, status: ActionStatus) => void | Promise<void>;
   onSelect: (id: string) => void;
   /** A project board's scope (its own columns), or null for the global list (built-in groups, by kind). */
   scope?: string | null;
   /** The whole board (a filtered view still hides a subtask whose story is on it). */
   allItems?: ActionItem[];
   /** Add a subtask under a top-level row. */
-  onCreateSubtask?: (story: ActionItem, title: string) => void;
+  onCreateSubtask?: (story: ActionItem, title: string) => void | Promise<void>;
 }) {
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
@@ -130,11 +144,15 @@ export function TickTickActionList({
   const stories = subtasksByStory(whole);
   useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
   useActionColumnsRevision();
+  const [error, setError] = useState<string | null>(null);
+  const attempt = boardAttempt(setError);
+  const move = (id: string, status: ActionStatus) => attempt(onMove(id, status));
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
   return (
     <div className="lens-board-triage">
+      {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {groups.map((group) => (
         <section
           key={group.status}
@@ -161,7 +179,7 @@ export function TickTickActionList({
                     item.project ? (projectColors.get(item.project) ?? null) : null
                   }
                   selected={selectedId === item.id}
-                  onMove={onMove}
+                  onMove={move}
                   onSelect={onSelect}
                 />
                 {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
@@ -175,7 +193,7 @@ export function TickTickActionList({
                     if (subtask?.ref && openTask) openTask(subtask.ref);
                     else onSelect(id);
                   }}
-                  onCreate={onCreateSubtask ? (title) => onCreateSubtask(item, title) : undefined}
+                  onCreate={onCreateSubtask ? (title) => attempt(onCreateSubtask(item, title)) : undefined}
                 />
               </div>
             </Fragment>
@@ -199,7 +217,8 @@ export function TriageRow({
   disclosureProps?: ReturnType<typeof disclosure>;
   compact?: boolean;
   item: ActionItem;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why (board split (a)). */
+  onMove: (id: string, status: ActionStatus) => void | Promise<void>;
   onSelect: (id: string) => void;
   projectColor: string | null;
   selected: boolean;
@@ -301,19 +320,22 @@ export function KanbanBoard({
   items: ActionItem[];
   onOpenDetail: (id: string) => void;
   selectedId: string | null;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why (board split (a)). */
+  onMove: (id: string, status: ActionStatus) => void | Promise<void>;
   onSelect: (id: string) => void;
   scope?: string | null;
   /** The whole board (subtasks of the cards shown); defaults to `items`. */
   allItems?: ActionItem[];
   /** Add a subtask under a top-level card. */
-  onCreateSubtask?: (story: ActionItem, title: string) => void;
+  onCreateSubtask?: (story: ActionItem, title: string) => void | Promise<void>;
   /** Open a subtask (it has no card of its own; default: `onOpenDetail`). */
   onOpenSubtask?: (id: string) => void;
 }) {
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(setError);
+  const attempt = boardAttempt(setError);
+  const move = (id: string, status: ActionStatus) => attempt(onMove(id, status));
   const whole = allItems ?? items;
   // Stories and standalone tickets are cards; a story whose subtask alone matched a filter shows with it revealed.
   const { cards, revealed } = storyCards(items, whole);
@@ -331,7 +353,7 @@ export function KanbanBoard({
       return;
     }
     setError(null);
-    onMove(item.id, target);
+    move(item.id, target);
     onSelect(item.id);
   });
   return (
@@ -374,7 +396,7 @@ export function KanbanBoard({
                   <ActionCardFace
                     dragProps={drag.cardProps(item.id)}
                     item={item}
-                    onMove={(next) => onMove(item.id, next)}
+                    onMove={(next) => move(item.id, next)}
                     toggleProps={{
                       "aria-label": `Open ${actionDisplayTitle(item)}`,
                       ...disclosure(item, inline),
@@ -391,7 +413,7 @@ export function KanbanBoard({
                       else if (subtask?.ref && openTask) openTask(subtask.ref);
                       else onOpenDetail(id);
                     }}
-                    onCreate={onCreateSubtask ? (title) => onCreateSubtask(item, title) : undefined}
+                    onCreate={onCreateSubtask ? (title) => attempt(onCreateSubtask(item, title)) : undefined}
                   />
                   {inline?.openId === item.id && inline.content}
                 </article>

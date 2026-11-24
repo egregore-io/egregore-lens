@@ -20,6 +20,7 @@ export {
   actionColumnsState as columnsState,
   knownActionItemKind as knownItemKind,
   __actionColumnsTest,
+  actionColumnsVisit,
   type ActionColumn,
   type ActionColumnKind,
   type ActionColumnsAdmin,

@@ -1,4 +1,4 @@
-import { columnsFor, isDone, isDropped, useActionColumnScopes } from "./actionBoardColumns";
+import { isDone, isDropped, useActionColumnScopes } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -49,7 +49,8 @@ import {
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
   createActionBoardItem,
-  currentBoardOwner,
+  currentBoardVisit,
+  isBoardVisitCurrent,
   saveActionBoardItem,
   updateActionBoardItem,
   usePersistentActionItems,
@@ -59,8 +60,10 @@ import {
   writeActionBoardAssistantSessionId,
   type ActionBoardInstanceScope,
   type ActionBoardSelection,
+  type BoardVisit,
 } from "./actionBoardStore";
 import type { ActionTrack } from "@/runtime/types/projects";
+import type { PersistedActionItem } from "@/ui/extensions/host";
 import {
   ActionBoardTrackBar,
   ActionBoardTrackHeader,
@@ -184,6 +187,9 @@ export function ActionBoardSurface({
 
 function ActionBoard({ params, setParams, selection, openDetail, lockedProject, tabDetail }: ActionBoardInstance) {
   const [items, setItems] = usePersistentActionItems();
+  // The items as last rendered, for a write that patches one of them.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
 
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
@@ -352,42 +358,56 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   );
 
   // A subtask under a story: its story's project and board, starting where
-  // new tickets start; the story's detail stays as it is.
+  // the store starts new tickets (no status: the store chooses); the story's
+  // detail stays as it is. Sent at once through the create door of the visit
+  // the person acted on (board split (a), Bob 2026-11-24): never queued for
+  // whichever runtime is current later; shown only once the store accepted
+  // it; a refusal rejects (the board says why) and leaves no row.
   const createSubtask = useCallback(
-    (story: ActionItem, title: string) => {
+    (story: ActionItem, title: string): Promise<void> => {
+      const visit = currentBoardVisit();
+      if (!visit) return Promise.reject(new Error("The Action Board is not available in this window."));
       const now = Date.now();
-      const scope = story.egregoreProjectId || "";
-      const subtask: ActionItem = {
+      const subtask = {
         ...EMPTY_DRAFT,
         id: `action-${now}`,
         title: title.trim(),
         parent_id: story.id,
         egregoreProjectId: story.egregoreProjectId,
         project: story.project,
-        status: columnsFor(scope).fallback_id,
+        status: "",
         createdAt: now,
         updatedAt: now,
-      };
-      setItems((current) => [subtask, ...current]);
+        metadata: {},
+      } as PersistedActionItem;
+      return createActionBoardItem(subtask, visit.door, visit).then(() => undefined);
     },
-    [setItems],
+    [],
   );
 
-  // The unresolved remainder of a capture that stopped part way (see createAssistantItems).
-  const pendingCapture = useRef<{ text: string; remaining: Partial<DraftAction>[] } | null>(null);
+  // The unresolved remainder of a capture that stopped part way (see
+  // createAssistantItems), with the visit it belongs to: it is retried only
+  // on that same visit, never sent to another runtime.
+  const pendingCapture = useRef<{ text: string; remaining: Partial<DraftAction>[]; visit: BoardVisit } | null>(null);
   const createActionsFromAssistant = useCallback(
     async (submittedText: string) => {
       const text = submittedText.trim();
       if (!text) return;
       setAssistantError(null);
       setAssistantRunning(true);
-      // The capture's owner (runtime) is taken first; the flow never writes,
-      // caches or opens anything for another one.
-      const owner = currentBoardOwner();
+      // The capture's visit (runtime installation) is taken first; the flow
+      // never writes, caches or opens anything for another one, and the
+      // enriched plan (this board's columns) and the batch belong to it end
+      // to end (board split (a), Bob 2026-11-24).
+      const visit = currentBoardVisit();
       try {
+        if (!visit) throw new Error("The Action Board is not available in this window.");
         // A capture that stopped part way retries only its unresolved
-        // remainder (same text): the committed tickets are never created again.
-        const unresolved = pendingCapture.current?.text === text ? pendingCapture.current.remaining : null;
+        // remainder (same text, same visit): the committed tickets are never
+        // created again, and another visit plans afresh.
+        const stopped = pendingCapture.current;
+        const unresolved = stopped?.text === text && isBoardVisitCurrent(stopped.visit) ? stopped.remaining : null;
+        if (stopped && !unresolved) pendingCapture.current = null;
         let actions = unresolved;
         if (!actions) {
           const patches = await createActionPatchesWithAssistant({
@@ -397,7 +417,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
             projects,
             text,
           });
-          if (currentBoardOwner() !== owner) throw new Error("Lens switched runtime during the capture; nothing was created.");
+          if (!isBoardVisitCurrent(visit)) throw new Error("Lens switched runtime during the capture; nothing was created.");
           writeActionBoardAssistantSessionId(patches.sessionId);
           setAssistantSessionId(patches.sessionId);
           setAssistantMessages(patches.messages);
@@ -406,16 +426,16 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         // Through the store's create door, not an optimistic row: the store
         // decides the status (an absent one is its project's start column) and
         // a refusal leaves no ticket, keeps the capture open and says why.
-        const created = await createAssistantItems(actions, projectDefaults, createActionBoardItem);
+        const created = await createAssistantItems(actions, projectDefaults, createActionBoardItem, Date.now(), visit);
         pendingCapture.current = null;
-        if (currentBoardOwner() !== owner) return;
+        if (!isBoardVisitCurrent(visit)) return;
         if (created[0]) openActionDetail(created[0].id);
         setCaptureMode("idle");
       } catch (error) {
         if (error instanceof CaptureIncompleteError) {
-          pendingCapture.current = error.remaining.length ? { text, remaining: error.remaining } : null;
+          pendingCapture.current = error.remaining.length && visit ? { text, remaining: error.remaining, visit } : null;
           const done = error.committed.length ? `${error.committed.length} created; ` : "";
-          if (currentBoardOwner() !== owner) return;
+          if (!isBoardVisitCurrent(visit)) return;
           setAssistantError(`${done}${error.message}`);
           setCaptureMode("aided");
           return;
@@ -424,7 +444,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
           error instanceof Error
             ? error.message
             : "Action Board assistant failed.";
-        if (currentBoardOwner() !== owner) return;
+        if (visit && !isBoardVisitCurrent(visit)) return;
         setAssistantError(message);
         setCaptureMode("aided");
       } finally {
@@ -442,24 +462,26 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     ],
   );
 
+  // A move to another column is a status write of the item's own board: sent
+  // through the update door of the visit the person acted on (board split
+  // (a), Bob 2026-11-24), shown once the store accepted it, and a refusal
+  // (a column the board no longer has) leaves the ticket where it was and
+  // rejects so the board says why: never a phantom move.
   const moveAction = useCallback(
-    (id: string, status: ActionStatus) => {
+    (id: string, status: ActionStatus): Promise<void> => {
+      const visit = currentBoardVisit();
+      const item = itemsRef.current.find((candidate) => candidate.id === id);
+      if (!visit || !item) return Promise.resolve();
       const now = Date.now();
-      setItems((current) =>
-        current.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status,
-                completedAt:
-                  isDone({ status, egregoreProjectId: item.egregoreProjectId }) ? (item.completedAt ?? now) : null,
-                updatedAt: now,
-              }
-            : item,
-        ),
-      );
+      const patch: Partial<PersistedActionItem> = {
+        status,
+        completedAt:
+          isDone({ status, egregoreProjectId: item.egregoreProjectId }) ? (item.completedAt ?? now) : null,
+        updatedAt: now,
+      };
+      return updateActionBoardItem(id, patch, visit).then(() => undefined);
     },
-    [setItems],
+    [],
   );
 
   const regionId = useId();

@@ -15,6 +15,7 @@ import type {
 import {
   createActionItem,
   currentActionItemsDoor,
+  currentActionItemsVisit,
   createExtensionStorage,
   deleteActionItem,
   listActionItems,
@@ -405,6 +406,24 @@ export function currentBoardOwner(): BoardOwner | null {
   }
 }
 
+/**
+ * The visit a feature write belongs to (board split (a), Bob 2026-11-24):
+ * the door AND the runtime installation, so A to B to the same A is a new
+ * visit. A subtask, a column move and the assistant's capture are bound to
+ * the visit the person acted on: nothing is sent from a retired one, and an
+ * answer after the switch is applied nowhere.
+ */
+export type BoardVisit = { door: BoardOwner; generation: number };
+
+export function currentBoardVisit(): BoardVisit | null {
+  const door = currentBoardOwner();
+  return door ? { door, generation: currentActionItemsVisit() } : null;
+}
+
+export function isBoardVisitCurrent(visit: BoardVisit | null): boolean {
+  return visit !== null && currentBoardOwner() === visit.door && currentActionItemsVisit() === visit.generation;
+}
+
 /** A reply that arrived after Lens switched runtime: committed there, never applied here. */
 export class OwnerRetiredError extends Error {
   constructor(readonly committed: PersistedActionItem | null) {
@@ -449,15 +468,18 @@ function applyReply(owner: object, id: string, order: number, reply: PersistedAc
 export async function updateActionBoardItem(
   id: string,
   patch: Partial<PersistedActionItem>,
+  visit?: BoardVisit,
 ): Promise<PersistedActionItem> {
-  const owner = currentBoardOwner();
+  // A write bound to a visit is sent only from that visit, and applied only on it.
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  const owner = visit?.door ?? currentBoardOwner();
   if (!owner) return updateActionItem(id, patch);
   const order = sendWrite(owner, id);
   beginPersist();
   try {
     const updated = await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
-    applyReply(owner, id, order, updated);
+    if (!visit || isBoardVisitCurrent(visit)) applyReply(owner, id, order, updated);
     return updated;
   } finally {
     endPersist();
@@ -475,13 +497,16 @@ export async function updateActionBoardItem(
 export async function createActionBoardItem(
   item: PersistedActionItem,
   owner: BoardOwner | null = currentBoardOwner(),
+  visit?: BoardVisit,
 ): Promise<PersistedActionItem> {
+  // A create bound to a visit is sent only from that visit (never queued for the next).
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
   if (!owner) return createActionItem(item);
   const order = sendWrite(owner, item.id);
   beginPersist();
   try {
     const created = await owner.create(item);
-    if (currentBoardOwner() !== owner) throw new OwnerRetiredError(created);
+    if (currentBoardOwner() !== owner || (visit && !isBoardVisitCurrent(visit))) throw new OwnerRetiredError(created);
     applyReply(owner, item.id, order, created);
     return created;
   } finally {

@@ -27,6 +27,7 @@ import {
   COLUMN_COLOURS,
   COLUMN_KIND_LABEL,
   COLUMN_KINDS,
+  actionColumnsVisit,
   type ActionColumn,
   type ActionColumnKind,
   type ActionColumnsAdmin,
@@ -53,14 +54,21 @@ export type ColumnAdminState = {
   run(pending: Promise<unknown>): void;
 };
 
+/**
+ * A column's open rename field or delete confirmation belongs to the visit
+ * (runtime installation) it was opened on (board split (a), Bob 2026-11-24):
+ * after a switch it is gone, never carried to the next runtime, even one with
+ * the same project and column ids. Only a fresh one acts there.
+ */
 export function useColumnAdminState(onError: (message: string | null) => void): ColumnAdminState {
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [renamingOn, setRenamingOn] = useState<{ id: string; visit: number } | null>(null);
+  const [deletingOn, setDeletingOn] = useState<{ id: string; visit: number } | null>(null);
+  const visit = actionColumnsVisit();
   return {
-    renaming,
-    deleting,
-    setRenaming,
-    setDeleting,
+    renaming: renamingOn?.visit === visit ? renamingOn.id : null,
+    deleting: deletingOn?.visit === visit ? deletingOn.id : null,
+    setRenaming: (id) => setRenamingOn(id === null ? null : { id, visit: actionColumnsVisit() }),
+    setDeleting: (id) => setDeletingOn(id === null ? null : { id, visit: actionColumnsVisit() }),
     run(pending) {
       onError(null);
       pending.catch((error: unknown) => onError(error instanceof Error ? error.message : String(error)));
@@ -124,6 +132,9 @@ export function ColumnMenu({ column, board, admin, state }: {
   const fallback = board.fallback_id === column.id;
   // Rename moves focus into the title field: the closing menu must not take it back.
   const renaming = useRef(false);
+  // Open only on the visit it was opened on: a switch closes it.
+  const [openOn, setOpenOn] = useState<number | null>(null);
+  const open = openOn === actionColumnsVisit();
   const move = (offset: number) => {
     const next = [...ids];
     const [moved] = next.splice(index, 1);
@@ -131,7 +142,7 @@ export function ColumnMenu({ column, board, admin, state }: {
     state.run(admin.reorder(next));
   };
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={(next) => setOpenOn(next ? actionColumnsVisit() : null)}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="lens-board-column-menu" aria-label={`Column menu: ${column.name}`} title={`${column.name}: ${COLUMN_KIND_LABEL[column.kind]}`}>
             <MoreHorizontal aria-hidden="true" />
@@ -217,7 +228,10 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
 
 /** After a project board's last column: add one with a name and a kind. */
 export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: ColumnAdminState }) {
-  const [open, setOpen] = useState(false);
+  // The form belongs to the visit it was opened on: a switch closes it.
+  const [openOn, setOpenOn] = useState<number | null>(null);
+  const open = openOn === actionColumnsVisit();
+  const setOpen = (next: boolean) => setOpenOn(next ? actionColumnsVisit() : null);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ActionColumnKind>("active");
   if (!open) {

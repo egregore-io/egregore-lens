@@ -25,6 +25,7 @@ export type {
 export {
   getLensRuntime,
   installLensRuntime,
+  lensRuntimeVisit,
   LensRuntimeProvider,
   useLensRuntime,
   useLensRuntimeOptional,

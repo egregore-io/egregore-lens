@@ -24,7 +24,7 @@ import {
   type DraftAction,
 } from "./actionBoardModel";
 import { columnsFor, columnsState } from "./actionBoardColumns";
-import { OwnerRetiredError, currentBoardOwner } from "./actionBoardStore";
+import { OwnerRetiredError, currentBoardOwner, currentBoardVisit, isBoardVisitCurrent, type BoardVisit } from "./actionBoardStore";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -413,12 +413,17 @@ export class CaptureIncompleteError extends Error {
 const committedPatches = new WeakMap<object, PersistedActionItem>();
 const patchIds = new WeakMap<object, string>();
 
-type CreateDoor = (item: PersistedActionItem, owner?: ReturnType<typeof currentBoardOwner>) => Promise<PersistedActionItem>;
+type CreateDoor = (
+  item: PersistedActionItem,
+  owner?: ReturnType<typeof currentBoardOwner>,
+  visit?: BoardVisit,
+) => Promise<PersistedActionItem>;
 
 /**
  * The assistant's tickets through the store's create door, one by one, all
- * to the OWNER current when the capture started: it stops before any further
- * write once Lens switched runtime. An absent status is sent empty (the store
+ * to the VISIT current when the capture started (its door and runtime
+ * installation; board split (a), Bob 2026-11-24): it stops before any further
+ * write once Lens switched runtime, A to B to the same A included. An absent status is sent empty (the store
  * applies the project's own start column), an explicit one exactly as
  * written. A refusal or a switch rejects with CaptureIncompleteError, naming
  * the committed prefix and the unresolved remainder; nothing refused is kept.
@@ -428,8 +433,9 @@ export async function createAssistantItems(
   defaults: Partial<DraftAction>,
   create: CreateDoor,
   now = Date.now(),
+  visit: BoardVisit | null = currentBoardVisit(),
 ): Promise<PersistedActionItem[]> {
-  const owner = currentBoardOwner();
+  const owner = visit?.door ?? currentBoardOwner();
   const created: PersistedActionItem[] = [];
   for (const [index, patch] of patches.entries()) {
     const done = committedPatches.get(patch);
@@ -437,7 +443,7 @@ export async function createAssistantItems(
       created.push(done);
       continue;
     }
-    if (currentBoardOwner() !== owner) {
+    if (visit ? !isBoardVisitCurrent(visit) : currentBoardOwner() !== owner) {
       throw new CaptureIncompleteError(
         `Lens switched runtime: ${created.length} of ${patches.length} created; the rest were not sent.`,
         created,
@@ -460,7 +466,7 @@ export async function createAssistantItems(
       updatedAt: now + index,
     } as PersistedActionItem;
     try {
-      const result = await create({ ...item, status: patch.status ?? "" }, owner);
+      const result = await create({ ...item, status: patch.status ?? "" }, owner, visit ?? undefined);
       committedPatches.set(patch, result);
       created.push(result);
     } catch (error) {

@@ -3,9 +3,10 @@
 // column's KIND, never its name, so progress, open or done, totals and the
 // assistant keep working whatever the user calls a column.
 //
-// The cache is keyed by SOURCE INSTANCE (the runtime that read it) and scope.
-// Only the current source's entries are shown: a replaced runtime's late
-// answer lands in its own entry and never shows. Each entry knows its state:
+// The cache is keyed by VISIT (one runtime installation: a new one on every
+// install, the same runtime again included) and scope.
+// Only the current visit's entries are shown: a retired visit's late
+// answer publishes nothing and starts nothing. Each entry knows its state:
 // "loaded" (authoritative), "pending" (not read yet: the built-ins stand in,
 // provisionally) or "unavailable" (the read failed: nothing stands in as
 // authoritative; a ticket of an unknown column is unplaced). Reads and writes
@@ -14,7 +15,7 @@
 // `useActionColumnScopes`); retained scopes are re-read on every Action Board
 // change through the Action Board store's one listener (C38).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
+import { lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionColumn,
   ActionColumnCreateInput,
@@ -66,7 +67,7 @@ type ColumnsSource = Pick<
 >;
 
 type Entry = {
-  /** The last columns this source answered for the scope (kept for display while its authority lapses). */
+  /** The last columns this visit answered for the scope (kept for display while its authority lapses). */
   result: ActionColumnsResult | null;
   /** loaded: `result` is current authority; pending: never read; unavailable: the last read failed. */
   state: ActionColumnsState;
@@ -80,10 +81,24 @@ type Entry = {
   deferred: boolean;
 };
 
-const bySource = new WeakMap<ColumnsSource, Map<string, Entry>>();
-// The source surfaces show. "none": a bound runtime has no columns door, so
+/**
+ * One runtime installation's columns (board split (a), Bob 2026-11-24): the
+ * source it reads and writes and, per scope, its entries and how many mounted
+ * surfaces show them. A new installation is a new visit, the same runtime
+ * installed again included (A to B to A): a former visit's late answer, read
+ * or write, publishes nothing and starts nothing.
+ */
+type Visit = {
+  source: ColumnsSource;
+  generation: number;
+  entries: Map<string, Entry>;
+  retained: Map<string, number>;
+};
+
+let visit: Visit | null = null;
+// The visit surfaces show. "none": a bound runtime has no columns door, so
 // nothing is authoritative and no former runtime's columns may show.
-let currentSource: ColumnsSource | "none" | null = null;
+let currentVisit: Visit | "none" | null = null;
 const listeners = new Set<() => void>();
 let revision = 0;
 
@@ -92,45 +107,55 @@ function changed() {
   for (const listener of [...listeners]) listener();
 }
 
-function entryOf(source: ColumnsSource, scope: string): Entry {
-  let scopes = bySource.get(source);
-  if (!scopes) {
-    scopes = new Map();
-    bySource.set(source, scopes);
+/** The visit of `source` in the current installation (a new one when either changed). */
+function visitOf(source: ColumnsSource): Visit {
+  const generation = lensRuntimeVisit();
+  if (!visit || visit.source !== source || visit.generation !== generation) {
+    visit = { source, generation, entries: new Map(), retained: new Map() };
   }
-  let entry = scopes.get(scope);
+  return visit;
+}
+
+/** Still the installation it started in, and still the visit surfaces show. */
+function live(owner: Visit): boolean {
+  return owner.generation === lensRuntimeVisit() && currentVisit === owner;
+}
+
+function entryOf(owner: Visit, scope: string): Entry {
+  let entry = owner.entries.get(scope);
   if (!entry) {
     entry = { result: null, state: "pending", issued: 0, shown: 0, writing: 0, deferred: false };
-    scopes.set(scope, entry);
+    owner.entries.set(scope, entry);
   }
   return entry;
 }
 
 function currentEntry(scope: string): Entry | null {
-  return currentSource && currentSource !== "none" ? bySource.get(currentSource)?.get(scope) ?? null : null;
+  if (!currentVisit || currentVisit === "none" || currentVisit.generation !== lensRuntimeVisit()) return null;
+  return currentVisit.entries.get(scope) ?? null;
 }
 
-/** How authoritative a scope's columns are for the current source. */
+/** How authoritative a scope's columns are for the current visit. */
 export function columnsState(scope: string): ActionColumnsState {
-  if (currentSource === "none") return "unavailable";
+  if (currentVisit === "none") return "unavailable";
   return currentEntry(scope)?.state ?? "pending";
 }
 
 /**
- * A scope's columns: the current source's last answer, or the built-ins
- * standing in (see `columnsState`). A retired source's answers never show.
+ * A scope's columns: the current visit's last answer, or the built-ins
+ * standing in (see `columnsState`). A retired visit's answers never show.
  */
 export function columnsFor(scope: string): ActionColumnsResult {
   return currentEntry(scope)?.result ?? builtInColumns(scope);
 }
 
 /** Show an answer of operation `ticket` unless a later operation's answer is already shown. */
-function publish(source: ColumnsSource, entry: Entry, ticket: number, result: ActionColumnsResult) {
-  if (ticket <= entry.shown) return;
+function publish(owner: Visit, entry: Entry, ticket: number, result: ActionColumnsResult) {
+  if (!live(owner) || ticket <= entry.shown) return;
   entry.shown = ticket;
   entry.result = result;
   entry.state = "loaded";
-  if (source === currentSource) changed();
+  changed();
 }
 
 /**
@@ -141,57 +166,71 @@ function publish(source: ColumnsSource, entry: Entry, ticket: number, result: Ac
  * - a read issued while a write was in flight may predate that commit: its
  *   failure is ignored, its data is not shown but marks the entry to be read
  *   again once the writes settle (an external change it carried is not lost,
- *   whether the write is acknowledged or refused).
+ *   whether the write is acknowledged or refused);
+ * - a retired visit's answer does nothing at all.
  */
-function read(source: ColumnsSource, scope: string) {
-  const entry = entryOf(source, scope);
+function read(owner: Visit, scope: string) {
+  if (!live(owner)) return;
+  const entry = entryOf(owner, scope);
   const ticket = ++entry.issued;
   const duringWrite = entry.writing > 0;
-  Promise.resolve(source.listColumns(scope)).then(
+  Promise.resolve(owner.source.listColumns(scope)).then(
     (result) => {
+      if (!live(owner)) return;
       if (duringWrite) {
         entry.deferred = true;
-        if (entry.writing === 0) settle(source, scope, entry);
+        if (entry.writing === 0) settle(owner, scope, entry);
         return;
       }
       if (!result || !Array.isArray(result.columns)) return;
-      publish(source, entry, ticket, result);
+      publish(owner, entry, ticket, result);
     },
     () => {
-      if (duringWrite || ticket <= entry.shown) return;
+      if (!live(owner) || duringWrite || ticket <= entry.shown) return;
       entry.shown = ticket;
       entry.state = "unavailable";
-      if (source === currentSource) changed();
+      changed();
     },
   );
 }
 
-/** When the last write settles, a deferred read is made again (fresh, after every commit). */
-function settle(source: ColumnsSource, scope: string, entry: Entry) {
-  if (entry.writing > 0 || !entry.deferred) return;
+/** When the last write settles, a deferred read is made again (fresh, after every commit), on a live visit only. */
+function settle(owner: Visit, scope: string, entry: Entry) {
+  if (entry.writing > 0 || !entry.deferred || !live(owner)) return;
   entry.deferred = false;
-  read(source, scope);
+  read(owner, scope);
 }
 
+const SWITCHED = "Lens switched to another runtime before this was sent: nothing was changed. Do it again here.";
+
 /**
- * A write: numbered when sent; its answer shows unless a later operation's
- * answer already does. A refused write changes nothing it would have shown
- * and invents no authority; either way a read deferred by it is made again.
+ * A write: sent only from a live visit, numbered when sent; its answer shows
+ * unless a later operation's answer already does or the visit was retired
+ * meanwhile (it then resolves with its true outcome and starts nothing). A
+ * refused write changes nothing it would have shown and invents no
+ * authority; either way a read deferred by it is made again.
  */
-function write(source: ColumnsSource, scope: string, pending: Promise<ActionColumnsResult>): Promise<ActionColumnsResult> {
-  const entry = entryOf(source, scope);
+function write(owner: Visit, scope: string, send: () => Promise<ActionColumnsResult>): Promise<ActionColumnsResult> {
+  if (!live(owner)) return Promise.reject(new Error(SWITCHED));
+  const entry = entryOf(owner, scope);
   const ticket = ++entry.issued;
   entry.writing += 1;
+  let pending: Promise<ActionColumnsResult>;
+  try {
+    pending = Promise.resolve(send());
+  } catch (error) {
+    pending = Promise.reject(error);
+  }
   return pending.then(
     (result) => {
       entry.writing -= 1;
-      publish(source, entry, ticket, result);
-      settle(source, scope, entry);
+      publish(owner, entry, ticket, result);
+      settle(owner, scope, entry);
       return result;
     },
     (error: unknown) => {
       entry.writing -= 1;
-      settle(source, scope, entry);
+      settle(owner, scope, entry);
       throw error;
     },
   );
@@ -264,44 +303,38 @@ export type ActionColumnsAdmin = {
 
 const unavailable = () => Promise.reject(new Error("Columns are not available in this window."));
 
-// Scopes mounted surfaces show, per source, counted.
-const retained = new WeakMap<ColumnsSource, Map<string, number>>();
-
-/** Re-read every scope the current source's surfaces show (the Action Board store calls this on each change event). */
+/** Re-read every scope the current visit's surfaces show (the Action Board store calls this on each change event). */
 export function refreshActionColumns(): void {
-  const source = currentSource;
-  if (!source || source === "none") return;
-  for (const scope of retained.get(source)?.keys() ?? []) read(source, scope);
+  const owner = currentVisit;
+  if (!owner || owner === "none" || !live(owner)) return;
+  for (const scope of owner.retained.keys()) read(owner, scope);
 }
 
-function retain(source: ColumnsSource, scopes: readonly string[]): () => void {
-  let counts = retained.get(source);
-  if (!counts) {
-    counts = new Map();
-    retained.set(source, counts);
-  }
+function retain(owner: Visit, scopes: readonly string[]): () => void {
+  const counts = owner.retained;
   for (const scope of scopes) {
     const count = counts.get(scope) ?? 0;
     counts.set(scope, count + 1);
-    if (count === 0 || entryOf(source, scope).state !== "loaded") read(source, scope);
+    if (count === 0 || entryOf(owner, scope).state !== "loaded") read(owner, scope);
   }
   return () => {
     for (const scope of scopes) {
-      const count = (counts!.get(scope) ?? 1) - 1;
-      if (count <= 0) counts!.delete(scope);
-      else counts!.set(scope, count);
+      const count = (counts.get(scope) ?? 1) - 1;
+      if (count <= 0) counts.delete(scope);
+      else counts.set(scope, count);
     }
   };
 }
 
-function useColumnsSource(enabled: boolean): ColumnsSource | null {
+function useColumnsVisit(enabled: boolean): Visit | null {
   const runtime = useLensRuntimeOptional();
   const source: ColumnsSource | null = enabled && runtime?.actionItems?.listColumns ? runtime.actionItems : null;
   // Bound during render (never notifying), so the first paint reads this
-  // source's entries. A runtime without a columns door retires the former
-  // source: nothing of it may show. No runtime at all binds nothing.
-  if (enabled && runtime) currentSource = source ?? "none";
-  return source;
+  // visit's entries. A runtime without a columns door retires the former
+  // visit: nothing of it may show. No runtime at all binds nothing.
+  const owner = source ? visitOf(source) : null;
+  if (enabled && runtime) currentVisit = owner ?? "none";
+  return owner;
 }
 
 /**
@@ -309,48 +342,55 @@ function useColumnsSource(enabled: boolean): ColumnsSource | null {
  * filters, the assistant): read when first shown and on every change.
  */
 export function useActionColumnScopes(scopes: readonly string[], enabled = true): void {
-  const source = useColumnsSource(enabled);
+  const owner = useColumnsVisit(enabled);
   useActionColumnsRevision();
   const key = [...new Set(scopes)].sort().join("\u0000");
   const unique = useMemo(() => (scopes.length === 0 ? [] : key.split("\u0000")), [key, scopes.length === 0]);
   useEffect(() => {
-    if (!source) return;
-    return retain(source, unique);
+    if (!owner) return;
+    return retain(owner, unique);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, unique]);
+  }, [owner, unique]);
+}
+
+/** The current runtime installation (the visit a column action, a menu or a form belongs to). */
+export function actionColumnsVisit(): number {
+  return lensRuntimeVisit();
 }
 
 /**
  * One scope's columns, kept current (read on mount and on every Action Board
- * change), its state, and the administration verbs (the board's own door). A
- * write publishes the backend's answer, fenced against older reads; a
- * refusal rejects unchanged.
+ * change), its state, and the administration verbs (the board's own door),
+ * bound to the visit they were made for: after a switch they refuse and send
+ * nothing. A write publishes the backend's answer, fenced against older
+ * reads; a refusal rejects unchanged.
  */
 export function useActionColumns(
   scope: string,
   enabled = true,
 ): ActionColumnsResult & { admin: ActionColumnsAdmin; state: ActionColumnsState } {
-  const source = useColumnsSource(enabled);
+  const owner = useColumnsVisit(enabled);
   useActionColumnsRevision();
 
   useEffect(() => {
-    if (!source) return;
-    return retain(source, [scope]);
-  }, [source, scope]);
+    if (!owner) return;
+    return retain(owner, [scope]);
+  }, [owner, scope]);
 
   const admin = useMemo<ActionColumnsAdmin>(() => {
-    if (!source) return { create: unavailable, update: unavailable, reorder: unavailable, remove: unavailable, setFallback: unavailable };
+    if (!owner) return { create: unavailable, update: unavailable, reorder: unavailable, remove: unavailable, setFallback: unavailable };
+    const { source } = owner;
     return {
-      create: (input) => write(source, scope, source.createColumn(scope, input)),
-      update: (id, patch) => write(source, scope, source.updateColumn(scope, id, patch)),
-      reorder: (ids) => write(source, scope, source.reorderColumns(scope, ids)),
-      remove: (id, destinationId) => write(source, scope, source.deleteColumn(scope, id, destinationId)),
-      setFallback: (id) => write(source, scope, source.setColumnFallback(scope, id)),
+      create: (input) => write(owner, scope, () => source.createColumn(scope, input)),
+      update: (id, patch) => write(owner, scope, () => source.updateColumn(scope, id, patch)),
+      reorder: (ids) => write(owner, scope, () => source.reorderColumns(scope, ids)),
+      remove: (id, destinationId) => write(owner, scope, () => source.deleteColumn(scope, id, destinationId)),
+      setFallback: (id) => write(owner, scope, () => source.setColumnFallback(scope, id)),
     };
-  }, [source, scope]);
+  }, [owner, scope]);
 
   // Administration needs current authority: retained display data after a failed read is not enough.
-  return { ...columnsFor(scope), admin, state: source ? columnsState(scope) : "unavailable" };
+  return { ...columnsFor(scope), admin, state: owner ? columnsState(scope) : "unavailable" };
 }
 
 // A test publishes as a read of a fixed source would.
@@ -358,16 +398,17 @@ let testSource = {} as ColumnsSource;
 
 export const __actionColumnsTest = {
   reset() {
-    currentSource = null;
+    currentVisit = null;
+    visit = null;
     testSource = {} as ColumnsSource;
     changed();
   },
-  /** Load a scope's columns as the current source (binds a fixed test source when none is bound). */
+  /** Load a scope's columns as the current visit (binds a fixed test source when none is bound). */
   publish(result: ActionColumnsResult) {
-    const source = currentSource && currentSource !== "none" ? currentSource : testSource;
-    currentSource = source;
-    const entry = entryOf(source, result.project_scope);
-    publish(source, entry, ++entry.issued, result);
+    const owner = currentVisit && currentVisit !== "none" && live(currentVisit) ? currentVisit : visitOf(testSource);
+    currentVisit = owner;
+    const entry = entryOf(owner, result.project_scope);
+    publish(owner, entry, ++entry.issued, result);
     changed();
   },
 };

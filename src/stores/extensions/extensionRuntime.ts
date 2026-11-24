@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { getLensRuntime, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
+import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type { ActionDecisionsListResult } from "@/runtime/types/projects";
 
 type AgentsRuntime = LensRuntimeContract["agents"];
@@ -97,6 +97,8 @@ export const listActionItems: ActionItemsRuntime["list"] = (...args) =>
   getLensRuntime().actionItems.list(...args);
 /** The action-items door of the runtime installed now (the owner a board write goes to). */
 export const currentActionItemsDoor = (): ActionItemsRuntime => getLensRuntime().actionItems;
+/** The current runtime installation (a new visit on every install, the same runtime again included). */
+export const currentActionItemsVisit = (): number => lensRuntimeVisit();
 export const createActionItem: ActionItemsRuntime["create"] = (...args) =>
   getLensRuntime().actionItems.create(...args);
 export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>

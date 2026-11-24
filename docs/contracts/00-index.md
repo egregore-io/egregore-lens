@@ -169,6 +169,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C39/C40 explicit choice (Bob's three boundaries): the
+  automatic default stays C40's (the thread's one recipient; none known:
+  the manager, then the assignee, else Save only; several: a choice per
+  comment; unknown is never none). Membership changes only by explicit,
+  durable "Add <name> to thread" and "Remove <name> from thread", which
+  never send; a subset for one comment changes nothing. Repliers, the
+  newest other thread and the last accepted send are Add suggestions bound
+  to the exact linked identity; a reply never subscribes. Sends are fenced
+  to their owner and refusal epoch.
+
 - 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
   project's own Nerve Center folder belongs to that project whatever project
   is active; a legacy file thread with no project takes the file's owner,

@@ -7,10 +7,23 @@ check they need.
 
 Everything here only reads. It runs no git command in any repository, and
 never creates, initialises, repairs, adopts, moves or removes anything. It
-never follows a symbolic link: entries are examined with lstat, files are
-opened with O_NOFOLLOW and checked against the lstat they were classified
-by, and a linked folder is reported, never entered. It uses the standard
-library only, so it imports nothing from Lens and touches no data home.
+uses the standard library only, imports nothing from Lens and touches no
+data home.
+
+The directory boundary is established before anything below it is
+inspected: the home's parent (`projects/`) is opened without following a
+final link, the home is opened from that descriptor without following a
+link, and every name below the home (`.git`, `.git/lens`, `.git/info`, the
+tracked folders, each page and ignore file) is opened relative to its
+parent's descriptor with O_NOFOLLOW. A link anywhere on that way is
+reported and never read through, also when a folder is replaced by a link
+between a check and the open. Listing reads at most a bounded number of
+entries per folder, whatever they are.
+
+Lens's own repository is recognised only by its full identity: `.git` a
+real folder with `HEAD`, `objects/` and `refs/`; `.git/lens/format` exactly
+"lens.nerve_history.v1 <32 lowercase hex>"; `.git/lens/branch` exactly
+"main". Anything less is reported as invalid and refused, never repaired.
 
 Set-up, enrollment, capture, finishing and the observer are later slices.
 """
@@ -23,8 +36,8 @@ import os
 import re
 import shutil
 import stat
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PosixPath
 from typing import Literal
 
 GIT_DIR = ".git"
@@ -32,6 +45,7 @@ DEFAULT_BRANCH = "main"
 TRACKED_FOLDERS = ("plans", "docs", "reports", "templates")
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 MAX_INVENTORY_ENTRIES = 2000
+DISCOVERY_SLACK = 64
 FORMAT_MARKER = "lens.nerve_history.v1"
 TEMPORARY_SIBLING_PREFIX = ".git.lens-tmp-"
 EXCLUSION_REASONS = (
@@ -49,8 +63,13 @@ EXCLUSION_REASONS = (
 )
 _NAME_RULE = re.compile(r"^[a-z0-9][a-z0-9-]*\.md$")
 _MAX_NAME = 128
-_DIGEST_SCHEMA = "lens.nerve_history.inventory.v1"
-_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+_FORMAT_LINE = re.compile(rb"^" + re.escape(FORMAT_MARKER.encode()) + rb" [0-9a-f]{32}\n?$")
+_HEAD_LINE = re.compile(rb"^(ref: refs/heads/[A-Za-z0-9._/-]{1,200}|[0-9a-f]{40}|[0-9a-f]{64})\n?$")
+_DISCOVERY_LIMIT = MAX_INVENTORY_ENTRIES + DISCOVERY_SLACK
+_DIGEST_SCHEMA = "lens.nerve_history.inventory.v2"
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_FILE_FLAGS = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
 
 RepositoryKind = Literal["absent", "lens", "foreign", "invalid"]
 InventoryState = Literal["not_enrolled", "enrolled", "enrollment_interrupted", "refused"]
@@ -124,43 +143,43 @@ class GitRunner:
         return self.git is not None
 
 
-# --- classify ---------------------------------------------------------------------
+class _Dir(PosixPath):
+    """A directory's path together with a descriptor opened on it without following a link.
+
+    It compares equal to the plain path; paths derived from it are plain.
+    """
+
+    def __init__(self, *args: object, fd: int) -> None:
+        super().__init__(*args)
+        self.fd = fd
+
+    def with_segments(self, *segments: object) -> Path:
+        return Path(*segments)
 
 
-def _string_reason(rel_path: str) -> str | None:
-    """Rules 1 to 5: the path alone."""
-    segments = str(rel_path).split("/")
-    if len(segments) == 1 or segments[0] not in TRACKED_FOLDERS:
-        return "outside_tracked_folders"
-    if len(segments) >= 3:
-        return "nested"
-    name = segments[1]
-    if name.startswith("."):
-        return "hidden"
-    if not name.endswith(".md"):
-        return "not_markdown"
-    if len(name) > _MAX_NAME or not _NAME_RULE.match(name):
-        return "name_rule"
-    if rel_path == "plans/index.md":
-        return "generated"
-    return None
+# --- descriptor-relative reads ------------------------------------------------------------
 
 
-def _is_link(path: Path) -> bool:
+def _lstat_at(dir_fd: int, name: str) -> os.stat_result | None:
     try:
-        return stat.S_ISLNK(os.lstat(path).st_mode)
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except OSError:
-        return False
+        return None
 
 
-def _read_regular(path: Path, expected: os.stat_result | None, limit: int) -> bytes | None:
-    """The file's bytes without following a link, or None when it is not the regular file expected.
+def _open_dir_at(dir_fd: int, name: str) -> int:
+    """A folder below dir_fd, never through a link (raises OSError, ELOOP for a link)."""
+    return os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
 
-    Reads at most limit + 1 bytes, so a file over the limit is known as such
-    without reading it whole.
+
+def _read_at(dir_fd: int, name: str, expected: os.stat_result | None, limit: int) -> bytes | None:
+    """A regular file's bytes, opened below dir_fd without following a link; at most limit + 1 bytes.
+
+    None when it is missing, a link, not a regular file, or not the file
+    `expected` describes (device and inode).
     """
     try:
-        fd = os.open(path, _READ_FLAGS)
+        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
     except OSError:
         return None
     try:
@@ -184,19 +203,71 @@ def _read_regular(path: Path, expected: os.stat_result | None, limit: int) -> by
         os.close(fd)
 
 
-def _qualify(home: Path, rel_path: str) -> tuple[str | None, int, str]:
-    """(reason or None, size, sha256) for one path, by rules 1 to 7 in order."""
-    reason = _string_reason(rel_path)
-    if reason:
-        return reason, 0, ""
-    folder, name = rel_path.split("/")
-    for container in (home.parent, home, home / folder):
-        if _is_link(container):
-            return "link", 0, ""
-    path = home / folder / name
+def _open_home(home: Path) -> tuple[_Dir | None, list[str], str | None]:
+    """Establish the boundary: (home directory, links found, problem).
+
+    The parent (`projects/`) must not be a link and is opened without
+    following one; the home is opened from the parent's descriptor without
+    following one. Nothing below the home is touched here.
+    """
+    parent = home.parent
     try:
-        st = os.lstat(path)
+        parent_st = os.lstat(parent)
     except OSError:
+        return None, [], f"the project folder does not exist: {home}"
+    if stat.S_ISLNK(parent_st.st_mode):
+        return None, ["../"], None
+    try:
+        parent_fd = os.open(parent, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return None, ["../"], None
+        return None, [], f"the project folder cannot be opened: {home}"
+    try:
+        home_st = _lstat_at(parent_fd, home.name)
+        if home_st is None:
+            return None, [], f"the project folder does not exist: {home}"
+        if stat.S_ISLNK(home_st.st_mode):
+            return None, ["./"], None
+        if not stat.S_ISDIR(home_st.st_mode):
+            return None, [], f"the project folder is not a folder: {home}"
+        try:
+            home_fd = _open_dir_at(parent_fd, home.name)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                return None, ["./"], None
+            return None, [], f"the project folder cannot be opened: {home}"
+        return _Dir(home, fd=home_fd), [], None
+    finally:
+        os.close(parent_fd)
+
+
+# --- classify -------------------------------------------------------------------------
+
+
+def _string_reason(rel_path: str) -> str | None:
+    """Rules 1 to 5: the path alone."""
+    segments = str(rel_path).split("/")
+    if len(segments) == 1 or segments[0] not in TRACKED_FOLDERS:
+        return "outside_tracked_folders"
+    if len(segments) >= 3:
+        return "nested"
+    name = segments[1]
+    if name.startswith("."):
+        return "hidden"
+    if not name.endswith(".md"):
+        return "not_markdown"
+    if len(name) > _MAX_NAME or not _NAME_RULE.match(name):
+        return "name_rule"
+    if rel_path == "plans/index.md":
+        return "generated"
+    return None
+
+
+def _qualify_file(folder_fd: int, name: str) -> tuple[str | None, int, str]:
+    """Rules 6 (the file) and 7 for one name inside an opened tracked folder."""
+    st = _lstat_at(folder_fd, name)
+    if st is None:
         return "not_regular", 0, ""
     if stat.S_ISLNK(st.st_mode):
         return "link", 0, ""
@@ -206,7 +277,7 @@ def _qualify(home: Path, rel_path: str) -> tuple[str | None, int, str]:
         return "hard_linked", 0, ""
     if st.st_size > MAX_PAGE_BYTES:
         return "too_large", 0, ""
-    data = _read_regular(path, st, MAX_PAGE_BYTES)
+    data = _read_at(folder_fd, name, st, MAX_PAGE_BYTES)
     if data is None:
         return "not_regular", 0, ""
     if len(data) > MAX_PAGE_BYTES:
@@ -220,17 +291,50 @@ def _qualify(home: Path, rel_path: str) -> tuple[str | None, int, str]:
     return None, len(data), hashlib.sha256(data).hexdigest()
 
 
+def _open_tracked_folder(home_fd: int, folder: str) -> tuple[int | None, str | None]:
+    """(descriptor, None) for a real tracked folder, else (None, reason)."""
+    st = _lstat_at(home_fd, folder)
+    if st is None:
+        return None, "not_regular"
+    if stat.S_ISLNK(st.st_mode):
+        return None, "link"
+    if not stat.S_ISDIR(st.st_mode):
+        return None, "not_regular"
+    try:
+        return _open_dir_at(home_fd, folder), None
+    except OSError as exc:
+        return None, "link" if exc.errno in (errno.ELOOP, errno.ENOTDIR) else "not_regular"
+
+
 def classify(home: Path | str, rel_path: str) -> Classification:
     """Whether a path relative to the home is a page (C45 section 2, rules 1 to 7).
 
     `ignored_by_git` is not decided here: before enrollment no repository
     exists to ask, and classify never creates one.
     """
-    reason, _size, _sha = _qualify(Path(home), rel_path)
-    return Classification(tracked=reason is None, reason=reason)
+    reason = _string_reason(rel_path)
+    if reason:
+        return Classification(False, reason)
+    home_dir, linked, _problem = _open_home(Path(home))
+    if linked:
+        return Classification(False, "link")
+    if home_dir is None:
+        return Classification(False, "not_regular")
+    try:
+        folder, name = rel_path.split("/")
+        folder_fd, folder_reason = _open_tracked_folder(home_dir.fd, folder)
+        if folder_fd is None:
+            return Classification(False, folder_reason)
+        try:
+            reason, _size, _sha = _qualify_file(folder_fd, name)
+        finally:
+            os.close(folder_fd)
+        return Classification(reason is None, reason)
+    finally:
+        os.close(home_dir.fd)
 
 
-# --- inventory ----------------------------------------------------------------------
+# --- inventory ---------------------------------------------------------------------------
 
 
 def _enclosing_repository(home: Path) -> str | None:
@@ -242,40 +346,114 @@ def _enclosing_repository(home: Path) -> str | None:
     return None
 
 
-def _repository_kind(home: Path) -> tuple[RepositoryKind, str | None]:
-    """What `<home>/.git` is, without running git and without following a link."""
-    git_dir = home / GIT_DIR
-    try:
-        st = os.lstat(git_dir)
-    except FileNotFoundError:
+def _real_dir_at(dir_fd: int, name: str) -> bool:
+    st = _lstat_at(dir_fd, name)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _repository_kind(home: _Dir) -> tuple[RepositoryKind, str | None]:
+    """What `<home>/.git` is, through descriptors only, never following a link and never running git.
+
+    "lens" requires the full identity (module docstring); a `.git` without
+    `.git/lens` is "foreign"; anything else (a link anywhere on the way, a
+    git file, a marker without its repository id, a missing or other branch,
+    a missing HEAD, objects or refs) is "invalid".
+    """
+    st = _lstat_at(home.fd, GIT_DIR)
+    if st is None:
         return "absent", None
+    if not stat.S_ISDIR(st.st_mode):
+        return "invalid", None
+    try:
+        git_fd = _open_dir_at(home.fd, GIT_DIR)
     except OSError:
         return "invalid", None
-    if not stat.S_ISDIR(st.st_mode):
-        return "invalid", None  # a link or a git file pointing elsewhere: never followed
-    marker = _read_regular(git_dir / "lens" / "format", None, 4096)
-    if marker is not None and marker.split()[:1] == [FORMAT_MARKER.encode()]:
-        branch = _read_regular(git_dir / "lens" / "branch", None, 256)
-        name = branch.decode("utf-8", "replace").strip() if branch else DEFAULT_BRANCH
-        return "lens", name or DEFAULT_BRANCH
-    return "foreign", None
+    try:
+        lens_st = _lstat_at(git_fd, "lens")
+        if lens_st is None:
+            return "foreign", None
+        if not stat.S_ISDIR(lens_st.st_mode):
+            return "invalid", None
+        try:
+            lens_fd = _open_dir_at(git_fd, "lens")
+        except OSError:
+            return "invalid", None
+        try:
+            fmt = _read_at(lens_fd, "format", None, 256)
+            branch = _read_at(lens_fd, "branch", None, 256)
+        finally:
+            os.close(lens_fd)
+        if fmt is None or not _FORMAT_LINE.match(fmt):
+            return "invalid", None
+        if branch is None or branch.rstrip(b"\n") != DEFAULT_BRANCH.encode():
+            return "invalid", None
+        head = _read_at(git_fd, "HEAD", None, 256)
+        if head is None or not _HEAD_LINE.match(head):
+            return "invalid", None
+        if not (_real_dir_at(git_fd, "objects") and _real_dir_at(git_fd, "refs")):
+            return "invalid", None
+        info = _lstat_at(git_fd, "info")
+        if info is not None and not stat.S_ISDIR(info.st_mode):
+            return "invalid", None
+        return "lens", DEFAULT_BRANCH
+    finally:
+        os.close(git_fd)
 
 
-def _ignore_input(path: Path, rel: str) -> tuple[str, str]:
-    """An ignore file recorded for the digest: its SHA-256, or what stopped it being read."""
-    if _is_link(path):
-        return rel, "link"
-    data = _read_regular(path, None, MAX_PAGE_BYTES)
+def _ignore_input(dir_fd: int, name: str, rel: str) -> tuple[str, str, bool]:
+    """(rel, SHA-256 or what stopped it, bound): an ignore file is either hashed whole or declined."""
+    st = _lstat_at(dir_fd, name)
+    if st is None:
+        return rel, "unreadable", False
+    if stat.S_ISLNK(st.st_mode):
+        return rel, "link", True  # git does not read a linked ignore file either; never followed
+    if not stat.S_ISREG(st.st_mode):
+        return rel, "unreadable", False
+    if st.st_size > MAX_PAGE_BYTES:
+        return rel, "too_large", False
+    data = _read_at(dir_fd, name, st, MAX_PAGE_BYTES)
     if data is None:
-        return rel, "unreadable"
+        return rel, "unreadable", False
     if len(data) > MAX_PAGE_BYTES:
-        return rel, "too_large"
-    return rel, hashlib.sha256(data).hexdigest()
+        return rel, "too_large", False
+    return rel, hashlib.sha256(data).hexdigest(), True
 
 
-def _sorted_entries(folder: Path) -> list[os.DirEntry[str]]:
-    with os.scandir(folder) as it:
-        return sorted(it, key=lambda entry: entry.name)
+def _exclude_input(home: _Dir) -> tuple[str, str, bool] | None:
+    """Lens's repository only: `.git/info/exclude`, through descriptors."""
+    try:
+        git_fd = _open_dir_at(home.fd, GIT_DIR)
+    except OSError:
+        return ".git/info/exclude", "unreadable", False
+    try:
+        if _lstat_at(git_fd, "info") is None:
+            return None
+        try:
+            info_fd = _open_dir_at(git_fd, "info")
+        except OSError:
+            return ".git/info/exclude", "unreadable", False
+        try:
+            if _lstat_at(info_fd, "exclude") is None:
+                return None
+            return _ignore_input(info_fd, "exclude", ".git/info/exclude")
+        finally:
+            os.close(info_fd)
+    finally:
+        os.close(git_fd)
+
+
+def _sorted_entries(directory: _Dir) -> tuple[list[os.DirEntry[str]], bool]:
+    """(entries sorted by name, overflowed): at most the discovery bound is ever held in memory."""
+    found: list[os.DirEntry[str]] = []
+    overflowed = False
+    with os.scandir(directory.fd) as it:
+        for entry in it:
+            if len(found) >= _DISCOVERY_LIMIT:
+                overflowed = True
+                break
+            found.append(entry)
+    found.sort(key=lambda entry: entry.name)
+    return found, overflowed
 
 
 def _digest(payload: dict[str, object]) -> str:
@@ -288,97 +466,141 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
 
     Lists the qualifying pages with size and SHA-256 and every exclusion with
     its reason (a non-tracked entry of the home once, a folder inside a
-    tracked folder once as `nested`, never descending into either), records
-    the ignore files' contents for the digest, and says whether enrollment
-    would be refused and why. It never runs git, never creates a temporary
-    repository, and never enters a linked folder.
+    tracked folder once as `nested`, never descending into either), binds
+    each ignore file's whole contents in the digest (or declines), and says
+    whether enrollment would be refused and why. A listing that fails or
+    overflows makes the inventory incomplete and refused, never empty. It
+    never runs git, never creates a temporary repository, and never reads
+    through a link.
     """
     home = Path(home)
     git_available = bool(runner.available)
     enclosing = _enclosing_repository(home)
-    repo_kind, history_branch = _repository_kind(home)
-    linked: list[str] = []
-    if _is_link(home.parent):
-        linked.append("../")
-    if _is_link(home):
-        linked.append("./")
+    home_dir, linked, problem = _open_home(home)
 
     tracked: list[tuple[str, int, str]] = []
     excluded: list[tuple[str, str]] = []
     ignore_inputs: list[tuple[str, str]] = []
+    declined: list[str] = []
+    unlisted: list[str] = []
     leftovers: list[str] = []
     truncated = False
-    missing = False
+    repo_kind: RepositoryKind = "absent"
+    history_branch: str | None = None
 
-    def room() -> bool:
+    def add(entry: tuple[str, str] | tuple[str, int, str], into: list) -> bool:
         nonlocal truncated
         if len(tracked) + len(excluded) >= MAX_INVENTORY_ENTRIES:
             truncated = True
             return False
+        into.append(entry)
         return True
 
-    if not linked:
+    def note_ignore(dir_fd: int, name: str, rel: str) -> None:
+        rel_out, value, bound = _ignore_input(dir_fd, name, rel)
+        ignore_inputs.append((rel_out, value))
+        if not bound:
+            declined.append(rel_out)
+
+    if home_dir is not None:
         try:
-            top = _sorted_entries(home)
-        except FileNotFoundError:
-            top, missing = [], True
-        for entry in top:
-            name = entry.name
-            if name == GIT_DIR:
-                continue
-            if name.startswith(TEMPORARY_SIBLING_PREFIX):
-                leftovers.append(name)
-                continue
-            if not room():
-                break
-            if name == ".gitignore":
-                ignore_inputs.append(_ignore_input(home / name, name))
-            if name in TRACKED_FOLDERS and entry.is_symlink():
-                excluded.append((f"{name}/", "link"))
-                linked.append(f"{name}/")
-                continue
-            if name in TRACKED_FOLDERS and entry.is_dir(follow_symlinks=False):
-                for sub in _sorted_entries(home / name):
-                    if not room():
-                        break
-                    rel = f"{name}/{sub.name}"
-                    if sub.name == ".gitignore":
-                        ignore_inputs.append(_ignore_input(home / rel, rel))
-                    if sub.is_dir(follow_symlinks=False):
-                        excluded.append((f"{rel}/", "nested"))
+            repo_kind, history_branch = _repository_kind(home_dir)
+            try:
+                top, overflowed = _sorted_entries(home_dir)
+            except OSError as exc:
+                top, overflowed = [], False
+                unlisted.append(f"./ ({exc.strerror or type(exc).__name__})")
+            truncated = truncated or overflowed
+            for entry in top:
+                name = entry.name
+                if name == GIT_DIR:
+                    continue
+                if name.startswith(TEMPORARY_SIBLING_PREFIX):
+                    leftovers.append(name)
+                    continue
+                if name == ".gitignore":
+                    note_ignore(home_dir.fd, name, name)
+                if name in TRACKED_FOLDERS:
+                    folder_fd, folder_reason = _open_tracked_folder(home_dir.fd, name)
+                    if folder_fd is None:
+                        if folder_reason == "link":
+                            linked.append(f"{name}/")
+                            if not add((f"{name}/", "link"), excluded):
+                                break
+                        elif not add((name, "outside_tracked_folders"), excluded):
+                            break
                         continue
-                    reason, size, sha = _qualify(home, rel)
-                    if reason is None:
-                        tracked.append((rel, size, sha))
-                    else:
-                        excluded.append((rel, reason))
-                continue
-            key = f"{name}/" if entry.is_dir(follow_symlinks=False) else name
-            excluded.append((key, "outside_tracked_folders"))
-        if repo_kind == "lens":
-            ignore_inputs.append(_ignore_input(home / GIT_DIR / "info" / "exclude", ".git/info/exclude"))
+                    try:
+                        folder_dir = _Dir(home / name, fd=folder_fd)
+                        try:
+                            subs, sub_overflow = _sorted_entries(folder_dir)
+                        except OSError as exc:
+                            unlisted.append(f"{name}/ ({exc.strerror or type(exc).__name__})")
+                            continue
+                        truncated = truncated or sub_overflow
+                        for sub in subs:
+                            rel = f"{name}/{sub.name}"
+                            if sub.name == ".gitignore":
+                                note_ignore(folder_fd, sub.name, rel)
+                            if sub.is_dir(follow_symlinks=False):
+                                if not add((f"{rel}/", "nested"), excluded):
+                                    break
+                                continue
+                            reason = _string_reason(rel)
+                            size, sha = 0, ""
+                            if reason is None:
+                                reason, size, sha = _qualify_file(folder_fd, sub.name)
+                            added = add((rel, size, sha), tracked) if reason is None else add((rel, reason), excluded)
+                            if not added:
+                                break
+                    finally:
+                        os.close(folder_fd)
+                    if truncated:
+                        break
+                    continue
+                key = f"{name}/" if entry.is_dir(follow_symlinks=False) else name
+                if not add((key, "outside_tracked_folders"), excluded):
+                    break
+            if repo_kind == "lens":
+                exclude = _exclude_input(home_dir)
+                if exclude is not None:
+                    ignore_inputs.append(exclude[:2])
+                    if not exclude[2]:
+                        declined.append(exclude[0])
+        finally:
+            os.close(home_dir.fd)
 
     state: InventoryState
     reason: str | None
-    if repo_kind == "lens":
+    if home_dir is None:
+        state = "refused"
+        if linked:
+            first = linked[0]
+            shown = home.parent if first == "../" else home
+            reason = f"{shown} is a link; Lens records only pages inside the project folder"
+        else:
+            reason = problem
+    elif repo_kind == "lens":
         state, reason = "enrolled", None
     elif leftovers:
         state = "enrollment_interrupted"
         reason = f"an interrupted set-up left {home / leftovers[0]}; remove it to try again"
     else:
         state, reason = "refused", None
-        if missing:
-            reason = f"the project folder does not exist: {home}"
-        elif not git_available:
+        if not git_available:
             reason = "git is not available"
         elif enclosing:
             reason = f"the project folder is inside another git repository: {enclosing}"
         elif linked:
-            first = linked[0]
-            shown = home.parent if first == "../" else home if first == "./" else home / first.rstrip("/")
-            reason = f"{shown} is a link; Lens records only pages inside the project folder"
-        elif repo_kind in ("foreign", "invalid"):
+            reason = f"{home / linked[0].rstrip('/')} is a link; Lens records only pages inside the project folder"
+        elif repo_kind == "foreign":
             reason = "this folder is already a git repository; Lens does not adopt existing repositories yet"
+        elif repo_kind == "invalid":
+            reason = "this folder's .git is not a complete Lens repository; Lens neither adopts nor repairs it"
+        elif unlisted:
+            reason = f"could not list {unlisted[0]}; the inventory is incomplete"
+        elif declined:
+            reason = f"the ignore file {declined[0]} cannot be read within {MAX_PAGE_BYTES} bytes; Lens cannot bind it"
         elif truncated:
             reason = f"the folder has more than {MAX_INVENTORY_ENTRIES} entries to review"
         else:
@@ -390,6 +612,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     digest = _digest(
         {
             "schema": _DIGEST_SCHEMA,
+            "boundary": problem or ("linked" if home_dir is None and linked else "ok"),
             "repository": repo_kind,
             "history_branch": history_branch,
             "leftovers": sorted(leftovers),
@@ -399,6 +622,8 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             "tracked": tracked,
             "excluded": excluded,
             "ignore_files": ignore_inputs,
+            "declined": sorted(declined),
+            "unlisted": sorted(unlisted),
             "truncated": truncated,
         }
     )
@@ -419,10 +644,12 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
 __all__ = [
     "Classification",
     "DEFAULT_BRANCH",
+    "DISCOVERY_SLACK",
     "EXCLUSION_REASONS",
     "GIT_DIR",
     "GitRunner",
     "Inventory",
+    "MAX_INVENTORY_ENTRIES",
     "MAX_PAGE_BYTES",
     "RepositoryState",
     "TRACKED_FOLDERS",

@@ -1854,3 +1854,20 @@ def test_an_ignore_file_that_cannot_be_read_declines(home: Path) -> None:
     nh = door()
     result = nh.inventory(home, runner=nh.GitRunner(home))
     assert result.state == "refused" and "plans/.gitignore" in result.reason
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_inventory_starts_no_process(tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No git command (no process at all) runs to answer the read."""
+    home, _root, _facts = _scenario(scenario, tmp_path)
+    nh = door()
+    path_env = fx.path_without_git(tmp_path) if scenario == "no_git" else None
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the inventory started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(os, "posix_spawn", refuse, raising=False)
+    monkeypatch.setattr(os, "fork", refuse, raising=False)
+    nh.inventory(home, runner=nh.GitRunner(home, path_env=path_env))
+    nh.classify(home, "plans/a.md")

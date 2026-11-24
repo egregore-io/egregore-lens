@@ -170,6 +170,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 inventory pin revised after Bob's hold at 83254fbe
+  (feature branch, not landed): the home boundary is established before
+  `.git` is inspected and everything below it is opened relative to a
+  descriptor with no-follow; Lens's repository is recognised only by its
+  full identity (format line with repository id, branch `main`, HEAD,
+  objects, refs); ignore files are hashed whole or the inventory
+  declines; a failed listing makes it refused, never empty; listed
+  entries are counted exactly (2,000 versus 2,001) and discovery memory
+  is bounded per folder.
+
 - 2026-11-24 — C45 first implementation pin, on
   feature/c45-inventory-cp1-20261124 (not landed): the read-only
   pre-enrollment inventory, `classify(home, rel_path)` and

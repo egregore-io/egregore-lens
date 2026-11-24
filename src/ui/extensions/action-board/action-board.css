@@ -1050,6 +1050,10 @@
     color: var(--lens-text-muted);
   }
 
+  .lens-board-column-warning {
+    color: var(--lens-warning);
+  }
+
   .lens-board-column-delete-actions {
     display: flex;
     gap: var(--lens-space-2);

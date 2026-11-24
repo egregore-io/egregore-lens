@@ -49,6 +49,11 @@ const columnTitles = () => screen.getAllByRole("heading", { level: 2 }).map((hea
 function openMenu(name: string) {
   fireEvent.keyDown(screen.getByRole("button", { name: `Column menu: ${name}` }), { key: "Enter" });
 }
+/** The Kind submenu opens from its trigger (ArrowRight), then the kind is chosen. */
+function chooseKind(kind: string, next: string) {
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: `Kind: ${kind}` }), { key: "ArrowRight" });
+  fireEvent.click(screen.getByRole("menuitemradio", { name: next }));
+}
 
 beforeEach(() => {
   current = builtInColumns(SCOPE);
@@ -90,7 +95,7 @@ describe("the board's last done-kind column", () => {
     board([]);
     await waitFor(() => expect(columnTitles()).toContain("Done"));
     openMenu("Done");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "In progress" }));
+    chooseKind("Done", "In progress");
     expect(verbs.updateColumn).not.toHaveBeenCalled();
     const panel = screen.getByRole("group", { name: "Change the kind of Done" });
     expect(within(panel).getByText(/only Done column/i).textContent).toMatch(/Mark done/);
@@ -102,7 +107,7 @@ describe("the board's last done-kind column", () => {
     board([]);
     await waitFor(() => expect(columnTitles()).toContain("Done"));
     openMenu("Done");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "In progress" }));
+    chooseKind("Done", "In progress");
     const panel = screen.getByRole("group", { name: "Change the kind of Done" });
     fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("group", { name: "Change the kind of Done" })).toBeNull();
@@ -114,7 +119,7 @@ describe("the board's last done-kind column", () => {
     board([]);
     await waitFor(() => expect(columnTitles()).toContain("Shipped"));
     openMenu("Done");
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "In progress" }));
+    chooseKind("Done", "In progress");
     await waitFor(() => expect(verbs.updateColumn).toHaveBeenCalledWith(SCOPE, "done", { kind: "active" }));
   });
 });

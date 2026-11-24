@@ -69,3 +69,19 @@ describe("the planner's visit fence", () => {
     void pending.catch(() => undefined);
   });
 });
+
+// Board successor 2 (Bob 2026-11-24): the smaller path. The plan prompt
+// carries no board columns (the column enrichment is omitted from this
+// feature pin): it names the request, the filter, the date and the projects.
+describe("the plan prompt", () => {
+  it("carries no board columns", async () => {
+    const pending = plan();
+    await vi.waitFor(() => expect(host.profile).not.toBeNull());
+    host.profile!(activeProfile);
+    await vi.waitFor(() => expect(host.sendMessage).toHaveBeenCalledTimes(1));
+    const prompt = JSON.parse(String((host.sendMessage.mock.calls[0] as unknown[])[0]));
+    expect(prompt).not.toHaveProperty("boardColumns");
+    expect(prompt.projects).toEqual([{ id: "p1", name: "Project One" }]);
+    void pending.catch(() => undefined);
+  });
+});

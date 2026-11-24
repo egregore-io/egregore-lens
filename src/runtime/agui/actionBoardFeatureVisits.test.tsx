@@ -57,7 +57,7 @@ function GlobalBoard({ initial = {} }: { initial?: Record<string, string> }) {
   const [params, setParams] = useState<Record<string, unknown>>(initial);
   const update = (patch: Record<string, unknown>) => setParams((current) => ({ ...current, ...patch }));
   const props = {
-    contract: { params, capabilities: { layout: { available: true } }, actions: { updateParams: update, close: vi.fn() } },
+    contract: { params: initial.controlled ? initial : params, capabilities: { layout: { available: true } }, actions: { updateParams: update, close: vi.fn() } },
     pane: { params },
     updateParams: update,
   };
@@ -111,6 +111,34 @@ describe("Bob session successor independent controls", () => {
 });
 
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
+it("witness: a dashboard completion from A1 cannot cache into A2 after reinstalling the same runtime", async () => {
+  const {readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");
+  const {registerActionBoardDashboardWidget} = await import("@/ui/extensions/action-board/ActionBoardDashboardWidget");
+  const {builtInColumns} = await import("@/ui/extensions/action-board/actionBoardColumns");
+  let answer!: (row:PersistedActionItem)=>void;
+  const update = vi.fn(() => new Promise<PersistedActionItem>(r => answer = r));
+  const a = createTestRuntime({actionItems:{...domainActionItemsRuntime(),listColumns:async scope => builtInColumns(scope),update},comments:domainCommentsRuntime()});
+  installLensRuntime(a);
+  let Widget!: React.ComponentType<any>;
+  registerActionBoardDashboardWidget({dashboardWidgets:{register:(c:any)=>Widget=c.Render}} as any);
+  render(<Widget actions={[item("a1",{title:"Wire it"})]} projects={[]} scope={{kind:"project",projectId:"p1"}} onOpenProject={vi.fn()}/>);
+  await flush();
+  fireEvent.click(await screen.findByRole("checkbox",{name:'Mark "Wire it" done'}));
+  expect(update).toHaveBeenCalledOnce();
+  act(()=>{installLensRuntime(createTestRuntime());installLensRuntime(a);});
+  await act(async()=>answer(item("a1",{title:"private A1 reply",status:"done"})));
+  expect(readActionBoardItems().some(i=>i.title === "private A1 reply")).toBe(false);
+});
+it("witness: the delete fence does not suppress new writes after legitimate same-id recreation", async () => {
+  const {deleteActionBoardItem, createActionBoardItem, updateActionBoardItem, readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");
+  await deleteActionBoardItem("a1");
+  const result = await createActionBoardItem(item("a1",{title:"New task with distinct alias"}));
+  expect(result.id).toBe("a1");
+  expect(backend.table.get("a1")?.title).toBe("New task with distinct alias");
+  await updateActionBoardItem("a1",{title:"New committed edit"});
+  expect(backend.table.get("a1")?.title).toBe("New committed edit");
+  expect(readActionBoardItems().find(i=>i.id === "a1")?.title).toBe("New committed edit");
+});
 it("review: a title composed on A cannot create in B when Enter follows the switch", async () => {
   const createB = vi.fn(async (row: PersistedActionItem) => row);
   render(<GlobalBoard initial={kanban} />);
@@ -167,6 +195,47 @@ it("independent: the real assistant planner does not cross the visit during prof
   expect([saveBundle.mock.calls.length, create.mock.calls.length, sendMessage.mock.calls.length]).toEqual([0,0,0]);
 });
 const creates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_create").map((call) => call.args.item as PersistedActionItem);
+it("probe same runtime scope switch replans instead of replaying p1 remainder in p2",async()=>{
+  const writes=vi.fn().mockImplementationOnce(async(r:any)=>r).mockRejectedValueOnce(new Error("busy")).mockImplementation(async(r:any)=>r);
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),create:writes}, comments:domainCommentsRuntime()}));
+  planProbe.mockResolvedValueOnce({sessionId:"s1",messages:[],actions:[{title:"First",egregoreProjectId:"p1"},{title:"A remainder",egregoreProjectId:"p1"}]}).mockResolvedValueOnce({sessionId:"s2",messages:[],actions:[{title:"Fresh",egregoreProjectId:"p2"}]});
+  const board=render(<GlobalBoard initial={{controlled:"1",projectId:"p1",project:"Project One"}}/>);
+  await flush();fireEvent.click(screen.getByText("probe submit"));await waitFor(()=>expect(writes).toHaveBeenCalledTimes(2));await flush();
+  board.rerender(<GlobalBoard initial={{controlled:"1",projectId:"p2",project:"Project Two"}}/>);await flush();
+  fireEvent.click(screen.getByText("probe submit"));await waitFor(()=>expect(writes).toHaveBeenCalledTimes(3));
+  expect([planProbe.mock.calls.length,writes.mock.calls[2][0].egregoreProjectId,writes.mock.calls[2][0].title]).toEqual([2,"p2","Fresh"]);
+});
+const realPlanner = () => vi.importActual<typeof import("@/ui/extensions/action-board/actionBoardAssistant")>("@/ui/extensions/action-board/actionBoardAssistant");
+it("probe delayed A session creation cannot send A's prompt to B", async () => {
+  let answer!: (value: any) => void;
+  const create = vi.fn(() => new Promise(r => answer = r));
+  const getActive = vi.fn(async () => ({bundle:{provider:"A-provider"}}));
+  const saveBundle = vi.fn(async () => ({}));
+  const plan = await realPlanner();
+  installLensRuntime(createTestRuntime({capabilities:{supportsAgentExecution:true} as any, profiles:{getActive,saveBundle} as any,sessions:{create} as any,actionItems:domainActionItemsRuntime()}));
+  const pending = plan.createActionPatchesWithAssistant({assistantMessages:[],assistantSessionId:null,filter:"all",projects:[],text:"private A prompt"});
+  await waitFor(()=>expect(create).toHaveBeenCalledTimes(1));
+  const sendMessage = vi.fn(async()=>({task_id:"B"}));
+  installLensRuntime(createTestRuntime({chat:{sendMessage} as any,actionItems:domainActionItemsRuntime()}));
+  answer({session_id:"session-A"});
+  await pending.catch(()=>{});
+  expect(sendMessage.mock.calls).toEqual([]);
+});
+it("probe delayed A send refusal cannot fall back to new profile, session and prompt on B", async () => {
+  let refuse!: (value: any) => void;
+  const sendA = vi.fn(() => new Promise((_r,j) => refuse = j));
+  const getActive = vi.fn(async () => ({bundle:{provider:"A-provider"}}));
+  const saveBundle = vi.fn(async () => ({}));
+  const plan = await realPlanner();
+  installLensRuntime(createTestRuntime({capabilities:{supportsAgentExecution:true} as any, profiles:{getActive,saveBundle} as any,chat:{sendMessage:sendA} as any,actionItems:domainActionItemsRuntime()}));
+  const pending = plan.createActionPatchesWithAssistant({assistantMessages:[],assistantSessionId:"session-A",filter:"all",projects:[],text:"private A prompt"});
+  await waitFor(()=>expect(sendA).toHaveBeenCalledTimes(1));
+  const sendMessage = vi.fn(async()=>({task_id:"B"})), create = vi.fn(async()=>({session_id:"B"})), saveB = vi.fn(async()=>({}));
+  installLensRuntime(createTestRuntime({profiles:{getActive,saveBundle:saveB} as any,sessions:{create} as any,chat:{sendMessage} as any,actionItems:domainActionItemsRuntime()}));
+  refuse(new Error("A request refused"));
+  await pending.catch(()=>{});
+  expect([saveB.mock.calls.length,create.mock.calls.length,sendMessage.mock.calls.length]).toEqual([0,0,0]);
+});
 it("independent: Projects outline reports a refused Mark done",async()=>{
   const update=vi.fn(async()=>{throw new Error("rejected-outline-move")});
   installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update},projects:{list:domain.listProjects} as any,comments:domainCommentsRuntime()}));
@@ -312,5 +381,38 @@ describe("the assistant's enriched, batch capture belongs to its visit", () => {
     fireEvent.click(screen.getByText("probe submit"));
     await waitFor(() => expect(creates()).toHaveLength(1));
     expect(creates()[0]!.status).toBe("");
+  });
+});
+
+// Board successor 2 (Bob 2026-11-24): a capture started at its submit on B
+// is a NEW text-only request: A's assistant session and its messages are
+// never carried into it.
+describe("a submit on B never carries A's assistant session", () => {
+  it("the plan on B starts without A's session id or messages", async () => {
+    planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [{ id: "m", role: "assistant", content: "A context", timestamp: 1 }], actions: [{ title: "On A" }] });
+    render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
+    await flush();
+    fireEvent.click(screen.getByText("probe submit"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await flush();
+    act(() => { installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() })); });
+    planProbe.mockResolvedValueOnce({ sessionId: "s-B", messages: [], actions: [{ title: "On B" }] });
+    fireEvent.click(screen.getByText("probe submit"));
+    await waitFor(() => expect(planProbe).toHaveBeenCalledTimes(2));
+    const onB = planProbe.mock.calls[1]![0] as { assistantSessionId: string | null; assistantMessages: unknown[] };
+    expect([onB.assistantSessionId, onB.assistantMessages]).toEqual([null, []]);
+  });
+
+  it("on the same visit the session continues (positive control)", async () => {
+    planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [], actions: [{ title: "First" }] });
+    render(<GlobalBoard initial={{ projectId: "p1", project: "Project One" }} />);
+    await flush();
+    fireEvent.click(screen.getByText("probe submit"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await flush();
+    planProbe.mockResolvedValueOnce({ sessionId: "s-A", messages: [], actions: [{ title: "Second" }] });
+    fireEvent.click(screen.getByText("probe submit"));
+    await waitFor(() => expect(planProbe).toHaveBeenCalledTimes(2));
+    expect((planProbe.mock.calls[1]![0] as { assistantSessionId: string | null }).assistantSessionId).toBe("s-A");
   });
 });

@@ -360,4 +360,70 @@ describe("ProjectCodingPanelsSurface", () => {
       expect(host.updateActionItem).not.toHaveBeenCalled();
     });
   });
+
+  // Board successor 2 (Bob 2026-11-24): the panel reads every shown
+  // ticket's board BEFORE filtering open ones, and filters again when a kind
+  // arrives; the done kind and the owner are checked again after the
+  // task_list mirror; a partial mirror is reported as it is.
+  describe("completion by kind, after the mirror", () => {
+    function mount(snapshot: ReturnType<typeof ticket>[], invokeScaffold: ReturnType<typeof vi.fn>) {
+      projectIntegrations.push(actionBoardSource({ getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: async () => snapshot }));
+      const contract = codingContract();
+      contract.capabilities.scaffold.invokeScaffold = invokeScaffold as never;
+      render(
+        <ProjectCodingPanelsSurface
+          chat={null}
+          contract={contract as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+          surface={{ id: "project-coding-panels" } as any}
+          updateParams={vi.fn()}
+        />,
+      );
+    }
+    const rekinded = () => {
+      const base = host.builtInActionColumns("p1");
+      return { ...base, columns: base.columns.map((column) => (column.id === "done" ? { ...column, kind: "active" as const } : column)) };
+    };
+
+    it("a ticket whose column turns out open once the board is read is shown then", async () => {
+      host.__actionColumnsTest.reset();
+      mount([{ ...ticket("t1", "In a re-kinded column"), status: "done" }], vi.fn());
+      await screen.findByText("0 files · main");
+      expect(screen.queryByText("In a re-kinded column")).toBeNull();
+      act(() => host.__actionColumnsTest.publish(rekinded()));
+      expect(await screen.findByText("In a re-kinded column")).toBeTruthy();
+    });
+
+    it("a column re-kinded during the mirror is no completion: the board is not written", async () => {
+      host.__actionColumnsTest.publish(host.builtInActionColumns("p1"));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const invokeScaffold = vi.fn(async ({ operation }: { operation: string }) => {
+        if (operation === "add") { await gate; return { message: "Added t9: First ticket" }; }
+        return { success: true };
+      });
+      mount([ticket("t1", "First ticket")], invokeScaffold);
+      await screen.findByText("First ticket");
+      act(() => screen.getByText("First ticket").closest("label")!.querySelector("input")!.click());
+      await waitFor(() => expect(invokeScaffold).toHaveBeenCalled());
+      act(() => host.__actionColumnsTest.publish(rekinded()));
+      await act(async () => release());
+      await waitFor(() => expect(screen.getByText(/done kind/)).toBeTruthy());
+      expect(host.updateActionItem).not.toHaveBeenCalled();
+    });
+
+    it("a partial mirror is reported as it is, and the added task_list entry is removed again", async () => {
+      host.__actionColumnsTest.publish(host.builtInActionColumns("p1"));
+      const invokeScaffold = vi.fn(async ({ operation }: { operation: string }) =>
+        operation === "add" ? { message: "Added t9: First ticket" } : operation === "update_status" ? { success: false, message: "locked" } : { success: true });
+      mount([ticket("t1", "First ticket")], invokeScaffold);
+      await screen.findByText("First ticket");
+      act(() => screen.getByText("First ticket").closest("label")!.querySelector("input")!.click());
+      await waitFor(() => expect(screen.getByText(/task_list/)).toBeTruthy());
+      expect(invokeScaffold.mock.calls.map(([call]) => call.operation)).toEqual(["add", "update_status", "remove"]);
+      expect(screen.getByText(/task_list/).textContent).toMatch(/removed/);
+      expect(host.updateActionItem).not.toHaveBeenCalled();
+    });
+  });
 });

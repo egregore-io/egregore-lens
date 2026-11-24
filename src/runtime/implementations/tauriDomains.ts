@@ -1886,15 +1886,27 @@ export interface CommentExpectedMembership {
   removed: string[] | null;
 }
 
+/**
+ * One runtime link chosen at the click: its row id and exact identity. The
+ * store refuses a write (`comment_link_changed`), inside its transaction,
+ * unless that id is still the project's current link for that identity.
+ */
+export interface CommentExpectedLink {
+  link_id: string;
+  recipient: CommentRecipientIdentity;
+}
+
 export async function addCommentRecipient(
   thread_id: string,
   recipient: CommentRecipientIdentity,
   expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentThreadRecipient> {
   return invokeBackend<CommentThreadRecipient>("comments.recipient_add", {
     thread_id,
     recipient,
     ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
   });
 }
 
@@ -1948,6 +1960,7 @@ export async function admitComment(
   entry_id: string,
   recipients: CommentAdmitRecipient[],
   expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -1956,6 +1969,7 @@ export async function admitComment(
       label: recipient.label,
     })),
     ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

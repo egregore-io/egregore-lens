@@ -28,6 +28,7 @@ import {
   type CommentDeliveryView,
   type CommentEntryView,
   type CommentExpectedMembershipView,
+  type CommentLinkProof,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
@@ -210,7 +211,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             kind: recipient.kind,
             source: recipient.source,
             target_id: recipient.targetId,
-          }, expectedWire(options?.expectedMembership)),
+          }, expectedWire(options?.expectedMembership), linksWire(options?.expectedLinks)),
         ),
       ),
     removeRecipient: (threadId, recipientId) =>
@@ -226,6 +227,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             label: recipient.label,
           })),
           expectedWire(options?.expectedMembership),
+          linksWire(options?.expectedLinks),
         );
         return {
           entryId: result.entry_id,
@@ -687,6 +689,17 @@ function expectedWire(
   return { active: [...expected.active], removed: expected.removed === null ? null : [...expected.removed] };
 }
 
+/** The wire form of the chosen links: each runtime link id with its exact identity. */
+function linksWire(
+  links: readonly CommentLinkProof[] | undefined,
+): { link_id: string; recipient: { project_id: string; kind: string; source: string; target_id: string } }[] | undefined {
+  if (!links) return undefined;
+  return links.map(({ linkId, recipient }) => ({
+    link_id: linkId,
+    recipient: { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId },
+  }));
+}
+
 function clamp(value: number | undefined, high: number): number | undefined {
   if (value === undefined || !Number.isFinite(value)) return undefined;
   return Math.min(high, Math.max(1, Math.floor(value)));
@@ -728,6 +741,7 @@ function classify(message: string): CommentsPortErrorCode {
   // "cannot", "not found" or "is closed" included).
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
   if (/\bcomment_membership_changed\b/.test(message)) return "membership_changed";
+  if (/\bcomment_link_changed\b/.test(message)) return "link_changed";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (

@@ -660,7 +660,7 @@ export function CommentDeliveryNote({
   }
   const retryButton = (request: CommentDeliveryRequest | null) => {
     if (!controls?.canAct || !request) return false;
-    const who = request.kind === "target"
+    const who = request.kind === "target" || request.kind === "member"
       ? request.target.label
       : request.kind === "several"
         ? request.targets.map((target) => target.label).join(", ")

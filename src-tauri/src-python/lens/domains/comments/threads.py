@@ -179,6 +179,44 @@ def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
             raise CommentMembershipChanged(thread_id)
 
 
+class CommentLinkChanged(RuntimeError):
+    """A link the person chose is no longer the project's current link for
+    its identity, or a written row has no chosen link (explicit-choice
+    successor 4, Bob 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted, and no other link
+    is frozen in its place."""
+
+    code = "comment_link_changed"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{self.code}: {detail}; nothing was added or admitted")
+
+
+def require_links(
+    conn: Any,
+    project_id: str | None,
+    expected: Any,
+    covering: list[tuple[str, ...]],
+) -> None:
+    """Every chosen link (``expected``) is still the project's CURRENT link
+    for its exact identity, and every identity in ``covering`` (the rows this
+    write adds or admits) is one of them; checked in the caller's
+    transaction. ``None``: no precondition."""
+    if expected is None:
+        return
+    proved: dict[tuple[str, ...], str] = {}
+    for proof in expected:
+        identity = _recipient_identity(proof.recipient)
+        if project_id is not None and identity[0] != project_id:
+            raise CommentLinkChanged("a chosen link is not of the thread's project")
+        if _current_link(conn, list(identity)) != proof.link_id:
+            raise CommentLinkChanged(f"link {proof.link_id} is no longer the project's link for that agent")
+        proved[tuple(identity)] = proof.link_id
+    for identity in covering:
+        if tuple(identity) not in proved:
+            raise CommentLinkChanged("a recipient has no chosen link")
+
+
 class CommentSubjectHasThreadsError(RuntimeError):
     """Deleting a subject that has comment threads needs explicit consent."""
 
@@ -887,6 +925,8 @@ async def comment_recipient_add_impl(
         thread = _require_thread(conn, thread_id)
         # The membership the registration was decided on, before any write.
         require_membership(conn, thread_id, body.expected_membership)
+        # The whole chosen set's links, each still current, this one among them.
+        require_links(conn, thread.project_id or identity[0], body.expected_links, [tuple(identity)])
         _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(

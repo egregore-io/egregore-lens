@@ -350,6 +350,19 @@ class CommentExpectedMembership(BaseModel):
     removed: list[str] | None = Field(default=None, max_length=1024)
 
 
+class CommentExpectedLink(BaseModel):
+    """One runtime link the person chose at the click: its row id and its
+    exact identity. The store refuses a write (``comment_link_changed``),
+    inside its transaction, unless that id is still the project's current
+    link for that identity (a link replaced by another for the same identity
+    is not)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    link_id: str = Field(min_length=1, max_length=256)
+    recipient: CommentRecipientIdentity
+
+
 class CommentRecipientAddArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -357,6 +370,9 @@ class CommentRecipientAddArgs(BaseModel):
     recipient: CommentRecipientIdentity
     #: Optional precondition: the membership this registration was decided on.
     expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition: the WHOLE chosen set's links (the one added among
+    #: them), each still current. A precondition: never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentRecipientRemoveArgs(BaseModel):
@@ -457,6 +473,9 @@ class CommentEntryAdmitArgs(BaseModel):
     #: ignores it): the membership the send was decided on. A precondition,
     #: not part of the admission request: never dumped.
     expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition for a NEW admission, as on recipient_add: every
+    #: admitted row has its chosen link, still current. Never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentDeliveryRecipient(BaseModel):

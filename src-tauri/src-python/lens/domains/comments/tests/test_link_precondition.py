@@ -168,3 +168,16 @@ def test_a_frozen_replay_is_never_refused_for_its_links(store):
     _swap(s, "a_bob")
     assert _admit(s["entry"].id, rows, proof).replayed is True
     assert _frozen_links(store["db"]) == [s["ids"]["a_bob"]]
+
+
+def test_a_row_only_retry_carries_no_link_so_only_a_frozen_admission_replays(store):
+    s = _setup(store) | {"db": store["db"]}
+    bob = _add(s["thread"].id, s["who"]["a_bob"])
+    rows = [{"thread_recipient_id": bob.id, "label": "bob"}]
+    # No chosen link: a NEW admission is refused, nothing is admitted.
+    with pytest.raises(RuntimeError, match="comment_link_changed"):
+        _admit(s["entry"].id, rows, [])
+    assert db_rows(store["db"], "comment_entry_admissions") == []
+    # Once admitted (with its link), the same row-only Retry replays.
+    _admit(s["entry"].id, rows, [_proof(s["ids"]["a_bob"], s["who"]["a_bob"])])
+    assert _admit(s["entry"].id, rows, []).replayed is True

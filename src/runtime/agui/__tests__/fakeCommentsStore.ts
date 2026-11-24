@@ -49,6 +49,14 @@ export function createFakeCommentsStore({
   /** The legacy reply listener. */
   const door = { listening: true, reason: "" };
   const admissions = new Map<string, string>();
+  /**
+   * The project's current runtime links (identity key -> link id), when a test
+   * models them; `null`: not modelled (a chosen link is then only checked to
+   * cover the rows written, as threads.require_links does).
+   */
+  const links = { current: null as Map<string, string> | null };
+  const identityKey = (who: { project_id: string; kind: string; source: string; target_id: string }) =>
+    [who.project_id, who.kind, who.source, who.target_id].join("\u0000");
 
   function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -154,6 +162,23 @@ export function createFakeCommentsStore({
       }
     }
     return best;
+  }
+
+  // The store's chosen-link precondition (threads.require_links): each chosen
+  // link is still current for its identity, and every written row has one.
+  function requireLinks(command: string, expected: unknown, covering: readonly CommentThreadRecipient["recipient"][]) {
+    if (!Array.isArray(expected)) return;
+    const proved = new Set<string>();
+    for (const proof of expected as Array<{ link_id: string; recipient: CommentThreadRecipient["recipient"] }>) {
+      const key = identityKey(proof.recipient);
+      if (links.current && links.current.get(key) !== proof.link_id) {
+        fail(command, `comment_link_changed: link ${proof.link_id} is no longer the project's link for that agent; nothing was added or admitted`);
+      }
+      proved.add(key);
+    }
+    if (covering.some((who) => !proved.has(identityKey(who)))) {
+      fail(command, "comment_link_changed: a recipient has no chosen link; nothing was added or admitted");
+    }
   }
 
   // The store's expected-membership precondition (threads.require_membership).
@@ -375,6 +400,7 @@ export function createFakeCommentsStore({
       case "comments.recipient_add": {
         const thread = requireThread(command, args.thread_id);
         requireMembership(command, thread, args.expected_membership);
+        requireLinks(command, args.expected_links, [args.recipient as CommentThreadRecipient["recipient"]]);
         const recipient = addRecipient(thread, args.recipient as CommentThreadRecipient["recipient"]);
         changed(thread, "recipient_added", { recipientId: recipient.id });
         return clone(recipient);
@@ -403,6 +429,13 @@ export function createFakeCommentsStore({
         const existing = admissions.get(entry.id);
         // A NEW admission only: a frozen replay is never refused.
         if (!existing) requireMembership(command, thread, args.expected_membership);
+        if (!existing) {
+          const written = recipients.flatMap((item) => {
+            const row = thread.recipients.find((candidate) => candidate.id === item.thread_recipient_id);
+            return row ? [row.recipient] : [];
+          });
+          requireLinks(command, args.expected_links, written);
+        }
         let replayed = false;
         if (existing) {
           if (existing !== digest) fail(command, "comment already admitted; its recipient snapshot is frozen");
@@ -424,7 +457,7 @@ export function createFakeCommentsStore({
               origin: "thread",
               thread_recipient_id: active.id,
               mention_ordinal: null,
-              link_id: `link-${active.recipient.target_id}`,
+              link_id: links.current?.get(identityKey(active.recipient)) ?? `link-${active.recipient.target_id}`,
               label: item.label,
               recipient: clone(active.recipient),
               agent_id: null,
@@ -687,6 +720,10 @@ export function createFakeCommentsStore({
     notify(threadId: string, change: string) {
       changed(requireThread("test.notify", threadId), change);
     },
+    /** Model the project's current runtime links (`null`: not modelled). */
+    setLinks(rows: ReadonlyArray<{ linkId: string; recipient: CommentThreadRecipient["recipient"] }> | null) {
+      links.current = rows ? new Map(rows.map((row) => [identityKey(row.recipient), row.linkId])) : null;
+    },
     /** Refuse every comments command, as a comment store refused at open. */
     refuse(reason: string) {
       refusal.reason = reason;
@@ -731,6 +768,7 @@ export function createFakeCommentsStore({
       holds.clear();
       holding.clear();
       refusal.reason = null;
+      links.current = null;
     },
   };
 }

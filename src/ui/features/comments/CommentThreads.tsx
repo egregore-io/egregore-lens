@@ -308,8 +308,6 @@ function CommentThreadsPanel({
   const roster = useMemo(() => ({
     linked: (target: CommentDeliveryTarget) => targetsRef.current.some((candidate) =>
       candidate.linkId === target.linkId && sameRecipient(candidate.recipient, target.recipient)),
-    linkedIdentity: (recipient: CommentRecipientInput) =>
-      targetsRef.current.some((candidate) => sameRecipient(candidate.recipient, recipient)),
   }), []);
   const linkedTarget = (recipient: CommentRecipientInput) =>
     targets.find((target) => sameRecipient(target.recipient, recipient)) ?? null;
@@ -764,7 +762,8 @@ function CommentThreadsPanel({
     const sendTargets = members === null ? [] : members.length
       ? members.map(({ target: member, rowId }) => ({
           target: member,
-          request: { kind: "retry" as const, threadRecipientId: rowId, label: member.label, displayLabel: member.label },
+          // A registered member's first send of this comment: a NEW admission, with the exact chosen link.
+          request: { kind: "member" as const, threadRecipientId: rowId, target: member },
         }))
       : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
     const open = thread.state === "open";

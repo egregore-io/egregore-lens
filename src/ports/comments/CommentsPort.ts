@@ -322,6 +322,21 @@ export type CommentRecipientInput = {
 /** A thread's recipient rows as a caller proved them: exact active ids, and removed ids when known (else null). */
 export type CommentExpectedMembershipView = { active: readonly string[]; removed: readonly string[] | null };
 
+/**
+ * One link chosen at the click: the runtime link id and its exact identity.
+ * Carried by every NEW registration and admission of that choice; the store
+ * refuses (`link_changed`) unless the link is still the project's current
+ * link for that identity.
+ */
+export type CommentLinkProof = { linkId: string; recipient: CommentRecipientInput };
+
+/** Preconditions a NEW registration or admission carries (each checked by the store in its write). */
+export type CommentWritePreconditions = {
+  expectedMembership?: CommentExpectedMembershipView;
+  /** The WHOLE chosen set's links (the row written among them). */
+  expectedLinks?: readonly CommentLinkProof[];
+};
+
 export type CommentsChange = {
   threadId: string | null;
   subjectKind: string | null;
@@ -343,6 +358,8 @@ export type CommentsPortErrorCode =
   | "thread_closed"
   /** A write whose expected thread membership no longer holds in the store (nothing written). */
   | "membership_changed"
+  /** A write whose chosen link is no longer the project's link for that identity (nothing written). */
+  | "link_changed"
   | "invalid"
   | "unavailable"
   | "failed";
@@ -391,7 +408,7 @@ export interface CommentsPort {
   addRecipient(
     threadId: string,
     recipient: CommentRecipientInput,
-    options?: { expectedMembership?: CommentExpectedMembershipView },
+    options?: CommentWritePreconditions,
   ): Promise<CommentRecipientView>;
   removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
   /**
@@ -404,7 +421,7 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: { expectedMembership?: CommentExpectedMembershipView },
+    options?: CommentWritePreconditions,
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;

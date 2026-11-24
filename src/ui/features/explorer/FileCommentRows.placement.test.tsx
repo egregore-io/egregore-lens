@@ -459,6 +459,59 @@ describe("rows that cannot be stored whole", () => {
 });
 
 describe("a placement's own identity", () => {
+  it("private witness: a separate new thread draft is not authorized by refreshing the displayed thread", async () => {
+    const seed = await fileThread(6, 6, DOC, "Existing discussion");
+    const observed = vi.fn();
+    const view = render(<Reader contents={DOC} onFocus={observed} />);
+    fireEvent.click(await screen.findByRole("button", {name:/^1 comment on this row \(L6\)/}));
+    await remeasure(); await settle();
+    const before = observed.mock.lastCall![0];
+    expect(before.threadAlias).toBe(seed.ref);
+    fireEvent.click(await screen.findByRole("button", {name:"New comment thread"}));
+    const box = () => screen.findByRole("textbox", {name:"First comment of a new comment thread"});
+    fireEvent.change(await box(), {target:{value:"Only for original row"}});
+    const changed = DOC.replace("# Plan", "# Renamed").replace("Done.", "Finished.");
+    view.rerender(<Reader contents={changed} onFocus={observed} />);
+    await screen.findByText("Finished."); await remeasure(); await settle();
+    const after = observed.mock.lastCall![0];
+    expect(after.threadAlias).toBe(seed.ref);
+    expect((await box() as HTMLTextAreaElement).value).toBe("Only for original row");
+    expect.soft(after.choice.id === before.choice.id && after.choice.proved).toBe(false);
+    fireEvent.keyDown(await box(), {key:"Enter",ctrlKey:true});
+    await settle();
+    const writes = backend.state.calls.filter(c => c.command === "comments.thread_open" || c.command === "comments.entry_append");
+    console.info("private witness writes", JSON.stringify(writes));
+    expect(opened()).toHaveLength(1);
+  });
+  it("keeps showing an opened thread after a refresh it cannot prove, refuses its new-thread draft, and saves it only after an explicit re-pick", async () => {
+    await fileThread(6, 6, DOC, "Existing discussion");
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^1 comment on this row \(L6\)/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "New comment thread" }));
+    const box = () => screen.findByRole("textbox", { name: "First comment of a new comment thread" }) as Promise<HTMLTextAreaElement>;
+    fireEvent.change(await box(), { target: { value: "Only for original row" } });
+    const writes = () => backend.state.calls.filter((call) => call.command === "comments.thread_open" || call.command === "comments.entry_append");
+    const seeded = writes().length;
+    const changed = DOC.replace("# Plan", "# Renamed").replace("Done.", "Finished.");
+    view.rerender(<Reader contents={changed} />);
+    await screen.findByText("Finished.");
+    await remeasure();
+    await settle();
+    // The existing thread is still shown; the separate new draft is kept and refused.
+    const panel = screen.getByRole("complementary", { name: "File comments" });
+    expect(panel.textContent).toContain("Existing discussion");
+    expect((await box()).value).toBe("Only for original row");
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    fireEvent.keyDown(await box(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(writes()).toHaveLength(seeded);
+    // The person picks that row again: now the draft opens a new thread there.
+    fireEvent.click(screen.getByRole("button", { name: /^1 comment on this row \(L6\)/ }));
+    expect((await box()).value).toBe("Only for original row");
+    fireEvent.keyDown(await box(), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(opened()).toHaveLength(2));
+    expect(opened()[1]!.args.subject).toMatchObject({ startLine: 6, endLine: 6, anchor: "| Test | Grace |" });
+  });
   it("Bob probe: a source-mode draft is not discarded on switching to preview", async () => {
     const block = {start:1, end:1, kind:"block" as const};
     const initial = {kind:"place" as const, path:PATH, block, blocks:[block], exact:true, intent:"create" as const, placement:{block:"block" as const, startLine:1, endLine:1, anchor:"# Plan"}};

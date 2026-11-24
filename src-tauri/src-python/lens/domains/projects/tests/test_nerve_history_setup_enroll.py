@@ -32,14 +32,17 @@ folder is made under tmp_path.
 """
 from __future__ import annotations
 
+import ctypes
 import errno
 import inspect
+import json
 import os
 import shutil
 import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -915,3 +918,257 @@ def test_the_two_doors_have_the_contract_signatures() -> None:
     assert list(nh.SetUpResult.__dataclass_fields__) == ["status", "reason"]
     assert list(nh.EnrollResult.__dataclass_fields__) == ["status", "reason", "baseline_commit", "deferred"]
     assert (nh.EXCLUDE_BEGIN, nh.EXCLUDE_END) == (fx.EXCLUDE_BEGIN, fx.EXCLUDE_END)
+
+
+# --- Bob's hold at aa05b964 ------------------------------------------------------------------------
+
+
+def _ledger(home: Path) -> list[dict[str, Any]]:
+    path = home / fx.GIT_DIR / "lens" / "ledger.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def _statx_failing_with(code: int) -> Any:
+    def statx(*_args: Any) -> int:
+        ctypes.set_errno(code)
+        return -1
+
+    return SimpleNamespace(statx=statx)
+
+
+# group 1: birth time unsupported is not a failure, and neither authorises enrollment
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_failed_birth_time_read_is_an_inspection_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           action: str) -> None:
+    home = fx.make_home(tmp_path)
+    monkeypatch.setattr(nh, "_c_library", lambda: _statx_failing_with(errno.EIO))
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert inventory.state == "refused" and "could not inspect" in inventory.reason, inventory.reason
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, runner, digest=inventory.digest)
+    assert got.status == "refused"
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("how", ["no_statx_call", "no_birth_time_in_answer"])
+def test_without_birth_time_enrollment_is_declined_before_building_and_set_up_still_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    if how == "no_statx_call":
+        monkeypatch.setattr(nh, "_c_library", lambda: _statx_failing_with(errno.ENOSYS))
+    else:
+        monkeypatch.setattr(nh, "_born_ns", lambda _fd: None)
+    spy = fx.InterceptingRunner(nh.GitRunner(home))
+    inventory = nh.inventory(home, runner=spy)
+    assert inventory.state == "refused" and "birth time" in inventory.reason, inventory.reason
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(home, digest=inventory.digest, confirmed=True, runner=spy)
+    assert got.status == "refused" and "birth time" in got.reason
+    assert spy.calls == [] and fx.tree_snapshot(tmp_path) == before, "declined before anything was built"
+    made = nh.set_up_new(home, runner=spy)
+    assert made.status == "set_up", "set-up binds no approval, so it does not need the birth time"
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_stage_that_cannot_be_opened_after_it_was_made_is_named_and_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    original = nh._open_dir_at
+
+    def emfile(fd: int, name: str) -> int:
+        if name.startswith(nh.TEMPORARY_SIBLING_PREFIX):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return original(fd, name)
+
+    monkeypatch.setattr(nh, "_open_dir_at", emfile)
+    got = act(action, home, nh.GitRunner(home), digest=approval.digest)
+    [leftover] = fx.temporary_siblings(home)
+    assert got.status == "refused" and leftover in got.reason and "nothing was written" not in got.reason
+    assert not os.path.lexists(home / fx.GIT_DIR)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_stage_swapped_at_the_rename_is_never_reported_as_lens_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    original = nh._renameat2
+
+    def swap_then_rename(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
+        if src:
+            os.rename(home / src, tmp_path / "lens-stage-moved-away")
+            (home / src).mkdir()
+            (home / src / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
+        original(src_fd, src, dst_fd, dst)
+
+    monkeypatch.setattr(nh, "_renameat2", swap_then_rename)
+    got = act(action, home, runner, digest=approval.digest)
+    assert got.status == "refused" and "not the one Lens built" in got.reason, got.reason
+    assert (home / fx.GIT_DIR / "someone-else.txt").exists(), "what was published is left as it is"
+
+
+# group 2: the last check proves the promised result, not the structure
+
+
+def _stage_git(home: Path, stage: str, *args: str) -> str:
+    return fx.raw_git(home, f"--git-dir={home / stage}", f"--work-tree={home}", *args,
+                      extra_env={"GIT_CEILING_DIRECTORIES": str(home.parent)})
+
+
+def _tamper(home: Path, stage: str, how: str) -> None:
+    git_dir = home / stage
+    if how == "ref_removed":
+        (git_dir / "refs" / "heads" / "main").unlink()
+    elif how == "ref_moved":
+        tip = (git_dir / "refs" / "heads" / "main").read_text().strip()
+        tree = _stage_git(home, stage, "rev-parse", f"{tip}^{{tree}}")
+        other = _stage_git(home, stage, "commit-tree", tree, "-m", "not the baseline")
+        _stage_git(home, stage, "update-ref", fx.BRANCH_REF, other, tip)
+    elif how == "head_detached":
+        tip = (git_dir / "refs" / "heads" / "main").read_text().strip()
+        (git_dir / "HEAD").write_text(tip + "\n")
+    elif how == "head_elsewhere":
+        (git_dir / "HEAD").write_text("ref: refs/heads/other\n")
+    elif how == "index_removed":
+        (git_dir / "index").unlink()
+    elif how == "index_entry_added":
+        blob = fx.raw_git(home, f"--git-dir={git_dir}", "hash-object", "-w", "--stdin", input=b"# extra\n")
+        _stage_git(home, stage, "update-index", "--add", "--cacheinfo", f"100644,{blob},docs/extra.md")
+    elif how == "index_mode_changed":
+        _stage_git(home, stage, "update-index", "--chmod=+x", "--", "docs/b.md")
+    elif how == "tree_other":
+        tip = (git_dir / "refs" / "heads" / "main").read_text().strip()
+        empty = _stage_git(home, stage, "mktree", )
+        other = _stage_git(home, stage, "commit-tree", empty, "-m", "Baseline at enrollment")
+        _stage_git(home, stage, "update-ref", fx.BRANCH_REF, other, tip)
+    elif how == "receipt_removed":
+        (git_dir / "lens" / "ledger.jsonl").unlink()
+    elif how == "receipt_for_another_commit":
+        ledger = git_dir / "lens" / "ledger.jsonl"
+        lines = ledger.read_text().splitlines()
+        first = json.loads(lines[0])
+        first["commit"] = "f" * 40
+        ledger.write_text("\n".join([json.dumps(first), *lines[1:]]) + "\n")
+    elif how == "ref_created":
+        blob = fx.raw_git(home, f"--git-dir={git_dir}", "hash-object", "-w", "--stdin", input=b"x\n")
+        tree = fx.raw_git(home, f"--git-dir={git_dir}", "mktree", input=f"100644 blob {blob}\tx.md\n".encode())
+        commit = _stage_git(home, stage, "commit-tree", tree, "-m", "not unborn")
+        _stage_git(home, stage, "update-ref", fx.BRANCH_REF, commit)
+    elif how == "index_created":
+        _stage_git(home, stage, "read-tree", "--empty")
+    else:  # pragma: no cover
+        raise ValueError(how)
+
+
+ENROLL_TAMPERING = ["ref_removed", "ref_moved", "head_detached", "head_elsewhere", "index_removed",
+                    "index_entry_added", "index_mode_changed", "tree_other", "receipt_removed",
+                    "receipt_for_another_commit"]
+SET_UP_TAMPERING = ["ref_created", "index_created", "head_elsewhere"]
+
+
+@pytest.mark.parametrize("action,how", [("enroll", h) for h in ENROLL_TAMPERING] + [("set_up", h) for h in SET_UP_TAMPERING])
+def test_an_incomplete_or_altered_stage_is_never_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, how: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = nh._before_publication
+    seen: list[str] = []
+
+    def altered(home_arg: Path, home_fd: int, name: str, *args: Any) -> Any:
+        seen.append(name)
+        _tamper(home_arg, name, how)
+        return before(home_arg, home_fd, name, *args)
+
+    monkeypatch.setattr(nh, "_before_publication", altered)
+    got = act(action, home, runner, digest=approval.digest)
+    assert seen, "the last check ran"
+    assert got.status == "refused" and got.reason and getattr(got, "baseline_commit", None) is None, got
+    assert not os.path.lexists(home / fx.GIT_DIR), "never published"
+    assert fx.temporary_siblings(home) == [], "its own stage is removed"
+
+
+# group 3: one enrollment receipt per commit, whatever the number of pages
+
+
+def _receipt_home(tmp_path: Path, kind: str) -> tuple[Path, set[str], list[str]]:
+    """(home, pages committed, pages deferred)."""
+    if kind == "empty":
+        return fx.make_home(tmp_path, pages={}), set(), []
+    if kind == "all_deferred":
+        home = fx.make_home(tmp_path, pages={})
+        fx.write_outside(home / ".gitignore", "*.md\n")
+        fx.write_outside(home / "plans" / "a.md", "# kept out by the person\n")
+        fx.write_outside(home / "docs" / "b.md", "# kept out too\n")
+        return home, set(), ["docs/b.md", "plans/a.md"]
+    home = fx.make_home(tmp_path)
+    fx.write_outside(home / "docs" / "run-book.md", "# Run book\n")
+    fx.make_executable(home, "docs/run-book.md")
+    fx.ignore_page_by_git(home)
+    return home, set(fx.DEFAULT_PAGES) | {"docs/run-book.md"}, ["plans/secret.md"]
+
+
+@pytest.mark.parametrize("kind", ["empty", "all_deferred", "multi_page"])
+def test_enrollment_writes_one_receipt_per_commit_whatever_the_number_of_pages(tmp_path: Path, kind: str) -> None:
+    home, committed, deferred = _receipt_home(tmp_path, kind)
+    runner = nh.GitRunner(home)
+    started = int(time.time() * 1000)
+    result = nh.enroll(home, digest=nh.inventory(home, runner=runner).digest, confirmed=True, runner=runner)
+    assert (result.status, result.deferred) == ("enrolled", deferred), result
+    tree = fx.tree_entries(home, result.baseline_commit)
+    assert set(tree) == committed
+    lines = _ledger(home)
+    receipts = [line for line in lines if line.get("kind") == "enrollment"]
+    assert len(receipts) == 1, "one unambiguous receipt"
+    receipt = receipts[0]
+    assert (receipt["commit"], receipt["parent"], receipt["ref"], receipt["source"], receipt["writer"]) == (
+        result.baseline_commit, None, fx.BRANCH_REF, "baseline", "unknown",
+    )
+    assert receipt["tree"] == fx.git_bytes(home, "rev-parse", f"{result.baseline_commit}^{{tree}}").decode().strip()
+    assert (receipt["pages"], receipt["deferred"]) == (len(committed), deferred)
+    assert len(receipt["enrollment_id"]) == 32 and int(receipt["enrollment_id"], 16) >= 0
+    assert started <= receipt["recorded_at"] <= int(time.time() * 1000) + 1, "Lens's recording time"
+    format_id = (home / fx.GIT_DIR / "lens" / "format").read_text().split()[1]
+    assert receipt["repository"] == format_id
+    pages = [line for line in lines if line.get("kind") == "baseline_page"]
+    assert len(lines) == 1 + len(pages), "nothing else in the ledger"
+    assert {page["path"]: (page["mode"], page["blob"]) for page in pages} == {
+        path: (mode, oid) for path, (mode, _kind, oid) in tree.items()
+    }
+    for page in pages:
+        assert (page["commit"], page["enrollment_id"]) == (result.baseline_commit, receipt["enrollment_id"])
+        assert page["sha256"] == fx.payload_sha256((home / page["path"]).read_text(encoding="utf-8"))
+    for line in lines:
+        for save_key in ("action_id", "seq", "saved_at"):
+            assert save_key not in line, f"a baseline line has no {save_key}: it is not a save"
+
+
+# group 4: a large valid enrollment end to end
+
+
+def test_the_largest_accepted_enrollment_publishes_with_a_bounded_message(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path, pages={})
+    names = [f"{n:04d}-" + "b" * 120 + ".md" for n in range(nh.MAX_INVENTORY_ENTRIES)]
+    assert all(len(name) == 128 for name in names)
+    for n, name in enumerate(names):
+        (home / ("docs" if n % 2 else "plans") / name).parent.mkdir(exist_ok=True)
+        (home / ("docs" if n % 2 else "plans") / name).write_text(f"# page {n}\n", encoding="utf-8")
+    runner = nh.GitRunner(home)
+    review = nh.inventory(home, runner=runner)
+    assert (review.state, len(review.tracked), review.truncated) == ("not_enrolled", nh.MAX_INVENTORY_ENTRIES, False)
+    result = nh.enroll(home, digest=review.digest, confirmed=True, runner=runner)
+    assert result.status == "enrolled", result.reason
+    assert len(fx.tree_entries(home, result.baseline_commit)) == nh.MAX_INVENTORY_ENTRIES
+    assert len(fx.stage0_index(home)) == nh.MAX_INVENTORY_ENTRIES
+    message = fx.message_of(home, result.baseline_commit)
+    assert len(message.encode()) < 1024 and "Lens-Source: baseline" in message, "bounded; page details in the receipt"
+    assert len([line for line in _ledger(home) if line.get("kind") == "baseline_page"]) == nh.MAX_INVENTORY_ENTRIES

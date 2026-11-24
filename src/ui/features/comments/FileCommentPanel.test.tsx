@@ -15,6 +15,7 @@ import {
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { FileCommentPanel } from "./FileCommentPanel";
 import type { FileCommentFocus } from "./fileComments";
+import { CODE_LINE_REFUSALS } from "./codeLineComments";
 
 const backend = createFakeActionItemsBackend();
 const PATH = "/repo/docs/plan.md";
@@ -108,6 +109,42 @@ describe("file comment panel", () => {
     expect(summary.querySelector(".lens-comments-preview-author")).toBeNull();
     expect(summary.querySelector(".lens-comments-avatar")?.getAttribute("title")).toBe("User");
     expect(summary.querySelector(".lens-comments-preview-text")?.getAttribute("title")).toBe("About the table");
+  });
+
+  it("keeps the thread it was opened on, by its alias, when its comment now sits elsewhere", async () => {
+    const moved = await fileThread(3, 3, "Moved by an external edit");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    // Opened on the table's lines; the backend has since placed the thread on line 3.
+    const focus = { ...focusOn(BLOCKS[2]), threadAlias: moved.ref };
+    render(<FileCommentPanel focus={focus} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    expect((await within(panel).findByRole("article")).textContent).toContain("Moved by an external edit");
+  });
+
+  it("refuses a new comment on exact lines the saved file no longer holds, and says why", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true,
+      block: { start: 3, end: 3, kind: "code" }, blocks: [{ start: 3, end: 3, kind: "code" }],
+      placement: { startLine: 3, endLine: 3, block: "code", anchor: "const a = 1;" },
+    };
+    const { rerender } = render(
+      <FileCommentPanel focus={focus} contents={"x\n\nconst a = 1;\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    const composer = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(composer, { target: { value: "Why one?" } });
+    expect((screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement).disabled).toBe(false);
+    // The file changed on disk while the panel was open.
+    rerender(
+      <FileCommentPanel focus={focus} contents={"x\n\nconst a = 2;\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    expect((screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Start a comment thread" }), { key: "Enter", ctrlKey: true });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(backend.state.calls.some((call) => call.command === "comments.thread_open")).toBe(false);
   });
 
   it("starts with a composer when the section has no thread yet", async () => {

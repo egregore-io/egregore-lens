@@ -110,6 +110,7 @@ export function useFileReaderComments({
       port={port}
       delivery={delivery}
       projectId={subjectProjectId}
+      contents={file?.contents ?? null}
       onClose={close}
       onFocus={setFocus}
     />

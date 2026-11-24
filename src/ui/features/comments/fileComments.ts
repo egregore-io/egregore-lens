@@ -38,6 +38,12 @@ export type FileCommentFocus =
       placement: CommentFilePlacement;
       /** Expand this thread when the panel opens. */
       threadAlias?: string;
+      /**
+       * The placement is the exact text of its lines in the saved file (the
+       * code view's line comments): a new thread is refused unless the file
+       * still holds that text there.
+       */
+      exact?: boolean;
     }
   | { kind: "changes"; path: string; changeAlias?: string }
   /** Open this thread's block (resolved by the margin, which knows the blocks). */
@@ -81,13 +87,14 @@ export function readSourceBlock(element: Element): SourceBlock | null {
 
 /** Lines `start`..`end` as one anchor, cut on a line boundary to fit. */
 export function anchorText(lines: readonly string[], start: number, end: number): string {
-  let out = "";
+  // null until the first line: a leading blank line is text of its own.
+  let out: string | null = null;
   for (const line of lines.slice(start - 1, end)) {
-    const next = out ? `${out}\n${line}` : line;
-    if (next.length > ANCHOR_MAX_CHARS) return out || line.slice(0, ANCHOR_MAX_CHARS);
+    const next: string = out === null ? line : `${out}\n${line}`;
+    if (next.length > ANCHOR_MAX_CHARS) return out ?? line.slice(0, ANCHOR_MAX_CHARS);
     out = next;
   }
-  return out;
+  return out ?? "";
 }
 
 /** A comment on a whole block. */

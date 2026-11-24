@@ -164,7 +164,9 @@ export function FileCommentMarks({
       : layout.find((block) => blockPlacement(lines, block).anchor === current.placement.anchor) ?? sameSpan;
     if (!home) return;
     const placement = current.placement.quote ? current.placement : blockPlacement(lines, home);
-    onFocus({ ...current, block: { start: home.start, end: home.end, kind: home.kind }, blocks, placement });
+    // A rendered block's placement, no longer the code view's exact lines.
+    const { exact: _exact, ...rest } = current;
+    onFocus({ ...rest, block: { start: home.start, end: home.end, kind: home.kind }, blocks, placement });
   }, [blocks, layout, lines, marks, onFocus, path]);
 
   const open = (block: MeasuredBlock, threadAlias?: string) => {

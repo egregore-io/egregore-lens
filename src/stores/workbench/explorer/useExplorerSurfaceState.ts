@@ -582,6 +582,12 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           );
         }
         await fileManagerControl.invoke("read", { path });
+        // The write itself is never sent for a pane visit that ended meanwhile.
+        if (!owns()) {
+          throw new Error(
+            "This Files pane moved on before the save was sent. Your text is still here.",
+          );
+        }
         await fileManagerControl.invoke(
           "edit_exact",
           {

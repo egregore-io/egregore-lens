@@ -1035,6 +1035,26 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.activeFile?.path).toBe("/repo/B.md");
   });
 
+  it("a native save whose pane visit ends between its read and its write never sends the write", async () => {
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    let readDone!: () => void;
+    mockFileManagerInvoke.mockImplementation(async (operation: string) => {
+      if (operation === "read") await new Promise<void>((resolve) => { readDone = resolve; });
+    });
+    const { result } = renderExplorerHook({
+      contextScopeBinding: { mode: ["fix", "ed"].join("") as never, target: { kind: "egregore.session", id: "session-1" } },
+      contextScopeSnapshot: {},
+    });
+    await show(() => result.current, "/repo/A.md");
+    const binding = await result.current.openFileEdit(result.current.activeFile!);
+    expect(binding.writer).toBe("session");
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.saveFile(binding, "after", "native-mid"); });
+    await show(() => result.current, "/repo/B.md");
+    await act(async () => { readDone(); await pending.catch(() => undefined); });
+    expect(mockFileManagerInvoke.mock.calls.map(([operation]) => operation)).toEqual(["read"]);
+  });
+
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {
     mockFileManagerRefresh.mockResolvedValueOnce({
       state: {

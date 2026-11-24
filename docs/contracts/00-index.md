@@ -169,6 +169,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board feature successor (Bob held b8878adf): one intent
+  and one dispatch for every board write a person makes (taken when the
+  control was displayed or opened; refused unless its visit, scope, columns
+  and target still stand; nothing takes a writer at the click). "Done" is
+  the scope's done-kind column on every completion surface, refused before
+  any side effect when there is none. A committed delete supersedes older
+  replies. Writer invariants: a parent echo is compared as sent; an explicit
+  null status refuses the whole write. The planner checks its visit before
+  the column-enriched prompt. The digest's sample rows carry their kind.
+
 - 2026-11-24 — C37 board feature pin (split (a)): user columns and stories
   on b2dfeeb7. The feature paths belong to their visit (one runtime
   installation; A to B to A is a new one): the column cache, its writes and

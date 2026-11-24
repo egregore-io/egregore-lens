@@ -151,6 +151,10 @@ in `action_column_rules.py`; the verbs in `action_columns.py`.
     together.
   - Update merges the stored item with every key it holds, also ones this
     version does not know.
+  - An omitted status is allowed (the stored one stays). An explicit
+    `status: null` is an invalid column, and it refuses the WHOLE write:
+    nothing else in that write (a title, say) is committed and no `updated`
+    is emitted.
 - **Create never replaces.** `action_item_create` with an existing id is
   refused inside the transaction, with no write and no event. A change to an
   existing ticket goes through update and its story, status and completion
@@ -294,7 +298,10 @@ the same verbs):
   cycle and no grandchild.
 - **An unchanged `parent_id` is an echo.** It is never re-validated, and an
   unrelated edit never rewrites a stored edge (a legacy edge that breaks the
-  rules stays as stored until a write changes it).
+  rules stays as stored until a write changes it). The echo is compared as
+  sent, byte for byte, before anything interprets it: a whole-item edit
+  echoing a stored parent id with surrounding spaces keeps that edge exactly
+  and emits no `parentChanged`.
 - **Moves.** A story with subtasks cannot move to another project; its
   subtasks are moved or detached first. A subtask moved to another project
   is detached, unless the same write names a valid parent there. The update
@@ -337,10 +344,35 @@ the same verbs):
   capture (its plan with this board's columns, its batch and its retry
   remainder) belongs to its visit end to end: a plan answering after a
   switch creates nothing, and a remainder is retried only on the same visit.
+  The planner itself checks the visit after the profile read and before it
+  sends the column-enriched prompt: a replaced runtime is never asked.
+- **One intent, one dispatch** (board feature successor, Bob 2026-11-24).
+  Every board write a person makes carries an *intent* taken when its control
+  was displayed or opened: `{visit, project scope, target (ticket or column
+  id), columns}` (`captureBoardIntent`, core, via the host). It is sent only
+  through `dispatchBoardGesture`, which refuses unless the intent's visit is
+  current, the scope is still the one shown, the scope's columns are still
+  authoritative when the write needs them, and the target is still writable;
+  only then does it take the writer. No control takes a writer when it is
+  clicked or submitted. A refusal is said where the gesture was made, and
+  only while its intent is current: a reply or refusal of A is never shown
+  on B. An assistant capture starts at its submit (it carries no displayed
+  ticket); its visit is held end to end as above.
+- **"Done" is a kind.** Mark done, the dashboard's checkbox and the coding
+  panel's ticket completion all go to the ticket's board's column of the
+  `done` kind, read from its loaded columns, never the literal id `done`.
+  With no such column (or its columns not read), the gesture is refused and
+  says so, before any side effect (the coding panel mirrors nothing to its
+  task list).
+- **A delete supersedes older writes.** Once the store committed a delete, a
+  late reply of an earlier move or edit of the same ticket never puts it
+  back.
 - **Counting** goes through `countedActionItems` (core, via the host): the
   rail, the Overview widget and stats, and the dashboard's open and working
   counts. The dashboard's Needs-you takes a subtask only for
-  `waiting_on: "user"`.
+  `waiting_on: "user"`. The project status digest's sample rows carry each
+  ticket's column `kind` beside its `status` id (a custom column's id says
+  nothing on its own).
 
 ## Comment threads on tasks
 

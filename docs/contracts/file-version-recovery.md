@@ -50,12 +50,16 @@ checkpoint record id.
    checkpoint, and creates a new current checkpoint.
 7. Editing is opt-in. The user enters edit mode, keeps a local draft, requests
    save, and confirms the named file. The writer is fixed when edit mode
-   begins (C30 "File editor application"). A pane bound to a live native
-   `file_manager` seals one exact-content `edit`, which is a version this
-   recovery surface can show. Every other pane saves through the
-   session-independent `workspace.save_file_edit` door. That save needs no
-   session and is not a PACT edit, version or restore point, so it adds
-   nothing to `File versions…`.
+   begins, against the backend's answer for the bound session (C30 "File
+   editor application"). A session with a live native `file_manager` seals
+   one exact-content `edit`, which is a version this recovery surface can show.
+   Otherwise the save goes through the session-independent workspace door,
+   only for a file the host admitted (opened in Files in this visit, inside a
+   folder linked to a project), published by one rename after a re-check.
+   That save needs no session and is not a PACT edit, version or restore point,
+   so it adds nothing to `File versions…`. When the backend cannot say whether
+   a `file_manager` is live, no writer is chosen until the user presses
+   `Edit on disk`.
 8. No Pactree branch, checkpoint, or merge terminology is shown in the default
    Files surface.
 
@@ -98,7 +102,9 @@ Pactree-FS semantics. Unsupported path types fail before candidate creation.
 
 I12. All version and restore commands live under the `sessions.*` domain and
 carry `session_id`. Raw `workspace.read_workspace_file` remains a current-file
-presentation door, not a temporal authority and not an edit baseline. The
+presentation door, not a temporal authority, not an edit baseline and not a
+write grant; its optional `visit_id` only records, for the host's edit
+admission, that the Files pane read that selected path in this visit. The
 workspace edit pair `workspace.begin_file_edit` / `workspace.save_file_edit`
 is outside this contract's version authority: it never reads or writes
 checkpoints, candidates or history, and never carries `session_id`.

@@ -14,13 +14,23 @@ import { fileEditOpenFailureMessage, fileSaveFailureMessage } from "./fileSaveFa
  * - `session`: the bound native session's live file_manager, `edit_exact`
  *   with the action id as its PACT operation id;
  * - `workspace`: the session-independent workspace door, bound to the host,
- *   the canonical file and the exact bytes opened.
+ *   the selected file and the exact bytes opened in this visit.
  */
 export type FileEditWriter = "session" | "workspace";
 
 export type FileEditBinding =
   | { writer: "session"; path: string; sessionId: string; baseContents: string }
-  | { writer: "workspace"; path: string; grantId: string; baseContents: string };
+  | {
+      writer: "workspace";
+      path: string;
+      grantId: string;
+      /** The exact opened text, without any byte-order mark. */
+      baseContents: string;
+      /** The file starts with a UTF-8 BOM, kept by the door outside the text. */
+      bom?: boolean;
+      /** The Files visit the host admitted this edit in. */
+      visitId?: string | null;
+    };
 
 export type OpenFileEdit = (file: WorkspaceFileReadResult) => Promise<FileEditBinding>;
 
@@ -30,8 +40,22 @@ export type SaveFileEdit = (
   actionId: string,
 ) => Promise<WorkspaceFileReadResult>;
 
+/** Thrown by an opener when it cannot tell whether a native file_manager is bound. */
+export const NATIVE_AUTHORITY_UNKNOWN = "native_unknown";
+
 function factSessionId(binding: FileEditBinding): string | null {
   return binding.writer === "session" ? binding.sessionId : null;
+}
+
+function isNativeAuthorityUnknown(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: unknown }).code === NATIVE_AUTHORITY_UNKNOWN
+  );
+}
+
+function withoutBom(text: string): string {
+  return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
 
 export function useFileEditing({
@@ -40,25 +64,34 @@ export function useFileEditing({
   openEdit,
   openWorkspaceEdit,
   saveFile,
+  visit,
 }: {
   canEdit: boolean;
   file: WorkspaceFileReadResult | null;
   openEdit?: OpenFileEdit;
-  /** Opens the workspace route only; used solely by the explicit user choice. */
+  /** Opens the workspace route only: used solely by an explicit user choice. */
   openWorkspaceEdit?: OpenFileEdit;
   saveFile?: SaveFileEdit;
+  /** Changes on every new visit of a file, even of the same path. */
+  visit?: number | string;
 }) {
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [binding, setBinding] = useState<FileEditBinding | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState("");
   const [confirmingSave, setConfirmingSave] = useState(false);
   const [savePending, setSavePending] = useState(false);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openFailure, setOpenFailure] = useState<{ path: string; message: string } | null>(null);
+  const [diskOffer, setDiskOffer] = useState<{ path: string; message: string } | null>(null);
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
+  // Every begin, reset and discard moves the edit generation; an async result
+  // from an older generation or visit never publishes into the current edit.
+  const editGenRef = useRef(0);
+  const visitRef = useRef(visit);
+  visitRef.current = visit;
   const filePath = file?.path ?? null;
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
@@ -66,11 +99,18 @@ export function useFileEditing({
   const editing = Boolean(editingPath && editingPath === filePath && binding);
   const dirty = editing && draft !== baseContents;
 
+  // Locked from Save file until the save settles: the confirmed text is the text.
+  const setDraft = useCallback((next: string) => {
+    if (savePendingRef.current) return;
+    setDraftState(next);
+  }, []);
+
   const reset = useCallback(() => {
+    editGenRef.current += 1;
     actionIdRef.current = null;
     setEditingPath(null);
     setBinding(null);
-    setDraft("");
+    setDraftState("");
     setConfirmingSave(false);
     savePendingRef.current = false;
     setSavePending(false);
@@ -93,64 +133,100 @@ export function useFileEditing({
     [binding, editingPath],
   );
 
-  const begin = useCallback(async () => {
-    if (
-      !canEdit ||
-      !file ||
-      file.binary ||
-      file.truncated ||
-      !saveFile ||
-      !openEdit ||
-      openingRef.current
-    ) {
-      return;
-    }
-    const target = file;
-    openingRef.current = true;
-    setOpening(true);
-    setOpenFailure(null);
-    let opened: FileEditBinding;
-    try {
-      opened = await openEdit(target);
-    } catch (caught) {
-      const message = fileEditOpenFailureMessage(target.path, caught);
-      surfaceUserActionError(caught, {
-        action: "file.edit.open",
+  const startEdit = useCallback(
+    async (opener: OpenFileEdit | undefined, origin: "edit" | "disk-choice") => {
+      if (
+        !canEdit ||
+        !file ||
+        file.binary ||
+        file.truncated ||
+        !saveFile ||
+        !opener ||
+        openingRef.current ||
+        savePendingRef.current ||
+        editingPath
+      ) {
+        return;
+      }
+      const target = file;
+      const gen = ++editGenRef.current;
+      const visitAtStart = visitRef.current;
+      openingRef.current = true;
+      setOpening(true);
+      setOpenFailure(null);
+      setDiskOffer(null);
+      let opened: FileEditBinding;
+      try {
+        opened = await opener(target);
+      } catch (caught) {
+        if (
+          editGenRef.current !== gen ||
+          visitRef.current !== visitAtStart ||
+          filePathRef.current !== target.path
+        ) {
+          return;
+        }
+        if (isNativeAuthorityUnknown(caught) && origin === "edit" && openWorkspaceEdit) {
+          // No writer is chosen silently: the user may choose the disk writer.
+          setDiskOffer({ path: target.path, message: caught.message });
+          return;
+        }
+        const message = fileEditOpenFailureMessage(target.path, caught);
+        surfaceUserActionError(caught, {
+          action: "file.edit.open",
+          area: "files",
+          details: { source: "file-viewer" },
+          message: () => message,
+          target: { kind: "file", id: target.path },
+        });
+        setOpenFailure({ path: target.path, message });
+        return;
+      } finally {
+        openingRef.current = false;
+        setOpening(false);
+      }
+      // Another edit, discard or visit happened while the door opened this one.
+      if (
+        editGenRef.current !== gen ||
+        visitRef.current !== visitAtStart ||
+        filePathRef.current !== target.path
+      ) {
+        return;
+      }
+      const actionId = createUserActionId();
+      actionIdRef.current = actionId;
+      setBinding(opened);
+      setEditingPath(target.path);
+      setDraftState(opened.baseContents);
+      setConfirmingSave(false);
+      setSavePending(false);
+      setError(null);
+      emitUserAction({
+        actionId,
+        action: "file.edit",
         area: "files",
-        details: { source: "file-viewer" },
-        message: () => message,
+        phase: "intent",
+        sessionId: factSessionId(opened),
         target: { kind: "file", id: target.path },
+        details: {
+          source: "file-viewer",
+          mode: opened.writer,
+          ...(origin === "disk-choice" ? { trigger: "writer-choice" } : {}),
+        },
       });
-      setOpenFailure({ path: target.path, message });
-      return;
-    } finally {
-      openingRef.current = false;
-      setOpening(false);
-    }
-    // The user moved to another file while the door opened this one.
-    if (filePathRef.current !== target.path) return;
-    const actionId = createUserActionId();
-    actionIdRef.current = actionId;
-    setBinding(opened);
-    setEditingPath(target.path);
-    setDraft(opened.baseContents);
-    setConfirmingSave(false);
-    setSavePending(false);
-    setError(null);
-    emitUserAction({
-      actionId,
-      action: "file.edit",
-      area: "files",
-      phase: "intent",
-      sessionId: factSessionId(opened),
-      target: { kind: "file", id: target.path },
-      details: { source: "file-viewer", mode: opened.writer },
-    });
-  }, [canEdit, file, openEdit, saveFile]);
+    },
+    [canEdit, editingPath, file, openWorkspaceEdit, saveFile],
+  );
+
+  const begin = useCallback(() => startEdit(openEdit, "edit"), [openEdit, startEdit]);
+  const editOnDisk = useCallback(
+    () => startEdit(openWorkspaceEdit, "disk-choice"),
+    [openWorkspaceEdit, startEdit],
+  );
 
   const cancel = useCallback(
     (reason = "discarded") => {
-      if (!editingPath) return;
+      if (!editingPath || savePendingRef.current) return;
       emit("cancelled", { reason });
       reset();
     },
@@ -159,9 +235,9 @@ export function useFileEditing({
 
   const requestSave = useCallback(
     (nextDraft?: string) => {
-      if (!editing || !binding) return;
+      if (!editing || !binding || savePendingRef.current) return;
       const contents = nextDraft ?? draft;
-      if (nextDraft !== undefined) setDraft(nextDraft);
+      if (nextDraft !== undefined) setDraftState(nextDraft);
       if (contents === baseContents) return;
       if (!actionIdRef.current) {
         const actionId = createUserActionId();
@@ -195,6 +271,7 @@ export function useFileEditing({
     savePendingRef.current = true;
     setSavePending(true);
     setError(null);
+    const gen = editGenRef.current;
     const actionId = actionIdRef.current ?? createUserActionId();
     actionIdRef.current = actionId;
     // Always the binding chosen at begin: a failure keeps it, never switches it.
@@ -207,10 +284,13 @@ export function useFileEditing({
         details: { source: "file-viewer", mode: binding.writer },
         message: fileSaveFailureMessage,
         sessionId: factSessionId(binding),
-        setError,
+        setError: (message) => {
+          if (editGenRef.current === gen) setError(message);
+        },
         target: { kind: "file", id: editingPath },
       },
     );
+    if (editGenRef.current !== gen) return; // this save belongs to an edit that is gone
     if (saved) {
       reset();
       return;
@@ -223,8 +303,9 @@ export function useFileEditing({
 
   // A session draft whose save failed may move to the workspace writer only by
   // this explicit user choice: it opens the named file afresh, requires its
-  // exact text to still be the draft's baseline, starts a new attempt and asks
-  // for a new confirmation. Nothing calls it on a refusal, timeout or rebind.
+  // exact text (BOM apart) to still be the draft's baseline, starts a new
+  // attempt and asks for a new confirmation. Nothing calls it on a refusal,
+  // timeout or rebind, and a discard or a new visit drops its late result.
   const canChooseWorkspaceSave = Boolean(
     editing && binding?.writer === "session" && error && openWorkspaceEdit && !savePending,
   );
@@ -241,6 +322,12 @@ export function useFileEditing({
     }
     const target = file;
     const name = target.path.split(/[\\/]/).filter(Boolean).pop() ?? target.path;
+    const gen = editGenRef.current;
+    const visitAtStart = visitRef.current;
+    const current = () =>
+      editGenRef.current === gen &&
+      visitRef.current === visitAtStart &&
+      filePathRef.current === target.path;
     openingRef.current = true;
     setOpening(true);
     setError(null);
@@ -248,14 +335,15 @@ export function useFileEditing({
     try {
       opened = await openWorkspaceEdit(target);
     } catch (caught) {
-      setError(fileEditOpenFailureMessage(target.path, caught));
+      if (current()) setError(fileEditOpenFailureMessage(target.path, caught));
       return;
     } finally {
       openingRef.current = false;
       setOpening(false);
     }
-    if (opened.writer !== "workspace" || filePathRef.current !== target.path) return;
-    if (opened.baseContents !== binding.baseContents) {
+    if (!current() || opened.writer !== "workspace") return;
+    const sessionBase = opened.bom ? withoutBom(binding.baseContents) : binding.baseContents;
+    if (opened.baseContents !== sessionBase) {
       setError(
         `Could not switch to saving on disk: ${name} changed on disk since you started editing. Your text is still here.`,
       );
@@ -264,6 +352,7 @@ export function useFileEditing({
     const actionId = createUserActionId();
     actionIdRef.current = actionId;
     setBinding(opened);
+    if (opened.bom) setDraftState((text) => withoutBom(text));
     emitUserAction({
       actionId,
       action: "file.edit",
@@ -278,6 +367,7 @@ export function useFileEditing({
 
   useEffect(() => {
     if (
+      savePending ||
       !editingPath ||
       editingPath !== filePath ||
       (canEdit && file && !file.binary && !file.truncated && saveFile && openEdit)
@@ -286,10 +376,12 @@ export function useFileEditing({
     }
     emit("cancelled", { reason: "editing-unavailable" });
     reset();
-  }, [canEdit, editingPath, emit, file, filePath, openEdit, reset, saveFile]);
+  }, [canEdit, editingPath, emit, file, filePath, openEdit, reset, saveFile, savePending]);
 
   const openError =
     openFailure && openFailure.path === filePath && !editingPath ? openFailure.message : null;
+  const diskChoice =
+    diskOffer && diskOffer.path === filePath && !editingPath ? diskOffer.message : null;
 
   return useMemo(
     () => ({
@@ -300,8 +392,11 @@ export function useFileEditing({
       chooseWorkspaceSave,
       confirmSave,
       confirmingSave,
+      diskChoice,
+      dismissDiskChoice: () => setDiskOffer(null),
       dirty,
       draft,
+      editOnDisk,
       editing,
       error,
       hasPendingEdit: Boolean(editingPath),
@@ -321,8 +416,10 @@ export function useFileEditing({
       chooseWorkspaceSave,
       confirmSave,
       confirmingSave,
+      diskChoice,
       dirty,
       draft,
+      editOnDisk,
       editing,
       error,
       editingPath,
@@ -330,6 +427,7 @@ export function useFileEditing({
       opening,
       requestSave,
       savePending,
+      setDraft,
     ],
   );
 }

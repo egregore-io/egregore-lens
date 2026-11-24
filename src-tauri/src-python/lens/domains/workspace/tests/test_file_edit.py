@@ -121,11 +121,12 @@ def test_earls_case_saves_through_the_real_door_once_with_no_native_session(tmp_
     assert notes.read_bytes() == edited.encode("utf-8")
     assert writes == [len(edited.encode("utf-8"))]
 
-    # The same action id again (double confirmation, transport replay) writes nothing.
+    # The same action id again (double confirmation, transport replay) returns the
+    # original receipt and writes nothing.
     replay = _save(opened["grant_id"], notes, edited, "action-1")
     assert replay["status"] == "saved"
     assert replay["replayed"] is True
-    assert replay["written"] is False
+    assert replay["written"] is True  # the original receipt's outcome
     assert len(writes) == 1
 
     assert _sessions_on_disk() == sessions_before

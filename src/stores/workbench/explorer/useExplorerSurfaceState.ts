@@ -18,7 +18,7 @@ import type {
   ContextScopeSnapshot,
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
-import { runUserAction } from "@/stores/userActions";
+import { runUserAction, surfaceUserActionError } from "@/stores/userActions";
 import {
   resolveScaffoldAssociations,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
@@ -28,7 +28,12 @@ import {
   useExplorerFileOpenRequest,
 } from "./explorerOpenRequests";
 import { collectReadingPaths } from "./explorerReadingPaths";
-import type { FileEditWriter, OpenFileEdit, SaveFileEdit } from "./useFileEditing";
+import {
+  NATIVE_AUTHORITY_UNKNOWN,
+  type FileEditWriter,
+  type OpenFileEdit,
+  type SaveFileEdit,
+} from "./useFileEditing";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 
@@ -167,6 +172,31 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const [fileError, setFileError] = useState<string | null>(null);
   const hydrationRequestedRef = useRef<string | null>(null);
 
+  // "This visit", for the host's edit admission: one id per pane mount and
+  // session. Every Files read sends it, so the host knows which selected paths
+  // this visit opened. The selected path is kept apart from the resolved
+  // preview path, and every new selection moves the file-visit generation that
+  // fences late edit results.
+  const visitIdRef = useRef(newVisitId());
+  const selectedPathsRef = useRef(new Map<string, string>());
+  const fileVisitRef = useRef(0);
+  const [fileVisit, setFileVisit] = useState(0);
+  const nextFileVisit = useCallback(() => {
+    fileVisitRef.current += 1;
+    setFileVisit(fileVisitRef.current);
+  }, []);
+  const readSelected = useCallback(
+    async (selectedPath: string, cwd: string | null) => {
+      const file = await explorer.readFile(selectedPath, {
+        cwd,
+        visitId: visitIdRef.current,
+      });
+      selectedPathsRef.current.set(file.path, selectedPath);
+      return file;
+    },
+    [explorer],
+  );
+
   // A session switch swaps the scaffold underneath this hook. The preview
   // cache is keyed by path alone, so without a reset the previous session's
   // file content would be served on a cache hit in the new session — and the
@@ -177,12 +207,15 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
     hydrationRequestedRef.current = null;
+    visitIdRef.current = newVisitId();
+    selectedPathsRef.current.clear();
+    nextFileVisit();
     setActiveFile(null);
     binding.instanceState.reset();
     setPreviewCache({});
     setFileLoading(false);
     setFileError(null);
-  }, [binding.instanceState, sessionId]);
+  }, [binding.instanceState, nextFileVisit, sessionId]);
   const contextOpenFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {
@@ -225,6 +258,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const openFile = useCallback(
     async (node: FileTreeNode) => {
       if (node.is_dir || !node.path) return;
+      nextFileVisit();
       hydrationRequestedRef.current = node.path;
       binding.instanceState.patch({
         activePath: node.path,
@@ -236,9 +270,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         // View only — browsing a file in the tree must NOT sync it into the
         // model's context. Syncing is the deliberate right-click lever
         // (syncFileToContext). Viewing ≠ syncing.
-        const file = await explorer.readFile(node.path, {
-          cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
-        });
+        const file = await readSelected(
+          node.path,
+          treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+        );
         setActiveFile(file);
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         addOpenPath(binding.instanceState, file.path);
@@ -250,8 +285,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }
     },
     [
-      explorer,
       binding.instanceState,
+      nextFileVisit,
+      readSelected,
       treeResult?.active_directory,
       treeResult?.working_dir,
     ],
@@ -259,6 +295,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const selectOpenFile = useCallback(
     async (path: string) => {
+      nextFileVisit();
       hydrationRequestedRef.current = path;
       binding.instanceState.patch({ activePath: path, newTabOpen: false });
       setFileError(null);
@@ -271,9 +308,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }
       setFileLoading(true);
       try {
-        const file = await explorer.readFile(path, {
-          cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
-        });
+        const file = await readSelected(
+          path,
+          treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+        );
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         setActiveFile(file);
         addOpenPath(binding.instanceState, file.path);
@@ -285,9 +323,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }
     },
     [
-      explorer,
       binding.instanceState,
       fileByPath,
+      nextFileVisit,
+      readSelected,
       treeResult?.active_directory,
       treeResult?.working_dir,
     ],
@@ -340,10 +379,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     let cancelled = false;
     setFileLoading(true);
     setFileError(null);
-    explorer
-      .readFile(activePath, {
-        cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
-      })
+    readSelected(
+      activePath,
+      treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+    )
       .then((file) => {
         if (cancelled) return;
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
@@ -365,9 +404,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     };
   }, [
     activePath,
-    explorer,
     fileByPath,
     newFileTabActive,
+    readSelected,
     sessionChanged,
     treeResult?.active_directory,
     treeResult?.working_dir,
@@ -375,40 +414,42 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const refreshFile = useCallback(
     async (path: string) => {
-      const file = await explorer.readFile(path, {
-        cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
-      });
+      const file = await readSelected(
+        selectedPathsRef.current.get(path) ?? path,
+        treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+      );
       setPreviewCache((current) => ({ ...current, [file.path]: file }));
       if (activePathRef.current === path) setActiveFile(file);
       return file;
     },
-    [explorer, treeResult?.active_directory, treeResult?.working_dir],
+    [readSelected, treeResult?.active_directory, treeResult?.working_dir],
   );
 
-  // The writer an edit started now would use. Only a live file_manager state
-  // proves the pane is bound to a native file_manager: a session id alone, or
-  // a successful `{}` read (what a session with no live agent returns), proves
-  // neither binding nor writability, so those edit through the workspace door.
-  const fileManagerBound =
-    Boolean(sessionId) &&
-    (fileManager.status === "ready" || fileManager.status === "stale") &&
-    isLiveFileManagerState(state);
-  const fileEditWriter: FileEditWriter = fileManagerBound ? "session" : "workspace";
+  // Before Edit, the writer is known only when no session is bound (then it is
+  // the workspace door). With a session, it is decided at Edit by asking the
+  // backend about THIS session: a cached files map, a `{}` read or a session id
+  // proves neither binding nor writability.
+  const fileEditWriter: FileEditWriter | null = sessionId ? null : "workspace";
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
 
-  // The workspace route alone: the exact opened bytes and their grant.
+  // The workspace route alone: the exact bytes of the path the user selected in
+  // this visit, admitted by the host, and their grant.
   const openWorkspaceFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
-      const opened = await explorer.beginWorkspaceFileEdit(file.path);
+      const selectedPath = selectedPathsRef.current.get(file.path) ?? file.path;
+      const visitId = visitIdRef.current;
+      const opened = await explorer.beginWorkspaceFileEdit(selectedPath, visitId);
       if (!opened.editable || !opened.grant_id || opened.text == null) {
         throw new Error(opened.reason ?? "It cannot be edited here.");
       }
       return {
         writer: "workspace",
-        path: file.path,
+        path: selectedPath,
         grantId: opened.grant_id,
         baseContents: opened.text,
+        bom: opened.bom,
+        visitId,
       };
     },
     [explorer],
@@ -417,22 +458,37 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // Chooses the writer when the edit begins; the binding never changes after.
   const openFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
-      if (fileManagerBound && sessionId) {
+      const sessionAtStart = sessionIdRef.current;
+      if (!sessionAtStart) return openWorkspaceFileEdit(file);
+      let native: "bound" | "absent";
+      try {
+        native = await explorer.probeNativeFileManager(sessionAtStart);
+      } catch {
+        throw Object.assign(
+          new Error("Lens could not confirm whether this chat's file manager is running."),
+          { code: NATIVE_AUTHORITY_UNKNOWN },
+        );
+      }
+      if (sessionIdRef.current !== sessionAtStart) {
+        throw new Error("This Files pane changed chats while opening. Press Edit again.");
+      }
+      if (native === "bound") {
         return {
           writer: "session",
           path: file.path,
-          sessionId,
+          sessionId: sessionAtStart,
           baseContents: file.contents,
         };
       }
       return openWorkspaceFileEdit(file);
     },
-    [fileManagerBound, openWorkspaceFileEdit, sessionId],
+    [explorer, openWorkspaceFileEdit],
   );
 
   const saveFile = useCallback<SaveFileEdit>(
     async (binding, contents, actionId) => {
       const path = binding.path;
+      const visitAtStart = fileVisitRef.current;
       if (binding.writer === "session") {
         if (sessionIdRef.current !== binding.sessionId) {
           throw new Error(
@@ -456,7 +512,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
             path,
           ) ?? workspaceReadFromContents(path, contents);
         setPreviewCache((current) => ({ ...current, [saved.path]: saved }));
-        if (activePathRef.current === path) setActiveFile(saved);
+        if (activePathRef.current === path && fileVisitRef.current === visitAtStart) {
+          setActiveFile(saved);
+        }
         return saved;
       }
       // Workspace route: not a PACT edit, version, restore point or context sync.
@@ -465,18 +523,37 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         path,
         content: contents,
         actionId,
+        visitId: binding.visitId ?? null,
       });
-      if (result.status !== "saved") {
+      if (result.status === "refused" || result.status === "failed") {
         throw new Error(result.message ?? "The file was not saved. Your text is still here.");
+      }
+      if (result.status === "uncertain") {
+        // Published, but durability is unknown: say so, and never retry it.
+        surfaceUserActionError(new Error(result.message ?? ""), {
+          action: "file.edit.durability",
+          area: "files",
+          details: { source: "file-viewer", mode: "workspace" },
+          message: () =>
+            result.message ??
+            "The file was replaced, but the system could not confirm it reached the disk.",
+          target: { kind: "file", id: path },
+        });
       }
       let saved: WorkspaceFileReadResult;
       try {
-        saved = await explorer.readFile(path, { cwd: null });
+        saved = await explorer.readFile(path, { cwd: null, visitId: visitIdRef.current });
+        selectedPathsRef.current.set(saved.path, path);
       } catch {
         saved = workspaceReadFromContents(path, contents);
       }
-      setPreviewCache((current) => ({ ...current, [path]: saved }));
-      if (activePathRef.current === path) setActiveFile(saved);
+      // An old read never publishes into another visit.
+      if (fileVisitRef.current === visitAtStart) {
+        setPreviewCache((current) => ({ ...current, [saved.path]: saved }));
+        if (activePathRef.current === saved.path || activePathRef.current === path) {
+          setActiveFile(saved);
+        }
+      }
       return saved;
     },
     [explorer, fileManagerControl],
@@ -580,6 +657,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     canEditFile: true,
     closeOpenFile,
     fileEditWriter,
+    fileVisit,
     openFileEdit,
     openWorkspaceFileEdit,
     fileError,
@@ -608,12 +686,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   };
 }
 
-// A real FileManagerState always carries its `files` map; `{}` is what the
-// state read returns for a session with no live file_manager.
-function isLiveFileManagerState(state: unknown): boolean {
-  if (!state || typeof state !== "object" || Array.isArray(state)) return false;
-  const files = (state as { files?: unknown }).files;
-  return Boolean(files) && typeof files === "object";
+function newVisitId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function normalizeTreeRoot(path: string | null | undefined): string | null {

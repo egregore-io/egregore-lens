@@ -161,6 +161,7 @@ export function ExplorerSurface({
           onRemoveFromContext={removeFileFromContext}
           canEditFile={explorer.canEditFile}
           fileEditWriter={explorer.fileEditWriter}
+          fileVisit={explorer.fileVisit}
           onOpenFileEdit={explorer.openFileEdit}
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onSaveFile={explorer.saveFile}

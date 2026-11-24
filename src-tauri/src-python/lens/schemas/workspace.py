@@ -11,6 +11,9 @@ class ReadWorkspaceFileArgs(BaseModel):
     path: str
     cwd: str | None = None
     max_bytes: int | None = None
+    # Set only by the Files pane: the host records that this visit read this
+    # selected path, which a later workspace edit must show (C30 admission).
+    visit_id: str | None = None
 
 
 class WorkspaceFileReadResult(BaseModel):
@@ -78,15 +81,21 @@ WorkspaceFileEditRefusal = Literal[
     "target_changed",
     "target_missing",
     "replaced",
+    "linked",
     "stale",
+    "text_policy",
+    "too_large",
+    "metadata",
     "unencodable",
     "action_reused",
 ]
 
 
 class BeginWorkspaceFileEditArgs(BaseModel):
+    # The path as the user selected it in Files (not the resolved preview).
     path: str
     cwd: str | None = None
+    visit_id: str | None = None
 
 
 class WorkspaceFileEditBeginResult(BaseModel):
@@ -113,11 +122,16 @@ class SaveWorkspaceFileEditArgs(BaseModel):
     content: str
     action_id: str
     confirmed: bool = False
+    visit_id: str | None = None
 
 
 class WorkspaceFileEditSaveResult(BaseModel):
+    """``refused`` and ``failed`` happen before publication: the file on disk is
+    unchanged. ``uncertain`` happens after it: the new bytes were published but
+    the folder sync failed, so durability is unknown; never retried."""
+
     path: str
-    status: Literal["saved", "refused"]
+    status: Literal["saved", "refused", "failed", "uncertain"]
     refusal: WorkspaceFileEditRefusal | None = None
     message: str | None = None
     written: bool = False

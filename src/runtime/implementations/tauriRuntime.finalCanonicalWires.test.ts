@@ -62,16 +62,17 @@ describe("final runtime canonical wire names", () => {
   });
 
   it("edits a workspace file through the canonical session-independent door", async () => {
-    await beginWorkspaceFileEdit("/notes/notes.md");
+    await beginWorkspaceFileEdit("/notes/notes.md", "visit-1");
     await saveWorkspaceFileEdit({
       grantId: "grant-1",
       path: "/notes/notes.md",
       content: "after",
       actionId: "action-1",
+      visitId: "visit-1",
     });
 
     expect(vi.mocked(invokeBackend).mock.calls).toEqual([
-      ["workspace.begin_file_edit", { path: "/notes/notes.md", cwd: null }],
+      ["workspace.begin_file_edit", { path: "/notes/notes.md", cwd: null, visit_id: "visit-1" }],
       [
         "workspace.save_file_edit",
         {
@@ -80,6 +81,7 @@ describe("final runtime canonical wire names", () => {
           content: "after",
           action_id: "action-1",
           confirmed: true,
+          visit_id: "visit-1",
         },
       ],
     ]);

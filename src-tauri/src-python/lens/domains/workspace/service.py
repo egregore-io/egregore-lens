@@ -72,13 +72,20 @@ class WorkspaceService(CommandService):
         body: ReadWorkspaceFileArgs,
         app_handle: "AppHandle",
     ) -> WorkspaceFileReadResult:
-        """Read a file for the UI preview only.  wire: workspace.read_workspace_file"""
-        return read_workspace_file(
+        """Read a file for the UI preview only.  wire: workspace.read_workspace_file
+
+        With ``visit_id`` (the Files pane only) the host also records that this
+        visit read this selected path: the admission a workspace edit needs.
+        """
+        result = read_workspace_file(
             body.path,
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
         )
+        if body.visit_id:
+            file_edit.record_visit_read(body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD)
+        return result
 
     @register_command
     async def begin_file_edit(
@@ -88,13 +95,24 @@ class WorkspaceService(CommandService):
     ) -> WorkspaceFileEditBeginResult:
         """Open an existing regular file's exact bytes for a session-independent edit.
 
-        Mints the grant ``save_file_edit`` requires. No session, agent or scaffold.
+        Admits only a path the Files pane read in this visit whose target lies
+        inside a folder linked to a project (not read-only), then mints the grant
+        ``save_file_edit`` requires. No session, agent or scaffold.
         wire: workspace.begin_file_edit
         """
+        declined = file_edit.admit_file_edit(
+            body.path,
+            body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+        if declined:
+            return WorkspaceFileEditBeginResult(path=body.path, editable=False, reason=declined)
         return file_edit.begin_file_edit(
             body.path,
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
+            visit_id=body.visit_id,
         )
 
     @register_command
@@ -105,9 +123,11 @@ class WorkspaceService(CommandService):
     ) -> WorkspaceFileEditSaveResult:
         """Write a confirmed edit to the file its grant names: the only workspace writer.
 
-        Refuses a retired grant, another host, a changed, replaced or missing
-        target, or stale bytes; one action id writes at most once. Not a PACT
-        edit, version, restore point or context sync.  wire: workspace.save_file_edit
+        Stages the complete bytes beside the file, keeps its metadata, re-checks
+        the target and version, and publishes with one rename. Refused or failed
+        means the file is unchanged; uncertain means published but not confirmed
+        durable. One action id keeps one receipt. Not a PACT edit, version,
+        restore point or context sync.  wire: workspace.save_file_edit
         """
         return file_edit.save_file_edit(
             grant_id=body.grant_id,
@@ -115,6 +135,7 @@ class WorkspaceService(CommandService):
             content=body.content,
             action_id=body.action_id,
             confirmed=body.confirmed,
+            visit_id=body.visit_id,
             default_cwd=DEFAULT_STARTING_CWD,
         )
 

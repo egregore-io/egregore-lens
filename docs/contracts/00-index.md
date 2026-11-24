@@ -132,7 +132,7 @@ than inferring durable offline state.
 | C27 | Nexus agent context actions | [nexus-agent-context-actions.md](./nexus-agent-context-actions.md) | Earl | lenskeeper | 🟩 ENFORCED | Shared keyboard-accessible context menu; stable-id Rename/Kill/Delete; destructive confirmation, observer/cache cleanup, and bounded daemon-roster reconciliation are gated. |
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Earl | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits (versioned); session-independent workspace saves are not versions; Git remains visually authoritative. |
-| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. The file editor fixes its writer at edit start: a live bound `file_manager` (`edit_exact`, PACT op id) or the session-independent `workspace.begin_file_edit` / `workspace.save_file_edit` door. |
+| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. The file editor fixes its writer at Edit from the backend's answer for the bound session: a live `file_manager` (`edit_exact`, PACT op id), else the session-independent `workspace.begin_file_edit` / `workspace.save_file_edit` door (host-admitted file, staged then renamed after a re-check); unknown authority picks no writer until `Edit on disk`. |
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
@@ -168,6 +168,21 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-24 — C30/C29 workspace file edit, review round (Bob held
+  863165c3): a save stages the complete bytes in the same folder, keeps the
+  mode, owner and extended attributes, syncs, re-checks the target and bytes,
+  and publishes with one rename. Refused or failed outcomes leave the file
+  unchanged; uncertain (published, folder sync failed) is never retried; the
+  rename is not compare-and-set. Multiply linked files and metadata the door
+  cannot keep are declined. Receipts bind grant, path and bytes. The 2 MiB
+  ceiling also bounds the output (with its BOM), and the current file is read
+  whole. The door enforces the promised text policy. The host admits a file only when Files read the
+  selected path in this visit and it lies inside a folder linked to a
+  project (C44), not read-only (narrowest rule, pending Bob's ruling). The
+  writer is decided at Edit from the backend's answer for the bound session;
+  unknown picks none until `Edit on disk`. The edit is locked from Save file
+  to settlement, and late results are fenced by edit generation and visit.
 
 - 2026-11-24 — C30/C29 workspace file edit (Bob's ruling): Files can edit
   and save an existing regular file with no native session and no chat

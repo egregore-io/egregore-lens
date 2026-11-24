@@ -294,11 +294,11 @@ describe("useFileEditing", () => {
   it("moves a refused session draft to the workspace writer only on a fresh explicit choice", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
-    const saveFile = vi.fn(async (binding: FileEditBinding, contents: string) => {
+    const saveFile = vi.fn(async (binding: FileEditBinding, text: string) => {
       if (binding.writer === "session") {
         throw new Error("This edit was started in a chat that is no longer bound to this Files pane.");
       }
-      return { ...file, contents };
+      return { ...file, contents: text };
     });
     const openWorkspaceEdit = openAsWorkspace();
     const { result } = renderHook(() =>
@@ -453,10 +453,10 @@ describe("useFileEditing", () => {
   });
 
   it("compares a BOM file without its BOM when the user chooses to save on disk", async () => {
-    const bomFile = { ...file, contents: "﻿const value = 1;" };
-    const saveFile = vi.fn(async (binding: FileEditBinding, contents: string) => {
+    const bomFile = { ...file, contents: "\uFEFFconst value = 1;" };
+    const saveFile = vi.fn(async (binding: FileEditBinding, text: string) => {
       if (binding.writer === "session") throw new Error("no longer bound");
-      return { ...bomFile, contents };
+      return { ...bomFile, contents: text };
     });
     const openWorkspaceEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
       ...workspaceBinding(target, "const value = 1;"),
@@ -472,7 +472,7 @@ describe("useFileEditing", () => {
       }),
     );
     await begin(result);
-    act(() => result.current.setDraft("﻿const value = 2;"));
+    act(() => result.current.setDraft("\uFEFFconst value = 2;"));
     act(() => result.current.requestSave());
     await confirm(result);
     await act(async () => {

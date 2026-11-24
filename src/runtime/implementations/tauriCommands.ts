@@ -700,6 +700,8 @@ export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
   max_bytes?: number | null,
+  // Files pane only: the host records that this visit read this selected path.
+  visit_id?: string | null,
 ): Promise<WorkspaceFileReadResult> {
   return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
     command: "workspace.read_workspace_file",
@@ -707,6 +709,7 @@ export async function readWorkspaceFile(
       path,
       cwd: cwd ?? null,
       max_bytes: max_bytes ?? null,
+      ...(visit_id ? { visit_id } : {}),
     },
     fallback: () => {
       const params = new URLSearchParams({ path });
@@ -743,13 +746,22 @@ export type WorkspaceFileEditRefusal =
   | "target_changed"
   | "target_missing"
   | "replaced"
+  | "linked"
   | "stale"
+  | "text_policy"
+  | "too_large"
+  | "metadata"
   | "unencodable"
   | "action_reused";
 
+/**
+ * `refused` and `failed` happen before publication: the file on disk is
+ * unchanged. `uncertain` happens after it: the bytes were published but the
+ * folder sync failed. Never retried blindly.
+ */
 export interface WorkspaceFileEditSaveResult {
   path: string;
-  status: "saved" | "refused";
+  status: "saved" | "refused" | "failed" | "uncertain";
   refusal: WorkspaceFileEditRefusal | null;
   message: string | null;
   written: boolean;
@@ -757,12 +769,15 @@ export interface WorkspaceFileEditSaveResult {
   size_bytes: number | null;
 }
 
+/** `path` is the path the user selected in Files, not the resolved preview. */
 export async function beginWorkspaceFileEdit(
   path: string,
+  visitId: string | null,
 ): Promise<WorkspaceFileEditBeginResult> {
   return invokeBackend<WorkspaceFileEditBeginResult>("workspace.begin_file_edit", {
     path,
     cwd: null,
+    visit_id: visitId,
   });
 }
 
@@ -772,6 +787,7 @@ export async function saveWorkspaceFileEdit(input: {
   path: string;
   content: string;
   actionId: string;
+  visitId: string | null;
 }): Promise<WorkspaceFileEditSaveResult> {
   return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_file_edit", {
     grant_id: input.grantId,
@@ -779,6 +795,7 @@ export async function saveWorkspaceFileEdit(input: {
     content: input.content,
     action_id: input.actionId,
     confirmed: true,
+    visit_id: input.visitId,
   });
 }
 

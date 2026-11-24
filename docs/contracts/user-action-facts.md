@@ -41,42 +41,116 @@ background work do not synthesize human intent.
 
 ## File editor application
 
+### Choosing the writer
+
 The writer is chosen once, when edit mode begins, and is never switched by a
-refusal, a timeout or a rebind:
+refusal, a timeout or a rebind. A session id, a cached `file_manager` map or
+a successful `{}` scaffold read proves neither binding nor writability, so
+the choice is made at Edit against the session bound at that moment:
 
-- **Session route.** When the Files pane is bound to a native session whose
-  `file_manager` state is live (a real `FileManagerState`), confirming Save
-  routes one compare-and-set `edit_exact` through that scaffold. The frontend
-  `action_id` becomes the stable PACT filesystem operation id; successful
-  replay cannot execute the write twice. If the pane no longer binds the
-  session the edit began in, Save is refused and the draft is kept.
-- **Workspace route.** Otherwise (no session, a missing or stale session, or
-  a successful `{}` scaffold read) the edit uses the session-independent
-  workspace door. `workspace.begin_file_edit(path)` opens the full bytes of an
-  existing regular file and mints a grant bound to this host, the canonical
-  path, the file identity (device, inode) and the SHA-256 of those bytes.
-  `workspace.save_file_edit(grant_id, path, content, action_id, confirmed)` is
-  the only workspace writer. On the descriptor it writes through it re-checks
-  the grant, the host, the named file's canonical target and identity, and the
-  bytes. It refuses a retired grant, another host, a changed, replaced or
-  missing target, and stale bytes. One `action_id` writes at most once, and a
-  retry whose bytes are already on disk writes nothing. Edit is declined with
-  a reason when bytes outside the edit could not be kept: not UTF-8, binary,
-  mixed line endings, a link, not a regular file, over 2 MiB or read-only. A
-  UTF-8 BOM and the file's single line-ending kind are kept. A workspace save
-  is not a PACT edit, version, restore point or Sync to context. The
-  `workspace.read_workspace_file` preview (it follows links and decodes with
-  `errors="replace"`) is neither a write grant nor an edit baseline.
+- **No session bound.** The workspace route.
+- **A session bound.** Lens asks the backend whether that session has a live
+  `file_manager` now (`scaffolds.list_scaffold_states`, which lists only a
+  live agent's mounted scaffolds). If it does, the session route. If the answer is
+  that it does not, the workspace route. If there is no answer (unavailable
+  or unknown), no writer is chosen: Files says so and offers `Edit on disk`,
+  which the user must press. If the pane rebinds while Edit is deciding, Edit
+  stops and asks to be pressed again.
 
-A session id, or a successful `{}` scaffold read, proves neither binding nor
-writability. A session draft that needs a workspace save keeps its draft. It
-moves only on the user's explicit `Save on disk instead`, which reopens the
-named file through `workspace.begin_file_edit`. The file's exact text must
-still equal the draft's baseline. The choice starts a new attempt and asks
-for a new confirmation.
+**Session route.** Confirming Save routes one compare-and-set `edit_exact`
+through that scaffold. The frontend `action_id` becomes the stable PACT
+filesystem operation id; successful replay cannot execute the write twice.
+If the pane no longer binds the session the edit began in, Save is refused
+and the draft is kept.
+
+**Workspace route.** The session-independent workspace door:
+`workspace.begin_file_edit(path, visit_id)` and
+`workspace.save_file_edit(grant_id, path, content, action_id, confirmed, visit_id)`.
+A workspace save is not a PACT edit, version, restore point or Sync to
+context.
+
+### Where the host admits a file
+
+Files has no path authority of its own: its path bar opens any absolute
+path, and `workspace.read_workspace_file` follows links and decodes with
+`errors="replace"`, so its preview is neither a write grant nor an edit
+baseline. The host admits a file for a workspace edit only when both hold:
+
+1. **Opened in Files in this visit.** Every Files read sends the pane's
+   visit id (one per pane mount and bound session), and the host records the
+   path as the user selected it. `begin_file_edit` must name a path read in
+   that visit. Files keeps the selected path apart from the resolved preview
+   path and begins on the selected one, so a link opened in Files is still
+   declined.
+2. **Inside a folder linked to a project.** The target must lie inside a
+   C44 workspace resource (a `repo` or `folder` linked to a project), and the
+   most specific covering link must not be read-only.
+
+This is the narrowest rule that reuses an existing authority; it is pending
+Bob's ruling. It means a file outside every linked folder (for example in
+`~/Downloads`) cannot be edited until its folder is linked to a project.
+
+### Begin
+
+`begin_file_edit` opens an existing regular file with one link only. It
+declines, with a reason, a link, a non-regular file, a file with other hard
+links, a file over 2 MiB, a read-only file, one whose owner, group or
+extended attributes the door cannot keep, one whose folder is not writable,
+and bytes it could not keep exactly: binary, not UTF-8, or mixed line endings. The
+grant binds this host, the selected path and its canonical target, the file
+identity (device, inode), the SHA-256 of the full bytes, the BOM, the
+line-ending kind and the visit.
+
+### Save
+
+`save_file_edit` is the only workspace writer:
+
+1. It checks the request against the grant: the same visit, host, selected
+   path and canonical target, text the door promised to keep (no NUL, no
+   second BOM, the file's own line-ending kind, valid UTF-8), and a result of
+   at most 2 MiB including the BOM.
+2. It reads the whole current file (never a bounded prefix; a larger file is
+   stale) and checks its identity, link count and bytes against the grant.
+3. It stages the complete new bytes in a private file in the same folder
+   (the same filesystem), copies the mode, owner and group, and extended
+   attributes, keeps the access time, and syncs it.
+4. It re-checks the named path, identity, link count and bytes.
+5. It publishes with one rename over the target, then syncs the folder.
+
+Outcomes: `refused` or `failed` happen before the rename, so the file on disk
+is unchanged and the message says so. `uncertain` means the rename
+happened but the folder sync failed. The new bytes are in place, but
+durability is unknown; Files ends the edit with that warning and nothing
+retries it. `saved` means published and synced.
+
+The rename is not compare-and-set. If another program writes the file
+between the final check and the rename, that write is replaced. The window is
+the time between step 4 and step 5. The Lens process lock does not exclude other
+editors.
+
+Each `action_id` keeps the receipt of the request that published (or found
+its exact bytes already on disk). The same request again (same grant, path
+and text) returns that receipt, marked `replayed`. Any other request with the
+same `action_id` is refused (`action_reused`). A retry after a lost reply uses
+a new `action_id` and writes nothing when its bytes are already on disk.
+
+### Lifecycle and fencing
 
 Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling
 emits `cancelled`. Both routes emit `started` followed by exactly one of
 `succeeded` or `failed`, with `details.mode` naming the route (`session` or
 `workspace`). The workspace route carries no session identity. A refusal or a
 disk-content conflict blocks the mutation, keeps the draft and emits `failed`.
+
+From Save file until the save settles, the edit is locked: the editor is
+read-only, and Discard, a new Edit, and a version-view toggle cannot cancel it.
+Every begin, discard and completed save moves the edit generation, and every
+new selection of a file moves the visit. A late open, refusal, success or
+writer-choice result from an older generation or visit is dropped and never
+publishes into another edit.
+
+A session draft that needs a workspace save keeps its draft. It moves only on
+the user's explicit `Save on disk instead`, which reopens the named file
+through `workspace.begin_file_edit`. The file's exact text (its BOM compared
+apart) must still equal the draft's baseline. The choice starts a new attempt
+and asks for a new confirmation.

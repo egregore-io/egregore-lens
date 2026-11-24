@@ -3,7 +3,7 @@ import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-r
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
-import { IconButton, Skeleton } from "@/ui/design/primitives";
+import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import {
   ContextMenu,
@@ -82,6 +82,7 @@ export function FileViewer({
   onOpenFileVersions,
   canEditFile = false,
   fileEditWriter = "workspace",
+  fileVisit,
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
   onSaveFile,
@@ -122,8 +123,13 @@ export function FileViewer({
   onPrefetchFileVersions?: (path: string) => void;
   onOpenFileVersions?: (path: string) => void;
   canEditFile?: boolean;
-  /** The writer an edit started now would use; the edit keeps it once begun. */
-  fileEditWriter?: FileEditWriter;
+  /**
+   * The writer an edit started now would use, when it is known before Edit
+   * (`workspace` with no session bound); null when Edit decides it.
+   */
+  fileEditWriter?: FileEditWriter | null;
+  /** Moves on every new visit of a file; fences late edit results. */
+  fileVisit?: number;
   onOpenFileEdit?: OpenFileEdit;
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
@@ -149,7 +155,10 @@ export function FileViewer({
     openEdit: onOpenFileEdit,
     openWorkspaceEdit: onOpenWorkspaceFileEdit,
     saveFile: onSaveFile,
+    visit: fileVisit,
   });
+  // Locked from Save file until the save settles.
+  const editorWritable = fileEditing.editing && !fileEditing.savePending;
 
   // Comments on lines of the code view: the same file threads as the
   // rendered Markdown margin, on the current file only (never a past version).
@@ -290,9 +299,9 @@ export function FileViewer({
             >
               <CodeMirrorViewer
                 contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-                editable={fileEditing.editing}
-                onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
-                onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+                editable={editorWritable}
+                onChange={editorWritable ? fileEditing.setDraft : undefined}
+                onSave={editorWritable ? fileEditing.requestSave : undefined}
                 path={displayedFile.path}
                 {...codeLineComments}
               />
@@ -309,9 +318,9 @@ export function FileViewer({
           >
             <CodeMirrorViewer
               contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-              editable={fileEditing.editing}
-              onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
-              onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+              editable={editorWritable}
+              onChange={editorWritable ? fileEditing.setDraft : undefined}
+              onSave={editorWritable ? fileEditing.requestSave : undefined}
               path={displayedFile.path}
               {...codeLineComments}
             />
@@ -406,9 +415,9 @@ export function FileViewer({
                         ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
                       : fileEditing.openError
                         ? fileEditing.openError
-                      : fileEditWriter === "session"
-                        ? "Edit file (saves through this chat's file manager)"
-                        : "Edit file (saves to the file on disk)"
+                      : fileEditWriter === "workspace"
+                        ? "Edit file (saves to the file on disk)"
+                        : "Edit file"
                 }
                 type="button"
                 variant="ghost"
@@ -432,6 +441,27 @@ export function FileViewer({
           onCancelRestore={onCancelVersionRestore}
           onConfirmRestore={onConfirmVersionRestore}
         />
+      ) : null}
+      {!fileEditing.editing && fileEditing.diskChoice && file ? (
+        <div className="file-edit-bar" role="status">
+          <div className="file-edit-label">
+            <Pencil aria-hidden="true" size={13} />
+            <span>{fileEditing.diskChoice}</span>
+          </div>
+          <div className="file-edit-actions">
+            <Button onClick={fileEditing.dismissDiskChoice} size="xs" variant="ghost">
+              Not now
+            </Button>
+            <Button
+              onClick={() => void fileEditing.editOnDisk()}
+              size="xs"
+              title={`Edit ${fileName(file.path)} and save it straight to disk, without the chat`}
+              variant="primary"
+            >
+              Edit on disk
+            </Button>
+          </div>
+        </div>
       ) : null}
       {fileEditing.editing && file ? (
         <FileEditBar

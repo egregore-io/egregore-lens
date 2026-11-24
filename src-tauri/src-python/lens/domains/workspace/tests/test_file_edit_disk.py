@@ -223,7 +223,7 @@ def test_a_grown_file_is_never_judged_by_its_prefix(tmp_path, monkeypatch):
     [
         (b"a\r\nb\r\n", "a\nb\n"),  # CRLF file, LF draft
         (b"a\nb\n", "a\r\nb\n"),  # mixed draft
-        (BOM + b"a\n", "﻿a\n"),  # a second byte-order mark
+        (BOM + b"a\n", "\ufeffa\n"),  # a second byte-order mark
         (b"a\n", "a\x00\n"),  # binary content in a text file
     ],
 )

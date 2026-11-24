@@ -17,6 +17,7 @@ export function useExplorerPortImpl(): ExplorerPort {
           path,
           options.cwd ?? null,
           options.maxBytes ?? null,
+          options.visitId ?? null,
         ),
       listFileVersions: (sessionId, path, options = {}) =>
         runtime.sessions.listFileVersions(sessionId, path, options),
@@ -28,8 +29,16 @@ export function useExplorerPortImpl(): ExplorerPort {
         runtime.sessions.applyFileRestore(sessionId, candidateId, true),
       readWorkspaceTree: (path, options = {}) =>
         runtime.workspace.readTree(path, options),
-      beginWorkspaceFileEdit: (path) => runtime.workspace.beginFileEdit(path),
+      beginWorkspaceFileEdit: (path, visitId) =>
+        runtime.workspace.beginFileEdit(path, visitId),
       saveWorkspaceFileEdit: (input) => runtime.workspace.saveFileEdit(input),
+      probeNativeFileManager: async (sessionId) => {
+        // Records exist only for a live agent's mounted scaffolds.
+        const states = await runtime.scaffolds.listStates(sessionId);
+        return states.scaffolds.some((record) => record.scaffold_key === "file_manager")
+          ? "bound"
+          : "absent";
+      },
     }),
     [currentSessionId, runtime],
   );

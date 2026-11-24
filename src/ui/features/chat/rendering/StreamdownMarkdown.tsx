@@ -71,7 +71,8 @@ export default function StreamdownMarkdown({
   // per registry change; paths are linked first, so their links are kept.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
   const markdownContent = useMemo(
-    () => linkifyReferences(linkifyBareLocalFilePaths(content)),
+    // Chat keeps a path inside a code span literal (a ticket there still links).
+    () => linkifyReferences(linkifyBareLocalFilePaths(content), { pathsInCode: false }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [content, kindsRevision],
   );

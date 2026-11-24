@@ -219,7 +219,12 @@ function linkProse(text: string): string {
   return out + text.slice(at);
 }
 
-function linkLine(line: string): string {
+export type LinkifyOptions = {
+  /** A code span that is exactly a file path becomes a link (documents); chat keeps it literal. */
+  pathsInCode?: boolean;
+};
+
+function linkLine(line: string, options: LinkifyOptions): string {
   let out = "";
   let at = 0;
   PROTECTED.lastIndex = 0;
@@ -227,7 +232,8 @@ function linkLine(line: string): string {
     const start = match.index ?? 0;
     out += linkProse(line.slice(at, start));
     const ticks = match[1];
-    const ref = ticks ? referenceFor(match[2].trim()) : null;
+    let ref = ticks ? referenceFor(match[2].trim()) : null;
+    if (ref?.kind === "path" && options.pathsInCode === false) ref = null;
     // A code span that is exactly one reference becomes that link, still code.
     out += ref ? `[${match[0]}](${escapeDestination(hrefForReference(ref))})` : match[0];
     at = start + match[0].length;
@@ -244,8 +250,9 @@ const LINKED_MAX = 5000;
  * code spans that are exactly one reference. Fenced code, existing links,
  * autolinks and inline HTML are left as written.
  */
-export function linkifyReferences(markdown: string): string {
-  const cached = linked.get(markdown);
+export function linkifyReferences(markdown: string, options: LinkifyOptions = {}): string {
+  const key = options.pathsInCode === false ? `\u0000${markdown}` : markdown;
+  const cached = linked.get(key);
   if (cached && cached.revision === revision) return cached.markdown;
   let inFence = false;
   const result = markdown
@@ -256,10 +263,10 @@ export function linkifyReferences(markdown: string): string {
         inFence = !inFence;
         return part;
       }
-      return inFence ? part : linkLine(part);
+      return inFence ? part : linkLine(part, options);
     })
     .join("");
   if (linked.size >= LINKED_MAX) linked.delete(linked.keys().next().value!);
-  linked.set(markdown, { revision, markdown: result });
+  linked.set(key, { revision, markdown: result });
   return result;
 }

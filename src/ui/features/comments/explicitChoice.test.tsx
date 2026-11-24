@@ -398,7 +398,7 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     await screen.findByRole("textbox", {name:"Comment on TH-1"});
     fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
     fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"not authorised after recovery"}});
-    fireEvent.click(await sendButton("Send to ray"));
+    fireEvent.click(await sendButton("Add ray to thread and send")); // adapted locator only (ruling 1): a first send that adds ray says so
     await waitFor(()=>expect(reached).toBe(true));
     backend.comments.refuse("fixture refusal"); act(()=>backend.comments.notify(th.id,"recipient_removed"));
     await waitFor(()=>expect(screen.queryByRole("textbox",{name:"First comment of a new comment thread"})).toBeNull());
@@ -485,7 +485,8 @@ describe("the zero-membership default is said to be durable", () => {
     const host = delivery({ projectManagerLinkId: RAY.linkId });
     panel(host);
     await reply("TH-1", "First ask");
-    const button = await sendButton("Send to ray");
+    // Adapted (ruling 1): the add is on the visible action, not only its hover text.
+    const button = await sendButton("Add ray to thread and send");
     expect(button.getAttribute("title") ?? "").toContain("ray will receive later comments on this thread");
   });
 });

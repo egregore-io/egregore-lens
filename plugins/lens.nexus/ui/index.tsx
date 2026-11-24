@@ -163,6 +163,13 @@ const plugin: LensPlugin = {
             ctx.fail("Open task", error);
           }
         },
+        (decisionRef, threadRef) => {
+          try {
+            ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef, threadRef });
+          } catch (error) {
+            ctx.fail("Open decision", error);
+          }
+        },
       ),
     );
     // The core tool-chip envelope (send side) has no plugin access — it

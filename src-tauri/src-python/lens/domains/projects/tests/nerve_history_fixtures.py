@@ -569,6 +569,30 @@ def crash_after(runner: Any, subcommand: str) -> InterceptingRunner:
     return InterceptingRunner(runner, after=after)
 
 
+def crash_before(runner: Any, subcommand: str) -> InterceptingRunner:
+    """The process dies right before the named git step would run (once)."""
+    fired: list[bool] = []
+
+    def before(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand and not fired:
+            fired.append(True)
+            raise SimulatedCrash(f"died before {subcommand}")
+
+    return InterceptingRunner(runner, before=before)
+
+
+def lost_result_after(runner: Any, subcommand: str, exc_factory: Callable[[], BaseException]) -> InterceptingRunner:
+    """The named step ran and succeeded, but its result is lost: an error is raised instead (once)."""
+    fired: list[bool] = []
+
+    def after(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand and not fired:
+            fired.append(True)
+            raise exc_factory()
+
+    return InterceptingRunner(runner, after=after)
+
+
 def switch_before(runner: Any, home: Path, subcommand: str, branch: str = "other") -> InterceptingRunner:
     """A person switches to a new branch at the same tip just before the named step."""
     fired: list[bool] = []
@@ -732,3 +756,128 @@ def out_of_bounds_history(home: Path) -> tuple[str, str]:
     big_commit = home_git(home, "commit-tree", tree, "-p", link_commit, "-m", "a page grew too large")
     home_git(home, "update-ref", BRANCH_REF, big_commit, link_commit)
     return link_commit, big_commit
+
+
+# --- a paused publisher in a second process (Bob's hold at 2fc128fe, point 1) ---------
+
+_PAUSED_CHILD = r'''
+import json, os, sys, time
+from pathlib import Path
+
+mode, home, rel, text, action_id, pause_at, signals = sys.argv[1:8]
+home, signals = Path(home), Path(signals)
+
+
+def pause() -> None:
+    (signals / "paused").write_text(str(os.getpid()))
+    deadline = time.monotonic() + 30
+    while not (signals / "resume").exists():
+        if time.monotonic() > deadline:
+            sys.exit(3)
+        time.sleep(0.02)
+
+
+if mode == "dummy":
+    pause()
+    print(json.dumps({"state": "dummy"}))
+    sys.exit(0)
+
+import lens.domains.projects.nerve_history as nh
+
+where, sub = pause_at.split(":", 1)
+
+
+class Pausing:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def run(self, subcommand, *args, **kwargs):
+        if where == "before" and subcommand == sub:
+            pause()
+        out = self.inner.run(subcommand, *args, **kwargs)
+        if where == "after" and subcommand == sub:
+            pause()
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+runner = Pausing(nh.GitRunner(home))
+base = nh.save_base(home, rel, runner=runner)
+(home / rel).write_text(text, encoding="utf-8")
+outcome = nh.capture_save(
+    home, rel, text.encode("utf-8"), action_id=action_id, saved_at_ms=1795500000000,
+    writer=nh.Writer("local_user"), base=base, runner=runner,
+)
+print(json.dumps({"state": outcome.state, "commit": outcome.commit, "reason": outcome.reason}))
+'''
+
+
+@dataclass
+class PausedPublisher:
+    process: subprocess.Popen
+    signals: Path
+
+    def wait_paused(self, timeout: float = 20.0) -> None:
+        """Returns once the child is paused; re-raises the child's missing-door error as ours."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        while not (self.signals / "paused").exists():
+            code = self.process.poll()
+            if code is not None:
+                _out, err = self.process.communicate()
+                text = err.decode("utf-8", "replace")
+                if "ModuleNotFoundError" in text and "nerve_history" in text:
+                    raise ModuleNotFoundError(
+                        "No module named 'lens.domains.projects.nerve_history'",
+                        name="lens.domains.projects.nerve_history",
+                    )
+                raise RuntimeError(f"paused publisher exited {code}: {text[-2000:]}")
+            if time.monotonic() > deadline:
+                self.process.kill()
+                raise RuntimeError("paused publisher never paused")
+            time.sleep(0.02)
+
+    def resume(self) -> dict[str, Any]:
+        (self.signals / "resume").write_text("go")
+        out, err = self.process.communicate(timeout=30)
+        if self.process.returncode != 0:
+            raise RuntimeError(err.decode("utf-8", "replace")[-2000:])
+        return json.loads(out.decode("utf-8").strip().splitlines()[-1])
+
+
+def start_paused_publisher(
+    home: Path,
+    work: Path,
+    *,
+    rel: str = "plans/a.md",
+    text: str = "# saved by a paused publisher\n",
+    action_id: str = "act-paused",
+    pause_at: str = "before:update-ref",
+    mode: str = "door",
+) -> PausedPublisher:
+    """A second Python process that saves a page and pauses at the named point.
+
+    mode "door" runs the real door; mode "dummy" only exercises the pause and
+    resume signals (the fixture's self-test).
+    """
+    import sys
+
+    work.mkdir(parents=True, exist_ok=True)
+    script = work / "paused_publisher.py"
+    script.write_text(_PAUSED_CHILD, encoding="utf-8")
+    signals = work / "signals"
+    signals.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    process = subprocess.Popen(
+        [sys.executable, "-B", str(script), mode, str(home), rel, text, action_id, pause_at, str(signals)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=str(work),
+    )
+    return PausedPublisher(process=process, signals=signals)

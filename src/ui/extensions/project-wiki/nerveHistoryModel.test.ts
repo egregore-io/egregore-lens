@@ -13,7 +13,7 @@ type BylineState =
   | { state: "not_enrolled"; savedAt: number }
   | { state: "partial"; savedAt: number; reason: string }
   | { state: "unknown"; savedAt: number; reason: string }
-  | { state: "superseded"; savedAt: number; reason: string }
+  | { state: "not_queued"; savedAt: number; reason: string }
   | { state: "held"; savedAt: number; reason: string };
 
 type EntryInput = {
@@ -70,7 +70,7 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
       { state: "not_enrolled", savedAt: AT },
       { state: "partial", savedAt: AT, reason: "git's index still holds the earlier version" },
       { state: "unknown", savedAt: AT, reason: "the evidence cannot decide" },
-      { state: "superseded", savedAt: AT, reason: "a newer version reached history first" },
+      { state: "not_queued", savedAt: AT, reason: "history could not be queued" },
       { state: "held", savedAt: AT, reason: "saved while branch other was checked out" },
     ] as BylineState[]) {
       expect(model.historyByline(state).text).not.toMatch(/^updated /);

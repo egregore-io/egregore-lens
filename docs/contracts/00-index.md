@@ -169,6 +169,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C30 workspace file edit, sixth pass (Bob held 063e5c3c, UI
+  only): a retired owner's unsaved text is pane-local kept text (original
+  file name, Copy and Discard, no editor, no Save) whatever the pane shows,
+  and never blocks a new Edit; a new Edit moves it to the kept list. An
+  earlier owner's disk offer and open error are retired on owner change. A
+  pending close no longer removes a tab the user explicitly reopened during
+  its await. The public TS refusal union matches the Python codes (tested).
+
 - 2026-11-24 — C30 workspace file edit, fifth pass (Bob held 8a87220c): a
   staging close error stops the save before the rename (discard, failed,
   written false, zero renames); cleanup survives a failing close on every

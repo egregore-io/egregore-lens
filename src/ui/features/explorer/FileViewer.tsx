@@ -407,7 +407,6 @@ export function FileViewer({
                   !onSaveFile ||
                   !onOpenFileEdit ||
                   fileEditing.opening ||
-                  fileEditing.staleDraft ||
                   (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
                 }
                 onClick={beginEditing}
@@ -416,8 +415,6 @@ export function FileViewer({
                     ? "Editing is not available here"
                     : file.binary || file.truncated
                       ? "Only complete text files can be edited"
-                      : fileEditing.staleDraft
-                        ? "Copy or discard the kept text first"
                       : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
                         ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
                       : fileEditing.openError
@@ -449,19 +446,21 @@ export function FileViewer({
           onConfirmRestore={onConfirmVersionRestore}
         />
       ) : null}
-      {fileEditing.staleDraft && file ? (
-        <div className="file-edit-bar" role="status">
+      {/* Pane-local: an earlier visit's unsaved text stays recoverable whatever
+          file (or none) is shown now. It has no editor and no Save. */}
+      {fileEditing.retiredDrafts.map((kept) => (
+        <div className="file-edit-bar" data-retired-draft={kept.path} key={kept.id} role="status">
           <div className="file-edit-label">
             <Pencil aria-hidden="true" size={13} />
             <span>
-              Unsaved text from an earlier visit of {fileName(file.path)} (another chat or pane) is
-              kept. It cannot be saved from here.
+              Unsaved text for {kept.name} from an earlier visit (another chat or pane) is kept.
+              It cannot be saved from here.
             </span>
           </div>
           <div className="file-edit-actions">
             <Button
               aria-label="Discard kept text"
-              onClick={() => fileEditing.cancel("stale-discarded")}
+              onClick={() => fileEditing.discardRetired(kept.id)}
               size="xs"
               variant="ghost"
             >
@@ -469,7 +468,7 @@ export function FileViewer({
             </Button>
             <Button
               aria-label="Copy kept text"
-              onClick={() => void navigator.clipboard?.writeText(fileEditing.draft)}
+              onClick={() => void navigator.clipboard?.writeText(kept.text)}
               size="xs"
               variant="primary"
             >
@@ -477,7 +476,7 @@ export function FileViewer({
             </Button>
           </div>
         </div>
-      ) : null}
+      ))}
       {!fileEditing.editing && fileEditing.diskChoice && file ? (
         <div className="file-edit-bar" role="status">
           <div className="file-edit-label">

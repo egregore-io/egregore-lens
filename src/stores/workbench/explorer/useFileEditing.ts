@@ -71,6 +71,13 @@ function isNativeAuthorityUnknown(error: unknown): error is Error {
   );
 }
 
+/** Unsaved text of an edit whose pane visit ended: kept for Copy or Discard only. */
+export type RetiredDraft = { id: string; path: string; name: string; text: string };
+
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
 function withoutBom(text: string): string {
   return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
@@ -106,8 +113,15 @@ export function useFileEditing({
   const [savePending, setSavePending] = useState(false);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [openFailure, setOpenFailure] = useState<{ path: string; message: string } | null>(null);
-  const [diskOffer, setDiskOffer] = useState<{ path: string; message: string } | null>(null);
+  const [openFailure, setOpenFailure] = useState<
+    { path: string; message: string; owner: string | null } | null
+  >(null);
+  const [diskOffer, setDiskOffer] = useState<
+    { path: string; message: string; owner: string | null } | null
+  >(null);
+  // Pane-local: unsaved text of edits retired by an owner change, kept whatever
+  // file (or none) the pane shows, until the user copies or discards it.
+  const [keptDrafts, setKeptDrafts] = useState<RetiredDraft[]>([]);
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
@@ -126,7 +140,11 @@ export function useFileEditing({
   const staleRef = useRef(stale);
   staleRef.current = stale;
   const editing = Boolean(editingPath && editingPath === filePath && binding && canEdit && !stale);
-  const staleDraft = Boolean(editingPath && editingPath === filePath && binding && stale);
+  // A retired edit never blocks: it is not a pending edit of this owner.
+  const staleDraft = Boolean(editingPath && binding && stale);
+  const staleDirty = staleDraft && draft !== baseContents;
+  const ownerRef = useRef(owner ?? null);
+  ownerRef.current = owner ?? null;
   const dirty = editing && draft !== baseContents;
 
   // Unmounting retires every pending open, save outcome and writer choice.
@@ -181,9 +199,24 @@ export function useFileEditing({
         !opener ||
         openingRef.current ||
         savePendingRef.current ||
-        editingPath
+        (editingPath && !staleRef.current)
       ) {
         return;
+      }
+      if (editingPath && staleRef.current) {
+        // A retired edit sits beside a new one: its text moves to the kept
+        // list (never lost) and its attempt ends.
+        if (draft !== baseContents) {
+          const kept: RetiredDraft = {
+            id: createUserActionId(),
+            path: editingPath,
+            name: fileNameOf(editingPath),
+            text: draft,
+          };
+          setKeptDrafts((current) => [...current, kept]);
+        }
+        emit("cancelled", { reason: "owner-retired" });
+        reset();
       }
       const target = file;
       const gen = ++editGenRef.current;
@@ -205,7 +238,7 @@ export function useFileEditing({
         }
         if (isNativeAuthorityUnknown(caught) && origin === "edit" && openWorkspaceEdit) {
           // No writer is chosen silently: the user may choose the disk writer.
-          setDiskOffer({ path: target.path, message: caught.message });
+          setDiskOffer({ path: target.path, message: caught.message, owner: ownerRef.current });
           return;
         }
         const message = fileEditOpenFailureMessage(target.path, caught);
@@ -216,7 +249,7 @@ export function useFileEditing({
           message: () => message,
           target: { kind: "file", id: target.path },
         });
-        setOpenFailure({ path: target.path, message });
+        setOpenFailure({ path: target.path, message, owner: ownerRef.current });
         return;
       } finally {
         openingRef.current = false;
@@ -252,7 +285,7 @@ export function useFileEditing({
         },
       });
     },
-    [canEdit, editingPath, file, openWorkspaceEdit, saveFile],
+    [baseContents, canEdit, draft, editingPath, emit, file, openWorkspaceEdit, reset, saveFile],
   );
 
   const begin = useCallback(() => startEdit(openEdit, "edit"), [openEdit, startEdit]);
@@ -433,6 +466,7 @@ export function useFileEditing({
   useEffect(() => {
     if (
       savePending ||
+      stale || // a retired edit's text is kept whatever this owner's file shows
       !editingPath ||
       editingPath !== filePath ||
       (file && !file.binary && !file.truncated && saveFile && openEdit)
@@ -441,12 +475,48 @@ export function useFileEditing({
     }
     emit("cancelled", { reason: "editing-unavailable" });
     reset();
-  }, [editingPath, emit, file, filePath, openEdit, reset, saveFile, savePending]);
+  }, [editingPath, emit, file, filePath, openEdit, reset, saveFile, savePending, stale]);
 
+  // An earlier owner's actionable choices never carry over: retire them.
+  useEffect(() => {
+    setDiskOffer((offer) => (offer && offer.owner !== (owner ?? null) ? null : offer));
+    setOpenFailure((failure) => (failure && failure.owner !== (owner ?? null) ? null : failure));
+  }, [owner]);
+
+  const pendingHere = Boolean(editingPath) && !stale;
   const openError =
-    openFailure && openFailure.path === filePath && !editingPath ? openFailure.message : null;
+    openFailure &&
+    openFailure.owner === (owner ?? null) &&
+    openFailure.path === filePath &&
+    !pendingHere
+      ? openFailure.message
+      : null;
   const diskChoice =
-    diskOffer && diskOffer.path === filePath && !editingPath ? diskOffer.message : null;
+    diskOffer && diskOffer.owner === (owner ?? null) && diskOffer.path === filePath && !pendingHere
+      ? diskOffer.message
+      : null;
+
+  const retiredDrafts = useMemo<RetiredDraft[]>(
+    () => [
+      ...(staleDirty && editingPath
+        ? [{ id: "current", path: editingPath, name: fileNameOf(editingPath), text: draft }]
+        : []),
+      ...keptDrafts,
+    ],
+    [draft, editingPath, keptDrafts, staleDirty],
+  );
+  const discardRetired = useCallback(
+    (id: string) => {
+      if (id === "current") {
+        if (!staleRef.current) return;
+        emit("cancelled", { reason: "retired-discarded" });
+        reset();
+        return;
+      }
+      setKeptDrafts((current) => current.filter((kept) => kept.id !== id));
+    },
+    [emit, reset],
+  );
 
   return useMemo(
     () => ({
@@ -464,11 +534,13 @@ export function useFileEditing({
       editOnDisk,
       editing,
       error,
-      hasPendingEdit: Boolean(editingPath),
+      hasPendingEdit: pendingHere,
       openError,
+      retiredDrafts,
+      discardRetired,
       staleDraft,
       opening,
-      pendingPath: editingPath,
+      pendingPath: pendingHere ? editingPath : null,
       requestSave,
       savePending,
       setDraft,
@@ -491,7 +563,10 @@ export function useFileEditing({
       editingPath,
       openError,
       opening,
+      pendingHere,
       requestSave,
+      retiredDrafts,
+      discardRetired,
       savePending,
       setDraft,
       staleDraft,

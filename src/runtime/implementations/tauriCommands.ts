@@ -740,19 +740,26 @@ export interface WorkspaceFileEditBeginResult {
   bom: boolean;
 }
 
-export type WorkspaceFileEditRefusal =
-  | "retired"
-  | "other_host"
-  | "target_changed"
-  | "target_missing"
-  | "replaced"
-  | "linked"
-  | "stale"
-  | "text_policy"
-  | "too_large"
-  | "metadata"
-  | "unencodable"
-  | "action_reused";
+/** Every refusal code the Python door can return (checked against its schema by a test). */
+export const WORKSPACE_FILE_EDIT_REFUSALS = [
+  "retired",
+  "not_admitted",
+  "policy_unavailable",
+  "read_only",
+  "other_host",
+  "target_changed",
+  "target_missing",
+  "replaced",
+  "linked",
+  "stale",
+  "text_policy",
+  "too_large",
+  "metadata",
+  "unencodable",
+  "action_reused",
+] as const;
+
+export type WorkspaceFileEditRefusal = (typeof WORKSPACE_FILE_EDIT_REFUSALS)[number];
 
 /**
  * `refused` and `failed` happen before publication: the file on disk is

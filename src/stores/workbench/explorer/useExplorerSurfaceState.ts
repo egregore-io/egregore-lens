@@ -186,6 +186,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileVisitRef.current += 1;
     setFileVisit(fileVisitRef.current);
   }, []);
+  // The visit at which each path was last explicitly opened or selected. A
+  // close that started earlier must not remove a path the user reopened since.
+  const pathOpenedAtRef = useRef(new Map<string, number>());
   // Reads for a file visit. The selected-path record and every publication of
   // the result belong to that visit only: a read that returns after the user
   // moved on changes nothing.
@@ -273,6 +276,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       if (node.is_dir || !node.path) return;
       nextFileVisit();
       const visit = fileVisitRef.current;
+      pathOpenedAtRef.current.set(node.path, visit);
       hydrationRequestedRef.current = node.path;
       binding.instanceState.patch({
         activePath: node.path,
@@ -314,6 +318,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     async (path: string) => {
       nextFileVisit();
       const visit = fileVisitRef.current;
+      pathOpenedAtRef.current.set(path, visit);
       hydrationRequestedRef.current = path;
       binding.instanceState.patch({ activePath: path, newTabOpen: false });
       setFileError(null);
@@ -673,7 +678,12 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         // After the await: a rebound or unmounted pane is someone else's now.
         // Touch nothing: not its tabs, cache, selection or visit.
         if (!paneAliveRef.current || visitIdRef.current !== paneAtStart) return;
+        // The user reopened this path while the close was pending: that newer
+        // open owns its tab, cache and selection. (Merely selecting another
+        // file does not protect it; the ordinary close goes on.)
+        if ((pathOpenedAtRef.current.get(path) ?? -1) > visitAtStart) return;
       }
+      pathOpenedAtRef.current.delete(path);
       const currentPaths = openPathsRef.current;
       const closingIndex = currentPaths.indexOf(path);
       const nextPaths = currentPaths.filter((openPath) => openPath !== path);

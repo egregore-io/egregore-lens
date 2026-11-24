@@ -238,16 +238,29 @@ UI work binds to one live selection and one edit attempt:
 - A close that awaits the file manager touches nothing after the await if the
   pane rebound or unmounted meanwhile: not the tabs, cache, selection or
   visit. In the same pane it replaces the selection only if no other
-  selection happened during the await.
+  selection happened during the await. If the user explicitly reopened the
+  same path during the await, the newer open owns its tab, cache and
+  selection, and the old close leaves them. Merely selecting another file
+  does not protect it, so an ordinary close goes on.
 - Context sync and remove failures toast only while the same pane is mounted
   and bound to the same session.
 - A draft, its grant and its writer belong to the pane visit (pane mount and
   bound session) they were made in. Under another pane visit, for example the
-  same path reopened after a session rebind, the binding is stale. Its text is
-  kept and offered to copy or discard, but it is not shown as the editor, not
-  editable, and never dispatched. The explorer also refuses a stale binding
-  before any port call. The same owner (for example a version view and back
-  to Current) keeps editing as before.
+  same path reopened after a session rebind, the binding is retired. Its
+  unsaved text stays recoverable pane-locally, whatever the pane shows now
+  (no file, another path, a truncated or unreadable preview). It appears with
+  its original file name and Copy and Discard, but no editor and no Save. It
+  is never dispatched, and the explorer refuses a retired binding before any
+  port call.
+- A retired draft sits beside new work and does not block it. A new Edit
+  (of any file, the same path included) moves the retired text to the
+  pane's kept list, never losing it, and ends its attempt `cancelled`. The
+  text stays until the user discards it.
+- An earlier owner's actionable choices (an `Edit on disk` offer, an open
+  error) are retired on owner change; the new owner's Edit selects its own
+  writer. Its recoverable text is kept; its choices are not.
+- The same owner (for example a version view and back to Current) keeps
+  editing as before.
 - Every begin, discard, completed save and unmount moves the edit
   generation, and every new selection moves the visit. A late open,
   refusal, error, success or writer-choice result from an older generation or

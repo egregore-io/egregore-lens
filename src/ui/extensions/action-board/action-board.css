@@ -896,6 +896,22 @@
     align-items: stretch;
   }
 
+  /* A trailing control (Add column) beside the scrolling columns, always in view. */
+  .lens-board-columns-row {
+    display: flex;
+    align-items: flex-start;
+    min-inline-size: 0;
+  }
+
+  .lens-board-columns-row > .lens-board-columns-frame {
+    flex: 1 1 auto;
+  }
+
+  .lens-board-columns-trailing {
+    flex: 0 0 auto;
+    min-inline-size: 0;
+  }
+
   .lens-board-column {
     container: board-column / inline-size;
     flex: 0 0 var(--board-column-basis);
@@ -1071,6 +1087,12 @@
     flex-direction: column;
     gap: var(--lens-space-2);
     width: 11rem;
+  }
+
+  /* The name field takes the form's width, never more. */
+  .lens-board-column-add-form .lens-input {
+    inline-size: 100%;
+    min-inline-size: 0;
   }
 
   .lens-board-column-kinds {

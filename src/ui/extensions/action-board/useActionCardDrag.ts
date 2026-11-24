@@ -41,6 +41,16 @@ export function useActionCardDrag(
   function columnProps(status: ActionStatus) {
     return {
       "data-drag-over": target === status,
+      // Both dragenter and dragover are accepted: when an element under the
+      // pointer changes (an empty column opening as the target puts another
+      // one there), Chromium decides whether a drop is allowed from that
+      // dragenter alone, so a quick release right after it must find it
+      // accepted.
+      onDragEnter(event: DragEvent<HTMLElement>) {
+        if (!draggedId) return;
+        event.preventDefault();
+        setTarget(status);
+      },
       onDragOver(event: DragEvent<HTMLElement>) {
         if (!draggedId) return;
         event.preventDefault();
@@ -49,6 +59,13 @@ export function useActionCardDrag(
       },
       onDragLeave(event: DragEvent<HTMLElement>) {
         if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        // Chromium gives a dragleave no relatedTarget, and an empty column
+        // that opens as the drop target puts another element under the
+        // pointer: a leave whose pointer is still inside the column's own box
+        // is a move within it, not a leave (closing it there collapsed the
+        // column again and the drop never came).
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom) return;
         setTarget((current) => current === status ? null : current);
       },
       onDrop(event: DragEvent<HTMLElement>) {

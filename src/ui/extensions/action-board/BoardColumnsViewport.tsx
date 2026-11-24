@@ -146,7 +146,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
     };
   }, [pages.length]);
 
-  return (
+  const frame = (
     <div className="lens-board-columns-frame" data-overflow={overflow}>
       <div ref={ref} className={`lens-board-columns-viewport ${className}`} data-pages={pages.length}
         tabIndex={0} role="region" aria-label="Status columns">
@@ -184,9 +184,20 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
               );
             });
           })}
-          {trailing}
         </div>
       </div>
+    </div>
+  );
+  if (!trailing) return frame;
+  // The trailing control (a project board's Add column) sits BESIDE the
+  // scrolling columns, never inside them: the columns fill the viewport
+  // exactly and it snaps to page starts, so anything after the last column
+  // lay past the visible edge and could not be scrolled to (live check
+  // 2026-11-24). Its open form takes its width from the columns.
+  return (
+    <div className="lens-board-columns-row">
+      {frame}
+      <div className="lens-board-columns-trailing">{trailing}</div>
     </div>
   );
 }

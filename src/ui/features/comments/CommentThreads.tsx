@@ -102,8 +102,13 @@ export type CommentThreadsProps = {
    * read of what it is about): a reason refuses, keeping the draft.
    */
   checkBeforeNew?: () => Promise<string | null>;
-  /** The panel was opened to write a new comment: its composer opens at once. */
-  startNewThread?: boolean;
+  /**
+   * The action that opened the panel, a new object per action: `create` opens
+   * the new-thread composer at once (also beside existing threads, and again
+   * after a Cancel); otherwise it closes it so text goes to the opened
+   * thread. Drafts are kept either way.
+   */
+  composeRequest?: { create: boolean } | null;
 };
 
 // undefined while initial reads are pending, [] for Save only.
@@ -146,7 +151,7 @@ function CommentThreadsPanel({
   scope,
   newThreadBlocked = null,
   checkBeforeNew,
-  startNewThread = false,
+  composeRequest = null,
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -202,10 +207,12 @@ function CommentThreadsPanel({
   const replyThread = selectedId || requestedThread
     ? visibleThreads.find((entry) => entry.thread.id === selectedId)
     : visibleThreads.find((entry) => entry.thread.state === "open");
-  // Opened to write a new comment: its composer opens at once, also beside existing threads.
+  // Each fresh action decides the new-thread composer (see `composeRequest`).
   useEffect(() => {
-    if (startNewThread) setComposingNew(local);
-  }, [local, startNewThread]);
+    if (!composeRequest) return;
+    if (composeRequest.create) setComposingNew(local);
+    else setComposingNew((current) => (current === local ? null : current));
+  }, [composeRequest, local]);
   const showNewComposer =
     canWrite &&
     (composingNew === local || (state.phase === "ready" && !state.loadError && visibleThreads.length === 0));

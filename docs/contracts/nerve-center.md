@@ -1,13 +1,10 @@
 # Nerve Center: local document history (Story 1)
 
-Status: ⚪ DRAFT, proposed as C45 for review. Bob held ratification at
-562f0085 and at 2fc128fe; he accepted the smaller promise of e051ac72 (PM
-direction: where Lens cannot prove something, it reports `pending` or
-`unknown` and does nothing automatic) and held it for corrections only,
-which this revision makes: stopping without mutation whenever nothing is
-proved. No
-implementation exists; the fixtures and expected-fail tests listed in
-"Required fixtures" come first.
+Status: 🟦 RATIFIED by Bob on 2026-11-24 at 737477d4 as the contract and
+fixture baseline, not a working feature. (Earlier holds: 562f0085,
+2fc128fe, e051ac72, 234b95f0.) No implementation exists at ratification;
+later slices implement it one reviewed pin at a time, starting with the
+read-only pre-enrollment inventory.
 Owner: Projects (trisha). Reviewer: Bob. Date: 2026-11-24.
 Registry: [00-index.md](./00-index.md) (row C45, reserved by this proposal).
 Plan: `/home/user/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`

@@ -82,57 +82,90 @@ baseline. The host admits a file for a workspace edit only when both hold:
    that visit. Files keeps the selected path apart from the resolved preview
    path and begins on the selected one, so a link opened in Files is still
    declined.
-2. **Inside a folder linked to a project.** The target must lie inside a
-   C44 workspace resource (a `repo` or `folder` linked to a project), and the
-   most specific covering link must not be read-only.
+2. **Inside a folder currently linked to a project, writable.** The target
+   must lie inside a C44 workspace resource (a `repo` or `folder` linked to a
+   project). The most specific covering links decide, and every one of them
+   must be writable. When several projects link the same folder and any of
+   those links is read-only, editing is denied, whatever the row order: Files
+   names no project.
 
-This is the narrowest rule that reuses an existing authority; it is pending
-Bob's ruling. It means a file outside every linked folder (for example in
-`~/Downloads`) cannot be edited until its folder is linked to a project.
+This is the linked-folder first slice Bob ruled on. A file outside every
+linked folder (for example in `~/Downloads`) stays readable, and Edit says
+why disk editing is unavailable. Lens never links a folder by itself.
+
+### The rule
+
+Every condition Begin (with the host's admission before it) checks is
+re-evaluated against current state at publication, under the same lock as
+the rename, or the save is refused. Nothing checked once at Begin is trusted
+later. The conditions:
+
+1. the grant exists and belongs to this visit;
+2. this host;
+3. the admission: an exact Files read of the selected path in this visit,
+   inside a currently linked folder whose most specific links are all
+   writable;
+4. the named path is the selected path, is not a link, and resolves to the
+   granted target;
+5. a regular file with one link and the granted identity (device, inode);
+6. the whole file is at most 2 MiB and holds the granted bytes;
+7. the file is writable;
+8. its owner and group can be kept, its extended attributes can be read and
+   kept (a failure to read them fails closed), and its folder is writable;
+9. after staging: its mode, owner, group and change time are what they were
+   when the bytes were staged, so a later permission or ACL change is never
+   overwritten with old metadata.
+
+The Python lock serialises Lens's own saves; it does not exclude other
+programs (see the rename below).
 
 ### Begin
 
 `begin_file_edit` opens an existing regular file with one link only. It
 declines, with a reason, a link, a non-regular file, a file with other hard
 links, a file over 2 MiB, a read-only file, one whose owner, group or
-extended attributes the door cannot keep, one whose folder is not writable,
-and bytes it could not keep exactly: binary, not UTF-8, or mixed line endings. The
-grant binds this host, the selected path and its canonical target, the file
-identity (device, inode), the SHA-256 of the full bytes, the BOM, the
-line-ending kind and the visit.
+extended attributes the door cannot read or keep, one whose folder is not
+writable, and bytes it could not keep exactly: binary, not UTF-8, or mixed
+line endings. The grant binds this host, the selected path and its canonical
+target, the file identity (device, inode), the SHA-256 of the full bytes, the
+BOM, the line-ending kind, the visit and whether the host admitted it.
 
 ### Save
 
 `save_file_edit` is the only workspace writer:
 
-1. It checks the request against the grant: the same visit, host, selected
-   path and canonical target, text the door promised to keep (no NUL, no
-   second BOM, the file's own line-ending kind, valid UTF-8), and a result of
-   at most 2 MiB including the BOM.
-2. It reads the whole current file (never a bounded prefix; a larger file is
-   stale) and checks its identity, link count and bytes against the grant.
-3. It stages the complete new bytes in a private file in the same folder
-   (the same filesystem), copies the mode, owner and group, and extended
-   attributes, keeps the access time, and syncs it.
-4. It re-checks the named path, identity, link count and bytes.
+1. It checks the request against the grant and the text the door promised to
+   keep (no NUL, no second BOM, the file's own line-ending kind, valid UTF-8)
+   and a result of at most 2 MiB including the BOM.
+2. It evaluates the conditions above against the current file, reading it
+   whole (never a bounded prefix; a larger file is stale).
+3. It stages the complete new bytes in a private file with a short name
+   (`.lens-save-` plus a random suffix) in the same folder, so on the same
+   filesystem and valid for any valid target name. It copies the file's current mode, owner and group and extended
+   attributes, keeps the access time, and syncs it. From this moment until
+   the rename or its removal the staging file is owned: every exit, including
+   an I/O error in any later check, removes it and returns `failed`.
+4. It evaluates every condition again (the rule), including condition 9.
 5. It publishes with one rename over the target, then syncs the folder.
 
 Outcomes: `refused` or `failed` happen before the rename, so the file on disk
 is unchanged and the message says so. `uncertain` means the rename
 happened but the folder sync failed. The new bytes are in place, but
-durability is unknown; Files ends the edit with that warning and nothing
-retries it. `saved` means published and synced.
+durability is unknown. `saved` means published and synced.
+
+A later request whose bytes are already in place (a retry after a lost reply,
+with a new `action_id`) never renames again. It reports `saved` only if a new
+sync of the file and its folder succeeds; otherwise `uncertain`. Matching
+bytes prove presence, not durability.
 
 The rename is not compare-and-set. If another program writes the file
-between the final check and the rename, that write is replaced. The window is
-the time between step 4 and step 5. The Lens process lock does not exclude other
-editors.
+between the final check (step 4) and the rename (step 5), that write is replaced.
+The Lens process lock does not exclude other editors.
 
 Each `action_id` keeps the receipt of the request that published (or found
 its exact bytes already on disk). The same request again (same grant, path
 and text) returns that receipt, marked `replayed`. Any other request with the
-same `action_id` is refused (`action_reused`). A retry after a lost reply uses
-a new `action_id` and writes nothing when its bytes are already on disk.
+same `action_id` is refused (`action_reused`).
 
 ### Lifecycle and fencing
 
@@ -141,16 +174,34 @@ emits `cancelled`. Both routes emit `started` followed by exactly one of
 `succeeded` or `failed`, with `details.mode` naming the route (`session` or
 `workspace`). The workspace route carries no session identity. A refusal or a
 disk-content conflict blocks the mutation, keeps the draft and emits `failed`.
+An `uncertain` save ends the edit with a warning. It emits `succeeded` with
+`details.status: "durability-unknown"`, and nothing retries it.
 
-From Save file until the save settles, the edit is locked: the editor is
-read-only, and Discard, a new Edit, and a version-view toggle cannot cancel it.
-Every begin, discard and completed save moves the edit generation, and every
-new selection of a file moves the visit. A late open, refusal, success or
-writer-choice result from an older generation or visit is dropped and never
-publishes into another edit.
+UI work binds to one live selection and one edit attempt:
+
+- Edit binds only the file of the live selection. While another selection is
+  loading, Edit is unavailable, and the previous file is never bound.
+- Reads publish their file, preview cache, selected-path record and inline
+  error only into the selection (visit) that asked for them. A read that
+  returns after the user moved on changes nothing, and neither does a
+  follow-up read after a save.
+- Every begin, discard, completed save and unmount moves the edit
+  generation, and every new selection moves the visit. A late open,
+  refusal, error, success or writer-choice result from an older generation or
+  visit is dropped. A write already dispatched still finishes, but only as its
+  own action: its facts complete, and nothing of it reaches the UI.
+- From Save file until the save settles, the edit is locked: the editor is
+  read-only, and typing, Discard, a new Edit and a version-view toggle cannot
+  change or cancel it.
+- While a historical version is shown, the edit is suspended, not
+  discarded. A refused or failed save keeps its draft and its message for
+  Current.
 
 A session draft that needs a workspace save keeps its draft. It moves only on
 the user's explicit `Save on disk instead`, which reopens the named file
 through `workspace.begin_file_edit`. The file's exact text (its BOM compared
 apart) must still equal the draft's baseline. The choice starts a new attempt
-and asks for a new confirmation.
+and asks for a new confirmation. While that choice is opening, no save can be
+confirmed (`Save file` and `Save on disk instead` are disabled, and a
+confirmation dispatches nothing). One writer choice or one save is in flight
+at a time.

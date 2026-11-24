@@ -101,6 +101,13 @@ function fileResult(path: string): WorkspaceFileReadResult {
   } as WorkspaceFileReadResult;
 }
 
+// Edit binds only the file of the live selection: show it first, as Files does.
+async function show(current: () => { selectOpenFile: (path: string) => Promise<void> }, path: string) {
+  await act(async () => {
+    await current().selectOpenFile(path);
+  });
+}
+
 function createFilesStateHarness(surfaceId: string): {
   contract: SurfaceInstanceStateContract;
 } {
@@ -465,6 +472,7 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.fileEditWriter).toBeNull();
 
     let binding: Awaited<ReturnType<typeof result.current.openFileEdit>> | undefined;
+    await show(() => result.current, "/notes/notes.md");
     await act(async () => {
       binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
     });
@@ -500,6 +508,7 @@ describe("useExplorerSurfaceState", () => {
     const { result } = renderExplorerHook();
     expect(result.current.sessionId).toBeNull();
     let binding: Awaited<ReturnType<typeof result.current.openFileEdit>> | undefined;
+    await show(() => result.current, "/notes/notes.md");
     await act(async () => {
       binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
     });
@@ -524,6 +533,7 @@ describe("useExplorerSurfaceState", () => {
       bom: false,
     });
     const { result } = renderExplorerHook();
+    await show(() => result.current, "/notes/mixed.txt");
     await expect(
       result.current.openFileEdit(fileResult("/notes/mixed.txt")),
     ).rejects.toThrow("mixes line endings");
@@ -547,6 +557,7 @@ describe("useExplorerSurfaceState", () => {
       },
       contextScopeSnapshot: {},
     });
+    await show(() => result.current, "/notes/notes.md");
     const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
 
     await expect(
@@ -568,6 +579,7 @@ describe("useExplorerSurfaceState", () => {
       },
       contextScopeSnapshot: {},
     });
+    await show(() => result.current, "/notes/notes.md");
     const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
 
     await expect(
@@ -601,6 +613,7 @@ describe("useExplorerSurfaceState", () => {
       { initialProps: { sessionId: "session-1" } },
     );
     expect(view.result.current.fileEditWriter).toBeNull();
+    await show(() => view.result.current, "/repo/value.ts");
     const binding = await view.result.current.openFileEdit(fileResult("/repo/value.ts"));
     expect(binding).toMatchObject({ writer: "session", sessionId: "session-1" });
 
@@ -624,6 +637,7 @@ describe("useExplorerSurfaceState", () => {
       },
       contextScopeSnapshot: {},
     });
+    await show(() => result.current, "/notes/notes.md");
     const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
     expect(mockProbeNativeFileManager).toHaveBeenCalledWith("session-1");
     expect(binding.writer).toBe("workspace");
@@ -639,6 +653,7 @@ describe("useExplorerSurfaceState", () => {
       },
       contextScopeSnapshot: {},
     });
+    await show(() => result.current, "/notes/notes.md");
     const unknown = await result.current
       .openFileEdit(fileResult("/notes/notes.md"))
       .then(() => null, (error: unknown) => error as { code?: string });
@@ -692,6 +707,7 @@ describe("useExplorerSurfaceState", () => {
       size_bytes: 5,
     });
     const { result } = renderExplorerHook();
+    await show(() => result.current, "/notes/notes.md");
     const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
     let saved: (WorkspaceFileReadResult & { durability?: string }) | undefined;
     await act(async () => {
@@ -741,6 +757,7 @@ describe("useExplorerSurfaceState", () => {
     });
     expect(result.current.canEditFile).toBe(true);
     expect(result.current.fileEditWriter).toBeNull();
+    await show(() => result.current, "/repo/value.ts");
     const binding = await result.current.openFileEdit({
       ...fileResult("/repo/value.ts"),
       contents: "before",
@@ -789,6 +806,7 @@ describe("useExplorerSurfaceState", () => {
       contextScopeSnapshot: {},
     });
 
+    await show(() => result.current, "/repo/value.ts");
     const binding = await result.current.openFileEdit({
       ...fileResult("/repo/value.ts"),
       contents: "before",

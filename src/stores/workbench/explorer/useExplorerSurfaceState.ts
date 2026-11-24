@@ -185,13 +185,16 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileVisitRef.current += 1;
     setFileVisit(fileVisitRef.current);
   }, []);
+  // Reads for a file visit. The selected-path record and every publication of
+  // the result belong to that visit only: a read that returns after the user
+  // moved on changes nothing.
   const readSelected = useCallback(
-    async (selectedPath: string, cwd: string | null) => {
+    async (selectedPath: string, cwd: string | null, visit = fileVisitRef.current) => {
       const file = await explorer.readFile(selectedPath, {
         cwd,
         visitId: visitIdRef.current,
       });
-      selectedPathsRef.current.set(file.path, selectedPath);
+      if (fileVisitRef.current === visit) selectedPathsRef.current.set(file.path, selectedPath);
       return file;
     },
     [explorer],
@@ -259,6 +262,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     async (node: FileTreeNode) => {
       if (node.is_dir || !node.path) return;
       nextFileVisit();
+      const visit = fileVisitRef.current;
       hydrationRequestedRef.current = node.path;
       binding.instanceState.patch({
         activePath: node.path,
@@ -273,15 +277,18 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         const file = await readSelected(
           node.path,
           treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+          visit,
         );
+        if (fileVisitRef.current !== visit) return;
         setActiveFile(file);
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         addOpenPath(binding.instanceState, file.path);
       } catch (error) {
+        if (fileVisitRef.current !== visit) return;
         setActiveFile(null);
         setFileError(formatExplorerError(error));
       } finally {
-        setFileLoading(false);
+        if (fileVisitRef.current === visit) setFileLoading(false);
       }
     },
     [
@@ -296,6 +303,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const selectOpenFile = useCallback(
     async (path: string) => {
       nextFileVisit();
+      const visit = fileVisitRef.current;
       hydrationRequestedRef.current = path;
       binding.instanceState.patch({ activePath: path, newTabOpen: false });
       setFileError(null);
@@ -311,15 +319,18 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         const file = await readSelected(
           path,
           treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+          visit,
         );
+        if (fileVisitRef.current !== visit) return;
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         setActiveFile(file);
         addOpenPath(binding.instanceState, file.path);
       } catch (error) {
+        if (fileVisitRef.current !== visit) return;
         setActiveFile(null);
         setFileError(formatExplorerError(error));
       } finally {
-        setFileLoading(false);
+        if (fileVisitRef.current === visit) setFileLoading(false);
       }
     },
     [
@@ -414,12 +425,16 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const refreshFile = useCallback(
     async (path: string) => {
+      const visit = fileVisitRef.current;
       const file = await readSelected(
         selectedPathsRef.current.get(path) ?? path,
         treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+        visit,
       );
-      setPreviewCache((current) => ({ ...current, [file.path]: file }));
-      if (activePathRef.current === path) setActiveFile(file);
+      if (fileVisitRef.current === visit) {
+        setPreviewCache((current) => ({ ...current, [file.path]: file }));
+        if (activePathRef.current === path) setActiveFile(file);
+      }
       return file;
     },
     [readSelected, treeResult?.active_directory, treeResult?.working_dir],
@@ -435,8 +450,22 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   // The workspace route alone: the exact bytes of the path the user selected in
   // this visit, admitted by the host, and their grant.
+  // Edit binds only the file of the one live selection: never a file whose
+  // pane has already moved to another (still loading) selection.
+  const fileLoadingRef = useRef(fileLoading);
+  fileLoadingRef.current = fileLoading;
+  const assertLiveSelection = useCallback((file: WorkspaceFileReadResult) => {
+    const active = activePathRef.current;
+    const live =
+      !fileLoadingRef.current &&
+      active !== null &&
+      (active === file.path || selectedPathsRef.current.get(file.path) === active);
+    if (!live) throw new Error("This file is no longer the one shown. Press Edit again.");
+  }, []);
+
   const openWorkspaceFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
+      assertLiveSelection(file);
       const selectedPath = selectedPathsRef.current.get(file.path) ?? file.path;
       const visitId = visitIdRef.current;
       const opened = await explorer.beginWorkspaceFileEdit(selectedPath, visitId);
@@ -452,12 +481,13 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         visitId,
       };
     },
-    [explorer],
+    [assertLiveSelection, explorer],
   );
 
   // Chooses the writer when the edit begins; the binding never changes after.
   const openFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
+      assertLiveSelection(file);
       const sessionAtStart = sessionIdRef.current;
       if (!sessionAtStart) return openWorkspaceFileEdit(file);
       let native: "bound" | "absent";
@@ -482,7 +512,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }
       return openWorkspaceFileEdit(file);
     },
-    [explorer, openWorkspaceFileEdit],
+    [assertLiveSelection, explorer, openWorkspaceFileEdit],
   );
 
   const saveFile = useCallback<SaveFileEdit>(
@@ -543,7 +573,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       let saved: WorkspaceFileReadResult;
       try {
         saved = await explorer.readFile(path, { cwd: null, visitId: visitIdRef.current });
-        selectedPathsRef.current.set(saved.path, path);
+        if (fileVisitRef.current === visitAtStart) selectedPathsRef.current.set(saved.path, path);
       } catch {
         saved = workspaceReadFromContents(path, contents);
       }
@@ -554,7 +584,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           setActiveFile(saved);
         }
       }
-      return saved;
+      return result.status === "uncertain" ? { ...saved, durability: "unknown" } : saved;
     },
     [explorer, fileManagerControl],
   );
@@ -653,8 +683,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   return {
     activeFile,
     activePath,
-    // A missing or stale session never hides the workspace edit.
-    canEditFile: true,
+    // A missing or stale session never hides the workspace edit; a selection
+    // still loading never offers the previous file.
+    canEditFile: !fileLoading,
     closeOpenFile,
     fileEditWriter,
     fileVisit,

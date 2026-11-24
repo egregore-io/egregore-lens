@@ -471,6 +471,7 @@ export function FileViewer({
           fileName={fileName(file.path)}
           savePending={fileEditing.savePending}
           writer={fileEditing.writer}
+          busy={fileEditing.opening}
           onChooseWorkspaceSave={
             fileEditing.canChooseWorkspaceSave
               ? () => void fileEditing.chooseWorkspaceSave()

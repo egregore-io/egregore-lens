@@ -55,11 +55,13 @@ checkpoint record id.
    one exact-content `edit`, which is a version this recovery surface can show.
    Otherwise the save goes through the session-independent workspace door,
    only for a file the host admitted (opened in Files in this visit, inside a
-   folder linked to a project), published by one rename after a re-check.
+   folder currently linked to a project, writable), published by one rename
+   after every Begin condition is checked again against current state.
    That save needs no session and is not a PACT edit, version or restore point,
    so it adds nothing to `File versions…`. When the backend cannot say whether
    a `file_manager` is live, no writer is chosen until the user presses
-   `Edit on disk`.
+   `Edit on disk`. Showing a version suspends an edit; it never discards the
+   draft.
 8. No Pactree branch, checkpoint, or merge terminology is shown in the default
    Files surface.
 

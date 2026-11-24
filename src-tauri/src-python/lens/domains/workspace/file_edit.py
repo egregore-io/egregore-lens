@@ -3,28 +3,40 @@
 The workspace route of the C30 file editor. It needs no native session, agent
 or scaffold, and it is not a PACT edit, version, restore point or context sync.
 
+The rule. Every condition ``begin_file_edit`` (and the host's admission before
+it) checks is evaluated again against current state at publication, under the
+same lock as the rename, or the save is refused. Nothing checked once at Begin
+is trusted later. The conditions are listed in C30 and in
+``_publication_refusal``.
+
 Admission. Files has no path authority of its own (its path bar opens any
 absolute path), so the host admits a file for editing only when the Files
 pane read that exact selected path in this visit (``record_visit_read``) and
-its target lies inside a folder linked to a project (a C44 workspace resource)
-whose trust is not read-only. The selected path stays distinct from the
-resolved preview, so a link is still declined.
+its target lies inside a folder currently linked to a project (a C44 workspace
+resource) whose most specific links are all writable. When several projects
+link the same folder and any of them is read-only, editing is denied, in any
+row order: no project is distinguished in Files. The selected path stays
+distinct from the resolved preview, so a link is still declined.
 
 Begin. ``begin_file_edit`` opens the exact bytes of an existing, singly
-linked regular file whose owner, mode and extended attributes the door can
-keep, and mints a grant bound to this host, the selected and canonical path,
-the file identity (device, inode), the SHA-256 of the full bytes, its BOM and
-its line-ending kind.
+linked, writable regular file whose owner, group and extended attributes the
+door can read and keep, and mints a grant bound to this host, the selected and
+canonical path, the file identity (device, inode), the SHA-256 of the full
+bytes, its BOM and its line-ending kind.
 
 Save. ``save_file_edit`` is the only writer. It checks the request against the
-grant and the promised text policy, re-reads the whole current file (never a
-bounded prefix), stages the complete new bytes in a private file in the same
-folder (same filesystem), copies mode, owner and extended attributes, syncs
-it, re-checks the target and version, then publishes with one rename and syncs
-the folder. A failure before the rename leaves the original byte-identical
-and says so. A failure after it is reported as uncertain and never retried.
-The rename is not compare-and-set: a write by another program between the
-final check and the rename is replaced (stated in C30).
+grant and the promised text policy, re-evaluates the conditions, stages the
+complete new bytes in a private file with a short name in the same folder
+(same filesystem), copies the current mode, owner and group and extended
+attributes, syncs it, re-evaluates the conditions again (including that the
+file's metadata did not change since staging), then publishes with one rename
+and syncs the folder. The staging file is owned until the rename or its
+removal on every exit. A failure before the rename leaves the original
+byte-identical and says so. After the rename, a failed folder sync is
+reported as uncertain; a later request finding the same bytes reports saved
+only if a new file and folder sync succeeds, never by a matching read alone,
+and never renames again. The rename is not compare-and-set: a write by another
+program between the final check and the rename is replaced (stated in C30).
 
 Receipts. Each action id keeps the receipt of the request that published (or
 found its bytes already on disk). The same request again returns that
@@ -33,6 +45,7 @@ receipt; any other request with the same id is refused.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import socket
@@ -54,6 +67,7 @@ from lens.schemas import (
 # It bounds the opened file, the current file at save, and the bytes written.
 MAX_EDIT_BYTES = 2 * 1024 * 1024
 _UTF8_BOM = b"\xef\xbb\xbf"
+_STAGING_PREFIX = ".lens-save-"  # short: a 240-byte file name must still save
 _MAX_GRANTS = 256
 _MAX_LEDGER = 1024
 _MAX_VISITS = 64
@@ -65,6 +79,7 @@ _READ_ONLY_TRUST = {"read-only", "readonly", "untrusted"}
 # Extended attributes the door can copy onto the staged file as the owner.
 _KEEPABLE_XATTR_PREFIXES = ("user.",)
 _KEEPABLE_XATTR_NAMES = {"system.posix_acl_access"}
+_NO_XATTR_SUPPORT = {errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}
 _KEEP = "Your text is still here."
 
 
@@ -80,6 +95,8 @@ class _Grant:
     bom: bool
     line_ending: str
     visit_id: str | None
+    # The host admitted this file before Begin; admission is re-checked at publication.
+    admitted: bool = False
     # The identity and bytes this grant published, once it has.
     published: tuple[int, int, str] | None = None
 
@@ -97,8 +114,13 @@ class _State:
     visits: "OrderedDict[str, set[str]]" = field(default_factory=OrderedDict)
 
 
-_lock = threading.Lock()
+# Re-entrant: the admission re-check at publication runs under the save's lock.
+_lock = threading.RLock()
 _state = _State()
+
+
+class _MetadataNotKept(Exception):
+    """The target's mode, owner, group or extended attributes cannot be read or kept."""
 
 
 def reset_for_tests() -> None:
@@ -145,7 +167,7 @@ def record_visit_read(visit_id: str, raw_path: str, cwd: str | None = None, defa
 
 
 def linked_workspace_roots() -> list[tuple[str, str]]:
-    """(canonical folder, trust) for every folder or repo linked to a project (C44)."""
+    """(canonical folder, trust) for every folder or repo currently linked to a project (C44)."""
     from lens.domains.projects.folders import _is_workspace_row
     from lens.stores.scaffold_cache import _connect_ui_cache_db
 
@@ -163,6 +185,36 @@ def linked_workspace_roots() -> list[tuple[str, str]]:
     ]
 
 
+def _link_reason(canonical: str) -> str | None:
+    """Why the current project links do not let this file be edited, or None.
+
+    The most specific covering links decide. When several (one folder linked by
+    several projects) disagree, editing is denied: Files names no project.
+    """
+    covering = [
+        (root, trust.strip().lower())
+        for root, trust in linked_workspace_roots()
+        if canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
+    ]
+    if not covering:
+        return "It is not inside a folder linked to a project. Link its folder to a project to edit it here."
+    deepest = max(len(root) for root, _ in covering)
+    trusts = {trust for root, trust in covering if len(root) == deepest}
+    if trusts & _READ_ONLY_TRUST:
+        if len(trusts) > 1:
+            return "Its folder is linked by more than one project, and one of those links is read-only."
+        return "Its linked folder is read-only."
+    return None
+
+
+def _admission_reason(selected: str, visit_id: str | None) -> str | None:
+    with _lock:
+        seen = bool(visit_id) and selected in _state.visits.get(str(visit_id), ())
+    if not seen:
+        return "Open it in Files first, then press Edit."
+    return _link_reason(os.path.realpath(selected))
+
+
 def admit_file_edit(
     raw_path: str,
     visit_id: str | None,
@@ -171,22 +223,7 @@ def admit_file_edit(
     default_cwd: str | None = None,
 ) -> str | None:
     """Why the host does not admit this selected path for editing, or None."""
-    selected = _absolute(raw_path, cwd, default_cwd)
-    with _lock:
-        seen = bool(visit_id) and selected in _state.visits.get(str(visit_id), ())
-    if not seen:
-        return "Open it in Files first, then press Edit."
-    canonical = os.path.realpath(selected)
-    covering: tuple[str, str] | None = None
-    for root, trust in linked_workspace_roots():
-        inside = canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
-        if inside and (covering is None or len(root) > len(covering[0])):
-            covering = (root, trust)
-    if covering is None:
-        return "It is not inside a folder linked to a project. Link its folder to a project to edit it here."
-    if covering[1].strip().lower() in _READ_ONLY_TRUST:
-        return "Its linked folder is read-only."
-    return None
+    return _admission_reason(_absolute(raw_path, cwd, default_cwd), visit_id)
 
 
 # --- bytes, text and metadata --------------------------------------------------
@@ -222,10 +259,15 @@ def _line_ending(text: str) -> str:
 
 
 def _xattr_names(target: int | str) -> list[str]:
+    """The target's extended attribute names. Fails closed: only a filesystem
+    without attribute support counts as none."""
     try:
-        return list(os.listxattr(target)) if isinstance(target, int) else list(os.listxattr(target, follow_symlinks=False))
-    except OSError:
-        return []  # no extended attributes on this filesystem
+        # A path here is always the canonical target, already checked not to be a link.
+        return list(os.listxattr(target))
+    except OSError as error:
+        if error.errno in _NO_XATTR_SUPPORT:
+            return []
+        raise _MetadataNotKept(f"its extended attributes could not be read ({error.strerror or error})") from error
 
 
 def _unkeepable_xattrs(names: list[str]) -> list[str]:
@@ -271,6 +313,20 @@ def _sync_directory(folder: str) -> None:
         os.close(fd)
 
 
+def _confirm_durable(path: str) -> bool:
+    """Positively confirm that a file already in place is durable: sync it and its folder."""
+    try:
+        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _sync_directory(os.path.dirname(path))
+    except OSError:
+        return False
+    return True
+
+
 def _after_staging(_grant: _Grant) -> None:
     """Test seam: runs after the staged file is synced, before the final re-check."""
 
@@ -288,6 +344,7 @@ def begin_file_edit(
     cwd: str | None = None,
     default_cwd: str | None = None,
     visit_id: str | None = None,
+    admitted: bool = False,
 ) -> WorkspaceFileEditBeginResult:
     requested = _absolute(raw_path, cwd, default_cwd)
     try:
@@ -309,8 +366,14 @@ def begin_file_edit(
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (link.st_dev, link.st_ino):
             return _declined(canonical, "It changed while opening; open it again.")
-        xattrs = _xattr_names(fd)
-        data = _read_all(fd, MAX_EDIT_BYTES + 1)
+        try:
+            xattrs = _xattr_names(fd)
+        except _MetadataNotKept:
+            return _declined(canonical, "Lens could not read its extended attributes, so it cannot keep them.")
+        try:
+            data = _read_all(fd, MAX_EDIT_BYTES + 1)
+        except OSError:
+            return _declined(canonical, "It could not be read.")
     finally:
         os.close(fd)
     if len(data) > MAX_EDIT_BYTES:
@@ -343,6 +406,7 @@ def begin_file_edit(
         bom=bom,
         line_ending=line_ending,
         visit_id=visit_id,
+        admitted=admitted,
     )
     with _lock:
         _state.grants[grant.grant_id] = grant
@@ -372,6 +436,15 @@ def _refused(path: str, refusal: str, message: str) -> WorkspaceFileEditSaveResu
     )
 
 
+def _failed(path: str, name: str, error: OSError) -> WorkspaceFileEditSaveResult:
+    reason = error.strerror or str(error)
+    return WorkspaceFileEditSaveResult(
+        path=path,
+        status="failed",
+        message=f"Could not save {name}: {reason}. {_unchanged(name)}",
+    )
+
+
 def _unchanged(name: str) -> str:
     return f"{name} on disk is unchanged. {_KEEP}"
 
@@ -389,14 +462,16 @@ def _current_state(grant: _Grant, new_bytes: bytes) -> tuple[str, os.stat_result
     """Where the target stands against this grant: ok, already, stale, replaced, linked or missing.
 
     Reads the whole current file under the byte ceiling; a larger file is stale,
-    never judged by its prefix.
+    never judged by its prefix. An I/O error propagates (the caller fails closed).
     """
     try:
         fd = os.open(grant.path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
     except FileNotFoundError:
         return "missing", None
-    except OSError:
-        return "replaced", None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return "replaced", None
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -427,19 +502,74 @@ def _state_refusal(state: str, grant: _Grant, name: str) -> WorkspaceFileEditSav
     return _refused(grant.path, "stale", f"{name} changed on disk since you started editing. {_unchanged(name)}")
 
 
-class _MetadataNotKept(Exception):
-    """The staged file could not take the target's mode, owner or attributes."""
+def _named_target_refusal(grant: _Grant, requested: str, name: str) -> WorkspaceFileEditSaveResult | None:
+    """The host, the admission and the named file: as Begin required them, now."""
+    if grant.host_id != current_host_id():
+        return _refused(requested, "other_host", f"This edit was opened on another machine. {_KEEP}")
+    if (
+        requested != grant.selected_path
+        or os.path.islink(requested)
+        or os.path.realpath(requested) != grant.path
+    ):
+        return _refused(requested, "target_changed", f"{name} is not the file you opened for editing. {_unchanged(name)}")
+    if grant.admitted:
+        reason = _admission_reason(grant.selected_path, grant.visit_id)
+        if reason:
+            return _refused(grant.path, "not_admitted", f"{reason} {_unchanged(name)}")
+    return None
+
+
+def _publication_refusal(
+    grant: _Grant,
+    requested: str,
+    new_bytes: bytes,
+    name: str,
+    staged_from: os.stat_result | None,
+) -> tuple[WorkspaceFileEditSaveResult | None, str, os.stat_result | None]:
+    """Every Begin condition, against current state. Returns (refusal, state, stat).
+
+    1. the host; 2. the admission (an exact Files read in this visit, a current
+    link, every most specific link writable); 3. the named path: the selected
+    path, not a link, resolving to the granted target; 4. a regular file with one
+    link and the granted identity; 5. the whole file at most 2 MiB with the
+    granted bytes; 6. the file writable; 7. its owner, group and extended
+    attributes readable and keepable, its folder writable; and, after staging,
+    8. its metadata unchanged since the bytes were staged.
+    """
+    refusal = _named_target_refusal(grant, requested, name)
+    if refusal is not None:
+        return refusal, "refused", None
+    state, st = _current_state(grant, new_bytes)
+    if state in ("ok", "already") and st is not None:
+        if state == "already":
+            return None, state, st
+        if not os.access(grant.path, os.W_OK):
+            return _refused(grant.path, "read_only", f"{name} became read-only. {_unchanged(name)}"), "refused", st
+        reason = _metadata_reason(st, os.path.dirname(grant.path), _xattr_names(grant.path))
+        if reason:
+            return _refused(grant.path, "metadata", f"{reason} {_unchanged(name)}"), "refused", st
+        if staged_from is not None and (
+            st.st_ctime_ns != staged_from.st_ctime_ns
+            or (st.st_mode, st.st_uid, st.st_gid) != (staged_from.st_mode, staged_from.st_uid, staged_from.st_gid)
+        ):
+            return _refused(
+                grant.path, "stale",
+                f"{name}'s permissions or attributes changed while saving. {_unchanged(name)}",
+            ), "refused", st
+        return None, state, st
+    return _state_refusal(state, grant, name), state, st
 
 
 def _stage(grant: _Grant, source_stat: os.stat_result, new_bytes: bytes) -> tuple[str, int]:
-    """Write the complete new bytes to a private file beside the target, with its metadata, synced.
+    """Write the complete new bytes to a private, short-named file beside the target,
+    with the target's current metadata, synced.
 
-    Returns (staged path, open staged fd). On any failure the private file is
-    removed before the error propagates: OSError for I/O, _MetadataNotKept when
-    the mode, owner or extended attributes cannot be kept.
+    Returns (staged path, open fd); the caller owns both from here. On any
+    failure inside, the file is removed before the error propagates: OSError
+    for I/O, _MetadataNotKept when metadata cannot be read or kept.
     """
     folder = os.path.dirname(grant.path)
-    fd, staged = tempfile.mkstemp(prefix=f".{_name(grant.path)}.lens-save-", dir=folder)
+    fd, staged = tempfile.mkstemp(prefix=_STAGING_PREFIX, dir=folder)
     try:
         _write_all(fd, new_bytes)
         try:
@@ -449,8 +579,8 @@ def _stage(grant: _Grant, source_stat: os.stat_result, new_bytes: bytes) -> tupl
                 os.fchown(fd, source_stat.st_uid, source_stat.st_gid)
             source = os.open(grant.path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
             try:
-                for name in _xattr_names(source):
-                    os.setxattr(fd, name, os.getxattr(source, name))
+                for attribute in _xattr_names(source):
+                    os.setxattr(fd, attribute, os.getxattr(source, attribute))
             finally:
                 os.close(source)
         except OSError as error:
@@ -503,14 +633,6 @@ def save_file_edit(
             return _refused(requested, "retired", f"This edit is no longer linked to {name}. {_KEEP} Copy it, then edit the file again.")
         if grant.visit_id is not None and visit_id != grant.visit_id:
             return _refused(requested, "retired", f"This edit belongs to an earlier visit of {name}. {_KEEP} Copy it, then edit the file again.")
-        if grant.host_id != current_host_id():
-            return _refused(requested, "other_host", f"This edit was opened on another machine. {_KEEP}")
-        if (
-            requested != grant.selected_path
-            or os.path.islink(requested)
-            or os.path.realpath(requested) != grant.path
-        ):
-            return _refused(requested, "target_changed", f"{name} is not the file you opened for editing. {_unchanged(name)}")
         policy = _text_policy_reason(grant, content)
         if policy:
             return _refused(grant.path, "text_policy", f"{policy} {_unchanged(name)}")
@@ -521,50 +643,49 @@ def save_file_edit(
         if len(new_bytes) > MAX_EDIT_BYTES:
             return _refused(grant.path, "too_large", f"The saved file would be too large to edit here. {_unchanged(name)}")
 
-        state, source_stat = _current_state(grant, new_bytes)
-        if state == "already":
-            # A retry after a lost reply: the bytes are already there. Nothing is written.
-            return _record(action_id, request_key, WorkspaceFileEditSaveResult(
-                path=grant.path, status="saved", written=False, size_bytes=len(new_bytes),
-            ))
-        if state != "ok" or source_stat is None:
-            return _state_refusal(state, grant, name)
-
+        staged: str | None = None
+        staged_fd: int | None = None
+        published = False
         try:
+            refusal, state, source_stat = _publication_refusal(grant, requested, new_bytes, name, None)
+            if refusal is not None:
+                return refusal
+            if state == "already":
+                # The bytes are already in place (a retry after a lost reply).
+                # Presence is not durability: confirm it with a sync, never a rename.
+                durable = _confirm_durable(grant.path)
+                return _record(action_id, request_key, WorkspaceFileEditSaveResult(
+                    path=grant.path,
+                    status="saved" if durable else "uncertain",
+                    written=False,
+                    size_bytes=len(new_bytes),
+                    message=None if durable else (
+                        f"{name} already holds your text, but the system could not confirm it "
+                        "reached the disk. Check the file before you edit it again."
+                    ),
+                ))
+            assert source_stat is not None
             staged, staged_fd = _stage(grant, source_stat, new_bytes)
-        except _MetadataNotKept:
-            return _refused(grant.path, "metadata", f"Lens could not keep {name}'s mode, owner or attributes. {_unchanged(name)}")
-        except OSError as error:
-            reason = error.strerror or str(error)
-            return WorkspaceFileEditSaveResult(
-                path=grant.path, status="failed",
-                message=f"Could not save {name}: {reason}. {_unchanged(name)}",
-            )
-        try:
             _after_staging(grant)
-            # The final check: the same named file, the same identity, the same bytes.
-            if os.path.islink(requested) or os.path.realpath(requested) != grant.path:
-                _discard(staged)
-                return _refused(grant.path, "target_changed", f"{name} is not the file you opened for editing. {_unchanged(name)}")
-            state, _ = _current_state(grant, new_bytes)
-            if state != "ok":
-                _discard(staged)
-                if state == "already":
-                    state = "stale"
-                return _state_refusal(state, grant, name)
-            published = os.fstat(staged_fd)
-            try:
-                os.replace(staged, grant.path)
-            except OSError as error:
-                _discard(staged)
-                reason = error.strerror or str(error)
-                return WorkspaceFileEditSaveResult(
-                    path=grant.path, status="failed",
-                    message=f"Could not save {name}: {reason}. {_unchanged(name)}",
-                )
+            # The rule: every Begin condition again, now, and the metadata unchanged since staging.
+            refusal, _state_name, _ = _publication_refusal(grant, requested, new_bytes, name, source_stat)
+            if refusal is not None:
+                return refusal
+            if _state_name != "ok":
+                return _state_refusal("stale", grant, name)
+            identity = os.fstat(staged_fd)
+            os.replace(staged, grant.path)
+            published = True
+        except _MetadataNotKept:
+            return _refused(grant.path, "metadata", f"Lens could not read or keep {name}'s mode, owner or attributes. {_unchanged(name)}")
+        except OSError as error:
+            return _failed(grant.path, name, error)
         finally:
-            os.close(staged_fd)
-        grant.published = (published.st_dev, published.st_ino, hashlib.sha256(new_bytes).hexdigest())
+            if staged_fd is not None:
+                os.close(staged_fd)
+            if not published:
+                _discard(staged)
+        grant.published = (identity.st_dev, identity.st_ino, hashlib.sha256(new_bytes).hexdigest())
         try:
             _sync_directory(os.path.dirname(grant.path))
         except OSError:

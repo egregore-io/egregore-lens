@@ -501,15 +501,18 @@ describe("FileViewer edit writer and save lock", () => {
     expect(screen.getByText("On disk")).toBeTruthy();
     // INVERTED: the chat retry clicked during the disk choice was not dispatched.
     expect(onSaveFile).toHaveBeenCalledTimes(1);
-    await act(async()=>saved(file));
+    // SEQUENCE CHANGE: saved(file) -> saved?.(file). The chat retry is never
+    // dispatched now, so no resolver for it exists.
+    await act(async()=>saved?.(file));
     // INVERTED: was "no edit bar" (the chat retry closed the disk edit). The disk
     // edit is still waiting for its own confirmation...
     expect(screen.getByText("Save changes to notes.md?")).toBeTruthy();
     expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent"]);
     // ...and completes as its own action (an addition after his sequence).
     fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    await waitFor(()=>expect(onSaveFile).toHaveBeenCalledTimes(2));
+    await act(async()=>saved(file));
     await waitFor(()=>expect(screen.queryByText("Save changes to notes.md?")).toBeNull());
-    expect(onSaveFile).toHaveBeenCalledTimes(2);
     expect(onSaveFile.mock.calls[1]![0]).toMatchObject({writer:"workspace"});
     expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent","started","succeeded"]);stop();
   });

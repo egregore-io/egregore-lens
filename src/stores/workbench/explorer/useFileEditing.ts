@@ -34,11 +34,18 @@ export type FileEditBinding =
 
 export type OpenFileEdit = (file: WorkspaceFileReadResult) => Promise<FileEditBinding>;
 
+/**
+ * A save's result. `durability: "unknown"` means the text was published but
+ * the system could not confirm it reached the disk: the edit ends, the
+ * warning stays, and nothing retries it.
+ */
+export type SavedFileEdit = WorkspaceFileReadResult & { durability?: "unknown" };
+
 export type SaveFileEdit = (
   binding: FileEditBinding,
   contents: string,
   actionId: string,
-) => Promise<WorkspaceFileReadResult>;
+) => Promise<SavedFileEdit>;
 
 /** Thrown by an opener when it cannot tell whether a native file_manager is bound. */
 export const NATIVE_AUTHORITY_UNKNOWN = "native_unknown";
@@ -96,8 +103,17 @@ export function useFileEditing({
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
   const baseContents = binding?.baseContents ?? "";
-  const editing = Boolean(editingPath && editingPath === filePath && binding);
+  // While editing is unavailable (a historical version is shown) the edit is
+  // suspended, not discarded: its draft and error return with Current.
+  const editing = Boolean(editingPath && editingPath === filePath && binding && canEdit);
   const dirty = editing && draft !== baseContents;
+
+  // Unmounting retires every pending open, save outcome and writer choice.
+  useEffect(() => {
+    return () => {
+      editGenRef.current += 1;
+    };
+  }, []);
 
   // Locked from Save file until the save settles: the confirmed text is the text.
   const setDraft = useCallback((next: string) => {
@@ -239,6 +255,12 @@ export function useFileEditing({
       const contents = nextDraft ?? draft;
       if (nextDraft !== undefined) setDraftState(nextDraft);
       if (contents === baseContents) return;
+      if (openingRef.current) {
+        // A writer choice is in flight: it decides the attempt. Show the
+        // confirmation only; "Save file" stays disabled until the choice settles.
+        setConfirmingSave(true);
+        return;
+      }
       if (!actionIdRef.current) {
         const actionId = createUserActionId();
         actionIdRef.current = actionId;
@@ -264,6 +286,8 @@ export function useFileEditing({
       !binding ||
       !saveFile ||
       savePendingRef.current ||
+      openingRef.current || // a writer choice is in flight: one attempt at a time
+      !actionIdRef.current ||
       draft === baseContents
     ) {
       return;
@@ -272,20 +296,29 @@ export function useFileEditing({
     setSavePending(true);
     setError(null);
     const gen = editGenRef.current;
-    const actionId = actionIdRef.current ?? createUserActionId();
-    actionIdRef.current = actionId;
+    const visitAtStart = visitRef.current;
+    const ownsUi = () => editGenRef.current === gen && visitRef.current === visitAtStart;
+    const actionId = actionIdRef.current;
+    // The succeeded fact reads these details after the save resolves, so a
+    // published-but-unconfirmed outcome is recorded on the fact itself.
+    const details: Record<string, unknown> = { source: "file-viewer", mode: binding.writer };
     // Always the binding chosen at begin: a failure keeps it, never switches it.
     const saved = await runTrackedUserAction(
-      () => saveFile(binding, draft, actionId),
+      async () => {
+        const result = await saveFile(binding, draft, actionId);
+        if (result.durability === "unknown") details.status = "durability-unknown";
+        return result;
+      },
       {
         actionId,
         action: "file.edit",
         area: "files",
-        details: { source: "file-viewer", mode: binding.writer },
+        details,
         message: fileSaveFailureMessage,
         sessionId: factSessionId(binding),
+        // A late outcome never publishes into another edit or visit.
         setError: (message) => {
-          if (editGenRef.current === gen) setError(message);
+          if (ownsUi()) setError(message);
         },
         target: { kind: "file", id: editingPath },
       },
@@ -335,7 +368,10 @@ export function useFileEditing({
     try {
       opened = await openWorkspaceEdit(target);
     } catch (caught) {
-      if (current()) setError(fileEditOpenFailureMessage(target.path, caught));
+      if (current()) {
+        setConfirmingSave(false);
+        setError(fileEditOpenFailureMessage(target.path, caught));
+      }
       return;
     } finally {
       openingRef.current = false;
@@ -344,6 +380,7 @@ export function useFileEditing({
     if (!current() || opened.writer !== "workspace") return;
     const sessionBase = opened.bom ? withoutBom(binding.baseContents) : binding.baseContents;
     if (opened.baseContents !== sessionBase) {
+      setConfirmingSave(false);
       setError(
         `Could not switch to saving on disk: ${name} changed on disk since you started editing. Your text is still here.`,
       );
@@ -365,18 +402,20 @@ export function useFileEditing({
     setConfirmingSave(true);
   }, [binding, canChooseWorkspaceSave, file, openWorkspaceEdit]);
 
+  // Discard only when the file itself can no longer be edited here. A
+  // historical version (canEdit false) suspends the edit instead.
   useEffect(() => {
     if (
       savePending ||
       !editingPath ||
       editingPath !== filePath ||
-      (canEdit && file && !file.binary && !file.truncated && saveFile && openEdit)
+      (file && !file.binary && !file.truncated && saveFile && openEdit)
     ) {
       return;
     }
     emit("cancelled", { reason: "editing-unavailable" });
     reset();
-  }, [canEdit, editingPath, emit, file, filePath, openEdit, reset, saveFile, savePending]);
+  }, [editingPath, emit, file, filePath, openEdit, reset, saveFile, savePending]);
 
   const openError =
     openFailure && openFailure.path === filePath && !editingPath ? openFailure.message : null;

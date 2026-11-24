@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Bob's independent review (lens-save2view). Each sequence is his, verbatim; his
 // file asserted the broken outcomes, so the assertions marked INVERTED state the
-// fixed behaviour instead (and the titles say what now holds).
+// corrected behaviour instead (and the titles say what now holds).
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";

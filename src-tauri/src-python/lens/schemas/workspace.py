@@ -77,6 +77,8 @@ class OpenExternalEditorResult(BaseModel):
 WorkspaceFileLineEnding = Literal["lf", "crlf", "cr", "none"]
 WorkspaceFileEditRefusal = Literal[
     "retired",
+    "not_admitted",
+    "read_only",
     "other_host",
     "target_changed",
     "target_missing",

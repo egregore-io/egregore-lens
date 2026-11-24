@@ -169,6 +169,20 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C30/C29 workspace file edit, third pass (Bob held d3acf5b2):
+  one rule. Every condition Begin checks (the visit read, current link and
+  writable most specific links, host, named path, regular single-link file,
+  identity, whole bytes, writability, keepable and readable metadata) is
+  re-evaluated at publication under the same lock as the rename, plus
+  metadata unchanged since staging, or the save is refused. Folders linked by
+  several projects deny editing when any of those links is read-only. The short-named
+  staging file is owned on every exit. Attribute read failures fail closed.
+  Bytes found in place report saved only after a new sync, never by a
+  matching read. The renderer records durability-unknown on the succeeded
+  fact. UI work binds to one live selection and edit attempt (reads, errors
+  and late results fenced; unmount retires; history suspends the edit;
+  writer choice and confirmation gated together).
+
 - 2026-11-24 — C30/C29 workspace file edit, review round (Bob held
   863165c3): a save stages the complete bytes in the same folder, keeps the
   mode, owner and extended attributes, syncs, re-checks the target and bytes,

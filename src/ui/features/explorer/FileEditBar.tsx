@@ -13,6 +13,7 @@ export function FileEditBar({
   onConfirmSave,
   onRequestSave,
   onChooseWorkspaceSave,
+  busy = false,
   writer = null,
 }: {
   confirmingSave: boolean;
@@ -26,6 +27,8 @@ export function FileEditBar({
   onRequestSave: () => void;
   /** Offered only after a session save failed: an explicit move to the disk writer. */
   onChooseWorkspaceSave?: () => void;
+  /** A writer choice is opening: no save may be confirmed until it settles. */
+  busy?: boolean;
   /** The writer chosen when the edit began. */
   writer?: "session" | "workspace" | null;
 }) {
@@ -92,7 +95,7 @@ export function FileEditBar({
             >
               Keep editing
             </Button>
-            <Button disabled={savePending} onClick={onConfirmSave} size="xs" variant="primary">
+            <Button disabled={savePending || busy} onClick={onConfirmSave} size="xs" variant="primary">
               {savePending ? "Saving…" : "Save file"}
             </Button>
           </>
@@ -103,7 +106,7 @@ export function FileEditBar({
             </Button>
             {onChooseWorkspaceSave ? (
               <Button
-                disabled={savePending}
+                disabled={savePending || busy}
                 onClick={onChooseWorkspaceSave}
                 size="xs"
                 title={`Save this text straight to ${fileName} on disk, after a new confirmation`}

@@ -113,6 +113,7 @@ class WorkspaceService(CommandService):
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
             visit_id=body.visit_id,
+            admitted=True,
         )
 
     @register_command

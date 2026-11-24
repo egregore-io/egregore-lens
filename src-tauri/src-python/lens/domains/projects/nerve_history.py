@@ -20,6 +20,14 @@ reported and never read through, also when a folder is replaced by a link
 between a check and the open. Listing reads at most a bounded number of
 entries per folder, whatever they are.
 
+Every filesystem call tells confirmed absence from an inspection failure.
+ENOENT (and ENOTDIR or ELOOP where they mean "not a folder" or "a link")
+are facts the inventory reports; any other error (EACCES, EIO, and so on),
+or a file that changed between its check and its read, is an inspection
+failure: inventory() returns a refusal naming what it could not inspect,
+never a usable digest with an unexplained omission, and classify() raises
+InspectionFailed.
+
 Lens's own repository is recognised only by its full identity: `.git` a
 real folder with `HEAD`, `objects/` and `refs/`; `.git/lens/format` exactly
 "lens.nerve_history.v1 <32 lowercase hex>"; `.git/lens/branch` exactly
@@ -143,6 +151,16 @@ class GitRunner:
         return self.git is not None
 
 
+class InspectionFailed(Exception):
+    """Something could not be inspected (not a confirmed absence); nothing may be concluded from it."""
+
+    def __init__(self, what: str, error: BaseException | str) -> None:
+        detail = error if isinstance(error, str) else (getattr(error, "strerror", None) or type(error).__name__)
+        super().__init__(f"could not inspect {what}: {detail}")
+        self.what = what
+        self.detail = detail
+
+
 class _Dir(PosixPath):
     """A directory's path together with a descriptor opened on it without following a link.
 
@@ -160,11 +178,14 @@ class _Dir(PosixPath):
 # --- descriptor-relative reads ------------------------------------------------------------
 
 
-def _lstat_at(dir_fd: int, name: str) -> os.stat_result | None:
+def _lstat_at(dir_fd: int, name: str, what: str | None = None) -> os.stat_result | None:
+    """The entry's own status, or None when it is confirmed absent (ENOENT). Any other error raises."""
     try:
         return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise InspectionFailed(what or name, exc) from exc
 
 
 def _open_dir_at(dir_fd: int, name: str) -> int:
@@ -172,22 +193,36 @@ def _open_dir_at(dir_fd: int, name: str) -> int:
     return os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
 
 
-def _read_at(dir_fd: int, name: str, expected: os.stat_result | None, limit: int) -> bytes | None:
+def _read_at(dir_fd: int, name: str, expected: os.stat_result | None, limit: int, what: str | None = None) -> bytes | None:
     """A regular file's bytes, opened below dir_fd without following a link; at most limit + 1 bytes.
 
-    None when it is missing, a link, not a regular file, or not the file
-    `expected` describes (device and inode).
+    None only for a confirmed fact: missing (ENOENT), a link (ELOOP under
+    O_NOFOLLOW), or not a regular file. When `expected` is given the file was
+    already seen as a regular file, so any of those, or another device and
+    inode, means it changed during inspection, which raises. Any other error
+    raises too.
     """
+    label = what or name
     try:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
-    except OSError:
+    except FileNotFoundError as exc:
+        if expected is not None:
+            raise InspectionFailed(label, "changed during inspection") from exc
         return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP and expected is None:
+            return None
+        if exc.errno == errno.ELOOP:
+            raise InspectionFailed(label, "changed during inspection") from exc
+        raise InspectionFailed(label, exc) from exc
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
+            if expected is not None:
+                raise InspectionFailed(label, "changed during inspection")
             return None
         if expected is not None and (st.st_dev, st.st_ino) != (expected.st_dev, expected.st_ino):
-            return None
+            raise InspectionFailed(label, "changed during inspection")
         chunks: list[bytes] = []
         remaining = limit + 1
         while remaining > 0:
@@ -197,8 +232,8 @@ def _read_at(dir_fd: int, name: str, expected: os.stat_result | None, limit: int
             chunks.append(chunk)
             remaining -= len(chunk)
         return b"".join(chunks)
-    except OSError:
-        return None
+    except OSError as exc:
+        raise InspectionFailed(label, exc) from exc
     finally:
         os.close(fd)
 
@@ -213,18 +248,21 @@ def _open_home(home: Path) -> tuple[_Dir | None, list[str], str | None]:
     parent = home.parent
     try:
         parent_st = os.lstat(parent)
-    except OSError:
+    except FileNotFoundError:
         return None, [], f"the project folder does not exist: {home}"
+    except OSError as exc:
+        raise InspectionFailed(str(parent), exc) from exc
     if stat.S_ISLNK(parent_st.st_mode):
         return None, ["../"], None
+    if not stat.S_ISDIR(parent_st.st_mode):
+        return None, [], f"the project folder does not exist: {home}"
     try:
         parent_fd = os.open(parent, _DIR_FLAGS)
     except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            return None, ["../"], None
-        return None, [], f"the project folder cannot be opened: {home}"
+        raise InspectionFailed(str(parent), "changed during inspection" if exc.errno in (
+            errno.ENOENT, errno.ELOOP, errno.ENOTDIR) else exc) from exc
     try:
-        home_st = _lstat_at(parent_fd, home.name)
+        home_st = _lstat_at(parent_fd, home.name, str(home))
         if home_st is None:
             return None, [], f"the project folder does not exist: {home}"
         if stat.S_ISLNK(home_st.st_mode):
@@ -234,9 +272,8 @@ def _open_home(home: Path) -> tuple[_Dir | None, list[str], str | None]:
         try:
             home_fd = _open_dir_at(parent_fd, home.name)
         except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                return None, ["./"], None
-            return None, [], f"the project folder cannot be opened: {home}"
+            raise InspectionFailed(str(home), "changed during inspection" if exc.errno in (
+                errno.ENOENT, errno.ELOOP, errno.ENOTDIR) else exc) from exc
         return _Dir(home, fd=home_fd), [], None
     finally:
         os.close(parent_fd)
@@ -264,10 +301,17 @@ def _string_reason(rel_path: str) -> str | None:
     return None
 
 
-def _qualify_file(folder_fd: int, name: str) -> tuple[str | None, int, str]:
-    """Rules 6 (the file) and 7 for one name inside an opened tracked folder."""
-    st = _lstat_at(folder_fd, name)
+def _qualify_file(folder_fd: int, name: str, rel: str | None = None, listed: bool = False) -> tuple[str | None, int, str]:
+    """Rules 6 (the file) and 7 for one name inside an opened tracked folder.
+
+    `listed` means the name came from the folder's listing, so its absence
+    now is a change during inspection, not a fact about the folder.
+    """
+    label = rel or name
+    st = _lstat_at(folder_fd, name, label)
     if st is None:
+        if listed:
+            raise InspectionFailed(label, "changed during inspection")
         return "not_regular", 0, ""
     if stat.S_ISLNK(st.st_mode):
         return "link", 0, ""
@@ -277,9 +321,9 @@ def _qualify_file(folder_fd: int, name: str) -> tuple[str | None, int, str]:
         return "hard_linked", 0, ""
     if st.st_size > MAX_PAGE_BYTES:
         return "too_large", 0, ""
-    data = _read_at(folder_fd, name, st, MAX_PAGE_BYTES)
-    if data is None:
-        return "not_regular", 0, ""
+    data = _read_at(folder_fd, name, st, MAX_PAGE_BYTES, label)
+    if data is None:  # not reached: with `st` given, every non-fact raises
+        raise InspectionFailed(label, "changed during inspection")
     if len(data) > MAX_PAGE_BYTES:
         return "too_large", 0, ""
     if b"\x00" in data:
@@ -292,8 +336,14 @@ def _qualify_file(folder_fd: int, name: str) -> tuple[str | None, int, str]:
 
 
 def _open_tracked_folder(home_fd: int, folder: str) -> tuple[int | None, str | None]:
-    """(descriptor, None) for a real tracked folder, else (None, reason)."""
-    st = _lstat_at(home_fd, folder)
+    """(descriptor, None) for a real tracked folder, else (None, reason) for a confirmed fact.
+
+    Confirmed facts: absent (ENOENT), a link, not a folder. A folder that was
+    a folder at its check and then fails to open is a link if the open says
+    ELOOP (replaced by a link: never read through), and otherwise an
+    inspection failure, which raises.
+    """
+    st = _lstat_at(home_fd, folder, f"{folder}/")
     if st is None:
         return None, "not_regular"
     if stat.S_ISLNK(st.st_mode):
@@ -303,14 +353,18 @@ def _open_tracked_folder(home_fd: int, folder: str) -> tuple[int | None, str | N
     try:
         return _open_dir_at(home_fd, folder), None
     except OSError as exc:
-        return None, "link" if exc.errno in (errno.ELOOP, errno.ENOTDIR) else "not_regular"
+        if exc.errno == errno.ELOOP:
+            return None, "link"
+        raise InspectionFailed(f"{folder}/", "changed during inspection" if exc.errno in (
+            errno.ENOENT, errno.ENOTDIR) else exc) from exc
 
 
 def classify(home: Path | str, rel_path: str) -> Classification:
     """Whether a path relative to the home is a page (C45 section 2, rules 1 to 7).
 
     `ignored_by_git` is not decided here: before enrollment no repository
-    exists to ask, and classify never creates one.
+    exists to ask, and classify never creates one. Raises InspectionFailed
+    when something could not be inspected (anything but a confirmed fact).
     """
     reason = _string_reason(rel_path)
     if reason:
@@ -338,16 +392,26 @@ def classify(home: Path | str, rel_path: str) -> Classification:
 
 
 def _enclosing_repository(home: Path) -> str | None:
-    """The nearest folder above the home with a `.git` entry, by the filesystem alone."""
+    """The nearest folder above the home with a `.git` entry, by the filesystem alone.
+
+    ENOENT (or ENOTDIR) is a confirmed absence at that level; any other error
+    means the question cannot be answered and raises.
+    """
     absolute = Path(os.path.abspath(home))
     for ancestor in absolute.parents:
-        if os.path.lexists(ancestor / GIT_DIR):
-            return str(ancestor)
+        candidate = ancestor / GIT_DIR
+        try:
+            os.lstat(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise InspectionFailed(str(candidate), exc) from exc
+        return str(ancestor)
     return None
 
 
 def _real_dir_at(dir_fd: int, name: str) -> bool:
-    st = _lstat_at(dir_fd, name)
+    st = _lstat_at(dir_fd, name, f".git/{name}")
     return st is not None and stat.S_ISDIR(st.st_mode)
 
 
@@ -359,40 +423,46 @@ def _repository_kind(home: _Dir) -> tuple[RepositoryKind, str | None]:
     git file, a marker without its repository id, a missing or other branch,
     a missing HEAD, objects or refs) is "invalid".
     """
-    st = _lstat_at(home.fd, GIT_DIR)
+    st = _lstat_at(home.fd, GIT_DIR, ".git")
     if st is None:
         return "absent", None
     if not stat.S_ISDIR(st.st_mode):
         return "invalid", None
     try:
         git_fd = _open_dir_at(home.fd, GIT_DIR)
-    except OSError:
-        return "invalid", None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return "invalid", None
+        raise InspectionFailed(".git/", "changed during inspection" if exc.errno in (
+            errno.ENOENT, errno.ENOTDIR) else exc) from exc
     try:
-        lens_st = _lstat_at(git_fd, "lens")
+        lens_st = _lstat_at(git_fd, "lens", ".git/lens")
         if lens_st is None:
             return "foreign", None
         if not stat.S_ISDIR(lens_st.st_mode):
             return "invalid", None
         try:
             lens_fd = _open_dir_at(git_fd, "lens")
-        except OSError:
-            return "invalid", None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return "invalid", None
+            raise InspectionFailed(".git/lens/", "changed during inspection" if exc.errno in (
+                errno.ENOENT, errno.ENOTDIR) else exc) from exc
         try:
-            fmt = _read_at(lens_fd, "format", None, 256)
-            branch = _read_at(lens_fd, "branch", None, 256)
+            fmt = _read_at(lens_fd, "format", None, 256, ".git/lens/format")
+            branch = _read_at(lens_fd, "branch", None, 256, ".git/lens/branch")
         finally:
             os.close(lens_fd)
         if fmt is None or not _FORMAT_LINE.match(fmt):
             return "invalid", None
         if branch is None or branch.rstrip(b"\n") != DEFAULT_BRANCH.encode():
             return "invalid", None
-        head = _read_at(git_fd, "HEAD", None, 256)
+        head = _read_at(git_fd, "HEAD", None, 256, ".git/HEAD")
         if head is None or not _HEAD_LINE.match(head):
             return "invalid", None
         if not (_real_dir_at(git_fd, "objects") and _real_dir_at(git_fd, "refs")):
             return "invalid", None
-        info = _lstat_at(git_fd, "info")
+        info = _lstat_at(git_fd, "info", ".git/info")
         if info is not None and not stat.S_ISDIR(info.st_mode):
             return "invalid", None
         return "lens", DEFAULT_BRANCH
@@ -402,18 +472,18 @@ def _repository_kind(home: _Dir) -> tuple[RepositoryKind, str | None]:
 
 def _ignore_input(dir_fd: int, name: str, rel: str) -> tuple[str, str, bool]:
     """(rel, SHA-256 or what stopped it, bound): an ignore file is either hashed whole or declined."""
-    st = _lstat_at(dir_fd, name)
+    st = _lstat_at(dir_fd, name, rel)
     if st is None:
-        return rel, "unreadable", False
+        raise InspectionFailed(rel, "changed during inspection")  # it was listed a moment ago
     if stat.S_ISLNK(st.st_mode):
         return rel, "link", True  # git does not read a linked ignore file either; never followed
     if not stat.S_ISREG(st.st_mode):
         return rel, "unreadable", False
     if st.st_size > MAX_PAGE_BYTES:
         return rel, "too_large", False
-    data = _read_at(dir_fd, name, st, MAX_PAGE_BYTES)
-    if data is None:
-        return rel, "unreadable", False
+    data = _read_at(dir_fd, name, st, MAX_PAGE_BYTES, rel)
+    if data is None:  # not reached: with `st` given, every non-fact raises
+        raise InspectionFailed(rel, "changed during inspection")
     if len(data) > MAX_PAGE_BYTES:
         return rel, "too_large", False
     return rel, hashlib.sha256(data).hexdigest(), True
@@ -423,17 +493,17 @@ def _exclude_input(home: _Dir) -> tuple[str, str, bool] | None:
     """Lens's repository only: `.git/info/exclude`, through descriptors."""
     try:
         git_fd = _open_dir_at(home.fd, GIT_DIR)
-    except OSError:
-        return ".git/info/exclude", "unreadable", False
+    except OSError as exc:
+        raise InspectionFailed(".git/", exc) from exc
     try:
-        if _lstat_at(git_fd, "info") is None:
+        if _lstat_at(git_fd, "info", ".git/info") is None:
             return None
         try:
             info_fd = _open_dir_at(git_fd, "info")
-        except OSError:
-            return ".git/info/exclude", "unreadable", False
+        except OSError as exc:
+            raise InspectionFailed(".git/info/", exc) from exc
         try:
-            if _lstat_at(info_fd, "exclude") is None:
+            if _lstat_at(info_fd, "exclude", ".git/info/exclude") is None:
                 return None
             return _ignore_input(info_fd, "exclude", ".git/info/exclude")
         finally:
@@ -475,8 +545,16 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     """
     home = Path(home)
     git_available = bool(runner.available)
-    enclosing = _enclosing_repository(home)
-    home_dir, linked, problem = _open_home(home)
+    failure: InspectionFailed | None = None
+    enclosing: str | None = None
+    home_dir: _Dir | None = None
+    linked: list[str] = []
+    problem: str | None = None
+    try:
+        enclosing = _enclosing_repository(home)
+        home_dir, linked, problem = _open_home(home)
+    except InspectionFailed as exc:
+        failure = exc
 
     tracked: list[tuple[str, int, str]] = []
     excluded: list[tuple[str, str]] = []
@@ -501,6 +579,12 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
         ignore_inputs.append((rel_out, value))
         if not bound:
             declined.append(rel_out)
+
+    def is_folder(entry: os.DirEntry[str], rel: str) -> bool:
+        try:
+            return entry.is_dir(follow_symlinks=False)
+        except OSError as exc:
+            raise InspectionFailed(rel, exc) from exc
 
     if home_dir is not None:
         try:
@@ -542,14 +626,14 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                             rel = f"{name}/{sub.name}"
                             if sub.name == ".gitignore":
                                 note_ignore(folder_fd, sub.name, rel)
-                            if sub.is_dir(follow_symlinks=False):
+                            if is_folder(sub, rel):
                                 if not add((f"{rel}/", "nested"), excluded):
                                     break
                                 continue
                             reason = _string_reason(rel)
                             size, sha = 0, ""
                             if reason is None:
-                                reason, size, sha = _qualify_file(folder_fd, sub.name)
+                                reason, size, sha = _qualify_file(folder_fd, sub.name, rel, listed=True)
                             added = add((rel, size, sha), tracked) if reason is None else add((rel, reason), excluded)
                             if not added:
                                 break
@@ -558,7 +642,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                     if truncated:
                         break
                     continue
-                key = f"{name}/" if entry.is_dir(follow_symlinks=False) else name
+                key = f"{name}/" if is_folder(entry, name) else name
                 if not add((key, "outside_tracked_folders"), excluded):
                     break
             if repo_kind == "lens":
@@ -567,12 +651,17 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                     ignore_inputs.append(exclude[:2])
                     if not exclude[2]:
                         declined.append(exclude[0])
+        except InspectionFailed as exc:
+            failure = exc
         finally:
             os.close(home_dir.fd)
 
     state: InventoryState
     reason: str | None
-    if home_dir is None:
+    if failure is not None:
+        state = "refused"
+        reason = f"{failure}; the inventory is incomplete and nothing may be concluded from it"
+    elif home_dir is None:
         state = "refused"
         if linked:
             first = linked[0]
@@ -613,6 +702,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
         {
             "schema": _DIGEST_SCHEMA,
             "boundary": problem or ("linked" if home_dir is None and linked else "ok"),
+            "failure": str(failure) if failure is not None else None,
             "repository": repo_kind,
             "history_branch": history_branch,
             "leftovers": sorted(leftovers),
@@ -643,6 +733,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
 
 __all__ = [
     "Classification",
+    "InspectionFailed",
     "DEFAULT_BRANCH",
     "DISCOVERY_SLACK",
     "EXCLUSION_REASONS",

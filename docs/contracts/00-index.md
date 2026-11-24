@@ -170,6 +170,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 inventory pin, after Bob's hold at e23002cb (feature
+  branch, not landed): every filesystem call tells a confirmed absence
+  (ENOENT, or ENOTDIR or ELOOP where they mean that) from an inspection
+  failure; any other error, or a file changed between its check and its
+  read, makes the inventory refused with what could not be inspected,
+  and `classify` raises `InspectionFailed`.
+
 - 2026-11-24 — C45 inventory pin revised after Bob's hold at 83254fbe
   (feature branch, not landed): the home boundary is established before
   `.git` is inspected and everything below it is opened relative to a

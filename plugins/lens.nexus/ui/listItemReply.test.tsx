@@ -195,6 +195,32 @@ afterEach(() => {
 });
 
 describe("answering an agent's list item by item", () => {
+  it("ace review: arrival of B status with delayed fleet still starts the first bound B read after publication",async()=>{
+    let gateway="http://A", hold=false;
+    const threads={Nexus:[entry("a","trisha",AT,LIST)]};
+    const refresh=vi.spyOn(NexusStore.prototype,"refresh");refresh.mockClear();
+    const started=deferred(), release=deferred();
+    const {Surface,invoke}=await harness({gateway:()=>gateway,threads,holdThreads:()=>{if(hold){started.resolve();return release.promise;}}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const row=await rowWith("Three options for the build:");
+    const [first]=await itemButtons(row); fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"),{target:{value:"old only"}});
+    const store=refresh.mock.contexts[0] as NexusStore;
+    gateway="http://B";hold=true;threads.Nexus=[entry("b","trisha",AT,"Fresh B choices:\n\n- continue B")];
+    let pending!:Promise<void>;
+    await act(async()=>{pending=store.refresh();await started.promise;});
+    await waitFor(()=>expect(answers()).toEqual([]));
+    // Permit effects/reads started on source announcement to settle before fleet finishes.
+    await act(async()=>{await new Promise(r=>setTimeout(r,30));});
+    await act(async()=>{release.resolve();await pending;});
+    expect(store.getSnapshot().status?.gatewayUrl).toBe("http://B");
+    await waitFor(()=>expect(invoke.mock.calls.filter(([verb,args])=>verb==="thread_history"&&args?.expectedGatewayUrl==="http://B")).not.toHaveLength(0));
+    const fresh=await rowWith("Fresh B choices:");
+    const [button]=await itemButtons(fresh); fireEvent.click(button!);
+    fireEvent.change(answerFor("- continue B"),{target:{value:"new only"}});
+    fireEvent.click(sendButton());
+    expect(sent(invoke,"post")[0]).toMatchObject({thread:"Nexus",expectedGatewayUrl:"http://B"});
+  });
   it("review: two published source changes before React paints still retire A1", async () => {
     let gateway = "http://A";
     const refresh = vi.spyOn(NexusStore.prototype, "refresh");

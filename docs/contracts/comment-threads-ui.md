@@ -508,10 +508,28 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        plus the rows this click registered ITSELF. That is how the click's
        own registration is told apart from anyone else's change; a read that
        fails proves nothing.
-     - If either proof fails, the comment stays saved, nothing more is added
-       or sent, no own add is undone, and the row says "Not sent: who this
-       thread goes to changed before it was sent. Choose who it goes to
-       again." (no Retry).
+     - A proof read counts only if nothing changed the membership while it
+       was pending: no Add or Remove of this panel running, and no change
+       announced from anywhere except this click's own registration (the
+       added row the event names). A read started before such a change
+       proves nothing, whatever it returns.
+     - These reads stop early; they are not the atomic check. The STORE
+       makes it: `comments.recipient_add` and a NEW `comments.entry_admit`
+       carry `expected_membership` (the proved active rows and, when read,
+       the removed rows). Inside the write transaction, before any mutation
+       or event, a thread whose rows differ refuses with
+       `comment_membership_changed`: nothing is added or admitted. A frozen
+       admission's replay (a Retry) is not refused.
+     - If a proof fails or the store refuses, the comment stays saved,
+       nothing more is added or sent, no own add is undone, and the row says
+       "Not sent: who this thread goes to changed before it was sent. Choose
+       who it goes to again." (no Retry).
+   - **The picked link must still be linked.** Before any new registration
+     or admission, each picked link (its link id and identity) is checked
+     against the host's CURRENT roster, not the one at the click. Unlinked
+     since (say, while the comment's append was answering), nothing is added
+     or sent, the comment stays saved, and the row says "Not sent: <name> is
+     no longer linked to this project. Choose who it goes to again."
    - **A send that never reached admission** (a failed add, a failed
      admission) has no frozen audience. Its Retry carries the ORIGINAL
      click's baseline and own rows. If the thread changed since (say,

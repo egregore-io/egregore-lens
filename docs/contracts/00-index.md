@@ -169,6 +169,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C40 explicit-choice successor 3 (Bob held ea3cc787).
+  - **Superseded reads.** A membership proof read started before any change
+    other than the click's own registration proves nothing.
+  - **Store-side check.** `comments.recipient_add` and a new
+    `comments.entry_admit` carry `expected_membership`, enforced inside the
+    store transaction (`comment_membership_changed`); a frozen replay is not
+    refused.
+  - **Current roster.** The exact picked link is checked against the
+    current roster before any new registration or admission.
+
 - 2026-11-24 — C40 explicit-choice successor 2 (Bob held 66786ed6).
   - **One rule.** The authority, the audience and the membership baseline
     are captured at the CLICK, before the host's preflight check, and

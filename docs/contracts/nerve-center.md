@@ -4,9 +4,10 @@ Status: 🟦 RATIFIED by Bob on 2026-11-24 at 737477d4 as the contract and
 fixture baseline, not a working feature. (Earlier holds: 562f0085,
 2fc128fe, e051ac72, 234b95f0.) No implementation exists at ratification;
 later slices implement it one reviewed pin at a time, starting with the
-read-only pre-enrollment inventory (passed by Bob at 07df00f9). Second pin
-in build: set-up and enrollment with the restricted runner (section 4,
-"How it is built").
+read-only pre-enrollment inventory (passed by Bob at 07df00f9). Second pin:
+set-up and enrollment with the restricted runner (section 4, "How it is
+built"), passed by Bob at d14372fc. Third pin in build: the writer
+(`save_base`, `capture_save`, `capture_pending`; section 5.5a).
 Owner: Projects (trisha). Reviewer: Bob. Date: 2026-11-24.
 Registry: [00-index.md](./00-index.md) (row C45, reserved by this proposal).
 Plan: `/home/user/.local/state/lens-projects-dev/projects/a1e99d5f62ff425297dff6ae99a220c3/plans/nerve-center-build-plan.md`
@@ -89,8 +90,8 @@ Terms:
 ## 1. The records
 
 Python, host only (`lens/domains/projects/nerve_history.py`; the
-inventory, set-up, enrollment and the runner are built, the rest is not
-yet). The tests in section 15 call exactly these names.
+inventory, set-up, enrollment, the runner and the writer are built;
+`finish_partial`, the observer and the history reads are not yet). The tests in section 15 call exactly these names.
 
 ```python
 GIT_DIR = ".git"
@@ -118,6 +119,7 @@ class SaveBase:                # save_base(home, rel_path): read-only, taken BEF
     entry: tuple[str, str] | None   # the page's tree entry at tip
     queued: list[tuple[str, int, str]]   # this page's queued saves then: (action id, queue seq, SHA-256 or "deletion")
     source: Literal["git", "ledger", "none"]   # ledger: git was unavailable
+    reason: str | None         # why the checkout was not eligible (held reasons), or why there is no base
 
 CaptureState = Literal[
     "recorded",       # HISTORICAL fact: a commit reachable from main, made by this capture (ledger), holds exactly
@@ -253,8 +255,10 @@ class LedgerEntry:             # kind "save": one line of .git/lens/ledger.jsonl
     action_id: str
     seq: int                   # the queue sequence allocated to this save, kept after the queue entry is gone
     sha256: str                # of the bytes, or "deletion"
-    mode: str
-    writer: str
+    mode: str | None           # None for a deletion
+    blob: str | None           # the page's object, None for a deletion
+    writer: str                # the Writer kind
+    claim: str | None          # the claimed writer's label
     saved_at: int
 ```
 
@@ -269,7 +273,7 @@ Functions: `classify(home, rel_path)`, `GitRunner(home, *, path_env=None)`,
 `history(home, rel_path, *, runner, limit=50, before=None)`,
 `diff(home, rel_path, commit, *, runner)`, `ledger(home)` (read-only; the
 ledger's lines in order). Errors: `ForbiddenGitCommand`,
-`GitFailed`, `HistoryRefused`. Only `Exception` subclasses become outcomes;
+`GitFailed` (also `GitFailed("<message>")`), `HistoryRefused`. Only `Exception` subclasses become outcomes;
 a process that dies (simulated by a `BaseException`) leaves its evidence.
 
 `GitRunner`: `available`, `argv(subcommand, *args, index_file=None,
@@ -682,6 +686,46 @@ condition fails, it returns `partial` or `unknown` with the reason and
 changes nothing. `confirmed=False` changes nothing. `unknown` captures are
 reported only; Story 1 does not resolve them.
 
+### 5.5a Non-success stops; how the writer is built (third implementation pin)
+
+Any state short of `recorded` stops without further publication or
+repair. It does not mean nothing happened: `pending` may already have a
+durable queue entry and unreachable objects; `partial` can mean `main`
+moved; `unknown` can mean it moved and moved back. Lens never undoes the
+page, resets the ref, tidies another process's lock, or automatically
+replays a `partial` or `unknown` capture.
+
+- **Records under `.git/lens/`.** `queue/<seq>.entry`: one JSON header
+  line (action, path, SHA-256 or `deletion`, `saved_at_ms`, writer, source,
+  base, `seq`) then the exact bytes, written under `tmp/`, synced, linked
+  exclusively into `queue/`, folder synced. `seq` is higher than every
+  sequence in `queue/`, `held/`, `ops/` and the ledger, read in that order
+  (an entry leaves the queue only after its ledger line), and a clash on
+  the exclusive link takes the next one. `held/<seq>.entry` (with
+  `held_reason` in the header, or `held/<seq>.reason` when a queued entry
+  became untracked or ignored). `ops/<seq>.index`, the prepared copy of
+  git's index, and `ops/<seq>.json`, the evidence (phase `prepared`, or
+  `unknown` with its reason once Lens has decided so).
+- **`capture_pending`** takes the publication exclusion first; when another
+  Lens process holds it, every queued entry is reported `pending` and none
+  is inspected. An entry with evidence is reported, never attempted:
+  `recorded` when the ledger holds its receipt (its queue entry and
+  evidence, Lens's own, are then removed), `unknown` when the evidence says
+  so, `partial` when its commit is proved an ancestor of `main`, else
+  `unknown`. `capture_save` with an action already queued for the same
+  path and payload attempts or reports that entry and queues nothing new.
+- **The compare-and-swap.** git's refusals that prove the ref did not move
+  ("is at ... but expected ...", "reference already exists", "unable to
+  resolve reference") are a mismatch: Lens removes its own evidence and
+  lock and rebuilds (5.3 in full; at most three rebuilds, then `pending`,
+  "main kept moving while Lens published; the save stays queued"). A held
+  ref lock reported by git is `pending`, busy, evidence removed. Anything
+  else, the runner's own errors included, is a lost reply: Lens reads the
+  branch once (step 5).
+- **The real index.** The page's row in the published index is made from
+  its object id and carries no stat data; git re-reads the page on its
+  next status. No other row changes.
+
 ### 5.6 Commit content
 
 Author as in section 11; author time `saved_at_ms`; committer `Lens
@@ -968,7 +1012,10 @@ the restricted runner against a poisoned caller; after his hold at aa05b964
 also birth time failed or unsupported, a stage that cannot be opened, the
 proof before the rename, one receipt per enrollment, the largest accepted
 enrollment), Bob's controls `test_cp2_review_local.py` and
-`test_cp2_identity.py`, and
+`test_cp2_identity.py`,
+`src-tauri/src-python/lens/domains/projects/tests/test_nerve_history_capture.py`
+(the writer gate Bob set after CP2: save identity and order, one page one
+receipt, publication and contention, what survives an interruption), and
 `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
 Each Python rule test is expected to fail only because its door does not

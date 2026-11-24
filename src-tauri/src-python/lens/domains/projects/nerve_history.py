@@ -1,13 +1,19 @@
-"""C45 Nerve Center document history: inventory, set-up and enrollment.
+"""C45 Nerve Center document history: inventory, set-up, enrollment and the writer.
 
 Contract: docs/contracts/nerve-center.md, ratified at 737477d4 as the
-contract and fixture baseline. Two implementation pins live here and
+contract and fixture baseline. Three implementation pins live here and
 nothing beyond them:
 
 - the read-only pre-enrollment inventory (classify, inventory), passed by
   Bob at 07df00f9;
 - set-up and enrollment (set_up_new, enroll) with section 9's restricted
-  git runner (GitRunner.argv, env, run).
+  git runner (GitRunner.argv, env, run), passed by Bob at d14372fc;
+- the writer (save_base, capture_save, capture_pending; section 5): a save
+  the host already published is queued, then committed to main only when
+  its order is proved, through a private index, git's own index lock, a
+  compare-and-swap of main and Lens's ledger. Anything short of recorded
+  stops without further publication or repair. No Files hook, observer,
+  finish_partial, background drain or history read lives here.
 
 classify() and inventory() only read: they run no git command and never
 create, initialise, repair, adopt, move or remove anything. set_up_new()
@@ -60,7 +66,7 @@ real folder with `HEAD`, `objects/` and `refs/`; `.git/lens/format` exactly
 "lens.nerve_history.v1 <32 lowercase hex>"; `.git/lens/branch` exactly
 "main". Anything less is reported as invalid and refused, never repaired.
 
-Capture, finishing, the observer and the history reads are later slices.
+Finishing, the observer and the history reads are later slices.
 """
 from __future__ import annotations
 
@@ -221,7 +227,11 @@ class ForbiddenGitCommand(Exception):
 class GitFailed(Exception):
     """git ran (or could not be started) and did not succeed. returncode is None when it never finished."""
 
-    def __init__(self, subcommand: str, returncode: int | None, detail: str) -> None:
+    def __init__(self, subcommand: str, returncode: int | None = None, detail: str | None = None) -> None:
+        if detail is None:  # GitFailed("message"): a failure described in one message
+            super().__init__(subcommand)
+            self.subcommand, self.returncode, self.detail = "", returncode, subcommand
+            return
         how = f"exit {returncode}" if returncode is not None else "did not run"
         super().__init__(f"git {subcommand} failed ({how}): {detail}")
         self.subcommand = subcommand
@@ -1895,8 +1905,1040 @@ def enroll(home: Path | str, *, digest: str, confirmed: bool, runner: GitRunner)
     return EnrollResult("enrolled", None, commit, deferred)
 
 
+
+# --- section 5: capture (third implementation pin) ------------------------------------------------
+
+IGNORED_BY_GIT = "ignored_by_git"
+WriterKind = Literal["local_user", "unknown", "claimed"]
+CaptureState = Literal[
+    "recorded", "pending", "failed", "partial", "unknown", "held", "not_queued", "not_enrolled", "not_tracked",
+]
+_WRITER_IDENTITY = {
+    "local_user": ("Local user", "local-user@lens.invalid"),
+    "unknown": UNKNOWN_WRITER,
+}
+_CLAIMED_EMAIL = "claimed@lens.invalid"
+_ACTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
+_ENTRY_NAME = re.compile(r"^(\d{8,})\.entry$")
+_OPS_NAME = re.compile(r"^(\d{8,})\.json$")
+_MAX_INDEX_BYTES = 64 * 1024 * 1024
+_CAPTURE_ROUNDS = 4  # the first attempt and at most three rebuilds after a proved compare-and-swap mismatch
+_CAS_MISMATCH = re.compile(r"is at [0-9a-f]{40,64} but expected|reference already exists|unable to resolve reference")
+_REF_LOCK_HELD = re.compile(r"Unable to create '[^']*\.lock': File exists")
+_OPERATIONS = (
+    ("MERGE_HEAD", "a merge is in progress"),
+    ("rebase-merge", "a rebase is in progress"),
+    ("rebase-apply", "a rebase is in progress"),
+    ("CHERRY_PICK_HEAD", "a cherry-pick is in progress"),
+    ("REVERT_HEAD", "a revert is in progress"),
+    ("BISECT_LOG", "a bisect is in progress"),
+    ("sequencer", "a cherry-pick or revert sequence is in progress"),
+)
+
+R_PUBLISHING = "another Lens process is publishing in this project"
+R_NO_GIT = "git is not available"
+R_INDEX_LOCK = "git is busy: index.lock is held (by git, or left by an interrupted capture); Lens leaves it alone"
+R_REF_LOCK = "git is busy: refs/heads/main.lock is held; Lens leaves it alone"
+R_STAGED = "this page has a change staged in git"
+R_ORDER = "order unproved: the page changed in history after this save was begun"
+R_DIFFERENT = "this action id already names a different save"
+R_ENTRY = "the page's entry in history is not a regular page"
+R_KEPT_MOVING = "main kept moving while Lens published; the save stays queued"
+R_HEAD_CHANGED = "HEAD changed during capture; check git status"
+R_LOCK_REPLACED = "git's lock was replaced during capture"
+R_MOVE_UNPROVED = (
+    "whether main moved is not proved (it may have moved and moved back); the evidence is kept and the save is "
+    "never retried automatically"
+)
+R_NOT_ENROLLED = "this project's history is not set up"
+
+
+@dataclass(frozen=True)
+class Writer:
+    """Who the host says wrote the save: a claim, never an identity (section 11)."""
+
+    kind: WriterKind
+    claim: str | None = None
+
+
+@dataclass(frozen=True)
+class SaveBase:
+    """Taken read-only BEFORE the save publishes the page (section 5.1)."""
+
+    repository: str | None
+    checkout: str | None
+    eligible: bool
+    tip: str | None
+    entry: tuple[str, str] | None
+    queued: list[tuple[str, int, str]]
+    source: Literal["git", "ledger", "none"]
+    reason: str | None = None  # why the checkout was not eligible, or why there is no base
+
+
+@dataclass(frozen=True)
+class CaptureOutcome:
+    state: CaptureState
+    commit: str | None = None
+    reason: str | None = None
+
+
+def _outcome(state: CaptureState, reason: str | None = None, commit: str | None = None) -> CaptureOutcome:
+    return CaptureOutcome(state=state, commit=commit, reason=reason)
+
+
+def _writer_author(writer: Writer) -> tuple[str, str]:
+    if writer.kind == "claimed":
+        claim = writer.claim
+        if not isinstance(claim, str) or not 1 <= len(claim) <= 64 or any(c in claim for c in "<>\n\r\x00"):
+            raise ValueError("a claimed writer needs a one-line claim of 1 to 64 characters")
+        return f"{claim} (claimed)", _CLAIMED_EMAIL
+    if writer.kind not in _WRITER_IDENTITY or writer.claim is not None:
+        raise ValueError("the writer is local_user, unknown, or claimed with a claim")
+    return _WRITER_IDENTITY[writer.kind]
+
+
+@dataclass
+class _Repo:
+    """Lens's repository at a home, opened through descriptors without following a link."""
+
+    home: Path
+    home_fd: int
+    git_fd: int
+    lens_fd: int
+    repository: str
+
+    def close(self) -> None:
+        for fd in (self.lens_fd, self.git_fd, self.home_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _open_repo(home: Path) -> _Repo | None:
+    """Lens's own repository at home (its full identity), or None when the home is not enrolled."""
+    home_dir, _linked, _problem = _open_home(home)
+    if home_dir is None:
+        return None
+    try:
+        kind, _branch = _repository_kind(home_dir)
+        if kind != "lens":
+            os.close(home_dir.fd)
+            return None
+        git_fd = _open_dir_at(home_dir.fd, GIT_DIR)
+        try:
+            lens_fd = _open_dir_at(git_fd, "lens")
+        except OSError:
+            os.close(git_fd)
+            raise
+    except BaseException:
+        try:
+            os.close(home_dir.fd)
+        except OSError:
+            pass
+        raise
+    fmt = _read_at(lens_fd, "format", None, 256, ".git/lens/format") or b""
+    repo = _Repo(home=Path(home_dir), home_fd=home_dir.fd, git_fd=git_fd, lens_fd=lens_fd,
+                 repository=fmt.decode("ascii", "replace").split()[-1] if fmt else "")
+    if not _FORMAT_LINE.match(fmt):
+        repo.close()
+        return None
+    return repo
+
+
+def _subdir(parent_fd: int, name: str, create: bool) -> int | None:
+    """A folder under Lens's records, opened without following a link; made when asked."""
+    if create:
+        try:
+            os.mkdir(name, 0o777, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+    try:
+        return _open_dir_at(parent_fd, name)
+    except (FileNotFoundError, NotADirectoryError):
+        if create:
+            raise
+        return None  # nothing there that holds entries
+
+
+def _write_durable(dir_fd: int, name: str, data: bytes) -> None:
+    """Replace name in dir_fd whole: a temporary file, synced, renamed, folder synced."""
+    temporary = f".{name}.tmp-{secrets.token_hex(6)}"
+    _write_new(dir_fd, temporary, data)
+    fd = os.open(temporary, os.O_RDONLY | _NOFOLLOW, dir_fd=dir_fd)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    os.fsync(dir_fd)
+
+
+def _ledger_lines(repo: _Repo) -> list[dict[str, object]]:
+    data = _read_at(repo.lens_fd, "ledger.jsonl", None, 256 * 1024 * 1024, ".git/lens/ledger.jsonl")
+    lines: list[dict[str, object]] = []
+    for raw in (data or b"").splitlines():
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue  # a line being written by another process
+        if isinstance(line, dict):
+            lines.append(line)
+    return lines
+
+
+def _save_lines(repo: _Repo) -> list[dict[str, object]]:
+    return [
+        line for line in _ledger_lines(repo)
+        if line.get("kind") == "save" and line.get("repository") == repo.repository and line.get("ref") == BRANCH_REF
+    ]
+
+
+def _append_ledger(repo: _Repo, line: dict[str, object]) -> None:
+    """One receipt line, appended and synced before the queue entry and the evidence go."""
+    fd = os.open("ledger.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                 0o666, dir_fd=repo.lens_fd)
+    try:
+        os.write(fd, json.dumps(line, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@dataclass(frozen=True)
+class _Entry:
+    seq: int
+    folder: str  # "queue" or "held"
+    action_id: str
+    path: str
+    sha256: str  # or "deletion"
+    data: bytes | None
+    saved_at_ms: int
+    writer: Writer
+    base: SaveBase
+
+    @property
+    def name(self) -> str:
+        return f"{self.seq:08d}"
+
+
+def _base_record(base: SaveBase) -> dict[str, object]:
+    return {
+        "repository": base.repository, "checkout": base.checkout, "eligible": base.eligible, "tip": base.tip,
+        "entry": list(base.entry) if base.entry else None, "queued": [list(q) for q in base.queued],
+        "source": base.source, "reason": base.reason,
+    }
+
+
+def _base_from(record: dict) -> SaveBase:
+    entry = record.get("entry")
+    return SaveBase(
+        repository=record.get("repository"), checkout=record.get("checkout"), eligible=bool(record.get("eligible")),
+        tip=record.get("tip"), entry=tuple(entry) if entry else None,
+        queued=[(str(a), int(s), str(d)) for a, s, d in record.get("queued") or []],
+        source=record.get("source") or "none", reason=record.get("reason"),
+    )
+
+
+def _read_entries(repo: _Repo, folder: str) -> list[_Entry]:
+    folder_fd = _subdir(repo.lens_fd, folder, create=False)
+    if folder_fd is None:
+        return []
+    entries: list[_Entry] = []
+    try:
+        for name in sorted(os.listdir(folder_fd)):
+            match = _ENTRY_NAME.match(name)
+            if not match:
+                continue  # a temporary file is never an entry
+            raw = _read_at(folder_fd, name, None, MAX_PAGE_BYTES + 64 * 1024, f"{folder}/{name}")
+            if raw is None or b"\n" not in raw:
+                continue
+            head, _newline, body = raw.partition(b"\n")
+            try:
+                header = json.loads(head)
+                writer = Writer(header["writer"]["kind"], header["writer"].get("claim"))
+                deletion = header["sha256"] == "deletion"
+                if (deletion and body) or (not deletion and hashlib.sha256(body).hexdigest() != header["sha256"]):
+                    continue
+                entries.append(_Entry(
+                    seq=int(match.group(1)), folder=folder, action_id=header["action_id"], path=header["path"],
+                    sha256=header["sha256"], data=None if deletion else body, saved_at_ms=int(header["saved_at_ms"]),
+                    writer=writer, base=_base_from(header["base"]),
+                ))
+            except (ValueError, KeyError, TypeError):
+                continue
+    finally:
+        os.close(folder_fd)
+    return entries
+
+
+def _seqs_in(repo: _Repo, folder: str, pattern: re.Pattern[str]) -> list[int]:
+    folder_fd = _subdir(repo.lens_fd, folder, create=False)
+    if folder_fd is None:
+        return []
+    try:
+        return [int(m.group(1)) for m in (pattern.match(name) for name in os.listdir(folder_fd)) if m]
+    finally:
+        os.close(folder_fd)
+
+
+def _next_seq(repo: _Repo) -> int:
+    """Higher than every sequence in use. The queue is read first: an entry leaves it only after its ledger line."""
+    seen = _seqs_in(repo, "queue", _ENTRY_NAME) + _seqs_in(repo, "held", _ENTRY_NAME)
+    seen += _seqs_in(repo, "ops", _OPS_NAME)
+    seen += [int(line["seq"]) for line in _save_lines(repo) if isinstance(line.get("seq"), int)]
+    return max(seen, default=0) + 1
+
+
+def _enqueue(repo: _Repo, header: dict[str, object], data: bytes, folder: str = "queue") -> int:
+    """One whole entry or none: written under tmp/, synced, linked exclusively as <seq>.entry, folder synced."""
+    tmp_fd = _subdir(repo.lens_fd, "tmp", create=True)
+    target_fd = _subdir(repo.lens_fd, folder, create=True)
+    assert tmp_fd is not None and target_fd is not None
+    try:
+        for _attempt in range(64):
+            seq = _next_seq(repo)
+            body = json.dumps({**header, "seq": seq}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            temporary = f"{seq:08d}-{secrets.token_hex(6)}.tmp"
+            _write_new(tmp_fd, temporary, body + b"\n" + data)
+            try:
+                fd = os.open(temporary, os.O_RDONLY | _NOFOLLOW, dir_fd=tmp_fd)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.link(temporary, f"{seq:08d}.entry", src_dir_fd=tmp_fd, dst_dir_fd=target_fd)
+            except FileExistsError:
+                continue
+            finally:
+                os.unlink(temporary, dir_fd=tmp_fd)
+            os.fsync(target_fd)
+            return seq
+        raise OSError(errno.EEXIST, "no free queue sequence")
+    finally:
+        os.close(tmp_fd)
+        os.close(target_fd)
+
+
+def _hold(repo: _Repo, entry: _Entry, reason: str) -> None:
+    """Move a queued entry to held/ with its reason. It is never published by Lens."""
+    queue_fd = _subdir(repo.lens_fd, "queue", create=False)
+    held_fd = _subdir(repo.lens_fd, "held", create=True)
+    assert held_fd is not None
+    try:
+        _write_durable(held_fd, f"{entry.name}.reason", (reason + "\n").encode("utf-8"))
+        if queue_fd is not None:
+            os.rename(f"{entry.name}.entry", f"{entry.name}.entry", src_dir_fd=queue_fd, dst_dir_fd=held_fd)
+            os.fsync(queue_fd)
+        os.fsync(held_fd)
+    finally:
+        os.close(held_fd)
+        if queue_fd is not None:
+            os.close(queue_fd)
+
+
+def _evidence(repo: _Repo, entry: _Entry) -> dict | None:
+    ops_fd = _subdir(repo.lens_fd, "ops", create=False)
+    if ops_fd is None:
+        return None
+    try:
+        raw = _read_at(ops_fd, f"{entry.name}.json", None, 1024 * 1024, f"ops/{entry.name}.json")
+    finally:
+        os.close(ops_fd)
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {"phase": "unknown", "reason": "the evidence cannot be read"}
+
+
+def _remove_ops(repo: _Repo, entry: _Entry, keep_json: bool = False) -> None:
+    ops_fd = _subdir(repo.lens_fd, "ops", create=False)
+    if ops_fd is None:
+        return
+    try:
+        for suffix in (".index", ".index.lock") + (() if keep_json else (".json",)):
+            try:
+                os.unlink(f"{entry.name}{suffix}", dir_fd=ops_fd)
+            except FileNotFoundError:
+                pass
+        os.fsync(ops_fd)
+    finally:
+        os.close(ops_fd)
+
+
+def _mark_unknown(repo: _Repo, entry: _Entry, reason: str) -> None:
+    evidence = _evidence(repo, entry) or {}
+    evidence.update({"phase": "unknown", "reason": reason})
+    ops_fd = _subdir(repo.lens_fd, "ops", create=True)
+    assert ops_fd is not None
+    try:
+        _write_durable(ops_fd, f"{entry.name}.json", json.dumps(evidence, sort_keys=True).encode("utf-8"))
+    finally:
+        os.close(ops_fd)
+
+
+def _close_entry(repo: _Repo, entry: _Entry) -> None:
+    """After the ledger line is synced: the queue entry goes, then the evidence."""
+    queue_fd = _subdir(repo.lens_fd, "queue", create=False)
+    if queue_fd is not None:
+        try:
+            try:
+                os.unlink(f"{entry.name}.entry", dir_fd=queue_fd)
+            except FileNotFoundError:
+                pass
+            os.fsync(queue_fd)
+        finally:
+            os.close(queue_fd)
+    _remove_ops(repo, entry)
+
+
+def _checkout_state(repo: _Repo) -> tuple[str, bool, str | None]:
+    """(checkout identity, eligible, why not), read from the git dir's files: HEAD and operation markers."""
+    head = (_read_at(repo.git_fd, "HEAD", None, 512, ".git/HEAD") or b"").decode("utf-8", "replace").strip()
+    operation = next((label for marker, label in _OPERATIONS if _lstat_at(repo.git_fd, marker, marker) is not None), None)
+    identity = f"{head}|{operation or ''}"
+    if head.startswith("ref: "):
+        branch = head[5:]
+        if branch != BRANCH_REF:
+            short = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else branch
+            return identity, False, f"another branch is checked out: {short}"
+    else:
+        return identity, False, "HEAD is detached"
+    if operation:
+        return identity, False, operation
+    return identity, True, None
+
+
+def _branch_tip(runner: GitRunner) -> str | None:
+    try:
+        out = runner.run("rev-parse", "--verify", "-q", BRANCH_REF)
+    except GitFailed as exc:
+        if exc.returncode == 1:
+            return None  # unborn
+        raise
+    return _oid("rev-parse", out)
+
+
+def _tip_entry(runner: GitRunner, tip: str | None, path: str) -> tuple[str, str, str] | None:
+    """(mode, type, object) of the page at the tip, or None."""
+    if tip is None:
+        return None
+    records = _split_records(runner.run("ls-tree", "-z", tip, "--", path))
+    for meta, name in records:
+        if name == path:
+            mode, kind, oid = (meta.split(" ") + ["", "", ""])[:3]
+            return mode, kind, oid
+    return None
+
+
+def _index_rows(runner: GitRunner, path: str) -> list[tuple[str, str, str]]:
+    """Every row of the real index for the page: (mode, object, stage)."""
+    rows = []
+    for meta, name in _split_records(runner.run("ls-files", "-s", "-z", "--", path)):
+        if name == path:
+            mode, oid, stage_number = (meta.split(" ") + ["", "", ""])[:3]
+            rows.append((mode, oid, stage_number))
+    return sorted(rows)
+
+
+def _ignored(runner: GitRunner, path: str) -> bool:
+    try:
+        runner.run("check-ignore", "--no-index", "--", path)
+    except GitFailed as exc:
+        if exc.returncode == 1:
+            return False
+        raise
+    return True
+
+
+def _path_reason(repo: _Repo, path: str, data: bytes | None) -> str | None:
+    """Why the page is not in the tracking set now (rules 1 to 7 for the save's bytes; links on disk), or None."""
+    reason = _string_reason(path)
+    if reason:
+        return reason
+    if data is not None:
+        if len(data) > MAX_PAGE_BYTES:
+            return "too_large"
+        if b"\x00" in data:
+            return "not_text"
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "not_text"
+    folder, name = path.split("/")
+    folder_fd, folder_reason = _open_tracked_folder(repo.home_fd, folder)
+    if folder_fd is None:
+        return "link" if folder_reason == "link" else None
+    try:
+        st = _lstat_at(folder_fd, name, path)
+    finally:
+        os.close(folder_fd)
+    if st is None:
+        return None  # the page may have gone since; the save's bytes stand
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if not stat.S_ISREG(st.st_mode):
+        return "not_regular"
+    if st.st_nlink != 1:
+        return "hard_linked"
+    return None
+
+
+def _order(repo: _Repo, runner: GitRunner, entry: _Entry, tip: str | None) -> str | None:
+    """None when the save's order is proved (section 5.1); otherwise why not. A failed traversal proves nothing."""
+    base = entry.base
+    if base.repository != repo.repository or base.source == "none":
+        return f"{R_ORDER} (no base in this repository)"
+    if tip is None:
+        return None if base.tip is None else f"{R_ORDER} (main is gone)"
+    try:
+        if base.tip is not None:
+            try:
+                runner.run("merge-base", "--is-ancestor", base.tip, tip)
+            except GitFailed as exc:
+                if exc.returncode == 1:
+                    return f"{R_ORDER} (main was rewound or replaced)"
+                raise
+            span = f"{base.tip}..{tip}"
+        else:
+            span = tip
+        if runner.run("rev-list", "--merges", span).strip():
+            return f"{R_ORDER} (a merge is in the range)"
+        changed = runner.run("log", "--format=%H", span, "--", entry.path).decode("ascii", "replace").split()
+    except (GitFailed, OSError) as exc:
+        return f"{R_ORDER} (a history traversal failed: {getattr(exc, 'detail', None) or exc})"
+    if not changed:
+        return None
+    queued = {(action, seq, digest) for action, seq, digest in base.queued}
+    receipts = {line.get("commit"): line for line in _save_lines(repo)}
+    for commit in changed:
+        line = receipts.get(commit)
+        if line is None or line.get("path") != entry.path:
+            return R_ORDER
+        if (line.get("action_id"), line.get("seq"), line.get("sha256")) not in queued:
+            return R_ORDER
+    return None
+
+
+def _staged_rule(rows: list[tuple[str, str, str]], tip_entry: tuple[str, str, str] | None) -> bool:
+    if any(stage_number != "0" for _mode, _oid, stage_number in rows):
+        return False
+    stage0 = [(mode, oid) for mode, oid, _stage in rows]
+    return stage0 == ([] if tip_entry is None else [(tip_entry[0], tip_entry[2])])
+
+
+@dataclass(frozen=True)
+class _Pre:
+    identity: tuple[object, ...]
+    tip: str | None
+    tip_entry: tuple[str, str, str] | None
+
+
+def _preconditions(repo: _Repo, entry: _Entry, runner: GitRunner, lock: "_Lock | None") -> _Pre | CaptureOutcome:
+    """Section 5.3, in its order; under the lock (`lock` given) the same checks, Lens's own lock aside."""
+    reason = _path_reason(repo, entry.path, entry.data)
+    if reason:
+        _hold(repo, entry, reason)
+        return _outcome("not_tracked", reason)
+    if not runner.available:
+        return _outcome("pending", R_NO_GIT)
+    try:
+        if _ignored(runner, entry.path):
+            _hold(repo, entry, IGNORED_BY_GIT)
+            return _outcome("not_tracked", IGNORED_BY_GIT)
+        checkout, eligible, why = _checkout_state(repo)
+        if not eligible:
+            return _outcome("pending", why)
+        if lock is None:
+            if _lstat_at(repo.git_fd, "index.lock", ".git/index.lock") is not None:
+                return _outcome("pending", R_INDEX_LOCK)
+        elif not lock.still_named(repo):
+            return _outcome("pending", R_LOCK_REPLACED)
+        refs_fd = _subdir(repo.git_fd, "refs", create=False)
+        heads_fd = _subdir(refs_fd, "heads", create=False) if refs_fd is not None else None
+        try:
+            if heads_fd is not None and _lstat_at(heads_fd, f"{DEFAULT_BRANCH}.lock", "refs/heads/main.lock") is not None:
+                return _outcome("pending", R_REF_LOCK)
+        finally:
+            for fd in (heads_fd, refs_fd):
+                if fd is not None:
+                    os.close(fd)
+        tip = _branch_tip(runner)
+        tip_entry = _tip_entry(runner, tip, entry.path)
+        if tip_entry is not None:
+            mode, kind, oid = tip_entry
+            if kind != "blob" or mode not in ("100644", "100755"):
+                return _outcome("pending", R_ENTRY)
+            size = runner.run("cat-file", "-s", oid).decode("ascii", "replace").strip()
+            if not size.isdigit() or int(size) > MAX_PAGE_BYTES:
+                return _outcome("pending", R_ENTRY)
+        unproved = _order(repo, runner, entry, tip)
+        if unproved:
+            return _outcome("pending", unproved)
+        rows = _index_rows(runner, entry.path)
+        if not _staged_rule(rows, tip_entry):
+            return _outcome("pending", R_STAGED)
+    except GitFailed as exc:
+        return _outcome("pending", f"git could not be read: {exc.detail}")
+    return _Pre(identity=(repo.repository, checkout, tip, tip_entry, tuple(rows)), tip=tip, tip_entry=tip_entry)
+
+
+@dataclass(frozen=True)
+class _Built:
+    commit: str
+    mode: str | None
+    blob: str | None
+
+
+def _build_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre) -> _Built:
+    """5.4.1: the commit, built in a private index under tmp/; the real index is not touched."""
+    tmp_fd = _subdir(repo.lens_fd, "tmp", create=True)
+    assert tmp_fd is not None
+    os.close(tmp_fd)
+    index = repo.home / GIT_DIR / "lens" / "tmp" / f"{entry.name}-{secrets.token_hex(6)}.index"
+    try:
+        blob = None
+        if entry.data is not None:
+            blob = _oid("hash-object", runner.run("hash-object", "-w", "--no-filters", "--stdin", input=entry.data))
+            if blob != _blob_id(entry.data, len(blob)):
+                raise GitFailed("hash-object", 0, "git stored other bytes than the save's")
+        runner.run("read-tree", pre.tip if pre.tip else "--empty", index_file=index)
+        mode = pre.tip_entry[0] if pre.tip_entry else "100644"
+        if blob is None:
+            runner.run("update-index", "--force-remove", entry.path, index_file=index)
+        else:
+            runner.run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{entry.path}", index_file=index)
+        tree = _oid("write-tree", runner.run("write-tree", index_file=index))
+        label = _writer_author(entry.writer)[0]
+        message = (
+            f"{'Delete' if blob is None else 'Update'} {entry.path}\n\nLens-Source: save\nLens-Writer: {label}\n"
+            f"Lens-Path: {entry.path}\nLens-Action: {entry.action_id}"
+        )
+        parents = ["-p", pre.tip] if pre.tip else []
+        commit = _oid("commit-tree", runner.run(
+            "commit-tree", tree, *parents, "-m", message,
+            author=_writer_author(entry.writer), author_time_ms=entry.saved_at_ms,
+        ))
+        return _Built(commit=commit, mode=None if blob is None else mode, blob=blob)
+    finally:
+        for suffix in ("", ".lock"):
+            try:
+                os.unlink(f"{index}{suffix}")
+            except FileNotFoundError:
+                pass
+
+
+class _Lock:
+    """.git/index.lock, created exclusively by this run and held open until published or removed."""
+
+    def __init__(self, fd: int) -> None:
+        self.fd = fd
+        self.ident = _identity_of(os.fstat(fd))
+        self.published = False
+
+    def still_named(self, repo: _Repo) -> bool:
+        st = _lstat_at(repo.git_fd, "index.lock", ".git/index.lock")
+        return st is not None and stat.S_ISREG(st.st_mode) and _identity_of(st) == self.ident
+
+    def release(self, repo: _Repo) -> None:
+        """Remove the lock only while the path still names the file this run holds open; never another's."""
+        try:
+            if not self.published and self.still_named(repo):
+                os.unlink("index.lock", dir_fd=repo.git_fd)
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+
+def _take_index_lock(repo: _Repo) -> _Lock | None:
+    try:
+        fd = os.open("index.lock", os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                     0o666, dir_fd=repo.git_fd)
+    except FileExistsError:
+        return None
+    return _Lock(fd)
+
+
+def _prepare(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, built: _Built, lock: _Lock) -> dict:
+    """5.4.4: the real index copied, only the page's row changed, written into the held lock and synced;
+    then the evidence, written durably. Nothing is published yet."""
+    ops_fd = _subdir(repo.lens_fd, "ops", create=True)
+    assert ops_fd is not None
+    try:
+        copy = repo.home / GIT_DIR / "lens" / "ops" / f"{entry.name}.index"
+        real = _read_at(repo.git_fd, "index", None, _MAX_INDEX_BYTES, ".git/index")
+        if real is not None and len(real) > _MAX_INDEX_BYTES:
+            raise OSError(errno.EFBIG, "git's index is too large for Lens to copy")
+        if real is None:
+            runner.run("read-tree", "--empty", index_file=copy)
+        else:
+            _write_durable(ops_fd, f"{entry.name}.index", real)
+        if built.blob is None:
+            runner.run("update-index", "--force-remove", entry.path, index_file=copy)
+        else:
+            runner.run("update-index", "--add", "--cacheinfo", f"{built.mode},{built.blob},{entry.path}", index_file=copy)
+        prepared = _read_at(ops_fd, f"{entry.name}.index", None, _MAX_INDEX_BYTES, "the prepared index")
+        if prepared is None:
+            raise OSError(errno.ENOENT, "the prepared index is missing")
+        os.lseek(lock.fd, 0, os.SEEK_SET)
+        os.ftruncate(lock.fd, 0)
+        view = memoryview(prepared)
+        while view:
+            view = view[os.write(lock.fd, view):]
+        os.fsync(lock.fd)
+        evidence = {
+            "phase": "prepared", "repository": repo.repository, "ref": BRANCH_REF, "old": pre.tip, "new": built.commit,
+            "path": entry.path, "action_id": entry.action_id, "seq": entry.seq, "sha256": entry.sha256,
+            "old_entry": [pre.tip_entry[0], pre.tip_entry[2]] if pre.tip_entry else None,
+            "new_entry": [built.mode, built.blob] if built.blob else None,
+            "prepared_index_sha256": hashlib.sha256(prepared).hexdigest(), "base": _base_record(entry.base),
+        }
+        _write_durable(ops_fd, f"{entry.name}.json", json.dumps(evidence, sort_keys=True).encode("utf-8"))
+        return evidence
+    finally:
+        os.close(ops_fd)
+
+
+def _move_ref(runner: GitRunner, entry: _Entry, pre: _Pre, built: _Built) -> str:
+    """5.4.5: "moved", "mismatch" (git proved the old value did not match), "busy" (git could not lock the
+    ref), or "unknown" (the reply was lost and the branch does not read the new commit)."""
+    old = pre.tip or "0" * len(built.commit)
+    try:
+        runner.run("update-ref", "-m", f"lens: capture {entry.path}", BRANCH_REF, built.commit, old)
+        return "moved"
+    except GitFailed as exc:
+        if exc.returncode is not None and _CAS_MISMATCH.search(exc.detail or ""):
+            return "mismatch"
+        if exc.returncode is not None and _REF_LOCK_HELD.search(exc.detail or ""):
+            return "busy"
+    except Exception:  # the reply is lost; it is not a refusal
+        pass
+    try:
+        return "moved" if _branch_tip(runner) == built.commit else "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _publish_index(repo: _Repo, lock: _Lock) -> bool:
+    """5.4.6: rename the held lock over .git/index, only while the path still names the file held open."""
+    if not lock.still_named(repo):
+        return False
+    os.rename("index.lock", "index", src_dir_fd=repo.git_fd, dst_dir_fd=repo.git_fd)
+    lock.published = True
+    os.fsync(repo.git_fd)
+    return True
+
+
+def _report_evidence(repo: _Repo, entry: _Entry, runner: GitRunner, evidence: dict) -> CaptureOutcome:
+    """An entry with evidence is reported, never attempted again: recorded if its receipt exists, else
+    partial when its commit is proved reachable from main, else unknown."""
+    commit = evidence.get("new")
+    for line in _save_lines(repo):
+        if (line.get("action_id"), line.get("seq"), line.get("commit")) == (entry.action_id, entry.seq, commit):
+            _close_entry(repo, entry)  # the receipt is synced; only Lens's own records of the attempt remain
+            return _outcome("recorded", commit=str(commit))
+    if evidence.get("phase") == "unknown":
+        return _outcome("unknown", str(evidence.get("reason") or R_MOVE_UNPROVED))
+    if not runner.available or not isinstance(commit, str):
+        return _outcome("unknown", "the evidence cannot be checked without git; kept for a person")
+    try:
+        runner.run("merge-base", "--is-ancestor", commit, BRANCH_REF)
+    except GitFailed:
+        return _outcome("unknown", f"{R_MOVE_UNPROVED}; the commit {commit} is not reachable from main")
+    try:
+        rows = _index_rows(runner, entry.path)
+    except GitFailed:
+        rows = []
+    published = evidence.get("new_entry") and [(m, o) for m, o, s in rows if s == "0"] == [tuple(evidence["new_entry"])]
+    if published:
+        return _outcome("partial", f"committed as {commit}; Lens has not closed its record of it", commit)
+    return _outcome("partial", f"committed as {commit}; git's index still holds the earlier version of this page", commit)
+
+
+def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, built: _Built,
+                     lock: _Lock) -> CaptureOutcome | str:
+    """5.4.3 to 5.4.7 under the held lock. Returns an outcome, or "rebuild" after a proved mismatch or a change."""
+    phase = "locked"
+    try:
+        again = _preconditions(repo, entry, runner, lock)
+        if isinstance(again, CaptureOutcome):
+            lock.release(repo)
+            return again
+        if again.identity != pre.identity:
+            lock.release(repo)
+            return "rebuild"
+        _prepare(repo, entry, runner, pre, built, lock)
+        phase = "evidence"
+        moved = _move_ref(runner, entry, pre, built)
+        if moved in ("mismatch", "busy"):
+            _remove_ops(repo, entry)
+            lock.release(repo)
+            return "rebuild" if moved == "mismatch" else _outcome("pending", R_REF_LOCK)
+        if moved == "unknown":
+            _mark_unknown(repo, entry, R_MOVE_UNPROVED)
+            lock.release(repo)
+            return _outcome("unknown", R_MOVE_UNPROVED)
+        phase = "moved"
+        if not _publish_index(repo, lock):
+            _mark_unknown(repo, entry, R_LOCK_REPLACED)
+            lock.close()
+            return _outcome("unknown", R_LOCK_REPLACED)
+        lock.close()
+        phase = "published"
+        head = (_read_at(repo.git_fd, "HEAD", None, 512, ".git/HEAD") or b"").decode("utf-8", "replace").strip()
+        if head != f"ref: {BRANCH_REF}":
+            _mark_unknown(repo, entry, R_HEAD_CHANGED)
+            return _outcome("unknown", R_HEAD_CHANGED)
+        _append_ledger(repo, {
+            "kind": "save", "repository": repo.repository, "ref": BRANCH_REF, "commit": built.commit,
+            "parent": pre.tip, "path": entry.path, "action_id": entry.action_id, "seq": entry.seq,
+            "sha256": entry.sha256, "mode": built.mode, "blob": built.blob, "writer": entry.writer.kind,
+            "claim": entry.writer.claim, "saved_at": entry.saved_at_ms,
+        })
+        phase = "closed"
+        _close_entry(repo, entry)
+        return _outcome("recorded", commit=built.commit)
+    except Exception as exc:
+        detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+        if phase == "locked":  # nothing of the attempt is published: Lens removes its own lock and copy
+            _remove_ops(repo, entry)
+            lock.release(repo)
+            return _outcome("failed", f"capture failed before publication: {detail}")
+        if phase == "evidence":
+            lock.release(repo)
+            return _outcome("unknown", f"{R_MOVE_UNPROVED} ({detail})")
+        if phase in ("moved", "published"):
+            lock.release(repo)
+            return _outcome("partial", f"committed as {built.commit}; Lens could not finish recording it: {detail}",
+                            built.commit)
+        return _outcome("recorded", commit=built.commit)  # the receipt is synced; a leftover is Lens's own
+    finally:
+        lock.close()
+
+
+def _attempt(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
+    """One capture attempt of a queued entry, under the publication exclusion the caller holds."""
+    evidence = _evidence(repo, entry)
+    if evidence is not None:
+        return _report_evidence(repo, entry, runner, evidence)
+    for _round in range(_CAPTURE_ROUNDS):
+        pre = _preconditions(repo, entry, runner, None)
+        if isinstance(pre, CaptureOutcome):
+            return pre
+        try:
+            built = _build_capture(repo, entry, runner, pre)
+        except (GitFailed, OSError) as exc:
+            return _outcome("failed", f"{exc}")
+        lock = _take_index_lock(repo)
+        if lock is None:
+            return _outcome("pending", R_INDEX_LOCK)
+        result = _publish_capture(repo, entry, runner, pre, built, lock)
+        if result != "rebuild":
+            return result  # type: ignore[return-value]
+    return _outcome("pending", R_KEPT_MOVING)
+
+
+def _exclusion(repo: _Repo) -> int | None:
+    """The publication exclusion: a flock on .git/lens through a new descriptor, taken without waiting."""
+    fd = _open_dir_at(repo.git_fd, "lens")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase:
+    """Read-only, taken BEFORE the save publishes the page (section 5.1). Writes nothing, takes no lock.
+
+    Without git, the tip and the page's entry come from the last commit
+    Lens's ledger holds (source "ledger"); with neither, source "none".
+    """
+    nothing = SaveBase(None, None, False, None, None, [], "none", R_NOT_ENROLLED)
+    home = Path(os.path.abspath(home))
+    try:
+        repo = _open_repo(home)
+    except (InspectionFailed, OSError) as exc:
+        return SaveBase(None, None, False, None, None, [], "none", f"could not inspect the repository: {exc}")
+    if repo is None:
+        return nothing
+    try:
+        queued = [(e.action_id, e.seq, e.sha256) for e in _read_entries(repo, "queue") if e.path == rel_path]
+        checkout, eligible, why = _checkout_state(repo)
+        if runner.available and _runner_is_for(runner, home):
+            try:
+                tip = _branch_tip(runner)
+                found = _tip_entry(runner, tip, rel_path) if _string_reason(rel_path) is None else None
+                entry = (found[0], found[2]) if found else None
+                return SaveBase(repo.repository, checkout, eligible, tip, entry, queued, "git", why)
+            except (GitFailed, ForbiddenGitCommand):
+                pass  # fall back to Lens's own records
+        lines = [line for line in _ledger_lines(repo)
+                 if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)]
+        if not lines:
+            return SaveBase(repo.repository, checkout, eligible, None, None, queued, "none", why or R_NO_GIT)
+        page = [line for line in lines if line.get("path") == rel_path and line.get("kind") in ("save", "baseline_page")]
+        entry = None
+        if page and page[-1].get("blob"):
+            entry = (str(page[-1].get("mode")), str(page[-1].get("blob")))
+        return SaveBase(repo.repository, checkout, eligible, str(lines[-1]["commit"]), entry, queued, "ledger", why)
+    except (InspectionFailed, OSError) as exc:
+        return SaveBase(None, None, False, None, None, [], "none", f"could not inspect the repository: {exc}")
+    finally:
+        repo.close()
+
+
+def capture_save(
+    home: Path | str, rel_path: str, content: bytes | None, *, action_id: str, saved_at_ms: int, writer: Writer,
+    base: SaveBase, runner: GitRunner,
+) -> CaptureOutcome:
+    """Record a save the host already published (section 5.2). The page is never touched.
+
+    `content` is exactly the bytes the save published (None: a deletion);
+    `base` was taken before it published. Every Exception becomes an
+    outcome: nothing short of "recorded" claims history.
+    """
+    queued = False
+    try:
+        home = Path(os.path.abspath(home))
+        if not _runner_is_for(runner, home):
+            return _outcome("not_queued", R_RUNNER)
+        if not isinstance(action_id, str) or not _ACTION_ID.match(action_id):
+            return _outcome("not_queued", "the save has no valid action id")
+        if isinstance(saved_at_ms, bool) or not isinstance(saved_at_ms, int) or saved_at_ms < 0:
+            return _outcome("not_queued", "the save has no valid saved_at_ms")
+        if content is not None and not isinstance(content, bytes):
+            return _outcome("not_queued", "the save's content must be the published bytes")
+        if not isinstance(base, SaveBase):
+            return _outcome("not_queued", "the save has no base taken before it published")
+        try:
+            _writer_author(writer)
+        except (ValueError, AttributeError) as exc:
+            return _outcome("not_queued", f"the writer claim is not valid: {exc}")
+        repo = _open_repo(home)
+        if repo is None:
+            return _outcome("not_enrolled", R_NOT_ENROLLED)
+        try:
+            reason = _path_reason(repo, rel_path, content)
+            if reason:
+                return _outcome("not_tracked", reason)
+            if runner.available:
+                try:
+                    if _ignored(runner, rel_path):
+                        return _outcome("not_tracked", IGNORED_BY_GIT)
+                except GitFailed:
+                    pass  # checked again on the attempt
+            sha256 = "deletion" if content is None else hashlib.sha256(content).hexdigest()
+            for line in _save_lines(repo):
+                if line.get("action_id") != action_id:
+                    continue
+                if (line.get("path"), line.get("sha256")) != (rel_path, sha256):
+                    return _outcome("not_queued", R_DIFFERENT)
+                if not runner.available:
+                    return _outcome("pending", f"{R_NO_GIT}; the receipt of this save cannot be checked")
+                try:
+                    runner.run("merge-base", "--is-ancestor", str(line.get("commit")), BRANCH_REF)
+                except GitFailed:
+                    return _outcome("unknown", f"this save was recorded as {line.get('commit')}, which is no longer on main")
+                return _outcome("recorded", commit=str(line.get("commit")))
+            for existing in _read_entries(repo, "queue") + _read_entries(repo, "held"):
+                if existing.action_id != action_id:
+                    continue
+                if (existing.path, existing.sha256) != (rel_path, sha256):
+                    return _outcome("not_queued", R_DIFFERENT)
+                if existing.folder == "held":
+                    return _outcome("held", "this save is held and is never published by Lens")
+                return _attempt_with_exclusion(repo, existing, runner)
+            header = {
+                "action_id": action_id, "path": rel_path, "sha256": sha256, "saved_at_ms": saved_at_ms,
+                "writer": {"kind": writer.kind, "claim": writer.claim}, "source": "save", "base": _base_record(base),
+            }
+            if base.repository is not None and not base.eligible:
+                why = base.reason or "the checkout was not eligible when the page was saved"
+                try:
+                    _enqueue(repo, {**header, "held_reason": why}, content or b"", folder="held")
+                except OSError as exc:
+                    return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
+                return _outcome("held", why)
+            try:
+                seq = _enqueue(repo, header, content or b"")
+            except OSError as exc:
+                return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
+            queued = True
+            entry = next(e for e in _read_entries(repo, "queue") if e.seq == seq)
+            return _attempt_with_exclusion(repo, entry, runner)
+        finally:
+            repo.close()
+    except Exception as exc:  # I27: every Exception is an outcome
+        detail = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+        return _outcome("failed" if queued else "not_queued", f"capture failed: {detail}")
+
+
+def _attempt_with_exclusion(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
+    held = _exclusion(repo)
+    if held is None:
+        return _outcome("pending", R_PUBLISHING)
+    try:
+        return _attempt(repo, entry, runner)
+    finally:
+        os.close(held)
+
+
+def capture_pending(home: Path | str, *, runner: GitRunner) -> list[CaptureOutcome]:
+    """Attempt the queued saves, oldest first, under the publication exclusion; called explicitly only.
+
+    Held saves are not listed. Saves with evidence (partial, unknown) are
+    reported and never attempted again.
+    """
+    home = Path(os.path.abspath(home))
+    try:
+        repo = _open_repo(home)
+    except (InspectionFailed, OSError):
+        return []
+    if repo is None:
+        return []
+    try:
+        entries = _read_entries(repo, "queue")
+        if not entries:
+            return []
+        if not _runner_is_for(runner, home):
+            return [_outcome("pending", R_RUNNER) for _entry in entries]
+        held = _exclusion(repo)
+        if held is None:
+            return [_outcome("pending", R_PUBLISHING) for _entry in entries]
+        try:
+            outcomes = []
+            for entry in entries:
+                try:
+                    outcomes.append(_attempt(repo, entry, runner))
+                except Exception as exc:  # every Exception is an outcome
+                    outcomes.append(_outcome("failed", f"capture failed: {getattr(exc, 'strerror', None) or exc}"))
+            return outcomes
+        finally:
+            os.close(held)
+    finally:
+        repo.close()
+
+
 __all__ = [
     "ALREADY_ENROLLED",
+    "CaptureOutcome",
+    "IGNORED_BY_GIT",
+    "SaveBase",
+    "Writer",
+    "capture_pending",
+    "capture_save",
+    "save_base",
     "BRANCH_REF",
     "Classification",
     "DEFAULT_BRANCH",

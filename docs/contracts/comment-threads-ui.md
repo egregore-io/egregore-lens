@@ -729,7 +729,11 @@ this window.", "No agent is linked to this project yet."
   between twins, and no later look proves it again. A lost choice comes
   back only through the person's own pick of its text when it is the one
   lost choice of that text (several: none), and never two old choices onto
-  one place. While its rendered structure is missing (a table put in a
+  one place. Only a pick (a click or a selection) may bring one back: when
+  the display follows a thread (a panel opened on it, or a thread asked for
+  by another view), the thread is shown by its alias where it is now, but
+  a new draft in that panel keeps the panel's own choice and its own proof,
+  so following never authorizes a new thread. While its rendered structure is missing (a table put in a
   fence) it is not proved. Unproved, lost or unknown, it stays as chosen and
   the panel refuses a new thread until the person chooses again; a choice
   proved on another document than the one shown (a change while the margin

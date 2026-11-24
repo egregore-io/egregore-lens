@@ -394,12 +394,13 @@ export function FileCommentMarks({
   }, [layout.length, lines, store, structureAt]);
 
   /**
-   * The identity of what a person picks now: the same placement already
-   * held (same kind, lines, full text and words); else the one lost pick of
-   * that very text, brought back by this explicit pick (several: none); else
-   * a new one. Never two old picks for one place.
+   * The identity of what a person picks now (only ever called for a click
+   * or a selection): the same placement already held (same kind, lines,
+   * full text and words); else the one lost pick of that very text, brought
+   * back by this explicit pick (several: none); else a new one. Never two
+   * old picks for one place.
    */
-  const choose = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
+  const pickChoice = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
     const lost: Choice[] = [];
     for (const choice of store.choices.values()) {
       if (choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
@@ -449,19 +450,38 @@ export function FileCommentMarks({
     return { kind: "place", path, block: spanOf(holder), blocks, placement, choice: mark, choices: store, threadAlias };
   }, [blocks, contents, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows, store]);
 
-  /** The choice a section's own mark or add mark stands for. */
-  const choiceOf = useCallback((section: MeasuredBlock): Choice => {
+  /** What a section's own mark or add mark stands for, on its lines now. */
+  const sectionPick = useCallback((section: MeasuredBlock): Omit<Choice, "id" | "proved" | "lost"> => {
     const evidence = exactText(lines, section.start, section.end) ?? "";
     return section.row
-      ? choose({
+      ? {
         kind: "rows", stored: "table", start: section.start, end: section.end, evidence,
         ...(section.table ? { table: section.table } : {}),
-      })
-      : choose({
+      }
+      : {
         kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
         start: section.start, end: section.end, evidence,
-      });
-  }, [choose, lines]);
+      };
+  }, [lines]);
+
+  /** The person picked a section (its mark, its add mark, highlighted words in it). */
+  const pickSection = useCallback((section: MeasuredBlock): Choice => pickChoice(sectionPick(section)), [pickChoice, sectionPick]);
+
+  /**
+   * The display followed a thread to a section the person did not pick (a
+   * thread asked for by another view): a pick already held there, or a new
+   * one with nothing in it. Never a lost pick brought back, so no draft is
+   * ever authorized by following.
+   */
+  const followSection = useCallback((section: MeasuredBlock): Choice => {
+    const wanted = sectionPick(section);
+    for (const choice of store.choices.values()) {
+      if (!choice.lost && choice.kind === wanted.kind && choice.stored === wanted.stored
+        && Boolean(choice.inner) === Boolean(wanted.inner) && choice.evidence === wanted.evidence && !choice.quote
+        && choice.start === wanted.start && choice.end === wanted.end) return choice;
+    }
+    return keepChoice(store, { ...wanted, proved: true });
+  }, [sectionPick, store]);
 
   // After the text changed, keep the open panel on the same thing: the thread
   // it was opened on, else its choice where proof carries it (else kept as
@@ -480,7 +500,7 @@ export function FileCommentMarks({
       // Another view (the change log) asked for a thread: open its section.
       const location = locate(current.threadAlias);
       const home = location ? threadHome(layout, location) : null;
-      const next = home ? focusFor(choiceOf(home), current.threadAlias) : null;
+      const next = home ? focusFor(followSection(home), current.threadAlias) : null;
       if (next) onFocus(next);
       return;
     }
@@ -490,17 +510,21 @@ export function FileCommentMarks({
     const thread = current.threadAlias && layout.length ? locate(current.threadAlias) : null;
     const { exact: _exact, rendered: _rendered, choice: _choice, ...rest } = current;
     if (thread) {
-      // Opened on a thread: shown where it is now; a new thread there is that section's own choice.
+      // Opened on a thread: the display follows the thread by its alias. A
+      // new draft in that panel keeps the panel's own pick, held or not by
+      // that pick's own proof: following never picks, proves or revives.
       const home = threadHome(layout, thread);
-      const next = home ? focusFor(choiceOf(home), current.threadAlias) : null;
-      if (!next) return;
-      if (sameBlocks && sameSection(next.block, current.block) && current.choice.id === next.choice?.id
-        && current.choice.proved === next.choice?.proved && current.choice.provedOn === next.choice?.provedOn
-        && samePlacement(next.placement, current.placement)) return;
+      if (!home) return;
+      const own = store.choices.get(current.choice.id);
+      const target = own?.proved ? focusFor(own, current.threadAlias) : null;
+      const proved = target !== null;
+      const shown = spanOf(home);
+      const placement = target ? target.placement : current.placement;
+      if (sameBlocks && sameSection(shown, current.block) && current.choice.proved === proved
+        && samePlacement(placement, current.placement) && current.choice.provedOn === contents) return;
       onFocus({
-        ...rest, ...next,
-        ...(current.threadAliases ? { threadAliases: current.threadAliases } : {}),
-        ...(current.intent ? { intent: current.intent } : {}),
+        ...current, block: shown, blocks, placement,
+        choice: { provedOn: contents, id: current.choice.id, proved }, choices: store,
       });
       return;
     }
@@ -517,10 +541,11 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, choiceOf, contents, focusFor, layout.length, layout, marks, onFocus, path, prove, store]);
+  }, [blocks, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
 
+  /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {
-    const next = focusFor(choiceOf(section), threadAlias);
+    const next = focusFor(pickSection(section), threadAlias);
     if (next) onFocus(next);
   };
 
@@ -534,7 +559,7 @@ export function FileCommentMarks({
     }
     const start = rows[0].start;
     const end = rows[rows.length - 1].end;
-    const picked = choose({
+    const picked = pickChoice({
       kind: "rows", stored: "table", start, end, evidence: exactText(lines, start, end) ?? "",
       ...(rows[0].table ? { table: rows[0].table } : {}),
     });
@@ -681,7 +706,7 @@ export function FileCommentMarks({
       // Words in one row: the row's exact line, with the words.
       const row = rowAt(selection.block.start);
       const quoted = selectionPlacement(lines, selection.block, selection.text).quote;
-      const picked = choose({
+      const picked = pickChoice({
         kind: "rows", stored: "table", start: selection.block.start, end: selection.block.end,
         evidence: exactText(lines, selection.block.start, selection.block.end) ?? "",
         ...(quoted ? { quote: quoted } : {}), ...(row?.table ? { table: row.table } : {}),
@@ -691,7 +716,7 @@ export function FileCommentMarks({
     } else {
       const placement = selectionPlacement(lines, selection.block, selection.text);
       const picked = placement.quote
-        ? choose({
+        ? pickChoice({
           kind: "words", stored: placement.block, start: placement.startLine, end: placement.endLine,
           evidence: exactText(lines, placement.startLine, placement.endLine) ?? "", anchor: placement.anchor,
           quote: placement.quote,

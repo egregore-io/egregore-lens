@@ -169,6 +169,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C40 Files reader table rows, fifth review (129d8f90): only
+  a person's pick (a click or a selection) may bring a lost choice back;
+  following a shown thread keeps the panel's own choice and its proof, so a
+  separate new-thread draft is refused until the person picks again.
+
 - 2026-11-24 — C40 Files reader table rows, fourth review (e7638148): a
   move is proved only when the longest unchanged start and the longest
   unchanged end both put a line in the same place (one surviving twin

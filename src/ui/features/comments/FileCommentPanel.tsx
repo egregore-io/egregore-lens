@@ -56,24 +56,41 @@ export type FileCommentPanelProps = {
   projectId?: string | null;
   /** The saved file's text: an exact placement is checked against it before a new thread. */
   contents?: string | null;
+  /** The saved file was read cut short (its last line is incomplete). */
+  truncated?: boolean;
+  /**
+   * The viewer's refusal now (what it shows is not the saved file): a new
+   * thread on exact lines waits, even in a panel opened before.
+   */
+  sourceBlocked?: string | null;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
 };
 
-export function FileCommentPanel({ focus, marks, port, delivery, projectId, contents, onClose, onFocus }: FileCommentPanelProps) {
+export function FileCommentPanel({
+  focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, onClose, onFocus,
+}: FileCommentPanelProps) {
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
     () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
     [path, placement, projectId],
   );
   // The thread it was opened on is shown by its identity, wherever its
-  // comment sits now; the others by where their comments are.
+  // comment sits now. Exact lines show the threads that start in them, and
+  // only those; a rendered block shows the threads whose section it is.
   const inBlock = useCallback(
-    (thread: CommentThreadView) => thread.alias === threadAlias || threadInBlock(thread, block, blocks),
-    [block, blocks, threadAlias],
+    (thread: CommentThreadView) => {
+      if (thread.alias === threadAlias) return true;
+      if (!focus.exact) return threadInBlock(thread, block, blocks);
+      const location = thread.location;
+      return Boolean(location && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
+    },
+    [block, blocks, focus.exact, path, threadAlias],
   );
-  const newThreadBlocked = focus.exact && typeof contents === "string" ? codeLineRefusal(contents, placement) : null;
+  const newThreadBlocked = focus.exact
+    ? sourceBlocked || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
+    : null;
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);

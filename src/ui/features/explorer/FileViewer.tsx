@@ -148,34 +148,45 @@ export function FileViewer({
     !versionPreview && fileComments && displayedFile && fileComments.path === displayedFile.path
       ? fileComments
       : null;
-  // Comments are placed on the saved file only: while the draft differs from
-  // it, starting one is off (Save first); marks still follow the draft and
-  // open their threads where those are in the saved file.
+  // Comments are placed on the saved file only, so what the editor shows must
+  // be the saved file: a draft that differs (typed, or the file refreshed on
+  // disk under an open edit) turns starting one off; marks still follow the
+  // draft and open their threads where those are in the saved file.
   const hostMarks = lineCommentHost?.marks;
-  const unsaved = fileEditing.dirty;
+  const shownIsSaved = !fileEditing.editing || !displayedFile || fileEditing.draft === displayedFile.contents;
+  const sourceBlock = shownIsSaved
+    ? null
+    : fileEditing.dirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
   const lineComments = useMemo(
-    () => (hostMarks
-      ? { threads: codeLineThreads(hostMarks), blocked: unsaved ? CODE_LINE_REFUSALS.unsaved : null }
-      : undefined),
-    [hostMarks, unsaved],
+    () => (hostMarks ? { threads: codeLineThreads(hostMarks), blocked: sourceBlock } : undefined),
+    [hostMarks, sourceBlock],
   );
   const lineCommentKind = fileType === "code" ? "code" : "block";
+  const savedTruncated = displayedFile?.truncated === true;
   const codeLineComments = lineCommentHost && displayedFile
     ? {
         lineComments,
         onLineRangeComment: (range: { start: number; end: number }, threadAlias?: string) => {
-          if (!threadAlias && fileEditing.dirty) return;
+          if (!threadAlias && sourceBlock) return;
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
             contents: displayedFile.contents,
             range,
             marks: lineCommentHost.marks,
             kind: lineCommentKind,
+            truncated: savedTruncated,
             ...(threadAlias ? { threadAlias } : {}),
           }));
         },
       }
     : {};
+  // A panel opened before the draft changed hears the refusal too (checked at save).
+  const hostOnSourceBlock = lineCommentHost?.onSourceBlock;
+  useEffect(() => {
+    if (!hostOnSourceBlock) return;
+    hostOnSourceBlock(sourceBlock);
+    return () => hostOnSourceBlock(null);
+  }, [hostOnSourceBlock, sourceBlock]);
   // In the code view (source mode), a thread asked for elsewhere (the change
   // log) opens at its lines, and an open thread's panel follows its thread.
   const sourceShown = activeMode === "source";
@@ -187,9 +198,10 @@ export function FileViewer({
     if (!sourceShown || !hostPath || !hostOnFocus || !hostMarks || savedContents === undefined) return;
     const next = syncedCodeLineFocus({
       focus: hostFocus, path: hostPath, contents: savedContents, marks: hostMarks, kind: lineCommentKind,
+      truncated: savedTruncated,
     });
     if (next) hostOnFocus(next);
-  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, sourceShown]);
+  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
 
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;

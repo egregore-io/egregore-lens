@@ -181,6 +181,12 @@ export function chosenLines(state: EditorState): LineRange | null {
   });
 }
 
+/** The line the choice ended on (a click, a drag's end, a selection's head): the one in view. */
+export function chosenHead(state: EditorState): number | null {
+  const choice = state.field(choiceField, false);
+  return choice ? state.doc.lineAt(choice.head).number : null;
+}
+
 /** The threads now, at the lines their ranges have moved to. */
 export function lineThreadsNow(state: EditorState): LineThread[] {
   return (state.field(threadsField, false)?.list ?? []).map(({ from, to, thread }) => ({
@@ -230,12 +236,22 @@ export function commentOnSelectedLines(view: EditorView): boolean {
   return true;
 }
 
-/** The keyboard's route (Ctrl/Cmd+Alt+C): choose the selection's lines and focus the comment control. */
+/**
+ * The keyboard's route (Ctrl/Cmd+Alt+C): choose the selection's lines (their
+ * head where the selection's head is) and focus the control: "Open comments"
+ * when threads start there, else "Comment".
+ */
 export function chooseSelectedLines(view: EditorView): boolean {
   if (!lineCommentsAvailable(view)) return false;
   const range = selectionLines(view.state);
-  view.dispatch({ effects: setLineChoice.of({ anchor: range.start, head: range.end }) });
-  view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-add")?.focus({ preventScroll: true });
+  const head = view.state.doc.lineAt(view.state.selection.main.head).number;
+  const backward = head <= range.start && range.start !== range.end;
+  view.dispatch({
+    effects: setLineChoice.of(backward ? { anchor: range.end, head: range.start } : { anchor: range.start, head: range.end }),
+  });
+  const control = view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-open")
+    ?? view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-add");
+  control?.focus({ preventScroll: true });
   return true;
 }
 
@@ -403,30 +419,69 @@ function controlCoords(view: EditorView, pos: number): Rect {
   return { left, right: Math.max(left, content + 1), top, bottom: top };
 }
 
-function commentControl(view: EditorView, range: LineRange, blocked: string | null, threads: number): TooltipView {
+function controlButton(className: string, label: string, icon: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.innerHTML = icon;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.style.pointerEvents = "auto";
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    onClick();
+  });
+  return button;
+}
+
+/**
+ * The control row, at the choice's head line: in the marks' slot, "Open
+ * comments" when threads start in the chosen lines (it stays available
+ * while new comments are off); in the next slot, "Comment" (off, with the
+ * reason, while the host refuses). Two controls, two tab stops.
+ */
+function commentControl(
+  view: EditorView,
+  range: LineRange,
+  head: number,
+  blocked: string | null,
+  threads: readonly LineThread[],
+): TooltipView {
   const dom = document.createElement("div");
   dom.className = "cm-lens-line-comment-tip";
+  dom.dataset.line = String(head);
+  // Only the buttons take the pointer: a mark in the slot beside them stays clickable.
+  dom.style.pointerEvents = "none";
   // One text row tall (CodeMirror resets the tooltip's own height), centred like a mark.
   const row = document.createElement("span");
   row.className = "cm-lens-line-comment";
   row.style.height = `${view.defaultLineHeight}px`;
   dom.append(row);
-  const words = range.start === range.end
-    ? `Comment on line ${range.start}`
-    : `Comment on lines ${range.start} to ${range.end}`;
-  const label = threads ? `${words}, ${threads} comment thread${threads === 1 ? "" : "s"}` : words;
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "cm-lens-line-comment-add";
-  add.innerHTML = ICON_ADD;
-  add.setAttribute("aria-label", blocked ? `${label}. ${blocked}` : label);
-  add.title = blocked ?? label;
-  if (blocked) add.setAttribute("aria-disabled", "true");
-  add.addEventListener("click", (event) => {
-    event.preventDefault();
-    if (blocked) return;
-    view.state.facet(lineCommentOptions)?.onLineRangeComment(range);
+  const lines = range.start === range.end ? `line ${range.start}` : `lines ${range.start} to ${range.end}`;
+  const options = () => view.state.facet(lineCommentOptions);
+  if (threads.length) {
+    const count = `${threads.length} comment thread${threads.length === 1 ? "" : "s"}`;
+    const first = threads[0]!;
+    row.append(controlButton(
+      "cm-lens-line-comment-open",
+      `Open comments on ${lines}, ${count}`,
+      first.drift === "drifted" ? ICON_DRIFT : ICON_THREAD,
+      () => options()?.onLineRangeComment(range, first.alias),
+    ));
+  } else {
+    const slot = document.createElement("span");
+    slot.className = "cm-lens-line-comment-slot";
+    row.append(slot);
+  }
+  const words = `Comment on ${lines}`;
+  const add = controlButton("cm-lens-line-comment-add", blocked ? `${words}. ${blocked}` : words, ICON_ADD, () => {
+    if (!blocked) options()?.onLineRangeComment(range);
   });
+  if (blocked) {
+    add.title = blocked;
+    add.setAttribute("aria-disabled", "true");
+  }
+  row.append(add);
   dom.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
@@ -434,7 +489,6 @@ function commentControl(view: EditorView, range: LineRange, blocked: string | nu
     view.dispatch({ effects: setLineChoice.of(null) });
     view.focus();
   });
-  row.append(add);
   return { dom, overlap: true, resize: false, getCoords: (pos) => controlCoords(view, pos) };
 }
 
@@ -443,13 +497,17 @@ const controlKeys = new WeakMap<Tooltip, string>();
 
 function controlFor(state: EditorState, previous: Tooltip | null): Tooltip | null {
   const range = chosenLines(state);
-  if (!range) return null;
-  const pos = state.doc.line(range.end).from;
+  const head = chosenHead(state);
+  if (!range || head === null) return null;
+  // At the head: the line the click, drag or selection ended on, which is in view.
+  const pos = state.doc.line(head).from;
   const blocked = lineCommentsBlocked(state);
-  const threads = lineThreadsNow(state).filter((thread) => thread.start >= range.start && thread.start <= range.end).length;
-  const key = JSON.stringify([range.start, range.end, pos, blocked, threads]);
+  const threads = lineThreadsNow(state)
+    .filter((thread) => thread.start >= range.start && thread.start <= range.end)
+    .sort((a, b) => a.start - b.start);
+  const key = JSON.stringify([range.start, range.end, head, pos, blocked, threads.map((thread) => [thread.alias, thread.drift])]);
   if (previous && controlKeys.get(previous) === key) return previous;
-  const tooltip: Tooltip = { pos, strictSide: true, create: (view) => commentControl(view, range, blocked, threads) };
+  const tooltip: Tooltip = { pos, strictSide: true, create: (view) => commentControl(view, range, head, blocked, threads) };
   controlKeys.set(tooltip, key);
   return tooltip;
 }
@@ -508,8 +566,10 @@ ACTIVE = [
     ".cm-lens-line-comments .cm-gutterElement": { padding: "0 2px" },
     // One text row tall, so on a wrapped line it sits beside the line number.
     ".cm-lens-line-comment": { display: "inline-flex", alignItems: "center", gap: "2px", height: "1lh" },
-    ".cm-lens-line-comment-spacer": { display: "inline-block", width: "16px" },
-    ".cm-lens-line-comment-mark, .cm-lens-line-comment-add": {
+    // Two slots: marks, then the comment control (which never covers a mark).
+    ".cm-lens-line-comment-spacer": { display: "inline-block", width: "34px" },
+    ".cm-lens-line-comment-slot": { display: "inline-block", width: "16px", flex: "none" },
+    ".cm-lens-line-comment-mark, .cm-lens-line-comment-add, .cm-lens-line-comment-open": {
       display: "inline-flex",
       alignItems: "center",
       gap: "1px",
@@ -524,32 +584,36 @@ ACTIVE = [
       fontSize: "10px",
       cursor: "pointer",
     },
-    ".cm-lens-line-comment-mark svg, .cm-lens-line-comment-add svg": { width: "12px", height: "12px", flex: "none" },
-    ".cm-lens-line-comment-mark": {
+    ".cm-lens-line-comment-mark svg, .cm-lens-line-comment-add svg, .cm-lens-line-comment-open svg": {
+      width: "12px", height: "12px", flex: "none",
+    },
+    ".cm-lens-line-comment-mark, .cm-lens-line-comment-open": {
       borderColor: "var(--lens-border-subtle)",
       background: "var(--lens-surface-raised)",
       color: "var(--lens-text-secondary)",
     },
     ".cm-lens-line-comment-mark[data-state=resolved]": { opacity: "0.6" },
     ".cm-lens-line-comment-mark[data-drift]": { color: "var(--lens-warning, var(--lens-text-secondary))" },
-    // The control covers its cell of the comment column (a mark there is in its panel).
+    // The row itself takes no pointer: only its buttons do, so a mark beside them stays clickable.
     "&light .cm-tooltip.cm-lens-line-comment-tip, &dark .cm-tooltip.cm-lens-line-comment-tip": {
       display: "flex",
       alignItems: "center",
       padding: "0",
       border: "none",
       backgroundColor: "transparent",
+      pointerEvents: "none",
     },
+    ".cm-lens-line-comment-tip button": { pointerEvents: "auto" },
     ".cm-lens-line-comment-add": {
       color: "var(--lens-accent)",
       background: "var(--lens-bg-secondary)",
     },
     ".cm-lens-line-comment-add[aria-disabled=true]": { color: "var(--lens-text-faint)", cursor: "not-allowed" },
-    ".cm-lens-line-comment-mark:hover, .cm-lens-line-comment-add:not([aria-disabled=true]):hover": {
+    ".cm-lens-line-comment-mark:hover, .cm-lens-line-comment-open:hover, .cm-lens-line-comment-add:not([aria-disabled=true]):hover": {
       borderColor: "var(--lens-accent)",
       color: "var(--lens-text-primary)",
     },
-    ".cm-lens-line-comment-add:focus-visible": {
+    ".cm-lens-line-comment-add:focus-visible, .cm-lens-line-comment-open:focus-visible": {
       outline: "2px solid var(--lens-border-focus)",
       outlineOffset: "1px",
     },

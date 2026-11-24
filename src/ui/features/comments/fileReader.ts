@@ -30,4 +30,10 @@ export type FileReaderComments = {
   focus: FileCommentFocus | null;
   onFocus: (focus: FileCommentFocus) => void;
   readOnly?: boolean;
+  /**
+   * The viewer's refusal of new comments on exact lines now (what it shows
+   * is not the saved file), null when it has none; the panel checks it
+   * again when a comment is saved.
+   */
+  onSourceBlock?: (reason: string | null) => void;
 };

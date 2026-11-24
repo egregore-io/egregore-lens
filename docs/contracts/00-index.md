@@ -170,6 +170,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 inventory pin, after Bob's hold at 225397b9 (feature
+  branch, not landed): observations the scan already holds are never
+  discarded. One precedence rule, whatever the repository: an inspection
+  that failed, contradicts itself (the `.git` check against the home
+  listing; a listed tracked folder that vanished or changed kind), or is
+  incomplete or unbound declines with its reason. The repository identity
+  is reported separately; an uninspected or contradicted repository is
+  `unknown` (an addition to `RepositoryState.repository`), never
+  `absent`.
+
 - 2026-11-24 — C45 inventory pin, after Bob's hold at e23002cb (feature
   branch, not landed): every filesystem call tells a confirmed absence
   (ENOENT, or ENOTDIR or ELOOP where they mean that) from an inspection

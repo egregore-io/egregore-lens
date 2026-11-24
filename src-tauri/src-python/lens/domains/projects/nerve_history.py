@@ -79,7 +79,8 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 _FILE_FLAGS = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
 
-RepositoryKind = Literal["absent", "lens", "foreign", "invalid"]
+# "unknown": not inspected, or inspected and then contradicted; never reported as absent.
+RepositoryKind = Literal["absent", "lens", "foreign", "invalid", "unknown"]
 InventoryState = Literal["not_enrolled", "enrolled", "enrollment_interrupted", "refused"]
 
 
@@ -335,20 +336,28 @@ def _qualify_file(folder_fd: int, name: str, rel: str | None = None, listed: boo
     return None, len(data), hashlib.sha256(data).hexdigest()
 
 
-def _open_tracked_folder(home_fd: int, folder: str) -> tuple[int | None, str | None]:
+def _open_tracked_folder(home_fd: int, folder: str, listed_kind: str | None = None) -> tuple[int | None, str | None]:
     """(descriptor, None) for a real tracked folder, else (None, reason) for a confirmed fact.
 
-    Confirmed facts: absent (ENOENT), a link, not a folder. A folder that was
-    a folder at its check and then fails to open is a link if the open says
+    Confirmed facts: absent (ENOENT), a link, not a folder. When the name
+    came from the home's listing (`listed_kind` is what the listing saw:
+    "dir", "link" or "other"), its absence now, or a different kind now, is
+    a change during inspection, which raises, never an ordinary exclusion.
+    A folder that fails to open after its check is a link if the open says
     ELOOP (replaced by a link: never read through), and otherwise an
     inspection failure, which raises.
     """
     st = _lstat_at(home_fd, folder, f"{folder}/")
     if st is None:
+        if listed_kind is not None:
+            raise InspectionFailed(f"{folder}/", "changed during inspection")
         return None, "not_regular"
-    if stat.S_ISLNK(st.st_mode):
+    kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "other"
+    if listed_kind is not None and kind != listed_kind:
+        raise InspectionFailed(f"{folder}/", "changed during inspection")
+    if kind == "link":
         return None, "link"
-    if not stat.S_ISDIR(st.st_mode):
+    if kind == "other":
         return None, "not_regular"
     try:
         return _open_dir_at(home_fd, folder), None
@@ -563,7 +572,9 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     unlisted: list[str] = []
     leftovers: list[str] = []
     truncated = False
-    repo_kind: RepositoryKind = "absent"
+    repo_kind: RepositoryKind = "unknown"
+    git_listed = False
+    contradictions: list[str] = []
     history_branch: str | None = None
 
     def add(entry: tuple[str, str] | tuple[str, int, str], into: list) -> bool:
@@ -589,8 +600,10 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     if home_dir is not None:
         try:
             repo_kind, history_branch = _repository_kind(home_dir)
+            top_listed = False
             try:
                 top, overflowed = _sorted_entries(home_dir)
+                top_listed = True
             except OSError as exc:
                 top, overflowed = [], False
                 unlisted.append(f"./ ({exc.strerror or type(exc).__name__})")
@@ -598,6 +611,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             for entry in top:
                 name = entry.name
                 if name == GIT_DIR:
+                    git_listed = True
                     continue
                 if name.startswith(TEMPORARY_SIBLING_PREFIX):
                     leftovers.append(name)
@@ -605,7 +619,11 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                 if name == ".gitignore":
                     note_ignore(home_dir.fd, name, name)
                 if name in TRACKED_FOLDERS:
-                    folder_fd, folder_reason = _open_tracked_folder(home_dir.fd, name)
+                    try:
+                        listed_kind = "link" if entry.is_symlink() else "dir" if entry.is_dir(follow_symlinks=False) else "other"
+                    except OSError as exc:
+                        raise InspectionFailed(f"{name}/", exc) from exc
+                    folder_fd, folder_reason = _open_tracked_folder(home_dir.fd, name, listed_kind)
                     if folder_fd is None:
                         if folder_reason == "link":
                             linked.append(f"{name}/")
@@ -645,7 +663,13 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                 key = f"{name}/" if is_folder(entry, name) else name
                 if not add((key, "outside_tracked_folders"), excluded):
                     break
-            if repo_kind == "lens":
+            # The listing is a second observation of .git: it must agree with the check.
+            if top_listed and not truncated:
+                if repo_kind == "absent" and git_listed:
+                    contradictions.append(".git was absent at its check but present in the listing")
+                elif repo_kind in ("lens", "foreign", "invalid") and not git_listed:
+                    contradictions.append(".git was present at its check but missing from the listing")
+            if repo_kind == "lens" and not contradictions:
                 exclude = _exclude_input(home_dir)
                 if exclude is not None:
                     ignore_inputs.append(exclude[:2])
@@ -656,11 +680,25 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
         finally:
             os.close(home_dir.fd)
 
+    # One precedence rule, whatever the repository: an inspection that failed,
+    # contradicts itself, or is incomplete or unbound declines, with its reason.
+    incomplete: str | None = None
+    if failure is not None:
+        incomplete = f"{failure}; the inventory is incomplete and nothing may be concluded from it"
+    elif contradictions:
+        repo_kind, history_branch = "unknown", None
+        incomplete = f"the inspection contradicts itself: {contradictions[0]}; nothing may be concluded from it"
+    elif unlisted:
+        incomplete = f"could not list {unlisted[0]}; the inventory is incomplete"
+    elif declined:
+        incomplete = f"the ignore file {declined[0]} cannot be read within {MAX_PAGE_BYTES} bytes; Lens cannot bind it"
+    elif truncated:
+        incomplete = f"the folder has more than {MAX_INVENTORY_ENTRIES} entries to review; the inventory is incomplete"
+
     state: InventoryState
     reason: str | None
-    if failure is not None:
-        state = "refused"
-        reason = f"{failure}; the inventory is incomplete and nothing may be concluded from it"
+    if incomplete is not None:
+        state, reason = "refused", incomplete
     elif home_dir is None:
         state = "refused"
         if linked:
@@ -686,12 +724,6 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             reason = "this folder is already a git repository; Lens does not adopt existing repositories yet"
         elif repo_kind == "invalid":
             reason = "this folder's .git is not a complete Lens repository; Lens neither adopts nor repairs it"
-        elif unlisted:
-            reason = f"could not list {unlisted[0]}; the inventory is incomplete"
-        elif declined:
-            reason = f"the ignore file {declined[0]} cannot be read within {MAX_PAGE_BYTES} bytes; Lens cannot bind it"
-        elif truncated:
-            reason = f"the folder has more than {MAX_INVENTORY_ENTRIES} entries to review"
         else:
             state = "not_enrolled"
 
@@ -703,6 +735,7 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
             "schema": _DIGEST_SCHEMA,
             "boundary": problem or ("linked" if home_dir is None and linked else "ok"),
             "failure": str(failure) if failure is not None else None,
+            "contradictions": contradictions,
             "repository": repo_kind,
             "history_branch": history_branch,
             "leftovers": sorted(leftovers),

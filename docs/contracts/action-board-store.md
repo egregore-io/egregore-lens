@@ -90,7 +90,7 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
 - An unknown or deleted track id, or a track of another project, is refused
   and nothing is written. Archived tracks may still be assigned, to a task
   and to a new decision (C43) alike.
-- `projects.action_item_create` (an upsert by id) validates the given track
+- `projects.action_item_create` (refused for an existing id, with no write and no event; see "Create never replaces") validates the given track
   against the given project.
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
@@ -130,6 +130,8 @@ in `action_column_rules.py`; the verbs in `action_columns.py`.
   - `item_json.status` and the SQL `status` mirror hold the stored value.
   - Reading never coerces it, trims it or clips it. Only new values are
     bounded (by being a column id).
+  - Identity is exact bytes: only a known column id or an explicit legacy
+    alias, byte for byte, reads as a column (no trimming, no case folding).
   - A value that is not a column of the ticket's scope is served as its
     column: a legacy alias (`doing`, `review`, `staged`, `executing`) as the
     column it names, anything else as the scope's fallback. The stored value
@@ -273,7 +275,8 @@ the same verbs):
 - **Counting.** Totals count stories and standalone tickets, never subtasks
   as well. A subtask appears in Needs-you only through the explicit
   human-wait signal (`metadata.waiting_on = "user"`). The concierge digest
-  counts the same way: open and in-progress totals are top-level tickets,
+  counts the same way, over EVERY ticket of the project (only its examples
+  are bounded): open and in-progress totals are top-level tickets,
   and a subtask waiting on the user stays in its waiting count.
 
 **Renderer.**
@@ -314,7 +317,7 @@ are unique within this Lens data root only.
   derived from `COUNT`/`MAX`, never changed and never recycled after a delete.
 - Stored in the nullable `ref_number` columns (unique indexes) of
   `action_items` and `action_tracks`, never in `item_json`. A `ref` sent by a
-  caller is ignored. Upserting an existing item id keeps its number.
+  caller is ignored. A create never reaches an existing row (it is refused), so a number never changes.
 - Rows that exist without a number (stored before the column, or by older
   code) are numbered by the migration in `(created_at, id)` order, so two
   copies of the same store number identically. This writes only

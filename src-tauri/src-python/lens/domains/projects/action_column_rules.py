@@ -81,7 +81,8 @@ class ScopeColumns:
 
     def serve(self, stored: Any) -> str:
         """The column a stored value reads as: itself, its legacy column, or the fallback."""
-        raw = str(stored or "").strip()
+        # Exact bytes: a known id or an explicit alias, never a trimmed or case-folded guess.
+        raw = stored if isinstance(stored, str) else ""
         if self.get(raw) is not None:
             return raw
         aliased = LEGACY_ALIASES.get(raw)
@@ -91,7 +92,7 @@ class ScopeColumns:
 
     def resolves(self, stored: Any) -> bool:
         """The stored value reads as one of this scope's columns by itself (exact or legacy alias)."""
-        raw = str(stored or "").strip()
+        raw = stored if isinstance(stored, str) else ""
         aliased = LEGACY_ALIASES.get(raw)
         return self.get(raw) is not None or (aliased is not None and self.get(aliased) is not None)
 

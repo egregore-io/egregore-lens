@@ -94,7 +94,9 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
 
 
 def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
-    """Return a project's most-recent action-item payloads (SQLite).
+    """Return EVERY action-item payload of a project, newest first (SQLite), read
+    with its columns in one snapshot. Counts are taken over all of them; only
+    the examples shown are bounded (by the caller).
 
     Each payload carries ``_kind``, the kind of the column its status reads
     as in the project's columns (C37), so counts never depend on names, and
@@ -102,6 +104,7 @@ def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
     """
     try:
         with _connect_ui_cache_db() as conn:
+            conn.execute("BEGIN")
             scope = read_scope_columns(conn, project_id)
             rows = conn.execute(
                 """
@@ -110,10 +113,11 @@ def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
                 FROM action_items a
                 WHERE a.project_id = ?
                 ORDER BY a.updated_at DESC, a.created_at DESC
-                LIMIT 12
+
                 """,
                 (project_id,),
             ).fetchall()
+            conn.rollback()
     except Exception:
         return []
 

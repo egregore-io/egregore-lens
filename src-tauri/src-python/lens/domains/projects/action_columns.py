@@ -40,6 +40,7 @@ from lens.domains.projects.action_items import (
     _patch_stored_item,
     _stored_payload,
     _read_connection,
+    _snapshot,
     _write_transaction,
 )
 from lens.schemas import (
@@ -182,7 +183,9 @@ def _event(change: str, scope: str, **extra: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 async def action_columns_list_impl(body: ActionColumnsListArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-    with _read_connection() as conn:
+    # The list and its fallback come from one snapshot: a write between the two
+    # reads can never serve a fallback missing from the list.
+    with _read_connection() as conn, _snapshot(conn):
         scope = _scope_arg(conn, body.project_scope)
         return _result(read_scope_columns(conn, scope))
 

@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING
 
 from lens.domains.projects.action_decisions import read_decision_by_ref_number
-from lens.domains.projects.action_items import _read_connection, served_item_from_row
+from lens.domains.projects.action_items import _read_connection, _snapshot, served_item_from_row
 from lens.domains.projects.action_tracks import _TRACK_COLUMNS, _track_from_row
 from lens.schemas import RefLookupArgs, RefLookupResult
 
@@ -35,7 +35,8 @@ async def ref_lookup_impl(body: RefLookupArgs, app_handle: "AppHandle") -> RefLo
     if match is None or (match.group(3) is not None and match.group(1) != "TH"):
         raise RuntimeError("invalid reference: expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>")
     prefix, number = match.group(1), int(match.group(2))
-    with _read_connection() as conn:
+    # The ticket and the columns that serve its status: one snapshot.
+    with _read_connection() as conn, _snapshot(conn):
         if prefix == "TH":
             from lens.domains.comments.threads import read_entry_by_number, read_thread_by_ref_number
 

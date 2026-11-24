@@ -13,7 +13,9 @@ export type AssistantMarkdownComponents =
 export type StreamdownMarkdownProps = {
   components?: AssistantMarkdownComponents;
   content: string;
+  mode?: ComponentProps<typeof Streamdown>["mode"];
   plugins?: ComponentProps<typeof Streamdown>["plugins"];
+  parseIncompleteMarkdown?: boolean;
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
@@ -41,7 +43,9 @@ const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
 export default function StreamdownMarkdown({
   components,
   content,
+  mode,
   plugins,
+  parseIncompleteMarkdown,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
   return (
@@ -49,6 +53,8 @@ export default function StreamdownMarkdown({
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
+      {...(mode === undefined ? {} : { mode })}
+      {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
     >
       {markdownContent}
     </Streamdown>

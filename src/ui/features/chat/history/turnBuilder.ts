@@ -52,11 +52,22 @@ export function collapseConsecutiveReasoning(
         .map((value) => value.trim())
         .filter(Boolean)
         .join("\n\n");
+      // Keep the projected Markdown parser-mode hint separate from native
+      // PACT metadata: never rewrite pact_validation, and preserve
+      // markdownSettled only when every merged reasoning row is settled.
+      const bothMarkdownSettled =
+        prev.metadata?.markdownSettled === true &&
+        row.metadata?.markdownSettled === true;
+      const mergedMetadata =
+        !bothMarkdownSettled && row.metadata?.markdownSettled === true
+          ? { ...row.metadata, markdownSettled: false }
+          : row.metadata;
       out[out.length - 1] = {
         ...row,
         id: prev.id,
         timestamp: prev.timestamp,
         content: mergedContent,
+        ...(mergedMetadata !== undefined ? { metadata: mergedMetadata } : {}),
       };
       continue;
     }

@@ -10,6 +10,7 @@ import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
+  isRowMarkdownSettled,
   isSourceNewer,
   normalizeTurnObservation,
   rowIdentity,
@@ -152,6 +153,8 @@ type HistoryRow = {
   model?: string | null;
   replies?: NexusReplyInfo | null;
   tool?: NexusObserveToolCall | null;
+  /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
+  markdownSettled?: boolean;
 };
 
 type NexusTranscriptPageWire = {
@@ -1508,11 +1511,19 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): readonly HistoryRow[] {
     const key = this.sessionLaneKey(target, authority);
-    const events = [...this.sessionStream.getSnapshot(key).rows.values()];
+    const state = this.sessionStream.getSnapshot(key);
+    const events = [...state.rows.values()];
     const member = this.memberForAgent(target, authority);
     return events.map((event) => ({
       key: observeEventKey(event),
-      ...(event.evidence ? { evidence: event.evidence } : { projection: "live-aggregate" as const }),
+      ...(event.evidence
+        ? { evidence: event.evidence }
+        : {
+            projection: "live-aggregate" as const,
+            ...(isRowMarkdownSettled(state, rowIdentity(event))
+              ? { markdownSettled: true }
+              : {}),
+          }),
       ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
       messageId: event.evidence ? null : event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : member?.name ?? target,

@@ -2,6 +2,7 @@
 
     python3 -I lens_thread.py history T-63/TH-1
     python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who bea < reply.txt
+    python3 -I lens_thread.py history D-12/TH-9     # a discussion of a decision
     python3 -I lens_thread.py history TH-7          # a comment made in the file reader
 
 Messages carry the least they can: the entry (``id``, ``type``, ``seq``,
@@ -93,7 +94,9 @@ def encode_message(discussion_id: str, subject_type: str, seq: int, content: str
 
 
 def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, str] | None:
-    """``T-<n>/TH-<m>`` names a task's discussion; ``TH-<m>`` a file comment."""
+    """``T-<n>/TH-<m>`` names a task's discussion, ``D-<n>/TH-<m>`` a
+    decision's; ``TH-<m>`` a file comment. Each resolves only to a thread
+    about that kind of subject, whose record still exists."""
     refs = re.fullmatch(r"T-([1-9][0-9]*)/TH-([1-9][0-9]*)", discussion_id)
     if refs:
         return conn.execute(
@@ -101,6 +104,14 @@ def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, st
                JOIN action_items i ON t.subject_key = i.id AND t.subject_kind = 'task'
                WHERE i.ref_number = ? AND t.ref_number = ?""",
             refs.groups(),
+        ).fetchone()
+    decision_refs = re.fullmatch(r"D-([1-9][0-9]*)/TH-([1-9][0-9]*)", discussion_id)
+    if decision_refs:
+        return conn.execute(
+            """SELECT t.id, t.subject_kind FROM comment_threads t
+               JOIN action_decisions d ON t.subject_key = d.id AND t.subject_kind = 'decision'
+               WHERE d.ref_number = ? AND t.ref_number = ?""",
+            decision_refs.groups(),
         ).fetchone()
     file_ref = re.fullmatch(r"TH-([1-9][0-9]*)", discussion_id)
     if not file_ref:

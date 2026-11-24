@@ -296,6 +296,8 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
     assert names == {
         "comments.threads_list",
         "comments.task_summaries",
+        # Batch card summaries for decisions, as for tasks (read only).
+        "comments.decision_summaries",
         "comments.latest_entry_id",
         "comments.reply_status",
         "comments.entries_list",

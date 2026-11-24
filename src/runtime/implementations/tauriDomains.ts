@@ -802,6 +802,14 @@ export interface CommentTaskSubject {
   taskId: string;
 }
 
+/** An Action Board decision (C43); the thread takes the decision's own project. */
+export interface CommentDecisionSubject {
+  kind: "decision";
+  v: 1;
+  /** The decision's stable primary id. */
+  decisionId: string;
+}
+
 /**
  * CodeMirror convention: 1-based lines, 0-based UTF-16 columns, start
  * inclusive, end exclusive. Without columns: whole lines, inclusive.
@@ -866,11 +874,16 @@ export interface CommentFileSubject {
   projectId?: string;
 }
 
-export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject | CommentFileSubject;
+export type CommentSubject =
+  | CommentTaskSubject
+  | CommentDecisionSubject
+  | CommentFileRangeSubject
+  | CommentFileSubject;
 
 /** The key fields that select a subject's threads. */
 export type CommentSubjectFilter =
   | { kind: "task"; taskId: string }
+  | { kind: "decision"; decisionId: string }
   | { kind: "file_range"; projectId?: string; path: string }
   | { kind: "file"; path: string };
 
@@ -1045,7 +1058,7 @@ export interface CommentThread {
   subject_kind: string;
   subject_key: string;
   subject: CommentSubject | Record<string, unknown>;
-  /** `T-<n>` for task subjects. */
+  /** `T-<n>` for task subjects, `D-<n>` for decision subjects. */
   subject_ref: string | null;
   /** Derived from the subject at creation; never changes. */
   project_id: string | null;
@@ -1075,6 +1088,23 @@ export type CommentEntryPreview = Pick<CommentEntry,
 
 export interface CommentTaskSummariesResult {
   summaries: { task_id: string; count: number; latest: CommentEntryPreview | null }[];
+}
+
+/** One decision with at least one comment thread (`comments.decision_summaries`). */
+export interface CommentDecisionSummary {
+  decision_id: string;
+  /** Every comment on every thread of the decision. */
+  count: number;
+  /** How many of its threads are open. */
+  open_threads: number;
+  /** The latest entry's thread state, else open when any thread is. */
+  state: "open" | "closed";
+  only_thread: { id: string; created_at: number } | null;
+  latest: CommentEntryPreview | null;
+}
+
+export interface CommentDecisionSummariesResult {
+  summaries: CommentDecisionSummary[];
 }
 
 export interface CommentEntriesListResult {
@@ -1894,6 +1924,13 @@ export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<C
   return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
 }
 
+/** The same summaries for 1-200 decisions, with each one's open-thread count. */
+export function listCommentDecisionSummaries(
+  decision_ids: readonly string[],
+): Promise<CommentDecisionSummariesResult> {
+  return invokeBackend<CommentDecisionSummariesResult>("comments.decision_summaries", { decision_ids });
+}
+
 export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {
   return invokeBackend("comments.reply_status", {});
 }
@@ -1919,10 +1956,15 @@ export async function listCommentEntries(
   };
 }
 
-/** `recipients` is the caller's explicit selection (copied, never a live alias). */
+/**
+ * `recipients` is the caller's explicit selection (copied, never a live alias).
+ * `expect_project_id`: the project the caller shows the subject in; the open
+ * is refused, before anything is written, when the stored subject's project
+ * is another one.
+ */
 export async function openCommentThread(
   subject: CommentSubject,
-  options: { title?: string; recipients?: CommentRecipientIdentity[] } = {},
+  options: { title?: string; recipients?: CommentRecipientIdentity[]; expect_project_id?: string } = {},
 ): Promise<CommentThread> {
   return invokeBackend<CommentThread>("comments.thread_open", {
     subject,

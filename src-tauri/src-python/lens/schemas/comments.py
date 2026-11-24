@@ -166,7 +166,8 @@ class CommentThread(BaseModel):
     versioned subject object (``{kind, v, ...}``); ``subject_key`` is its
     canonical lookup key. ``project_id`` is derived from the subject when it
     has one, at creation, and never changes. ``subject_ref`` is the task's
-    ``T-<n>`` for task subjects.
+    ``T-<n>`` for task subjects and the decision's ``D-<n>`` for decision
+    subjects (``None`` once the task or decision no longer exists).
     """
 
     id: str
@@ -201,7 +202,8 @@ class CommentThreadsListArgs(BaseModel):
     """Threads newest first, by subject and/or project; at least one filter.
 
     ``subject`` names the subject's key fields only: ``{kind: "task",
-    taskId}`` or ``{kind: "file_range", projectId?, path}``.
+    taskId}``, ``{kind: "decision", decisionId}``, ``{kind: "file", path}``
+    or ``{kind: "file_range", projectId?, path}``.
     ``threads_before`` (a ``TH`` number, exclusive) pages older threads.
     """
 
@@ -221,6 +223,12 @@ class CommentTaskSummariesArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class CommentDecisionSummariesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_ids: list[str] = Field(min_length=1, max_length=200)
 
 
 class CommentEntryPreview(BaseModel):
@@ -264,6 +272,10 @@ class CommentThreadOpenArgs(BaseModel):
 
     ``recipients`` is the caller's explicit initial selection (for example a
     copy of a project default made by the caller); never a live alias.
+    ``expect_project_id`` is the project the caller showed the subject in:
+    when given, the open is refused, before anything is written, unless the
+    project derived from the stored subject in the open's own transaction is
+    exactly that project. It never sets the thread's project.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -271,6 +283,7 @@ class CommentThreadOpenArgs(BaseModel):
     subject: dict[str, Any]
     title: str | None = None
     recipients: list[CommentRecipientIdentity] = []
+    expect_project_id: str | None = None
 
 
 class CommentLocalAuthor(BaseModel):

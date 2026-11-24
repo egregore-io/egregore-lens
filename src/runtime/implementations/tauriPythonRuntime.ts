@@ -159,6 +159,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       latestEntryId: domain.latestCommentEntryId,
       listThreads: domain.listCommentThreads,
       listTaskSummaries: domain.listCommentTaskSummaries,
+      listDecisionSummaries: domain.listCommentDecisionSummaries,
       listEntries: domain.listCommentEntries,
       openThread: domain.openCommentThread,
       append: domain.appendComment,

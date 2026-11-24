@@ -198,6 +198,8 @@ export interface LensCommentsRuntime {
   getReplyStatus: typeof Domain.getCommentReplyStatus;
   latestEntryId: typeof Domain.latestCommentEntryId;
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;
+  /** Decision cards' summaries, as tasks', with each decision's open-thread count. */
+  listDecisionSummaries: typeof Domain.listCommentDecisionSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
   openThread: typeof Domain.openCommentThread;

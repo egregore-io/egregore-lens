@@ -758,3 +758,73 @@ describe("comments port: file-reader comments", () => {
     expect((await stub.observeFile("/a.md")).projectId).toBeUndefined();
   });
 });
+
+describe("comments port: decision subjects", () => {
+  function seeded(projectId: string | null = "p1") {
+    const decision = backend.seedDecision({ project_id: projectId ?? undefined, title: "Pick a database" });
+    const subject: CommentSubjectInput = {
+      kind: "decision", decisionId: decision.id, alias: decision.ref, title: decision.title, projectId,
+    };
+    return { decision, subject };
+  }
+
+  it("opens and lists a decision's threads by its id, naming the shown project as the expected one", async () => {
+    const { decision, subject } = seeded();
+    expect(port.subjectKey(subject)).toBe(decision.id);
+    const thread = await port.openThread(subject);
+    expect(thread.subjectAlias).toBe(decision.ref);
+    await port.openThread({ ...subject, projectId: null });
+    expect(wire("comments.thread_open")).toEqual([
+      { subject: { kind: "decision", v: 1, decisionId: decision.id }, expect_project_id: "p1" },
+      // A view of every project expects none.
+      { subject: { kind: "decision", v: 1, decisionId: decision.id } },
+    ]);
+    const page = await port.listThreads(subject, { entryLimit: 5 });
+    expect(wire("comments.threads_list")).toEqual([
+      { subject: { kind: "decision", decisionId: decision.id }, entry_limit: 5 },
+    ]);
+    expect(page.threads.map(({ thread: view }) => view.subjectAlias)).toEqual([decision.ref, decision.ref]);
+  });
+
+  it("summarises decisions in batches with their open-thread counts and latest author", async () => {
+    const { decision, subject } = seeded();
+    const first = await port.openThread(subject);
+    const entry = await port.appendComment(first.id, "Which one?");
+    const closed = await port.openThread(subject);
+    await port.closeThread(closed.id);
+    const ids = [decision.id, ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
+    expect(await port.listDecisionSummaries([...ids, decision.id])).toEqual([{
+      decisionId: decision.id, count: 1, openThreads: 1, state: "open",
+      latest: { id: entry.id, preview: "Which one?", createdAt: entry.createdAt, author: { kind: "user", label: "User" } },
+    }]);
+    expect(wire("comments.decision_summaries")).toEqual([
+      { decision_ids: ids.slice(0, 200) }, { decision_ids: ids.slice(200) },
+    ]);
+  });
+
+  it("refuses a summary it cannot read rather than showing a count it does not have", async () => {
+    const answers: Array<Record<string, unknown>> = [
+      { decision_id: "d1", count: 2, state: "open", latest: null },
+      { decision_id: "d1", count: 2, open_threads: -1, state: "open", latest: null },
+      { decision_id: "d1", count: 2, open_threads: 1, state: "maybe", latest: null },
+    ];
+    const stub = createRuntimeCommentsPort({
+      listDecisionSummaries: async () => ({ summaries: [answers.shift()] }),
+    } as never);
+    for (let i = 0; i < 3; i++) {
+      await expect(stub.listDecisionSummaries(["d1"])).rejects.toBeInstanceOf(CommentsPortError);
+    }
+  });
+
+  it("refuses a decision in another project, or one that is gone, before anything is written", async () => {
+    const { decision, subject } = seeded("p2");
+    await expect(port.openThread({ ...subject, projectId: "p1" })).rejects.toMatchObject({
+      code: "failed", message: `${decision.ref} belongs to another project`,
+    });
+    backend.decisions.delete(decision.id);
+    await expect(port.openThread(subject)).rejects.toMatchObject({
+      code: "not_found", message: `action decision not found: ${decision.id}`,
+    });
+    expect(backend.comments.threads.size).toBe(0);
+  });
+});

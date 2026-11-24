@@ -7,6 +7,7 @@ import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
   isCommentStoreUnavailableError,
+  type CommentDecisionSummary,
   type CommentDeliveryRecipient,
   type CommentEntry,
   type CommentEntryPreview,
@@ -38,6 +39,7 @@ import {
   type CommentsChange,
   type CommentsPort,
   type CommentsPortErrorCode,
+  type DecisionDiscussionSummary,
   type DeliveringCommentsPort,
   type ProjectTaskCommentThread,
   type TaskDiscussionSummary,
@@ -134,12 +136,54 @@ async function readTaskCommentThreads(runtime: CommentsRuntime, taskIds: readonl
   return rows;
 }
 
+/** A decision row as the view may show it; anything it cannot read refuses the whole answer. */
+function decisionSummaryView(row: CommentDecisionSummary): DecisionDiscussionSummary {
+  const count = row?.count;
+  const openThreads = row?.open_threads;
+  if (
+    !present(row?.decision_id) ||
+    !Number.isSafeInteger(count) || count < 0 ||
+    !Number.isSafeInteger(openThreads) || openThreads < 0 ||
+    (row.state !== "open" && row.state !== "closed")
+  ) {
+    throw new Error("Invalid decision discussion summary.");
+  }
+  return {
+    decisionId: row.decision_id, count, openThreads, state: row.state,
+    latest: row.latest ? entryPreview(row.latest, row.latest.preview) : null,
+  };
+}
+
+async function readDecisionSummaries(
+  runtime: CommentsRuntime,
+  decisionIds: readonly string[],
+): Promise<DecisionDiscussionSummary[]> {
+  const ids = [...new Set(decisionIds)];
+  const rows: DecisionDiscussionSummary[] = [];
+  for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+    const batch = await runtime.listDecisionSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+    if (!Array.isArray(batch?.summaries)) throw new Error("Invalid decision discussion summaries.");
+    rows.push(...batch.summaries.map(decisionSummaryView));
+  }
+  return rows;
+}
+
+/** The shown project a decision thread's open must match (none for a view of every project). */
+function expectedProject(subject: CommentSubjectInput): { expect_project_id?: string } {
+  return subject.kind === "decision" && typeof subject.projectId === "string" && subject.projectId
+    ? { expect_project_id: subject.projectId }
+    : {};
+}
+
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads" | "observeFile" | "listFileChanges">> {
+  Required<Pick<CommentsPort,
+    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "observeFile" | "listFileChanges"
+  >> {
   return {
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
     listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
+    listDecisionSummaries: (decisionIds) => call(() => readDecisionSummaries(runtime, decisionIds)),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -172,7 +216,10 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         threadView(
           await runtime.openThread(
             wireSubject(subject),
-            options.title === undefined ? {} : { title: options.title },
+            {
+              ...(options.title === undefined ? {} : { title: options.title }),
+              ...expectedProject(subject),
+            },
           ),
         ),
       ),
@@ -271,12 +318,14 @@ export function useRuntimeCommentsPort(): CommentsPort | null {
 
 function subjectKey(subject: CommentSubjectInput): string {
   if (subject.kind === "task") return subject.taskId;
+  if (subject.kind === "decision") return subject.decisionId;
   if (subject.kind === "file") return subject.path;
   return `${subject.projectId ?? ""}:${subject.path}`;
 }
 
 function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
   if (subject.kind === "task") return { kind: "task", taskId: subject.taskId };
+  if (subject.kind === "decision") return { kind: "decision", decisionId: subject.decisionId };
   if (subject.kind === "file") return { kind: "file", path: subject.path };
   return subject.projectId === undefined
     ? { kind: "file_range", path: subject.path }
@@ -285,6 +334,8 @@ function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
 
 function wireSubject(subject: CommentSubjectInput): CommentSubject {
   if (subject.kind === "task") return { kind: "task", v: 1, taskId: subject.taskId };
+  // The id only: the alias, title and shown project never reach the stored subject.
+  if (subject.kind === "decision") return { kind: "decision", v: 1, decisionId: subject.decisionId };
   if (subject.kind === "file") {
     const placement = subject.placement;
     if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");

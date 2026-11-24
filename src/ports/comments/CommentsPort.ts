@@ -128,6 +128,21 @@ export type CommentSubjectInput =
       title?: string | null;
     }
   | {
+      /** An Action Board decision; its threads take the decision's own project. */
+      kind: "decision";
+      decisionId: string;
+      /** `D-<n>` and the question: display hints for the subject chip only, never stored. */
+      alias?: string | null;
+      title?: string | null;
+      /**
+       * The project the host shows the decision in. Opening a thread is
+       * refused, before anything is written, when the stored decision is in
+       * another project. `null` or absent: no expectation (a view of every
+       * project).
+       */
+      projectId?: string | null;
+    }
+  | {
       kind: "file_range";
       path: string;
       range: CommentRange;
@@ -234,6 +249,19 @@ export type TaskDiscussionSummary = {
   latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
 };
 
+/** A decision's discussions, as a task card reads its own, plus its open threads. */
+export type DecisionDiscussionSummary = {
+  decisionId: string;
+  /** Every comment on every thread of the decision. */
+  count: number;
+  /** How many of its comment threads are open. */
+  openThreads: number;
+  /** The latest entry's thread state, else open when any thread is. */
+  state: CommentThreadView["state"];
+  /** Null if all of this decision's threads are empty. */
+  latest: TaskDiscussionSummary["latest"];
+};
+
 /** One comment thread on a current project task, including empty discussions. */
 export type ProjectTaskCommentThread = TaskDiscussionSummary & {
   threadId: string;
@@ -247,7 +275,7 @@ export type CommentThreadView = {
   alias: string;
   state: "open" | "closed";
   title: string | null;
-  /** `T-<n>` when the subject is a task. */
+  /** `T-<n>` when the subject is a task, `D-<n>` when it is a decision. */
   subjectAlias: string | null;
   entryCount: number;
   createdAt: number;
@@ -330,6 +358,11 @@ export interface CommentsPort {
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;
+  /**
+   * Includes only decisions with a thread: a decision missing from a
+   * successful answer has none. A failed read rejects; it is never an empty list.
+   */
+  listDecisionSummaries?(decisionIds: readonly string[]): Promise<DecisionDiscussionSummary[]>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(

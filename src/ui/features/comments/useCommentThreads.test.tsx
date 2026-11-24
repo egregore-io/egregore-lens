@@ -56,7 +56,8 @@ function deferred<T>() {
 function makePort() {
   let listener: (change: CommentsChange) => void = () => undefined;
   const port = {
-    subjectKey: (subject: CommentSubjectInput) => (subject.kind === "task" ? subject.taskId : subject.path),
+    subjectKey: (subject: CommentSubjectInput) =>
+      subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId : subject.path,
     listThreads: vi.fn(async () => page),
     listEntries: vi.fn(),
     openThread: vi.fn(async () => thread),

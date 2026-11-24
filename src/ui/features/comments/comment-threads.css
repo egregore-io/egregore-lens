@@ -58,7 +58,8 @@
     min-width: 0;
   }
 
-  .lens-comments-subject[data-kind="task"] {
+  .lens-comments-subject[data-kind="task"],
+  .lens-comments-subject[data-kind="decision"] {
     flex-direction: row;
     align-items: baseline;
     gap: var(--lens-space-2);
@@ -834,5 +835,26 @@
     overflow: visible;
     clip: auto;
     clip-path: none;
+  }
+
+  /* Discuss on a decision: the control, and the discussion it opens below it. */
+  .lens-comments-decision {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-decision-toggle {
+    align-self: flex-start;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-comments-decision-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-comments-decision-count[data-state="unknown"] {
+    color: var(--lens-text-muted);
   }
 }

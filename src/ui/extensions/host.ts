@@ -18,6 +18,8 @@ export {
   useProjectsListReader,
   // Instance-bound open-decisions reader (C35 Needs you panel).
   useOpenDecisionsReader,
+  // Instance-bound decision writer (C43 answer and reopen) and decided reader.
+  useDecisionWriter,
   onTurnComplete,
   openProjectWorkspaceFolder,
   promoteProjectDoc,

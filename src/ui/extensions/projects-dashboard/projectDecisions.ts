@@ -29,6 +29,8 @@ export type AdmittedDecision = Readonly<{
   /** Kept for later slices; S1 always records the local user. */
   askedBy: Readonly<{ type: "user" | "agent"; id: string; label: string }>;
   createdAt: number;
+  /** The stored revision this row was read at; an answer is committed only at it. */
+  revision: number;
 }>;
 
 /**
@@ -47,6 +49,99 @@ export type NeedsYouView =
       readAt: number;
       error?: string;
     }>;
+
+/** What the user gave as the answer: one of the stored options, or their own words. */
+export type DecisionAnswer =
+  | Readonly<{ kind: "option"; key: string }>
+  | Readonly<{ kind: "text"; text: string }>;
+
+/** The result of one answer or reopen, in words the row can show. */
+export type DecisionWriteOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>;
+
+/** Decided rows read for the Decisions tab (C43 allows 1..100 per page). */
+export const DECIDED_PAGE_SIZE = 100;
+
+/** One decided decision: its question, the current answer and the revision shown. */
+export type DecidedDecision = Readonly<{
+  id: string;
+  ref: string;
+  title: string;
+  /** The chosen option as "(a) label", or the written answer. */
+  answer: string;
+  note: string;
+  decidedAt: number;
+  revision: number;
+}>;
+
+/** `failed` and `unavailable` are UNKNOWN, never "none decided"; `stale` is the last read, marked. */
+export type DecidedView =
+  | Readonly<{ state: "unavailable" }>
+  | Readonly<{ state: "loading" }>
+  | Readonly<{ state: "failed"; error: string }>
+  | Readonly<{
+      state: "current" | "stale";
+      /** Newest decided first. */
+      decisions: readonly DecidedDecision[];
+      total: number;
+      error?: string;
+    }>;
+
+function admitDecided(raw: unknown, projectId: string | null): DecidedDecision {
+  const row = record(raw, "returned a malformed row");
+  const id = text(row.id, "returned a malformed row");
+  const ref = text(row.ref, "returned a malformed row");
+  const title = text(row.title, "returned a malformed row");
+  if (!id || !DECISION_REF.test(ref)) refuse("returned a malformed row");
+  if (row.state !== "decided") refuse("returned a row that is not decided");
+  if (projectId !== null && row.project_id !== projectId) refuse("returned a row of another project");
+  const revision = row.revision;
+  const decidedAt = row.decided_at;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    refuse("returned a row without a revision");
+  }
+  if (typeof decidedAt !== "number" || !Number.isFinite(decidedAt)) refuse("returned a decided row without a time");
+  const event = record(row.answer, "returned a decided row without an answer");
+  const key = event.option_key;
+  const label = event.option_label;
+  const written = event.text;
+  let answer: string;
+  if (typeof key === "string" && key) {
+    answer = typeof label === "string" && label ? `(${key}) ${label}` : `(${key})`;
+  } else if (typeof written === "string" && written) {
+    answer = written;
+  } else {
+    refuse("returned a decided row without an answer");
+  }
+  const note = typeof event.note === "string" ? event.note : "";
+  return Object.freeze({ id, ref, title, answer, note, decidedAt, revision });
+}
+
+/**
+ * Admit one page of decided decisions for a scope. Anything that is not a
+ * decided row of that scope makes the whole page `failed` (unknown), never a
+ * shorter list.
+ */
+export function admitDecidedDecisions(raw: unknown, projectId: string | null): DecidedView {
+  try {
+    const page = record(raw, "returned no page");
+    const rows = page.decisions;
+    if (!Array.isArray(rows) || rows.length > DECIDED_PAGE_SIZE) refuse("returned a malformed page");
+    const counts = record(page.counts, "returned a malformed page");
+    const total = counts.decided;
+    if (typeof total !== "number" || !Number.isInteger(total) || total < rows.length) {
+      refuse("returned a malformed total");
+    }
+    const decisions: DecidedDecision[] = [];
+    for (let index = 0; index < rows.length; index += 1) decisions.push(admitDecided(rows[index], projectId));
+    decisions.sort((left, right) => right.decidedAt - left.decidedAt);
+    return Object.freeze({ state: "current" as const, decisions: Object.freeze(decisions), total });
+  } catch (error) {
+    return Object.freeze({
+      state: "failed" as const,
+      error: error instanceof Refused ? `The decided list ${error.message}.` : "The decided list could not be read.",
+    });
+  }
+}
 
 export type DecisionsAdmission =
   | Readonly<{ ok: true; view: NeedsYouView }>
@@ -90,6 +185,7 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
   const recommendation = text(row.recommendation, "returned a malformed row");
   const askedBy = record(row.asked_by, "returned a malformed row");
   const createdAt = row.created_at;
+  const revision = row.revision;
   if (!id) refuse("returned a row without an id");
   if (!DECISION_REF.test(ref)) refuse("returned a row with a malformed alias");
   if (state !== "open") refuse("returned a row that is not open");
@@ -113,6 +209,9 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
     label: text(askedBy.label, "returned a malformed row"),
   });
   if (typeof createdAt !== "number" || !Number.isFinite(createdAt)) refuse("returned a malformed row");
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    refuse("returned a row without a revision");
+  }
   return Object.freeze({
     id,
     ref,
@@ -123,6 +222,7 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
     recommendation,
     askedBy: asker,
     createdAt,
+    revision,
   });
 }
 

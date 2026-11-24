@@ -1,5 +1,5 @@
-import { useId, type ReactNode } from "react";
-import { History, RotateCw, Star, TriangleAlert } from "lucide-react";
+import { useCallback, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -13,6 +13,8 @@ import {
   needsYouCount,
   needsYouMore,
   type AdmittedDecision,
+  type DecidedDecision,
+  type DecisionAnswer,
 } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
@@ -21,25 +23,146 @@ const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren
 
 /**
  * The Decisions tab's "Needs you" panel: the user's OPEN decisions as
- * compact cards in the dashboard's console-panel family (C35, C43 S7a).
- * Read-only: it has no write affordance. The actions area of each card
- * (row 2, column 3) is reserved for Approve and Change (S3) and is empty.
+ * compact cards in the dashboard's console-panel family (C35, C43 S7a),
+ * each answered by clicking one of its options or writing an answer, and
+ * below them the decisions already made, each of which can be reopened.
  */
 export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDecisions }) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
-  if (decisions.view.state === "current" && decisions.view.openTotal === 0) return <EmptyNeedsYou />;
+  const noneOpen = decisions.view.state === "current" && decisions.view.openTotal === 0;
   return (
     <TooltipProvider>
-      <HomeConsolePanel
-        title="Needs you"
-        meta="decisions · oldest first"
-        headingId={headingId}
-        adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
-      >
-        <NeedsYouBody decisions={decisions} baseId={baseId} />
-      </HomeConsolePanel>
+      {noneOpen ? (
+        <EmptyNeedsYou />
+      ) : (
+        <HomeConsolePanel
+          title="Needs you"
+          meta="decisions · oldest first"
+          headingId={headingId}
+          adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
+        >
+          <NeedsYouBody decisions={decisions} baseId={baseId} />
+        </HomeConsolePanel>
+      )}
+      <DecidedPanel decisions={decisions} baseId={baseId} />
     </TooltipProvider>
+  );
+}
+
+/** The decisions already made in this scope, newest first, each with Reopen. */
+function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+  const { decided, reopen } = decisions;
+  const headingId = `${baseId}-decided-heading`;
+  if (decided.state === "unavailable") return null;
+  if (decided.state === "current" && decided.total === 0) return null;
+  const count =
+    decided.state === "current" || decided.state === "stale"
+      ? { text: String(decided.total), name: `${decided.total} decided` }
+      : { text: "?", name: "Decided decisions unknown" };
+  return (
+    <HomeConsolePanel
+      title="Decided"
+      meta="newest first"
+      headingId={headingId}
+      adornment={
+        <StatusBadge role="img" aria-label={count.name}>
+          {count.text}
+        </StatusBadge>
+      }
+    >
+      {decided.state === "loading" ? (
+        <LoadingPlaceholder
+          className="lens-projects-home-empty lens-projects-decisions-note"
+          label="Loading decided decisions…"
+        />
+      ) : decided.state === "failed" ? (
+        <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
+          <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
+          <span>Couldn't read the decided list. {decided.error}</span>
+        </div>
+      ) : (
+        <>
+          {decided.state === "stale" ? (
+            <p className="lens-projects-decision-problem" role="alert">
+              Not current: {decided.error}
+            </p>
+          ) : null}
+          <ul className="lens-projects-home-rows lens-projects-decisions" aria-label="Decided, newest first">
+            {decided.decisions.map((decision) => (
+              <li key={decision.id}>
+                <DecidedCard decision={decision} baseId={baseId} reopen={reopen} />
+              </li>
+            ))}
+          </ul>
+          {decided.total > decided.decisions.length ? (
+            <p className="lens-projects-decisions-more">
+              +{decided.total - decided.decisions.length} more decided are not shown here.
+            </p>
+          ) : null}
+        </>
+      )}
+    </HomeConsolePanel>
+  );
+}
+
+function DecidedCard({
+  decision,
+  baseId,
+  reopen,
+}: {
+  decision: DecidedDecision;
+  baseId: string;
+  reopen: ProjectOpenDecisions["reopen"];
+}) {
+  const refId = `${baseId}-${decision.id}-dref`;
+  const titleId = `${baseId}-${decision.id}-dtitle`;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const running = useRef(false);
+  const onReopen = useCallback(async () => {
+    if (!reopen || running.current) return;
+    running.current = true;
+    setBusy(true);
+    setProblem(null);
+    const outcome = await reopen(decision);
+    running.current = false;
+    setBusy(false);
+    if (!outcome.ok) setProblem(outcome.message);
+  }, [decision, reopen]);
+  return (
+    <article className="lens-projects-decision" data-decided="true" aria-labelledby={`${refId} ${titleId}`}>
+      <span id={refId} className="lens-projects-decision-ref">
+        {decision.ref}
+      </span>
+      <h3 id={titleId} className="lens-projects-decision-title" title={decision.title}>
+        {decision.title}
+      </h3>
+      <time
+        className="lens-projects-decision-age"
+        dateTime={isoTime(decision.decidedAt)}
+        title={`Decided ${fullTime(decision.decidedAt)}`}
+      >
+        {formatRelativeTime(decision.decidedAt)}
+      </time>
+      <p className="lens-projects-decision-answer" title={decision.answer}>
+        <span className="lens-projects-decision-answer-label">Answer</span> {decision.answer}
+        {decision.note ? <span className="lens-projects-decision-answer-note"> · {decision.note}</span> : null}
+      </p>
+      {reopen ? (
+        <div className="lens-projects-decision-actions">
+          <Button variant="ghost" size="xs" disabled={busy} onClick={onReopen} aria-label={`Reopen ${decision.ref}`}>
+            <Undo2 aria-hidden="true" className="lens-projects-button-icon" />
+            {busy ? "Reopening…" : "Reopen"}
+          </Button>
+        </div>
+      ) : null}
+      {problem ? (
+        <p className="lens-projects-decision-problem" role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </article>
   );
 }
 
@@ -148,7 +271,7 @@ export function NeedsYouBody({ decisions, baseId }: { decisions: ProjectOpenDeci
       >
         {view.decisions.map((decision) => (
           <li key={decision.id}>
-            <DecisionCard decision={decision} baseId={baseId} />
+            <DecisionCard decision={decision} baseId={baseId} answer={decisions.answer} />
           </li>
         ))}
       </ul>
@@ -171,9 +294,46 @@ function MoreLine({ count }: { count: number }) {
   );
 }
 
-function DecisionCard({ decision, baseId }: { decision: AdmittedDecision; baseId: string }) {
+function DecisionCard({
+  decision,
+  baseId,
+  answer,
+}: {
+  decision: AdmittedDecision;
+  baseId: string;
+  answer: ProjectOpenDecisions["answer"];
+}) {
   const refId = `${baseId}-${decision.id}-ref`;
   const titleId = `${baseId}-${decision.id}-title`;
+  // One write at a time per card. The card is the row the user is looking at:
+  // its id and revision go with the answer, and it stays here, open, until
+  // the store's next read says otherwise.
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [written, setWritten] = useState("");
+  const running = useRef(false);
+  const send = useCallback(
+    async (given: DecisionAnswer, mark: string) => {
+      if (!answer || running.current) return;
+      running.current = true;
+      setBusy(mark);
+      setProblem(null);
+      const outcome = await answer(decision, given);
+      running.current = false;
+      setBusy(null);
+      if (outcome.ok) setWritten("");
+      else setProblem(outcome.message);
+    },
+    [answer, decision],
+  );
+  const onWritten = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
+      const text = written.trim();
+      if (text) void send({ kind: "text", text }, "text");
+    },
+    [send, written],
+  );
   const optionsMeta =
     decision.options.length === 0
       ? "no options"
@@ -195,23 +355,51 @@ function DecisionCard({ decision, baseId }: { decision: AdmittedDecision; baseId
       </time>
       {decision.options.length > 0 ? (
         <ul className="lens-projects-decision-options" aria-label={`Options for ${decision.ref}`}>
-          {decision.options.map((option) => (
-            <li
-              key={option.key}
-              className="lens-projects-stage-chip"
-              data-stage={option.recommended ? "active" : undefined}
-              aria-label={decisionOptionName(option)}
-              title={decisionOptionName(option)}
-            >
-              {option.recommended ? (
-                <Star aria-hidden="true" className="lens-projects-decision-star" />
-              ) : null}
-              <span className="lens-projects-decision-key">{option.key}</span> {option.label}
-            </li>
-          ))}
+          {decision.options.map((option) =>
+            answer ? (
+              <li key={option.key}>
+                <button
+                  type="button"
+                  className="lens-projects-stage-chip lens-projects-decision-choose"
+                  data-stage={option.recommended ? "active" : undefined}
+                  data-busy={busy === option.key || undefined}
+                  disabled={busy !== null}
+                  aria-label={`Answer ${decision.ref} with ${decisionOptionName(option)}`}
+                  title={`Answer with ${decisionOptionName(option)}`}
+                  onClick={() => void send({ kind: "option", key: option.key }, option.key)}
+                >
+                  {option.recommended ? (
+                    <Star aria-hidden="true" className="lens-projects-decision-star" />
+                  ) : null}
+                  <span className="lens-projects-decision-key">{option.key}</span> {option.label}
+                </button>
+              </li>
+            ) : (
+              <li
+                key={option.key}
+                className="lens-projects-stage-chip"
+                data-stage={option.recommended ? "active" : undefined}
+                aria-label={decisionOptionName(option)}
+                title={decisionOptionName(option)}
+              >
+                {option.recommended ? (
+                  <Star aria-hidden="true" className="lens-projects-decision-star" />
+                ) : null}
+                <span className="lens-projects-decision-key">{option.key}</span> {option.label}
+              </li>
+            ),
+          )}
         </ul>
       ) : null}
-      {/* Grid area "actions" (row 2, column 3) stays empty: S3 writes go there. */}
+      {busy !== null ? (
+        <p className="lens-projects-decision-problem" role="status">
+          Recording your answer…
+        </p>
+      ) : problem ? (
+        <p className="lens-projects-decision-problem" role="alert">
+          {problem}
+        </p>
+      ) : null}
       <Disclosure
         className="lens-projects-decision-details"
         label="Details"
@@ -249,6 +437,22 @@ function DecisionCard({ decision, baseId }: { decision: AdmittedDecision; baseId
           ) : null}
           {decision.recommendation ? (
             <p className="lens-projects-decision-context">Why: {decision.recommendation}</p>
+          ) : null}
+          {answer ? (
+            <form className="lens-projects-decision-write" onSubmit={onWritten}>
+              <input
+                type="text"
+                value={written}
+                maxLength={2000}
+                disabled={busy !== null}
+                placeholder="Or answer in your own words"
+                aria-label={`Answer ${decision.ref} in your own words`}
+                onChange={(event) => setWritten(event.target.value)}
+              />
+              <Button type="submit" variant="ghost" size="xs" disabled={busy !== null || written.trim() === ""}>
+                {busy === "text" ? "Answering…" : "Answer"}
+              </Button>
+            </form>
           ) : null}
         </div>
       </Disclosure>

@@ -211,6 +211,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     }),
     useOpenExtensionSurface: () => vi.fn(),
     useOpenDecisionsReader: () => decisionsReader.current,
+    useDecisionWriter: () => null,
     useProjectCommentDelivery: () => null,
     surfaceUserActionError: vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),

@@ -11,12 +11,20 @@ import {
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   surfaceUserActionError,
+  useDecisionWriter,
   useOpenDecisionsReader,
 } from "@/ui/extensions/host";
 import { officialProjectIntegration } from "./projectDependencyState";
 import {
+  admitDecidedDecisions,
   admitProjectDecisionsSnapshot,
+  DECIDED_PAGE_SIZE,
   NEEDS_YOU_PAGE_SIZE,
+  type AdmittedDecision,
+  type DecidedDecision,
+  type DecidedView,
+  type DecisionAnswer,
+  type DecisionWriteOutcome,
   type NeedsYouView,
 } from "./projectDecisions";
 
@@ -24,7 +32,27 @@ export type ProjectOpenDecisions = Readonly<{
   view: NeedsYouView;
   /** Only while `failed` or `stale`: one more read of the same owner. */
   retry: (() => void) | null;
+  /**
+   * Answer the open decision the user is looking at. Null when this window
+   * has no write door. The decision id and the revision of the row shown are
+   * sent; the store commits only at that revision. Nothing is shown as
+   * decided before the store says so.
+   */
+  answer: ((decision: AdmittedDecision, answer: DecisionAnswer) => Promise<DecisionWriteOutcome>) | null;
+  /** Reopen a decided decision at the revision shown. Null like `answer`. */
+  reopen: ((decision: DecidedDecision) => Promise<DecisionWriteOutcome>) | null;
+  /** The scope's decided decisions, newest first; unknown is never empty. */
+  decided: DecidedView;
 }>;
+
+const DECIDED_UNAVAILABLE: DecidedView = Object.freeze({ state: "unavailable" as const });
+const DECIDED_LOADING: DecidedView = Object.freeze({ state: "loading" as const });
+
+function refusalWords(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === "string" && error) return error;
+  return "The store refused the change.";
+}
 
 type Capture = Readonly<{
   contribution: ProjectIntegrationContribution;
@@ -218,5 +246,138 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     }
   }, [capture, owner]);
 
-  return useMemo(() => ({ view, retry: canRetry ? retry : null }), [canRetry, retry, view]);
+  // --- Writes and the decided list ------------------------------------------
+  //
+  // One generation per (writer, scope): a late answer of an older scope or
+  // runtime is dropped. The decided list is re-read after every write here
+  // and whenever the open list's source notifies (a change anywhere in the
+  // store), single-flight with one trailing read.
+  const writer = useDecisionWriter();
+  const [decided, setDecided] = useState<DecidedView>(DECIDED_LOADING);
+  const decidedRun = useRef<{ key: object; reading: boolean; again: boolean } | null>(null);
+  const decidedKey = useMemo(() => ({ writer, scopeKey }), [writer, scopeKey]);
+
+  const readDecided = useCallback(() => {
+    if (!writer || scopeKey === null) return;
+    let run = decidedRun.current;
+    if (!run || run.key !== decidedKey) {
+      run = { key: decidedKey, reading: false, again: false };
+      decidedRun.current = run;
+    }
+    if (run.reading) {
+      run.again = true;
+      return;
+    }
+    const mine = run;
+    mine.reading = true;
+    void (async () => {
+      try {
+        do {
+          mine.again = false;
+          let next: DecidedView;
+          try {
+            const page = await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE);
+            next = admitDecidedDecisions(page, projectId);
+          } catch (error) {
+            next = Object.freeze({ state: "failed" as const, error: refusalWords(error) });
+          }
+          if (decidedRun.current !== mine) return;
+          setDecided((previous) =>
+            next.state === "failed" && previous.state === "current"
+              ? Object.freeze({ ...previous, state: "stale" as const, error: next.error })
+              : next.state === "failed" && previous.state === "stale"
+                ? Object.freeze({ ...previous, error: next.error })
+                : next,
+          );
+        } while (mine.again && decidedRun.current === mine);
+      } finally {
+        mine.reading = false;
+      }
+    })();
+  }, [decidedKey, projectId, scopeKey, writer]);
+
+  useEffect(() => {
+    decidedRun.current = null;
+    if (!writer || scopeKey === null) {
+      setDecided(DECIDED_UNAVAILABLE);
+      return;
+    }
+    setDecided(DECIDED_LOADING);
+    readDecided();
+    return () => {
+      decidedRun.current = null;
+    };
+  }, [readDecided, scopeKey, writer]);
+
+  // The open list's source notified: something in the store changed.
+  const openReadAt = view.state === "current" || view.state === "stale" ? view.readAt : 0;
+  const seenOpenRead = useRef(0);
+  useEffect(() => {
+    if (openReadAt === 0 || seenOpenRead.current === openReadAt) return;
+    const first = seenOpenRead.current === 0;
+    seenOpenRead.current = openReadAt;
+    if (!first) readDecided();
+  }, [openReadAt, readDecided]);
+
+  const refreshOpen = useCallback(() => {
+    if (!owner || !capture || !captureIsCurrent(capture)) return;
+    try {
+      capture.source.refresh(owner);
+    } catch {
+      setFault({ owner, reason: "refresh threw" });
+    }
+  }, [capture, owner]);
+
+  const write = useCallback(
+    async (
+      ref: string,
+      send: () => Promise<{ status: "ok" | "conflict" }>,
+    ): Promise<DecisionWriteOutcome> => {
+      let outcome: DecisionWriteOutcome;
+      try {
+        const result = await send();
+        outcome =
+          result.status === "ok"
+            ? { ok: true }
+            : { ok: false, message: `${ref} changed while you were looking at it. It was read again; nothing was recorded.` };
+      } catch (error) {
+        outcome = { ok: false, message: refusalWords(error) };
+      }
+      // Success, conflict or refusal: show what the store holds now.
+      refreshOpen();
+      readDecided();
+      return outcome;
+    },
+    [readDecided, refreshOpen],
+  );
+
+  const answer = useCallback(
+    (decision: AdmittedDecision, given: DecisionAnswer) =>
+      write(decision.ref, () =>
+        writer!.answer(
+          decision.id,
+          decision.revision,
+          given.kind === "option"
+            ? { via: "change", option_key: given.key }
+            : { via: "change", text: given.text },
+        ),
+      ),
+    [write, writer],
+  );
+  const reopen = useCallback(
+    (decision: DecidedDecision) => write(decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    [write, writer],
+  );
+  const canWrite = writer !== null && owner !== null && !faultReason;
+
+  return useMemo(
+    () => ({
+      view,
+      retry: canRetry ? retry : null,
+      answer: canWrite ? answer : null,
+      reopen: canWrite ? reopen : null,
+      decided,
+    }),
+    [answer, canRetry, canWrite, decided, reopen, retry, view],
+  );
 }

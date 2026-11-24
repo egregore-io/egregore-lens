@@ -6,7 +6,8 @@
 // and not-current never look alike.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdmittedDecision, NeedsYouView } from "./projectDecisions";
+import type { AdmittedDecision, DecidedDecision, DecidedView, NeedsYouView } from "./projectDecisions";
+import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 
 afterEach(cleanup);
@@ -25,6 +26,7 @@ function admitted(ref: string, overrides: Partial<AdmittedDecision> = {}): Admit
     recommendation: "Smaller risk.",
     askedBy: Object.freeze({ type: "user" as const, id: "user", label: "User" }),
     createdAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+    revision: 1,
     ...overrides,
   });
 }
@@ -33,8 +35,29 @@ function current(decisions: AdmittedDecision[], openTotal = decisions.length): N
   return Object.freeze({ state: "current" as const, decisions: Object.freeze(decisions), openTotal, readAt: Date.now() });
 }
 
-function panel(view: NeedsYouView, retry: (() => void) | null = null) {
-  return render(<ProjectNeedsYouPanel decisions={{ view, retry }} />);
+const NO_DECIDED: DecidedView = Object.freeze({ state: "unavailable" as const });
+
+function panel(
+  view: NeedsYouView,
+  retry: (() => void) | null = null,
+  more: Partial<ProjectOpenDecisions> = {},
+) {
+  return render(
+    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, decided: NO_DECIDED, ...more }} />,
+  );
+}
+
+function decidedRow(ref: string, overrides: Partial<DecidedDecision> = {}): DecidedDecision {
+  return Object.freeze({
+    id: `id-${ref}`,
+    ref,
+    title: `Question ${ref}`,
+    answer: "(a) Ship now",
+    note: "",
+    decidedAt: Date.now() - 60 * 60 * 1000,
+    revision: 2,
+    ...overrides,
+  });
 }
 
 describe("ProjectNeedsYouPanel", () => {
@@ -161,7 +184,7 @@ describe("ProjectNeedsYouPanel", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
-  it("has no write affordance of any kind", () => {
+  it("has no write control when this window has no write door", () => {
     panel(current([admitted("D-3"), admitted("D-4", { options: Object.freeze([]) })], 2));
     for (const role of ["button", "link", "radio", "checkbox", "textbox", "combobox"] as const) {
       expect(
@@ -173,5 +196,86 @@ describe("ProjectNeedsYouPanel", () => {
     expect(screen.queryAllByRole("radio")).toEqual([]);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
     expect(document.querySelectorAll("textarea, input, select, form")).toHaveLength(0);
+  });
+
+  describe("answering", () => {
+    it("answers with the option clicked, carrying the row that was shown", async () => {
+      const answer = vi.fn(async () => ({ ok: true as const }));
+      const shown = admitted("D-3", { revision: 4 });
+      panel(current([shown]), null, { answer });
+      fireEvent.click(screen.getByRole("button", { name: "Answer D-3 with (b) Wait for editor" }));
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b" });
+      // Every choice is held while the store is asked; a second click sends nothing.
+      const held = screen.getByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" });
+      expect((held as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(held);
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("status").textContent).toBe("Recording your answer…");
+      await screen.findByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" });
+    });
+
+    it("shows the store's refusal in place and keeps the decision open", async () => {
+      const answer = vi.fn(async () => ({ ok: false as const, message: "D-3 changed while you were looking at it." }));
+      panel(current([admitted("D-3")]), null, { answer });
+      fireEvent.click(screen.getByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("D-3 changed while you were looking at it.");
+      expect(screen.getByRole("heading", { level: 3, name: "Question D-3" })).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Answer D-3 with (b) Wait for editor" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("answers in the user's own words from Details, trimmed, and never an empty answer", async () => {
+      const answer = vi.fn(async () => ({ ok: true as const }));
+      const shown = admitted("D-3");
+      panel(current([shown]), null, { answer });
+      const box = screen.getByRole("textbox", { name: "Answer D-3 in your own words" });
+      const submit = within(box.closest("form")!).getByRole("button", { name: "Answer" });
+      expect((submit as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(box, { target: { value: "   " } });
+      fireEvent.submit(box.closest("form")!);
+      expect(answer).not.toHaveBeenCalled();
+      fireEvent.change(box, { target: { value: "  Neither, park it  " } });
+      fireEvent.submit(box.closest("form")!);
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" });
+      await screen.findByRole("button", { name: "Answer" });
+    });
+  });
+
+  describe("decided", () => {
+    it("lists decided decisions with their answer and reopens the one clicked at the revision shown", async () => {
+      const reopen = vi.fn(async () => ({ ok: true as const }));
+      const row = decidedRow("D-2", { note: "after the demo" });
+      panel(current([admitted("D-3")]), null, {
+        reopen,
+        decided: Object.freeze({ state: "current" as const, decisions: Object.freeze([row]), total: 1 }),
+      });
+      const section = screen.getByRole("region", { name: "Decided" });
+      expect(within(section).getByRole("img", { name: "1 decided" })).toBeTruthy();
+      expect(within(section).getByText(/\(a\) Ship now/)).toBeTruthy();
+      expect(within(section).getByText(/after the demo/)).toBeTruthy();
+      fireEvent.click(within(section).getByRole("button", { name: "Reopen D-2" }));
+      expect(reopen).toHaveBeenCalledWith(row);
+      await within(section).findByText("Reopen");
+    });
+
+    it("shows the decided list under an empty Needs you, and an unknown list never as none", () => {
+      const view = panel(current([], 0), null, {
+        decided: Object.freeze({ state: "current" as const, decisions: Object.freeze([decidedRow("D-2")]), total: 1 }),
+      });
+      expect(screen.getByRole("region", { name: "Decided" })).toBeTruthy();
+      view.unmount();
+      panel(current([], 0), null, { decided: Object.freeze({ state: "failed" as const, error: "store busy" }) });
+      const section = screen.getByRole("region", { name: "Decided" });
+      expect(within(section).getByRole("img", { name: "Decided decisions unknown" })).toBeTruthy();
+      expect(within(section).getByRole("alert").textContent).toContain("store busy");
+    });
+
+    it("shows no Decided section when none is decided or the window cannot read it", () => {
+      panel(current([admitted("D-3")]), null, {
+        decided: Object.freeze({ state: "current" as const, decisions: Object.freeze([]), total: 0 }),
+      });
+      expect(screen.queryByRole("region", { name: "Decided" })).toBeNull();
+    });
   });
 });

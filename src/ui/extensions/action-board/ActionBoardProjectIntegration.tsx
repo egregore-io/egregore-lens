@@ -340,7 +340,7 @@ export function ActionBoardProjectIntegrationView({
   } else {
     cards = (
       <BoardColumnsViewport className="lens-project-action-board" columnClassName="lens-project-action-column"
-        columns={groups} columnProps={drag.columnProps} openId={task.openId}>
+        columns={groups} columnProps={drag.columnProps} openId={task.openId} landed={drag.landed}>
         {(group) => {
           const { status: stage, items: staged } = group;
           return (

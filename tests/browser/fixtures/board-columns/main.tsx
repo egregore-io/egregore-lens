@@ -65,7 +65,7 @@ function Board() {
   return (
     <main style={{ padding: 0 }}>
       <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-        columns={statusColumns(items, SCOPE)} columnProps={drag.columnProps}
+        columns={statusColumns(items, SCOPE)} columnProps={drag.columnProps} landed={drag.landed}
         trailing={<AddColumn admin={admin} state={state} />}>
         {({ status, items: rows, column }) => (
           <>

@@ -15,6 +15,9 @@ export function useActionCardDrag(
 ) {
   const [dragged, setDragged] = useState<{ id: string; started: BoardIntent } | null>(null);
   const [target, setTarget] = useState<ActionStatus | null>(null);
+  // The last drop: which card went to which column (a new seq per drop), so
+  // the board can keep that column in view once the card is in it.
+  const [landed, setLanded] = useState<{ id: string; status: ActionStatus; seq: number } | null>(null);
   const draggedId = dragged?.id ?? null;
 
   function clear() {
@@ -72,11 +75,14 @@ export function useActionCardDrag(
         if (!dragged) return;
         event.preventDefault();
         const item = items.find((candidate) => candidate.id === dragged.id);
-        if (item && event.dataTransfer.getData("text/plain") === item.id) onMove(item, status, dragged.started);
+        if (item && event.dataTransfer.getData("text/plain") === item.id) {
+          onMove(item, status, dragged.started);
+          setLanded((last) => ({ id: item.id, status, seq: (last?.seq ?? 0) + 1 }));
+        }
         clear();
       },
     };
   }
 
-  return { cardProps, columnProps };
+  return { cardProps, columnProps, landed };
 }

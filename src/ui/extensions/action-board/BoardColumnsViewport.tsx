@@ -88,10 +88,14 @@ function columnPages<C extends Column>(columns: C[], widthRem: number) {
   return pages;
 }
 
-export function BoardColumnsViewport<C extends Column>({ columns, columnProps, openId, className, columnClassName, trailing, children }: {
+export function BoardColumnsViewport<C extends Column>({ columns, columnProps, openId, expandedId, landed, className, columnClassName, trailing, children }: {
   columns: C[];
   columnProps: ReturnType<typeof useActionCardDrag>["columnProps"];
   openId?: string | null;
+  /** An empty column shown open in place (its title is being renamed), never as a strip. */
+  expandedId?: string | null;
+  /** The last drop (useActionCardDrag): its column is kept in view once the card is in it. */
+  landed?: ReturnType<typeof useActionCardDrag>["landed"];
   className: string;
   columnClassName: string;
   /** After the last column (a project board's Add column). */
@@ -102,6 +106,32 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
   const [widthRem, setWidthRem] = useState(Infinity);
   const pages = columnPages(columns, widthRem);
   const overflow = pages.length > 1;
+  const shown = useRef<number | null>(null);
+
+  // A drop into an empty column fills it, and a filled column costs a page
+  // more than a strip: at a narrow width the pages split again and the
+  // column it went to can fall to the next page, out of view (live check
+  // 2026-11-24). Once the card is in it, that column's page is scrolled
+  // into view, once per drop.
+  useLayoutEffect(() => {
+    if (!landed || shown.current === landed.seq) return;
+    const column = columns.find((entry) => entry.status === landed.status);
+    if (!column?.items.some((item) => item.id === landed.id)) return;
+    shown.current = landed.seq;
+    const lane = ref.current;
+    const section = lane
+      ? [...lane.querySelectorAll<HTMLElement>(".lens-board-column")].find((node) => node.dataset.column === landed.status)
+      : undefined;
+    if (!lane || !section) return;
+    const view = lane.getBoundingClientRect();
+    const box = section.getBoundingClientRect();
+    if (box.left >= view.left - 0.5 && box.right <= view.right + 0.5) return;
+    let start: HTMLElement = section;
+    while (start.dataset.pageStart !== "true" && start.previousElementSibling instanceof HTMLElement) {
+      start = start.previousElementSibling;
+    }
+    lane.scrollLeft += start.getBoundingClientRect().left - view.left;
+  });
 
   useLayoutEffect(() => {
     const lane = ref.current!;
@@ -154,16 +184,19 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
           {pages.flatMap(page => {
             const entries = page.map(column => {
               const drop = columnProps(column.status);
-              return { column, drop, collapsed: !column.items.length && !drop["data-drag-over"] };
+              // An empty column opens for a drag over it, or while it is renamed.
+              const collapsed = !column.items.length && !drop["data-drag-over"] && column.status !== expandedId;
+              return { column, drop, collapsed };
             });
             const strips = entries.filter(entry => entry.collapsed).length;
             const occupied = page.filter(column => column.items.length > 0).length;
-            const hasDropTarget = occupied + strips < page.length;
-            // Keep the drop target under the pointer on the same page. Grow
-            // into spare width first, preserving space for neighboring cards.
+            const openEmpty = page.length - occupied - strips;
+            // Keep an opened empty column (the drop target under the pointer,
+            // a title being renamed) on the same page. Grow into spare width
+            // first, preserving space for neighboring cards.
             const spare = widthRem - strips * STRIP_REM - occupied * CARD_MIN_REM;
-            const targetWidth = hasDropTarget ? Math.min(CARD_MIN_REM, Math.max(4, spare)) : 0;
-            const reserved = strips * STRIP_REM + targetWidth;
+            const targetWidth = openEmpty ? Math.min(CARD_MIN_REM, Math.max(4, spare / openEmpty)) : 0;
+            const reserved = strips * STRIP_REM + targetWidth * openEmpty;
             return entries.map(({ column, drop, collapsed }, index) => {
               const basis = column.items.length
                 ? `calc((100% - ${reserved}rem) / ${occupied})`
@@ -174,7 +207,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
                 style.marginInlineEnd = `calc(100% - ${reserved}rem)`;
               }
               return (
-                <section key={column.status} className={`lens-board-column ${columnClassName}`} {...drop}
+                <section key={column.status} className={`lens-board-column ${columnClassName}`} {...drop} data-column={column.status}
                   data-stage={statusStage(column.status, column.column?.project_scope)} data-collapsed={collapsed} data-page-start={index === 0}
                   data-colour={column.column?.colour || undefined}
                   data-open={openId && column.items.some(row => row.id === openId) ? true : undefined}

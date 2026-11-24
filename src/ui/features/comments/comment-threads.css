@@ -582,11 +582,25 @@
     resize: vertical;
   }
 
+  /* A narrow card wraps the row rather than squeezing it: the Send button
+     keeps its label on one line and the recipient control moves to the next
+     line (live check 2026-11-24: "Send to pm-agent" took three lines and the
+     recipient shrank to "p."). */
   .lens-comments-composer-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: var(--lens-space-2);
+  }
+
+  .lens-comments-composer-row > button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    /* A label longer than the whole card is cut at its end (the spoken label keeps all of it). */
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lens-comments-hint {

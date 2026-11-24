@@ -67,6 +67,8 @@ type ReaderProps = {
   delivery?: CommentDelivery | null;
   initial?: FileCommentFocus | null;
   onFocus?: (focus: FileCommentFocus) => void;
+  /** Another value: another comments port (the owner replaced). */
+  portKey?: string;
 };
 
 /** What a fresh read of the saved file returns. */
@@ -74,8 +76,9 @@ type Saved = Awaited<ReturnType<NonNullable<ReaderProps["readSaved"]>>>;
 const fresh = (text: string): Saved => ({ contents: text, truncated: false });
 
 /** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
-function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved, marginKey }: ReaderProps) {
-  const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
+function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved, marginKey, portKey }: ReaderProps) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new key is a new owner
+  const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), [portKey]);
   const comments = useFileComments(port, PATH);
   const [focus, setFocus] = useState<FileCommentFocus | null>(initial);
   const focusOn = (next: FileCommentFocus) => {
@@ -164,6 +167,31 @@ afterEach(async () => {
 });
 
 describe("the placement a person chose", () => {
+  it("r3: after one of two adjacent identical rows disappears, neither draft is proved on the survivor", async () => {
+    const twin = DOC.replace("| Test | Grace |", "| Test | Grace |\n| Test | Grace |");
+    const view = render(<Reader contents={twin} />);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target:{value:"for first only"}});
+    fireEvent.click(screen.getByRole("button", {name:"Comment on this row (L7)"}));
+    fireEvent.change(await composer(), {target:{value:"for second only"}});
+    view.rerender(<Reader contents={DOC}/>);
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), {key:"Enter", ctrlKey:true});
+    await settle(); expect(opened()).toHaveLength(0);
+  });
+  it("r3: a second reader for the same path cannot retire the first reader's still-current pick", async () => {
+    const original = render(<Reader contents={DOC}/>);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target:{value:"still for Grace"}});
+    const other = render(<Reader contents={DOC.replace("Grace","Jean")}/>);
+    fireEvent.click(await within(other.container).findByRole("button", {name:"Comment on this row (L6)"}));
+    await settle(); other.unmount();
+    original.rerender(<Reader marginKey="source" contents={DOC}/>);
+    original.rerender(<Reader marginKey="preview" contents={DOC}/>);
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), {key:"Enter", ctrlKey:true});
+    await settle(); expect(opened()).toHaveLength(1);
+  });
   it("probe: adjacent duplicate must refuse ambiguous save", async () => {
     const view = render(<Reader contents={DOC} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
@@ -685,6 +713,47 @@ describe("a placement's own identity", () => {
     await settle();
     expect(opened()).toEqual([]);
     expect((await composer()).value).toBe("row note");
+  });
+
+  it("proves neither twin after one of two adjacent identical rows is removed; a new pick there inherits neither draft nor recipient", async () => {
+    const host = delivery();
+    const twin = DOC.replace("| Test | Grace |", "| Test | Grace |\n| Test | Grace |");
+    const view = render(<Reader contents={twin} delivery={host} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "for first only" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L7)" }));
+    fireEvent.change(await composer(), { target: { value: "for second only" } });
+    await chooseBob();
+    view.rerender(<Reader contents={DOC} delivery={host} />);
+    await remeasure();
+    await settle();
+    // The second pick (open) is refused, its words kept.
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    expect((await composer()).value).toBe("for second only");
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    // The surviving row picked again: a new pick, neither old draft nor the chosen recipient.
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    expect((await composer()).value).toBe("");
+    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+  });
+
+  it("retires a reader's picks when its comments owner is replaced; a new pick there saves", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    view.rerender(<Reader contents={DOC} portKey="replaced" />);
+    await settle();
+    fireEvent.change(await composer(), { target: { value: "after the owner changed" } });
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "picked again" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({ startLine: 6, endLine: 6, anchor: "| Test | Grace |" });
   });
 });
 

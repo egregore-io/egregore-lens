@@ -169,6 +169,22 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 2 (Bob held 920c3bf8).
+  - **Opened controls** take their intent once, when they open, and keep it
+    through rerenders: status menus, drags, the detail's edit form with
+    Delete and its threads confirmation, Add subtask. At dispatch the ticket
+    is resolved against that intent; a ticket moved to another project is
+    refused.
+  - **Replies** apply only on the visit their write was sent on.
+  - **A delete** supersedes older writes only, so a same-id recreation
+    survives.
+  - **The assistant:** no column enrichment; the retry remainder is keyed by
+    board scope as well as visit and text; no other visit's session carried
+    over; a planner fence after every await.
+  - **"Done" by kind for readers and writers:** statusStage, the plan-comment
+    sync, the coding panel after its mirror, the dashboard's visible refusal,
+    and waiting and dropped by kind.
+
 - 2026-11-24 — C37 board feature successor (Bob held b8878adf): one intent
   and one dispatch for every board write a person makes (taken when the
   control was displayed or opened; refused unless its visit, scope, columns

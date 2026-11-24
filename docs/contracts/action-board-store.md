@@ -275,7 +275,7 @@ nothing enumerates other projects' columns for them.
     the same text sends only the unresolved remainder, so an accepted ticket
     is never created twice. Nothing is cached or opened for a retired
     runtime.
-- **The assistant** is given each project's columns (id, name, kind). Its
+- **The assistant** is given each project's id and name (no board columns: the enrichment is omitted). Its
   tickets go through the store's create door one by one:
   - an absent status is sent absent, so the store applies the project's own
     start column;
@@ -341,32 +341,67 @@ the same verbs):
   write through the update door of the visit the person acted on: the ticket
   moves once the store accepted it; a refusal (a column the board no longer
   has) leaves it where it was and is shown on the board. The assistant's
-  capture (its plan with this board's columns, its batch and its retry
-  remainder) belongs to its visit end to end: a plan answering after a
-  switch creates nothing, and a remainder is retried only on the same visit.
-  The planner itself checks the visit after the profile read and before it
-  sends the column-enriched prompt: a replaced runtime is never asked.
+  capture (its batch and its retry remainder) belongs to its visit end to
+  end: a plan answering after a switch creates nothing, and a remainder is
+  retried only on the same visit AND the same board scope (the same project,
+  on the global board too). A capture starts at its submit as a NEW
+  text-only request: it never carries another visit's assistant session,
+  messages or projects. The plan prompt carries no board columns (the column
+  enrichment is omitted). The planner checks its visit after every await,
+  including inside its helpers (the session creation, a refused send and its
+  fallback): a fence, not planner isolation.
 - **One intent, one dispatch** (board feature successor, Bob 2026-11-24).
-  Every board write a person makes carries an *intent* taken when its control
-  was displayed or opened: `{visit, project scope, target (ticket or column
-  id), columns}` (`captureBoardIntent`, core, via the host). It is sent only
-  through `dispatchBoardGesture`, which refuses unless the intent's visit is
-  current, the scope is still the one shown, the scope's columns are still
-  authoritative when the write needs them, and the target is still writable;
-  only then does it take the writer. No control takes a writer when it is
-  clicked or submitted. A refusal is said where the gesture was made, and
-  only while its intent is current: a reply or refusal of A is never shown
-  on B. An assistant capture starts at its submit (it carries no displayed
-  ticket); its visit is held end to end as above.
-- **"Done" is a kind.** Mark done, the dashboard's checkbox and the coding
-  panel's ticket completion all go to the ticket's board's column of the
-  `done` kind, read from its loaded columns, never the literal id `done`.
-  With no such column (or its columns not read), the gesture is refused and
-  says so, before any side effect (the coding panel mirrors nothing to its
-  task list).
-- **A delete supersedes older writes.** Once the store committed a delete, a
-  late reply of an earlier move or edit of the same ticket never puts it
-  back.
+  - **The intent.** Every board write a person makes carries an *intent*:
+    `{visit, project scope, target (ticket or column id), columns}`
+    (`captureBoardIntent`, core, via the host).
+  - **Opened controls.** An OPENED control takes its intent ONCE, when it
+    opens, and holds it through every rerender; it is never rebuilt from
+    later props. This covers a status menu (card, Overview card, detail), a
+    drag (taken when it starts), the detail's edit form (and its Delete and
+    the Delete-with-threads confirmation), Add subtask, and the column menus
+    and forms.
+  - **The dispatch.** A write is sent only through `dispatchBoardGesture`.
+    It refuses unless all of these still hold:
+    - the intent's visit is current;
+    - the scope is still the one shown;
+    - the scope's columns are still authoritative when the write needs them;
+    - the target, resolved NOW against the opening intent (`currentScope`),
+      is still in the same project and on the board.
+
+    Only then does it take the writer. A stale control closes or refuses
+    ("This task moved to another project since this was opened"). Fresh
+    controls on the destination work.
+  - **No writer at the click.** No control takes a writer when it is clicked
+    or submitted.
+  - **Refusals.** A refusal is said where the gesture was made, and only
+    while its intent is current: a reply or refusal of A is never shown on
+    B. An assistant capture starts at its submit (it carries no displayed
+    ticket).
+  - **Replies.** The store applies every write's reply only on the visit the
+    write was SENT on (given, or current at the send).
+- **"Done" is a kind, for readers and writers.**
+  - **Writers.** Mark done, the dashboard's checkbox, the coding panel's
+    ticket completion and the plan-comment sync all go to the ticket's
+    board's column of the `done` kind, read from its loaded columns, never
+    the literal id `done`. With no such column (or its columns not read),
+    the gesture is refused and says so (the dashboard in its own line),
+    before any side effect.
+  - **The coding panel's mirror.** The coding panel checks the done kind and
+    the owner again after each step of its task_list mirror. A column
+    re-kinded meanwhile is no completion. A partial mirror is rolled back and
+    said as it is.
+  - **The plan-comment sync.** It creates and reopens in the board's fallback
+    column, closes into its done-kind column, skips a ticket already
+    done-kind, writes nothing when the columns are not read, and writes
+    nothing once its project or visit is gone.
+  - **Readers.** Rings and dots draw the KIND: a built-in id keeps its own
+    stage only while its column keeps the built-in's kind. Waiting and
+    dropped are read by kind too, never by the literal ids `blocked` or
+    `cancelled`.
+- **A delete takes its place in the write order.** A committed delete
+  supersedes every write of the same ticket sent BEFORE it (a late move reply
+  never puts it back), and nothing sent after it. A genuine same-id
+  recreation and its edits apply (wiki tickets use deterministic ids).
 - **Counting** goes through `countedActionItems` (core, via the host): the
   rail, the Overview widget and stats, and the dashboard's open and working
   counts. The dashboard's Needs-you takes a subtask only for

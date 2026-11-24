@@ -246,17 +246,25 @@ def test_an_approval_for_one_folder_does_not_enroll_an_identical_copy(tmp_path: 
     assert fx.tree_snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("how", ["moved_aside", "deleted"])
+@pytest.mark.parametrize("how", ["moved_aside", "deleted", "deleted_and_rebuilt"])
 def test_an_approval_does_not_survive_a_replaced_home_at_the_same_path(tmp_path: Path, how: str) -> None:
     home = fx.make_home(tmp_path)
     approval = nh.inventory(home, runner=nh.GitRunner(home))
-    copy = tmp_path / "copy"
-    shutil.copytree(home, copy, copy_function=shutil.copy2)
-    if how == "moved_aside":
-        os.rename(home, tmp_path / "original")
-    else:
+    old_inode = os.stat(home).st_ino
+    if how == "deleted_and_rebuilt":
+        # Deleted, then made again with the same pages; ext4 hands the new folder the same inode.
         shutil.rmtree(home)
-    os.rename(copy, home)
+        fx.make_home(tmp_path)
+        if os.stat(home).st_ino == old_inode and not fx.reports_birth_time(home):
+            pytest.skip("this file system reused the inode and keeps no birth time: the folders are indistinguishable")
+    else:
+        copy = tmp_path / "copy"
+        shutil.copytree(home, copy, copy_function=shutil.copy2)
+        if how == "moved_aside":
+            os.rename(home, tmp_path / "original")
+        else:
+            shutil.rmtree(home)
+        os.rename(copy, home)
     assert nh.inventory(home, runner=nh.GitRunner(home)).tracked == approval.tracked, "same pages, same bytes"
     before = fx.tree_snapshot(tmp_path)
     got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=nh.GitRunner(home))

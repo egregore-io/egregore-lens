@@ -1337,3 +1337,23 @@ def kill_process(publisher: PausedPublisher) -> int:
     publisher.process.kill()
     publisher.process.communicate(timeout=30)
     return publisher.process.returncode
+
+
+def reports_birth_time(path: Path) -> bool:
+    """Whether the file system tells a folder's birth time (statx STATX_BTIME), independently of the door."""
+    import ctypes
+    import struct
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    call = getattr(libc, "statx", None)
+    if call is None:
+        return False
+    buffer = ctypes.create_string_buffer(256)
+    call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if call(fd, b"", 0x1000, 0x800, buffer) != 0:  # AT_EMPTY_PATH, STATX_BTIME
+            return False
+    finally:
+        os.close(fd)
+    return bool(struct.unpack_from("=I", buffer.raw, 0)[0] & 0x800)

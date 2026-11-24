@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, cleanup, waitFor, within } from "@testi
 import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
+import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 
 const baseProps = {
   file: null,
@@ -481,6 +482,56 @@ describe("FileViewer edit writer and save lock", () => {
     expect(screen.getByText("On disk")).toBeTruthy();
   });
 
+  // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("blocks a chat retry while the disk choice is opening, so the disk intent completes as its own save", async () => {
+    let opened!:(value:Awaited<ReturnType<typeof workspace>>)=>void;
+    const onOpenWorkspaceFileEdit=()=>new Promise<Awaited<ReturnType<typeof workspace>>>(r=>{opened=r});
+    let saved!:(value:WorkspaceFileReadResult)=>void;
+    const onSaveFile=vi.fn().mockRejectedValueOnce(new Error("chat refused")).mockImplementationOnce(()=>new Promise<WorkspaceFileReadResult>(r=>{saved=r}));
+    const facts:UserActionFact[]=[];const stop=subscribeUserActions(f=>facts.push(f));
+    const pane=render(<FileViewer {...baseProps} activePath={file.path} canEditFile file={file} onOpenFileEdit={async()=>({writer:"session",sessionId:"S",path:file.path,baseContents:file.contents})} onOpenWorkspaceFileEdit={onOpenWorkspaceFileEdit} onSaveFile={onSaveFile} openPaths={[file.path]}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:7,insert:" unsaved draft"},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    fireEvent.click(await screen.findByRole("button",{name:"Save on disk instead"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    await act(async()=>opened(await workspace(file)));
+    expect(screen.getByText("On disk")).toBeTruthy();
+    // INVERTED: the chat retry clicked during the disk choice was not dispatched.
+    expect(onSaveFile).toHaveBeenCalledTimes(1);
+    await act(async()=>saved(file));
+    // INVERTED: was "no edit bar" (the chat retry closed the disk edit). The disk
+    // edit is still waiting for its own confirmation...
+    expect(screen.getByText("Save changes to notes.md?")).toBeTruthy();
+    expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent"]);
+    // ...and completes as its own action (an addition after his sequence).
+    fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    await waitFor(()=>expect(screen.queryByText("Save changes to notes.md?")).toBeNull());
+    expect(onSaveFile).toHaveBeenCalledTimes(2);
+    expect(onSaveFile.mock.calls[1]![0]).toMatchObject({writer:"workspace"});
+    expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent","started","succeeded"]);stop();
+  });
+  // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("keeps the draft when a save fails while history is visible, and shows it again on Current", async () => {
+    let reject!:(e:Error)=>void;
+    const onSaveFile=vi.fn(()=>new Promise<WorkspaceFileReadResult>((_r,j)=>{reject=j}));
+    const props={...baseProps,activePath:file.path,canEditFile:true,file,fileEditWriter:"session" as const,onOpenFileEdit:async()=>({writer:"session" as const,sessionId:"S",path:file.path,baseContents:file.contents}),onSaveFile,openPaths:[file.path]};
+    const pane=render(<FileViewer {...props}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:7,insert:" unsaved draft"},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    pane.rerender(<FileViewer {...props} versionPreview={{item:{} as never,result:{exists:true} as never,file:{...file,contents:"earlier version"}}}/>);
+    await act(async()=>reject(new Error("disk full")));
+    pane.rerender(<FileViewer {...props}/>);
+    // INVERTED: were "no edit bar", "# Notes" and no alert.
+    expect(screen.getByText("Editing notes.md")).toBeTruthy();
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.textContent).toBe("# Notes unsaved draft"));
+    expect(screen.getByRole("alert").textContent).toContain("disk full");
+  });
   it("makes the editor read-only from Save file until the save settles", async () => {
     let finish: (value: WorkspaceFileReadResult) => void = () => {};
     const onSaveFile = vi.fn(

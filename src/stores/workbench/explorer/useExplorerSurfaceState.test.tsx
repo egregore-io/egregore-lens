@@ -208,6 +208,22 @@ describe("useExplorerSurfaceState", () => {
     expect(second.result.current.treeOpen).toBe(true);
   });
 
+  it("review: a pending B selection does not offer the old A binding", async () => {
+    mockReadFile.mockImplementation(async (p: string) => fileResult(p));
+    const { result } = renderExplorerHook();
+    await act(async () => { await result.current.selectOpenFile("/repo/A.md"); });
+    let done!: (value: WorkspaceFileReadResult) => void;
+    mockReadFile.mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    act(() => { void result.current.selectOpenFile("/repo/B.md"); });
+    expect(result.current.activePath).toBe("/repo/B.md");
+    expect(result.current.fileLoading).toBe(true);
+    const stale = result.current.activeFile;
+    let chosen: string | null = null;
+    if (stale && result.current.canEditFile) chosen = (await result.current.openFileEdit(stale)).path;
+    await act(async () => { done(fileResult("/repo/B.md")); });
+    expect(chosen).not.toBe("/repo/A.md");
+  });
+
   it("keeps Files state isolated by surface id", async () => {
     const right = createFilesStateHarness("files-right");
     const main = createFilesStateHarness("files-main");
@@ -662,6 +678,45 @@ describe("useExplorerSurfaceState", () => {
       result.current.openFileEdit(result.current.activeFile!),
     ).rejects.toThrow("It is a link");
     expect(mockBeginWorkspaceFileEdit).toHaveBeenCalledWith("/repo/link.md", visitId);
+  });
+
+  it("an uncertain workspace save resolves as published with unknown durability", async () => {
+    mockScaffoldMode.cold = true;
+    mockSaveWorkspaceFileEdit.mockResolvedValueOnce({
+      path: "/notes/notes.md",
+      status: "uncertain",
+      refusal: null,
+      message: "notes.md was replaced with your text, but the system could not confirm it reached the disk.",
+      written: true,
+      replayed: false,
+      size_bytes: 5,
+    });
+    const { result } = renderExplorerHook();
+    const binding = await result.current.openFileEdit(fileResult("/notes/notes.md"));
+    let saved: (WorkspaceFileReadResult & { durability?: string }) | undefined;
+    await act(async () => {
+      saved = await result.current.saveFile(binding, "after", "action-uncertain");
+    });
+    expect(saved?.durability).toBe("unknown");
+    expect(mockSaveWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stale read never publishes over a newer selection", async () => {
+    let finishA!: (value: WorkspaceFileReadResult) => void;
+    mockReadFile.mockImplementation(async (path: string) =>
+      path === "/repo/A.md"
+        ? new Promise<WorkspaceFileReadResult>((resolve) => { finishA = resolve; })
+        : fileResult(path),
+    );
+    const { result } = renderExplorerHook();
+    let first!: Promise<void>;
+    act(() => { first = result.current.selectOpenFile("/repo/A.md"); });
+    await act(async () => { await result.current.selectOpenFile("/repo/B.md"); });
+    expect(result.current.activeFile?.path).toBe("/repo/B.md");
+    await act(async () => { finishA(fileResult("/repo/A.md")); await first; });
+    expect(result.current.activeFile?.path).toBe("/repo/B.md");
+    expect(result.current.fileLoading).toBe(false);
+    expect(result.current.fileError).toBeNull();
   });
 
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {

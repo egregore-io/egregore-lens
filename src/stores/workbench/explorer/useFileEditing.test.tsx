@@ -49,6 +49,31 @@ async function confirm(result: { current: { confirmSave: () => Promise<void> } }
 }
 
 describe("useFileEditing", () => {
+  it("review: a late failed save does not publish an inline error on a new visit", async () => {
+    let reject!: (error: Error) => void;
+    const saveFile = () => new Promise<WorkspaceFileReadResult>((_, no) => { reject = no; });
+    const view = renderHook(({visit}) => useFileEditing({canEdit:true,file,visit,openEdit:openAsWorkspace(),saveFile}), {initialProps:{visit:1}});
+    await begin(view.result);
+    act(() => { view.result.current.requestSave("new text"); });
+    let pending!: Promise<void>;
+    act(() => { pending = view.result.current.confirmSave(); });
+    view.rerender({visit:2});
+    await act(async () => { reject(new Error("ordinary save failure")); await pending; });
+    expect(view.result.current.error).toBeNull();
+  });
+  it("review: unmount retires a pending Edit without an intent", async () => {
+    let done!: (value: FileEditBinding) => void;
+    const openEdit = () => new Promise<FileEditBinding>(resolve => { done = resolve; });
+    const facts: UserActionFact[] = [];
+    const unsub = subscribeUserActions(fact => facts.push(fact));
+    const view = renderHook(() => useFileEditing({canEdit:true, file, visit:1, openEdit, saveFile:vi.fn()}));
+    let pending!: Promise<void>;
+    act(() => { pending = view.result.current.begin(); });
+    view.unmount();
+    await act(async () => { done(workspaceBinding(file)); await pending; });
+    unsub();
+    expect(facts.map(fact => fact.phase)).toEqual([]);
+  });
   it("keeps the draft local and saves one confirmed file.edit lifecycle on the session writer", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
@@ -503,6 +528,28 @@ describe("useFileEditing", () => {
     expect(result.current.draft).toBe("const value = 2;");
     await confirm(result);
     expect(saveFile.mock.calls[1]![1]).toBe("const value = 2;");
+  });
+
+  it("an uncertain save ends the edit, keeps its warning in the fact, and is not retried", async () => {
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+    const saveFile = vi.fn(async (_binding: FileEditBinding, text: string) => ({
+      ...file,
+      contents: text,
+      durability: "unknown" as const,
+    }));
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), saveFile }),
+    );
+    await begin(result);
+    act(() => result.current.setDraft("const value = 12;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(result.current.editing).toBe(false);
+    const done = facts.find((fact) => fact.phase === "succeeded");
+    expect(done?.details).toMatchObject({ mode: "workspace", status: "durability-unknown" });
+    unsubscribe();
   });
 
   it("keeps an unsaved draft when another file is selected and restores it on return", async () => {

@@ -91,9 +91,16 @@ def test_an_uncertain_outcome_after_publication_is_kept_and_never_rewritten(tmp_
     replay = _save(grant, path, "new\n", action="once")
     assert replay.status == "uncertain"
     assert replay.replayed is True
+    # Matching bytes prove presence, not durability: a fresh retry stays uncertain.
     retry = _save(grant, path, "new\n", action="retry")
-    assert retry.status == "saved"
-    assert retry.written is False
+    assert (retry.status, retry.written) == ("uncertain", False)
+    assert len(publishes) == 1
+
+    # Once a sync succeeds, the retry positively confirms durability: still no second rename.
+    monkeypatch.undo()
+    monkeypatch.setattr(file_edit.os, "replace", counting_replace)
+    confirmed = _save(grant, path, "new\n", action="retry-after-recovery")
+    assert (confirmed.status, confirmed.written) == ("saved", False)
     assert len(publishes) == 1
 
 
@@ -235,3 +242,51 @@ def test_the_door_holds_the_promised_text_policy(tmp_path, original, draft):
     receipt = _save(grant, path, draft)
     assert (receipt.status, receipt.refusal) == ("refused", "text_policy")
     assert path.read_bytes() == original
+
+
+def test_a_permission_change_while_saving_is_not_overwritten(tmp_path, monkeypatch):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"opened\n")
+    os.chmod(path, 0o644)
+    grant = _begin(path)
+
+    def owner_tightens_permissions(_grant):
+        os.chmod(path, 0o600)
+
+    monkeypatch.setattr(file_edit, "_after_staging", owner_tightens_permissions)
+    receipt = _save(grant, path, "draft\n")
+    assert receipt.status == "refused"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert path.read_bytes() == b"opened\n"
+    assert _staging_leftovers(tmp_path) == []
+
+
+def test_writability_is_checked_again_at_publication(tmp_path, monkeypatch):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"opened\n")
+    grant = _begin(path)
+
+    def made_read_only(_grant):
+        os.chmod(path, 0o444)
+
+    monkeypatch.setattr(file_edit, "_after_staging", made_read_only)
+    receipt = _save(grant, path, "draft\n")
+    assert receipt.status == "refused"
+    assert path.read_bytes() == b"opened\n"
+    assert _staging_leftovers(tmp_path) == []
+
+
+def test_a_failed_rename_leaves_no_staging_file(tmp_path, monkeypatch):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"opened\n")
+    grant = _begin(path)
+
+    def failing_replace(_src, _dst):
+        raise OSError(errno.EXDEV, "test cross-device rename")
+
+    monkeypatch.setattr(file_edit.os, "replace", failing_replace)
+    receipt = _save(grant, path, "draft\n")
+    assert receipt.status == "failed"
+    assert "unchanged" in receipt.message
+    assert path.read_bytes() == b"opened\n"
+    assert _staging_leftovers(tmp_path) == []

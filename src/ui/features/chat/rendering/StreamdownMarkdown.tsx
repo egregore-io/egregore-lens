@@ -1,7 +1,9 @@
-import { type ComponentProps, useSyncExternalStore } from "react";
+import { type ComponentProps, useMemo, useSyncExternalStore } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
 import {
+  REFERENCE_LINK_LIMIT,
+  referenceCandidateCount,
   referenceFromHref,
   referenceKindsRevision,
   remarkReferences,
@@ -48,6 +50,10 @@ const REMARK_PLUGINS: Record<"chat" | "document", RemarkPlugins> = {
   chat: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: false }]] as RemarkPlugins,
   document: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins,
 };
+const PLAIN_PLUGINS = [...Object.values(defaultRemarkPlugins)] as RemarkPlugins;
+
+// One parse of the whole text: its one reference budget is the message's.
+const ONE_BLOCK = (markdown: string) => [markdown];
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   a: ReferenceAwareLink,
@@ -84,13 +90,26 @@ export default function StreamdownMarkdown({
   // Streamdown's memo does not compare plugins: a change of registered kinds
   // (rare: a plugin activating) renders the text afresh.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
+  // The reference bound is per MESSAGE. Streamed and unsettled rows parse
+  // block by block, each with its own budget, so a text that could link more
+  // than the bound in total (an upper-bound count, before any parse) is
+  // parsed as one block: the first REFERENCE_LINK_LIMIT references link,
+  // live, unattested or settled alike, and the rest stays plain text. A
+  // source-mapped reader (BlockComponent) keeps its blocks and links none.
+  const overBound = useMemo(
+    () => referenceCandidateCount(markdownContent) > REFERENCE_LINK_LIMIT,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [markdownContent, kindsRevision],
+  );
+  const remarkPlugins = overBound && BlockComponent ? PLAIN_PLUGINS : REMARK_PLUGINS[referencePathsInCode ? "document" : "chat"];
   return (
     <Streamdown
-      key={kindsRevision}
+      key={`${kindsRevision}:${overBound ? "whole" : "blocks"}`}
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
-      remarkPlugins={REMARK_PLUGINS[referencePathsInCode ? "document" : "chat"]}
+      remarkPlugins={remarkPlugins}
+      {...(overBound && !BlockComponent ? { parseMarkdownIntoBlocksFn: ONE_BLOCK } : {})}
       {...(mode === undefined ? {} : { mode })}
       {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
       {...(BlockComponent ? { BlockComponent } : {})}

@@ -3,6 +3,7 @@ import {
   describeReference,
   openReference,
   REFERENCE_LINK_LIMIT,
+  referenceCandidateCount,
   referenceFor,
   referenceFromHref,
   registerReferenceKind,
@@ -77,6 +78,12 @@ describe("references", () => {
     expect(texts("ask @alpha about T-2")).toEqual(["T-2"]);
     expect(referenceFromHref("#lens-ref:demo.agent:%40alpha")).toBeNull();
     expect(referenceFromHref("#lens-ref:nobody:x")).toBeNull();
+  });
+
+  it("counts an upper bound of what any parse could link: escapes, character references, exact code spans", () => {
+    expect(referenceCandidateCount("T\\-1 and &#84;-2 and &#x54;-3, `T-4` and `/home/earl/x.md`")).toBe(5);
+    expect(referenceCandidateCount("T-1 ".repeat(5000))).toBe(REFERENCE_LINK_LIMIT + 1);
+    expect(referenceCandidateCount("")).toBe(0);
   });
 
   it("reads a rendered link back as its reference", () => {

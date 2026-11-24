@@ -160,6 +160,14 @@ export type CommentSendIntent = {
   targets: readonly CommentDeliveryTarget[];
   delivery: CommentDelivery;
   registered?: Readonly<Record<string, string>>;
+  /**
+   * The host's CURRENT roster (not the one at the click): whether this exact
+   * link (link id and identity) is still linked to the project. Checked before
+   * any new membership or admission work; omitted: not checked.
+   */
+  linked?: (target: CommentDeliveryTarget) => boolean;
+  /** The same roster check by identity, for a thread row (a Retry of a send not yet admitted). */
+  linkedIdentity?: (recipient: CommentRecipientInput) => boolean;
 };
 
 export type CommentDeliverResult =
@@ -216,6 +224,15 @@ type Controller = {
   memberGen: Map<string, number>;
   /** Per thread: membership writes (Add, Remove) running now. */
   memberOps: Map<string, number>;
+  /**
+   * Per thread, every membership change announced (in order): the recipient
+   * row a `recipient_added` names, else `null` (any other change, or one that
+   * names no row). A proof read compares the changes announced while it was
+   * pending with the rows its own click registered.
+   */
+  memberLog: Map<string, Array<string | null>>;
+  /** Changes announced for every thread at once (no thread named). */
+  memberAll: number;
 };
 
 export function subjectIdentity(port: CommentsPort | null, subject: CommentSubjectInput): string {
@@ -301,6 +318,9 @@ type Authority = {
   membership: CommentMembershipBaseline | null;
   /** Rows this very click registered itself before this step (a Retry's own earlier adds). */
   own?: readonly string[];
+  /** The host's current roster checks (see CommentSendIntent). */
+  linked?: (target: CommentDeliveryTarget) => boolean;
+  linkedIdentity?: (recipient: CommentRecipientInput) => boolean;
 };
 
 /** The click's owner and refusal epoch, taken BEFORE any await (a host's preflight check included). */
@@ -309,6 +329,9 @@ export type CommentClickAuthority = { readonly live: () => boolean; readonly unr
 /** The membership a send was chosen from changed (or was never known): nothing is added or sent. */
 const MEMBERSHIP_CHANGED =
   "Not sent: who this thread goes to changed before it was sent. Choose who it goes to again.";
+
+/** The picked link is no longer linked to the project (the host's current roster): nothing is added or sent. */
+const LINK_GONE = (label: string) => `Not sent: ${label} is no longer linked to this project. Choose who it goes to again.`;
 
 /** An operation whose owner or refusal epoch ended before its next step: it stops there. */
 const STOPPED: CommentNotice = {
@@ -718,6 +741,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       recipientsSeq: new Map(),
       memberGen: new Map(),
       memberOps: new Map(),
+      memberLog: new Map(),
+      memberAll: 0,
     };
     controllerRef.current = controller;
     storeRef.current = initialState(identity, port);
@@ -738,7 +763,18 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         // invalidate defaults on that thread). A reply changes no membership;
         // its replier context is read again for the suggestions.
         const membershipChanged = change.change === null || change.change.startsWith("recipient_");
-        if (membershipChanged) bumpMembership(controller, change.threadId && change.change !== null ? [change.threadId] : "all");
+        if (membershipChanged) {
+          // Logged for proof reads: which row an add names (a click's own
+          // registration), anything else as an unnamed change.
+          if (change.threadId && change.change !== null) {
+            const log = controller.memberLog.get(change.threadId) ?? [];
+            log.push(change.change === "recipient_added" && change.recipientId ? change.recipientId : null);
+            controller.memberLog.set(change.threadId, log);
+          } else {
+            controller.memberAll += 1;
+          }
+          bumpMembership(controller, change.threadId && change.change !== null ? [change.threadId] : "all");
+        }
         const recipientsChanged =
           membershipChanged || change.change === "reply" || change.change === "appended";
         void runRefresh(controller, recipientsChanged ? "all" : "missing");
@@ -916,10 +952,25 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     async (controller: Controller, baseline: CommentMembershipBaseline, own: readonly string[]): Promise<boolean> => {
       if (baseline.gen < 0) return false;
       const current = controller.port;
+      // A read proves the membership only if nothing changed it while the
+      // read was pending: no membership write of this panel running, and no
+      // change announced from anywhere except this click's OWN registration
+      // (a read started before a bump proves nothing, whatever it returns).
+      // The store checks the same rows again inside its write: this read
+      // only stops early, it is not the atomic check.
+      const threadId = baseline.threadId;
+      if (controller.memberOps.get(threadId)) return false;
+      const startedAt = { logged: (controller.memberLog.get(threadId) ?? []).length, all: controller.memberAll };
+      const superseded = () => {
+        if (controller.memberOps.get(threadId) || controller.memberAll !== startedAt.all) return true;
+        const since = (controller.memberLog.get(threadId) ?? []).slice(startedAt.logged);
+        return since.some((added) => added === null || !own.includes(added));
+      };
       try {
         const rows = typeof current.listRecipientContext === "function"
           ? (await contained(() => current.listRecipientContext!(baseline.threadId))).recipients
           : await contained(() => current.listRecipients(baseline.threadId));
+        if (superseded()) return false;
         const active = rows.filter((row) => !row.removed).map((row) => row.id).sort();
         const expected = [...new Set([...baseline.active, ...own])].sort();
         if (active.length !== expected.length || active.some((id, index) => id !== expected[index])) return false;
@@ -1014,6 +1065,22 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         finish({ summary: "Not sent", detail: MEMBERSHIP_CHANGED, request: null });
         return { ok: false, error: { message: MEMBERSHIP_CHANGED, detail: null } };
       };
+      // The picked link, checked against the host's CURRENT roster before any
+      // new membership or admission work: unlinked since the click, nothing
+      // is added or sent and a fresh choice is needed (the comment stays).
+      const linkGone = (who: string): CommentDeliverResult => {
+        finish({ summary: "Not sent", detail: LINK_GONE(who), request: null });
+        return { ok: false, error: { message: LINK_GONE(who), detail: null } };
+      };
+      const stillLinked = (): boolean => {
+        if (request.kind === "target") return !authority.linked || authority.linked(request.target);
+        const identity = recipientOfRow(storeRef.current, threadId, entryId, request.threadRecipientId);
+        return !authority.linkedIdentity || !identity || authority.linkedIdentity(identity);
+      };
+      // What the store must still find, inside its write: the click's rows
+      // plus the rows it registered itself (removed rows when they were read).
+      const expected = () =>
+        baseline ? { expectedMembership: { active: [...new Set([...baseline.active, ...own])], removed: baseline.removed } } : undefined;
       // Check 0 (the click, before any await of this send): no membership
       // change announced since the click.
       // (A Retry after its own registration is proved by the reads below:
@@ -1031,8 +1098,10 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             return changed();
           }
           if (!live()) { finish(null); return stopped(); }
-          // Await 2: the registration.
-          const added = await contained(() => current.addRecipient(threadId, request.target.recipient));
+          if (!stillLinked()) return linkGone(request.target.label);
+          // Await 2: the registration, which the store refuses when the
+          // thread's rows are not the proved ones.
+          const added = await contained(() => current.addRecipient(threadId, request.target.recipient, expected()));
           controller.localRevision += 1;
           threadRecipientId = added.id;
           own.push(added.id);
@@ -1056,14 +1125,17 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           if (!live()) { finish(null); return stopped(); }
           if (!proved) return changed();
         }
+        // A NEW admission rests on the picked link being linked now.
+        if (!frozen.length && !stillLinked()) return linkGone(displayLabel);
         const set = frozen.some((row) => row.threadRecipientId === threadRecipientId)
           ? frozen
           : [{ threadRecipientId, label }];
         const identity = request.kind === "target"
           ? request.target.recipient
           : recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId);
-        // Await 4: the admission. After it, the audience is frozen.
-        const admission = await contained(() => admit.call(current, entryId, set));
+        // Await 4: the admission (the store refuses a NEW one when the
+        // thread's rows are not the proved ones). After it, the audience is frozen.
+        const admission = await contained(() => admit.call(current, entryId, set, frozen.length ? undefined : expected()));
         controller.localRevision += 1;
         // An admission that answers in another epoch or for another owner sends nothing.
         if (!live()) {
@@ -1140,6 +1212,12 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         return { ok: false, error: { message: "Not sent.", detail: receipt.detail } };
       } catch (error) {
         const problem = failure(error);
+        // The store found the thread's rows changed inside its write: nothing
+        // was added or admitted; a current choice is needed (no Retry).
+        if (problem.code === "membership_changed") {
+          void runRefresh(controller);
+          return changed();
+        }
         if (isStoreRefusal(problem)) latch(controller, problem);
         const result = notice(
           problem.code === "thread_closed" ? "Not sent: this comment thread is closed." : "Not sent.",
@@ -1202,6 +1280,18 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         }));
         return { ok: false, error: { message: MEMBERSHIP_CHANGED, detail: null } };
       };
+      // The picked link is no longer linked (the host's current roster): nothing more is added or sent.
+      const stopLinkGone = (who: string): CommentDeliverResult => {
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          sending: without(state.sending, entryId),
+          deliveryNotices: { ...state.deliveryNotices, [entryId]: { summary: "Not sent", detail: LINK_GONE(who), request: null } },
+        }));
+        return { ok: false, error: { message: LINK_GONE(who), detail: null } };
+      };
+      // What the store must still find inside its write: the click's rows plus its own registrations.
+      const expected = () =>
+        baseline ? { expectedMembership: { active: [...new Set([...baseline.active, ...own])], removed: baseline.removed } } : undefined;
       // Check 0 (the click, before any await of this send): no membership
       // change announced since the click.
       if (!(authority.own ?? []).length && !membershipStands(controller, baseline)) return stopChanged();
@@ -1234,8 +1324,11 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
             chosen.push({ threadRecipientId: row, label: target.label });
             continue;
           }
-          // Await 2 (per target): the registration; checked by `live` at the loop head.
-          const added = await contained(() => current.addRecipient(threadId, target.recipient));
+          // The picked link, against the host's CURRENT roster, before adding it.
+          if (authority.linked && !authority.linked(target)) return stopLinkGone(target.label);
+          // Await 2 (per target): the registration (refused by the store when
+          // the thread's rows are not the proved ones); `live` at the loop head.
+          const added = await contained(() => current.addRecipient(threadId, target.recipient, expected()));
           controller.localRevision += 1;
           rows[target.linkId] = added.id;
           own.push(added.id);
@@ -1249,12 +1342,19 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           if (!live()) throw new CommentsPortError("failed", "Not sent: comments are read-only right now.");
           if (!proved) return stopChanged();
         }
+        // A NEW admission rests on every picked link being linked now.
+        if (!frozen.length && authority.linked) {
+          const gone = targets.find((target) => !authority.linked!(target));
+          if (gone) return stopLinkGone(gone.label);
+        }
         let admission: CommentAdmissionView;
         try {
-          // Await 4: the admission. After it, the audience is frozen.
-          admission = await contained(() => admit.call(current, entryId, chosen));
+          // Await 4: the admission (the store refuses a NEW one when the
+          // thread's rows are not the proved ones). After it, the audience is frozen.
+          admission = await contained(() => admit.call(current, entryId, chosen, frozen.length ? undefined : expected()));
         } catch (error) {
           const problem = failure(error);
+          if (problem.code === "membership_changed") return stopChanged();
           if (isStoreRefusal(problem)) latch(controller, problem);
           admissionProblem = notice("Not sent: Lens did not admit it for sending.", problem);
           throw error;
@@ -1331,6 +1431,12 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           }
         }
       } catch (error) {
+        // The store found the thread's rows changed inside a registration:
+        // nothing more is added or sent; a current choice is needed.
+        if (!admissionProblem && failure(error).code === "membership_changed") {
+          void runRefresh(controller);
+          return stopChanged();
+        }
         if (!admissionProblem) {
           const problem = failure(error);
           if (isStoreRefusal(problem)) latch(controller, problem);
@@ -1504,6 +1610,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         live: epochOf(controller),
         unrefused: unrefusedOf(controller),
         membership: send?.targets.length ? membershipAt(controller, threadId) : null,
+        linked: send?.linked,
+        linkedIdentity: send?.linkedIdentity,
       });
     },
     [appendWith, epochOf, membershipAt, unrefusedOf],
@@ -1586,6 +1694,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           live,
           unrefused,
           membership: send?.targets.length ? { threadId: opened.id, gen: 0, active: [], removed: [] } : null,
+          linked: send?.linked,
+          linkedIdentity: send?.linkedIdentity,
         });
       } finally {
         controller.starting = false;
@@ -1604,6 +1714,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
       entryId: string,
       request: CommentDeliveryRequest,
       delivery: CommentDelivery,
+      /** The host's current roster checks (see CommentSendIntent). */
+      roster?: Pick<CommentSendIntent, "linked" | "linkedIdentity">,
     ): Promise<CommentDeliverResult> => {
       const controller = controllerRef.current;
       if (!controller || controller.disposed) {
@@ -1619,6 +1731,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         unrefused: unrefusedOf(controller),
         membership: admitted ? null : request.baseline ?? membershipAt(controller, threadId),
         own: admitted ? undefined : request.own,
+        linked: roster?.linked,
+        linkedIdentity: roster?.linkedIdentity,
       };
       return request.kind === "several"
         ? deliverToSeveral(controller, threadId, entryId, request.targets, delivery, request.registered ?? {}, authority)

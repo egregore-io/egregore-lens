@@ -27,6 +27,7 @@ import {
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentExpectedMembershipView,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
@@ -201,7 +202,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           repliers: (Array.isArray(result.repliers) ? result.repliers : []).flatMap(replierView),
         };
       }),
-    addRecipient: (threadId, recipient) =>
+    addRecipient: (threadId, recipient, options) =>
       call(async () =>
         recipientView(
           await runtime.addRecipient(threadId, {
@@ -209,14 +210,14 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             kind: recipient.kind,
             source: recipient.source,
             target_id: recipient.targetId,
-          }),
+          }, expectedWire(options?.expectedMembership)),
         ),
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
     // The user's Send: explicit thread recipients with their frozen labels,
     // no authority, evidence or mention field (the backend builds those).
-    admitForDelivery: (entryId, recipients) =>
+    admitForDelivery: (entryId, recipients, options) =>
       call(async () => {
         const result = await runtime.admit(
           entryId,
@@ -224,6 +225,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             thread_recipient_id: recipient.threadRecipientId,
             label: recipient.label,
           })),
+          expectedWire(options?.expectedMembership),
         );
         return {
           entryId: result.entry_id,
@@ -663,6 +665,7 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
       subjectKind: typeof record.subjectKind === "string" ? record.subjectKind : null,
       subjectKey: typeof record.subjectKey === "string" ? record.subjectKey : null,
       change: typeof record.change === "string" ? record.change : null,
+      ...(typeof record.recipientId === "string" ? { recipientId: record.recipientId } : {}),
     });
   };
   window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
@@ -674,6 +677,14 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
     window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
     unwatch();
   };
+}
+
+/** The wire form of an expected membership: exact ids, removed `null` when not known. */
+function expectedWire(
+  expected: CommentExpectedMembershipView | undefined,
+): { active: string[]; removed: string[] | null } | undefined {
+  if (!expected) return undefined;
+  return { active: [...expected.active], removed: expected.removed === null ? null : [...expected.removed] };
 }
 
 function clamp(value: number | undefined, high: number): number | undefined {
@@ -716,6 +727,7 @@ function classify(message: string): CommentsPortErrorCode {
   // First: a refused comment store, whatever its reason says ("must",
   // "cannot", "not found" or "is closed" included).
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
+  if (/\bcomment_membership_changed\b/.test(message)) return "membership_changed";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (

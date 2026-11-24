@@ -1876,11 +1876,26 @@ export async function listCommentRecipients(
   };
 }
 
+/**
+ * The thread's recipients as the caller proved them (exact active ids; the
+ * removed ids when known, else `null`): the store refuses a write whose
+ * thread differs, inside its transaction (`comment_membership_changed`).
+ */
+export interface CommentExpectedMembership {
+  active: string[];
+  removed: string[] | null;
+}
+
 export async function addCommentRecipient(
   thread_id: string,
   recipient: CommentRecipientIdentity,
+  expected_membership?: CommentExpectedMembership,
 ): Promise<CommentThreadRecipient> {
-  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", { thread_id, recipient });
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", {
+    thread_id,
+    recipient,
+    ...(expected_membership ? { expected_membership } : {}),
+  });
 }
 
 /** Tombstones the recipient; history is kept. */
@@ -1932,6 +1947,7 @@ export type CommentReceiptInput =
 export async function admitComment(
   entry_id: string,
   recipients: CommentAdmitRecipient[],
+  expected_membership?: CommentExpectedMembership,
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -1939,6 +1955,7 @@ export async function admitComment(
       thread_recipient_id: recipient.thread_recipient_id,
       label: recipient.label,
     })),
+    ...(expected_membership ? { expected_membership } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

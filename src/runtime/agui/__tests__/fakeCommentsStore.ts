@@ -156,6 +156,18 @@ export function createFakeCommentsStore({
     return best;
   }
 
+  // The store's expected-membership precondition (threads.require_membership).
+  function requireMembership(command: string, thread: StoredThread, expected: unknown) {
+    if (!expected || typeof expected !== "object") return;
+    const { active, removed } = expected as { active?: string[]; removed?: string[] | null };
+    const sorted = (ids: readonly string[]) => [...new Set(ids)].sort().join("\u0000");
+    const activeNow = thread.recipients.filter((row) => row.removed_at === null).map((row) => row.id);
+    const removedNow = thread.recipients.filter((row) => row.removed_at !== null).map((row) => row.id);
+    if (sorted(activeNow) !== sorted(active ?? []) || (Array.isArray(removed) && sorted(removedNow) !== sorted(removed))) {
+      fail(command, `comment_membership_changed: who comment thread ${thread.id} goes to changed since it was read; nothing was added or admitted`);
+    }
+  }
+
   function changed(thread: StoredThread | null, change: string, extra: Record<string, unknown> = {}) {
     emitFrame("comment_threads_changed", {
       threadId: thread?.id ?? null,
@@ -362,6 +374,7 @@ export function createFakeCommentsStore({
       }
       case "comments.recipient_add": {
         const thread = requireThread(command, args.thread_id);
+        requireMembership(command, thread, args.expected_membership);
         const recipient = addRecipient(thread, args.recipient as CommentThreadRecipient["recipient"]);
         changed(thread, "recipient_added", { recipientId: recipient.id });
         return clone(recipient);
@@ -388,6 +401,8 @@ export function createFakeCommentsStore({
         }
         const digest = JSON.stringify(recipients);
         const existing = admissions.get(entry.id);
+        // A NEW admission only: a frozen replay is never refused.
+        if (!existing) requireMembership(command, thread, args.expected_membership);
         let replayed = false;
         if (existing) {
           if (existing !== digest) fail(command, "comment already admitted; its recipient snapshot is frozen");

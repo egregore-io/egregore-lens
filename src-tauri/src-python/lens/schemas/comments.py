@@ -338,11 +338,25 @@ class CommentRecipientsListResult(BaseModel):
     repliers: list[CommentReplier] = []
 
 
+class CommentExpectedMembership(BaseModel):
+    """The thread's recipients as the caller proved them: the exact active
+    thread-recipient ids and, when known (``None`` otherwise), the exact
+    removed ones. The store refuses a write whose thread differs, inside its
+    transaction (``comment_membership_changed``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active: list[str] = Field(default_factory=list, max_length=256)
+    removed: list[str] | None = Field(default=None, max_length=1024)
+
+
 class CommentRecipientAddArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     thread_id: str
     recipient: CommentRecipientIdentity
+    #: Optional precondition: the membership this registration was decided on.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
 
 
 class CommentRecipientRemoveArgs(BaseModel):
@@ -439,6 +453,10 @@ class CommentEntryAdmitArgs(BaseModel):
 
     entry_id: str
     recipients: list[CommentEntryAdmitRecipient] = Field(min_length=1, max_length=32)
+    #: Optional precondition for a NEW admission (a frozen admission's replay
+    #: ignores it): the membership the send was decided on. A precondition,
+    #: not part of the admission request: never dumped.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
 
 
 class CommentDeliveryRecipient(BaseModel):

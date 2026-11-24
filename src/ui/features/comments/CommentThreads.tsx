@@ -302,6 +302,15 @@ function CommentThreadsPanel({
   // The roster as last rendered: a suggestion pressed later is checked against it.
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
+  // The host's CURRENT roster, read when a send checks it (not at the click):
+  // a picked link must still be linked, as that exact link, before anything
+  // is added or admitted for it (explicit-choice successor 3, Bob 2026-11-24).
+  const roster = useMemo(() => ({
+    linked: (target: CommentDeliveryTarget) => targetsRef.current.some((candidate) =>
+      candidate.linkId === target.linkId && sameRecipient(candidate.recipient, target.recipient)),
+    linkedIdentity: (recipient: CommentRecipientInput) =>
+      targetsRef.current.some((candidate) => sameRecipient(candidate.recipient, recipient)),
+  }), []);
   const linkedTarget = (recipient: CommentRecipientInput) =>
     targets.find((target) => sameRecipient(target.recipient, recipient)) ?? null;
   /** The thread's registered recipients that are linked here, with their rows. */
@@ -642,7 +651,7 @@ function CommentThreadsPanel({
     const result = await threads.appendTo(
       thread.id,
       body,
-      chosen.length && delivery ? { targets: chosen, delivery, registered: registeredOf(entry) } : undefined,
+      chosen.length && delivery ? { targets: chosen, delivery, registered: registeredOf(entry), ...roster } : undefined,
     );
     sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
@@ -695,7 +704,7 @@ function CommentThreadsPanel({
       if (reason) return;
     }
     const intent = sendIntent.capture();
-    const result = await threads.startThread(body, chosen.length && delivery ? { targets: chosen, delivery } : undefined, click);
+    const result = await threads.startThread(body, chosen.length && delivery ? { targets: chosen, delivery, ...roster } : undefined, click);
     sendIntent.settle(intent, result);
     if (compact && result.threadId) {
       const id = result.threadId;
@@ -838,7 +847,7 @@ function CommentThreadsPanel({
                 notice: entry.deliveryNotices[comment.id] ?? null,
                 sendTargets,
                 canAct,
-                onDeliver: (request) => void threads.deliver(thread.id, comment.id, request, delivery),
+                onDeliver: (request) => void threads.deliver(thread.id, comment.id, request, delivery, roster),
                 recipientNotices: entry.recipientNotices[comment.id],
               }}
             />

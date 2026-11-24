@@ -271,7 +271,8 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(BOB);
     expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "bob" }] },
+      // The send carries the membership it was decided on: the store refuses it inside its write when that changed.
+      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "bob" }], expected_membership: { active: ["recipient-1"], removed: [] } },
     ]);
     expect(wire("comments.recipient_add")).toHaveLength(adds);
     // The row's send left the draft's own default as it was.
@@ -611,11 +612,12 @@ describe("CommentThreads: sending to an agent", () => {
     await screen.findByText("Saved as TH-1#1.");
     await waitFor(() => expect(within(row("TH-1#1")).getByRole("status").textContent).toBe("Sending to trisha…"));
 
+    // Registration and admission carry the membership they were decided on (an empty thread, then its own row).
     expect(wire("comments.recipient_add")).toEqual([{ thread_id: "thread-1", recipient: {
       project_id: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_trisha",
-    } }]);
+    }, expected_membership: { active: [], removed: [] } }]);
     expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "trisha" }] },
+      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "trisha" }], expected_membership: { active: ["recipient-1"], removed: [] } },
     ]);
     const [target, message] = host.send.mock.calls[0];
     expect(target).toEqual(TRISHA);

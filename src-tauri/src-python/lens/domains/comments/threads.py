@@ -148,6 +148,37 @@ def capabilities() -> Any:
     return module
 
 
+class CommentMembershipChanged(RuntimeError):
+    """Who a thread goes to changed since the caller read it (explicit-choice
+    successor 3, Bob 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted."""
+
+    code = "comment_membership_changed"
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(
+            f"{self.code}: who comment thread {thread_id} goes to changed since it was read; "
+            "nothing was added or admitted"
+        )
+
+
+def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
+    """The thread's recipient rows are exactly ``expected`` (its active ids
+    and, when given, its removed ids), checked in the caller's transaction."""
+    if expected is None:
+        return
+    rows = conn.execute(
+        "SELECT id, removed_at FROM comment_thread_recipients WHERE thread_id = ?", (thread_id,)
+    ).fetchall()
+    active = sorted(str(row[0]) for row in rows if row[1] is None)
+    if active != sorted(set(expected.active)):
+        raise CommentMembershipChanged(thread_id)
+    if expected.removed is not None:
+        removed = sorted(str(row[0]) for row in rows if row[1] is not None)
+        if removed != sorted(set(expected.removed)):
+            raise CommentMembershipChanged(thread_id)
+
+
 class CommentSubjectHasThreadsError(RuntimeError):
     """Deleting a subject that has comment threads needs explicit consent."""
 
@@ -854,6 +885,8 @@ async def comment_recipient_add_impl(
     identity = _recipient_identity(body.recipient)
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        # The membership the registration was decided on, before any write.
+        require_membership(conn, thread_id, body.expected_membership)
         _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(

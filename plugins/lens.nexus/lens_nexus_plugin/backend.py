@@ -2982,6 +2982,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.threads)
     host.command(backend.thread_history)
     host.command(backend.members)
+    host.command(backend.channel_roster)
     host.command(backend.agent_show)
     host.command(backend.agent_runtimes)
     host.command(backend.runtime_watch)

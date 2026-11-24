@@ -389,18 +389,28 @@ function startDrag(view: EditorView, anchor: number) {
   if (drag) drag.stop = stop;
 }
 
-/** Where the comment control sits: the comment column, at the top of the line. */
+/**
+ * Where the comment control sits: the comment column, at the top of the
+ * line. The rectangle reaches the content's edge because CodeMirror hides a
+ * tooltip lying wholly over the gutters (it counts them as scroll margin);
+ * it is still hidden when its line scrolls out of view.
+ */
 function controlCoords(view: EditorView, pos: number): Rect {
   const top = view.documentTop + view.lineBlockAt(pos).top;
+  const content = view.contentDOM.getBoundingClientRect().left;
   const column = view.dom.querySelector(".cm-lens-line-comments");
-  const left = column ? column.getBoundingClientRect().left + 2 : view.contentDOM.getBoundingClientRect().left;
-  return { left, right: left, top, bottom: top };
+  const left = column ? column.getBoundingClientRect().left + 2 : content;
+  return { left, right: Math.max(left, content + 1), top, bottom: top };
 }
 
 function commentControl(view: EditorView, range: LineRange, blocked: string | null, threads: number): TooltipView {
   const dom = document.createElement("div");
   dom.className = "cm-lens-line-comment-tip";
-  dom.style.height = `${view.defaultLineHeight}px`;
+  // One text row tall (CodeMirror resets the tooltip's own height), centred like a mark.
+  const row = document.createElement("span");
+  row.className = "cm-lens-line-comment";
+  row.style.height = `${view.defaultLineHeight}px`;
+  dom.append(row);
   const words = range.start === range.end
     ? `Comment on line ${range.start}`
     : `Comment on lines ${range.start} to ${range.end}`;
@@ -424,7 +434,7 @@ function commentControl(view: EditorView, range: LineRange, blocked: string | nu
     view.dispatch({ effects: setLineChoice.of(null) });
     view.focus();
   });
-  dom.append(add);
+  row.append(add);
   return { dom, overlap: true, resize: false, getCoords: (pos) => controlCoords(view, pos) };
 }
 

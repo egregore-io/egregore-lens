@@ -21,7 +21,7 @@ from typing import Any
 
 COLUMN_KINDS = ("not_started", "active", "waiting", "review", "done", "dropped")
 # Design tokens the board paints with ("" = the column's default look).
-COLUMN_COLOURS = ("", "slate", "blue", "teal", "green", "amber", "orange", "red", "pink", "violet")
+COLUMN_COLOURS = ("", "red", "orange", "amber", "green", "blue", "indigo", "purple", "pink")
 COLUMN_NAME_MAX = 64
 MAX_COLUMNS_PER_SCOPE = 40
 

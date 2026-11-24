@@ -228,9 +228,9 @@ def test_unknown_scope_is_refused(events: Any) -> None:
 
 def test_rename_recolour_and_reorder(events: Any) -> None:
     project = _project("P")
-    _edit(project, "in_review", name="Checking", colour="violet")
+    _edit(project, "in_review", name="Checking", colour="purple")
     by_id = {c.id: c for c in _columns(project).columns}
-    assert (by_id["in_review"].name, by_id["in_review"].colour, by_id["in_review"].kind) == ("Checking", "violet", "review")
+    assert (by_id["in_review"].name, by_id["in_review"].colour, by_id["in_review"].kind) == ("Checking", "purple", "review")
     order = list(reversed(_ids(project)))
     assert [c.id for c in _reorder(project, order).columns] == order
     for bad in (order[:-1], order + ["todo"], order[:-1] + ["col_missing"]):

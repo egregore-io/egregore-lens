@@ -55,6 +55,8 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
+  actionItemKind,
+  isActionItemOpen,
 } from "@/ui/extensions/host";
 import type {
   PaneParams,
@@ -721,7 +723,7 @@ function HomeCommandCenter({
   session: DashboardSessionCapability;
 }) {
   const attention = actions
-    .filter((item) => item.status !== "done" && item.status !== "cancelled")
+    .filter((item) => isActionItemOpen(item))
     .filter(
       (item) =>
         item.status === "blocked" ||
@@ -1136,9 +1138,9 @@ function HomeHero({
   projects: ProjectMeta[];
 }) {
   const open = actions.filter(
-    (item) => item.status !== "done" && item.status !== "cancelled",
+    (item) => isActionItemOpen(item),
   );
-  const working = open.filter((item) => item.status === "in_progress").length;
+  const working = open.filter((item) => actionItemKind(item) === "active").length;
   const waitingOnYou = open.filter(
     (item) => `${item.metadata?.waiting_on ?? ""}` === "user",
   ).length;

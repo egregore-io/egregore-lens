@@ -29,7 +29,7 @@ import {
 import { ResizeHandle } from "@/ui/design/patterns";
 import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { createExtensionStorage } from "@/ui/extensions/host";
+import { actionItemKind, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
   PersistedActionItem,
@@ -429,17 +429,19 @@ type StatCell = Readonly<{ label: string; value: number | null }>;
 
 function StatsWidget({
   actions,
+  projectId,
   actionsUnavailable,
   statusDigest,
   running,
   control,
 }: ProjectOverviewProps & { running: number | null; control: ReactNode }) {
-  const live = actions.filter((item) => item.status !== "cancelled");
+  useActionColumns(projectId);
+  const live = actions.filter((item) => actionItemKind(item) !== "dropped");
   const cells: StatCell[] = [
     { label: "Running sessions", value: running ?? statusDigest?.running_sessions ?? null },
     {
       label: "Open actions",
-      value: actionsUnavailable ? null : live.filter((item) => item.status !== "done").length,
+      value: actionsUnavailable ? null : live.filter((item) => !isActionItemDone(item)).length,
     },
     { label: "Draft plans", value: statusDigest?.draft_plans ?? null },
     { label: "Actions total", value: actionsUnavailable ? null : live.length },

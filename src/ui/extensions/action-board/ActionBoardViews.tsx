@@ -1,5 +1,7 @@
-import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
-import { Fragment, useMemo, type ReactNode } from "react";
+import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
+import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
+import { columnsFor, firstColumnOfKind, isDone, useActionColumns, useActionColumnsRevision } from "./actionBoardColumns";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   CalendarDays,
   Circle,
@@ -15,7 +17,6 @@ import { cn } from "@/lib/utils";
 import {
   SOURCE_LABEL,
   statusLabel,
-  KANBAN_STATUSES,
   actionDisplayTitle,
   addDays,
   byTriageOrder,
@@ -29,6 +30,7 @@ import {
   CopyAlias,
   StatusRing,
   statusDotClass,
+  statusStage,
 } from "./ActionBoardShared";
 
 import { useActionCardDrag } from "./useActionCardDrag";
@@ -96,6 +98,7 @@ export function TickTickActionList({
   selectedId,
   onMove,
   onSelect,
+  scope = null,
 }: {
   inline?: InlineTask;
   compact?: boolean;
@@ -104,16 +107,16 @@ export function TickTickActionList({
   selectedId: string | null;
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
+  /** A project board's scope (its own columns), or null for the global list (built-in groups, by kind). */
+  scope?: string | null;
 }) {
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
   );
-  const groups = KANBAN_STATUSES.map((status) => ({
-    status,
-    items: items
-      .filter((item) => item.status === status)
-      .sort(byTriageOrder),
-  })).filter((group) => group.items.length > 0);
+  useActionColumnsRevision();
+  const groups = statusColumns(items, scope)
+    .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
+    .filter((group) => group.items.length > 0);
   return (
     <div className="lens-board-triage">
       {groups.map((group) => (
@@ -125,8 +128,8 @@ export function TickTickActionList({
           <SectionHeaderCount
             as="header"
             className="lens-board-triage-head"
-            leading={<StatusRing status={group.status} />}
-            title={statusLabel(group.status)}
+            leading={<StatusRing status={group.status} scope={scope ?? ""} />}
+            title={group.column?.name ?? statusLabel(group.status)}
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
@@ -172,7 +175,10 @@ export function TriageRow({
   selected: boolean;
 }) {
   const waitingOn = waitingOnLabel(item);
-  const done = item.status === "done";
+  const done = isDone(item);
+  // Its own board's columns: done is the first done column, reopening goes to where new tickets start.
+  const reopenTo = columnsFor(item.egregoreProjectId || "").fallback_id;
+  const doneTo = firstColumnOfKind(item.egregoreProjectId || "", "done")?.id ?? "done";
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
@@ -188,14 +194,14 @@ export function TriageRow({
         type="button"
         className="lens-board-triage-status"
         onKeyDown={(event) => event.stopPropagation()}
-        title={done ? `Reopen (move to ${statusLabel("todo")})` : "Mark done"}
+        title={done ? `Reopen (move to ${statusLabel(reopenTo, item)})` : "Mark done"}
         aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
-          onMove(item.id, done ? "todo" : "done");
+          onMove(item.id, done ? reopenTo : doneTo);
         }}
       >
-        <StatusRing status={item.status} />
+        <StatusRing status={item.status} scope={item.egregoreProjectId} />
       </button>
       <span className="lens-board-ref-column">
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
@@ -243,6 +249,12 @@ function dueLabel(dueDate: string): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/**
+ * The kanban. A project board (`scope`: a project id, or "" for tickets with
+ * no project) shows that board's own columns and administers them in place;
+ * the global board (`scope` null) keeps the built-in columns and places each
+ * ticket by its column's kind (C37 "Columns").
+ */
 export function KanbanBoard({
   inline,
   items,
@@ -250,6 +262,7 @@ export function KanbanBoard({
   selectedId,
   onMove,
   onSelect,
+  scope = null,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
@@ -257,25 +270,45 @@ export function KanbanBoard({
   selectedId: string | null;
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
+  scope?: string | null;
 }) {
+  const board = useActionColumns(scope ?? "", scope !== null);
+  const [error, setError] = useState<string | null>(null);
+  const admin = useColumnAdminState(setError);
   const drag = useActionCardDrag(items, (item, status) => {
-    onMove(item.id, status);
+    const target = scope === null ? globalDropTarget(item, status) : status;
+    if (!target) {
+      setError(`${actionDisplayTitle(item)}: its board has no ${statusLabel(status).toLowerCase()} column`);
+      return;
+    }
+    setError(null);
+    onMove(item.id, target);
     onSelect(item.id);
   });
   return (
+    <>
+    {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-      columns={statusColumns(items)} columnProps={drag.columnProps} openId={inline?.openId}>
-      {({ status, items: columnItems }) => (
+      columns={statusColumns(items, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      trailing={scope !== null ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
+      {({ status, items: columnItems, column }) => (
         <>
           <SectionHeaderCount
             className="lens-board-kanban-col-header"
-            leading={<span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />}
-            title={statusLabel(status)}
-            titleAs="h2"
+            leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
+            title={column && admin.renaming === column.id
+              ? <ColumnRename column={column} admin={board.admin} state={admin} />
+              : (column?.name ?? statusLabel(status))}
+            titleAs={column && admin.renaming === column.id ? "div" : "h2"}
             titleClassName="lens-board-kanban-col-title"
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
-          />
+          >
+            {column ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
+          </SectionHeaderCount>
+          {column && admin.deleting === column.id ? (
+            <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
+          ) : null}
           <div className="lens-board-kanban-col-body">
             {columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">
@@ -306,6 +339,7 @@ export function KanbanBoard({
         </>
       )}
     </BoardColumnsViewport>
+    </>
   );
 }
 
@@ -447,7 +481,7 @@ export function CalendarProjection({
                     <span
                       className={cn(
                         "lens-board-status-dot u-shrink-0",
-                        statusDotClass(item.status),
+                        statusDotClass(item.status, item.egregoreProjectId),
                       )}
                       style={{ width: 8, height: 8 }}
                     />
@@ -488,7 +522,7 @@ function CalendarItem({
       <span
         className={cn(
           "lens-board-status-dot u-shrink-0",
-          statusDotClass(item.status),
+          statusDotClass(item.status, item.egregoreProjectId),
         )}
         style={{ width: 6, height: 6 }}
       />

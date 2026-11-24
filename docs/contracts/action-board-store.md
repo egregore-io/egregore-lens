@@ -152,8 +152,8 @@ in `action_column_rules.py`; the verbs in `action_columns.py`.
   scopes), the update event reports `statusChanged {from, to, fromKind,
   toKind}`, and the completion rule applies, leaving done included.
 - **Bounds.** Name: trimmed, 1 to 64 code points, no control characters.
-  Colour: `""` or one of the board's tokens (`slate`, `blue`, `teal`,
-  `green`, `amber`, `orange`, `red`, `pink`, `violet`). At most 40 columns per
+  Colour: `""` or a project colour token (`red`, `orange`, `amber`,
+  `green`, `blue`, `indigo`, `purple`, `pink`: `--lens-project-*`). At most 40 columns per
   scope. Ids are `col_<12 hex>`, generated and never reused.
 
 Column administration is its own door: these verbs, used by the board UI.
@@ -180,6 +180,34 @@ nothing enumerates other projects' columns for them.
   "column", change: "created" | "updated" | "reordered" | "deleted" |
   "fallback", projectScope, columnId?, columnIds?, destinationId?,
   movedTaskCount?, rewrittenTaskCount?}` (C38: every listener re-reads).
+
+**Renderer.**
+- **One core cache per scope** (`src/stores/actionColumns`), exposed through
+  the host (`useActionColumns`, `actionItemKind`, `isActionItemDone`,
+  `isActionItemOpen`, ...), so the Action Board and the Projects dashboard
+  read the same columns. A scope not read yet answers with the built-ins.
+  `useActionColumns(scope)` reads on mount and on every Action Board change
+  event. Its administration verbs publish the backend's answer; a refusal
+  is shown on the board.
+- **A project board** (a project tab, or "No project" for scope `""`) shows
+  its own columns in order and administers them on the board:
+  - the column menu renames in place, sets the kind and the colour, moves
+    the column left or right, makes a not-started column the start column,
+    and deletes it, asking where its tickets go;
+  - Add column after the last column takes a name and a kind.
+- **The global board** keeps the built-in columns. A ticket shows in its own
+  id when that is a built-in column of the same kind, else in the built-in
+  column of its kind. A drop there moves the ticket to that id when its
+  board has it with that kind, else to its board's first column of the
+  kind; with neither, nothing moves and the board says why.
+- **Status everywhere follows the ticket's own board.** The status chip and
+  the detail's Status field offer the ticket's board's columns. Done and
+  Reopen go to its first done column and its start column. Rings and dots
+  draw the column's kind. Counts read kinds: open or done, progress, the
+  rail, the widget, the Projects dashboard and the concierge digest.
+- **The assistant** is given each project's columns (id, name, kind). It may
+  set only an existing column of the item's board; anything else starts in
+  the board's start column.
 
 ## Comment threads on tasks
 

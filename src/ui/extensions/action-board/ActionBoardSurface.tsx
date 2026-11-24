@@ -1,3 +1,4 @@
+import { isDone, isDropped } from "./actionBoardColumns";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
@@ -195,6 +196,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const updateSurfaceParams = setParams;
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
+  // A project tab is that project's board (its own columns); "No project" is the loose tickets' board; otherwise the global board.
+  const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
   // The Projects view reads every project's tracks (the store's one read).
   const projectsView = view === "projects";
   const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
@@ -423,7 +426,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                 ...item,
                 status,
                 completedAt:
-                  status === "done" ? (item.completedAt ?? now) : null,
+                  isDone({ status, egregoreProjectId: item.egregoreProjectId }) ? (item.completedAt ?? now) : null,
                 updatedAt: now,
               }
             : item,
@@ -435,7 +438,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
 
   const regionId = useId();
   const openItem = tabDetail?.open ? projectItems.find((item) => item.id === selectedId) : null;
-  const rowOwnsDetail = Boolean(openItem && openItem.status !== "cancelled" && trackTab !== "overview" &&
+  const rowOwnsDetail = Boolean(openItem && !isDropped(openItem) && trackTab !== "overview" &&
     (view === "list" || view === "kanban") && filteredItems.some((item) => item.id === selectedId));
   const closeTabDetail = () => {
     tabDetail?.close();
@@ -562,6 +565,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     selectedId={selectedId}
                     onSelect={toggleDetail}
                     onMove={moveAction}
+                    scope={boardScope}
                   />
                 ) : view === "kanban" ? (
                   <KanbanBoard
@@ -571,6 +575,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onOpenDetail={toggleDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
+                    scope={boardScope}
                   />
                 ) : (
                   <CalendarProjection

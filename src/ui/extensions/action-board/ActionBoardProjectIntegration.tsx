@@ -1,3 +1,4 @@
+import { isDone, isDropped } from "./actionBoardColumns";
 import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import {
   useCallback,
@@ -59,7 +60,7 @@ export function projectActionRows(
 ): ActionItem[] {
   return actions
     .filter((item) => item.egregoreProjectId === projectId)
-    .filter((item) => item.status !== "cancelled")
+    .filter((item) => !isDropped(item))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -263,7 +264,7 @@ export function ActionBoardProjectIntegrationView({
     );
   };
   const visibleRows = mode === "summary"
-    ? rows.filter(row => row.status !== "done").slice(0, 5)
+    ? rows.filter(row => !isDone(row)).slice(0, 5)
     : groups.flatMap(group => group.shown);
   let cards;
   if (rows.length === 0) {

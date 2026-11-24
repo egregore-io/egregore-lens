@@ -91,7 +91,8 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
-  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = await importOriginal<typeof import("@/ui/extensions/host")>();
+  const original = await importOriginal<typeof import("@/ui/extensions/host")>();
+  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = original;
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -111,6 +112,21 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     dispose: async () => {},
   };
   return {
+    // Board columns (kinds) are real: counts read what a column means.
+    actionColumnsFor: original.actionColumnsFor,
+    actionItemKind: original.actionItemKind,
+    isActionItemDone: original.isActionItemDone,
+    isActionItemOpen: original.isActionItemOpen,
+    useActionColumns: original.useActionColumns,
+    useActionColumnsRevision: original.useActionColumnsRevision,
+    ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
+    ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
+    ACTION_COLUMN_KINDS: original.ACTION_COLUMN_KINDS,
+    actionColumnOf: original.actionColumnOf,
+    builtInActionColumns: original.builtInActionColumns,
+    firstActionColumnOfKind: original.firstActionColumnOfKind,
+    isActionItemDropped: original.isActionItemDropped,
+    __actionColumnsTest: original.__actionColumnsTest,
     CommentThreads,
     TaskDiscussionMark,
     TaskDiscussionSummaries,

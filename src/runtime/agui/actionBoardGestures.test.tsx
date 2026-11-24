@@ -376,8 +376,8 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
 
 describe("the dashboard checkbox says why it refuses, on its own visit", () => {
   async function widget(columns: ActionColumnsResult | null, update?: (id: string, patch: Partial<PersistedActionItem>) => Promise<PersistedActionItem>) {
-    if (update) install({ update });
-    if (columns) __actionColumnsTest.publish(columns);
+    // The runtime answers the board read with these columns (the widget reads its scopes).
+    install({ ...(update ? { update } : {}), ...(columns ? { listColumns: async () => columns } : {}) });
     const { registerActionBoardDashboardWidget } = await import("@/ui/extensions/action-board/ActionBoardDashboardWidget");
     let Widget!: ComponentType<Record<string, unknown>>;
     registerActionBoardDashboardWidget({ dashboardWidgets: { register: (config: { Render: typeof Widget }) => { Widget = config.Render; } } } as never);

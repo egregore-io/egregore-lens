@@ -50,7 +50,13 @@ const {
 
 const openTaskTabMock = vi.fn();
 
-vi.mock("@/ui/extensions/host", async () => ({
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  // The board's columns are real: the plan-comment sync goes by column kind (board successor 2).
+  ...await (async () => {
+    const original = await importOriginal<typeof import("@/ui/extensions/host")>();
+    const { actionColumnsFor, actionColumnsState, actionItemKind, boardIntentCurrent, captureBoardIntent, doneColumnOf, useActionColumnScopes, useActionColumnsRevision, __actionColumnsTest, builtInActionColumns } = original;
+    return { actionColumnsFor, actionColumnsState, actionItemKind, boardIntentCurrent, captureBoardIntent, doneColumnOf, useActionColumnScopes, useActionColumnsRevision, __actionColumnsTest, builtInActionColumns };
+  })(),
   ...(await import("@/ui/features/references/references")),
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
     React.createElement("a", { href, "data-testid": "path-link" }, children),
@@ -426,6 +432,9 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {
+    // Adapted (board successor 2): the sync runs once the project's board is read.
+    const { __actionColumnsTest, builtInActionColumns } = await import("@/ui/extensions/host");
+    __actionColumnsTest.publish(builtInActionColumns("project-1"));
     listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
 
     renderDocument();

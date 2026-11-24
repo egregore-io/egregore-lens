@@ -32,8 +32,8 @@ const ALLOWED_FILES = new Set([
 
 /** Writers with no legal seam to the store (see header). Shrink only. */
 const STOPPED_CALLERS: Record<string, readonly string[]> = {
-  // The plan-comment sync moved with the document view into its own tab.
-  "src/ui/extensions/project-wiki/ProjectDocumentView.tsx": [
+  // The plan-comment sync (by column kind) lives with the plan-comment store, used by the document view.
+  "src/ui/extensions/project-wiki/planCommentStore.ts": [
     "createActionItem",
     "listActionItems",
     "updateActionItem",

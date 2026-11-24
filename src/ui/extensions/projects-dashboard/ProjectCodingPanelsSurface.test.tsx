@@ -33,6 +33,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   dispatchBoardGesture: (await importOriginal<typeof import("@/ui/extensions/host")>()).dispatchBoardGesture,
   doneColumnOf: (await importOriginal<typeof import("@/ui/extensions/host")>()).doneColumnOf,
   useActionColumnScopes: (await importOriginal<typeof import("@/ui/extensions/host")>()).useActionColumnScopes,
+  useActionColumnsRevision: (await importOriginal<typeof import("@/ui/extensions/host")>()).useActionColumnsRevision,
   __actionColumnsTest: (await importOriginal<typeof import("@/ui/extensions/host")>()).__actionColumnsTest,
   builtInActionColumns: (await importOriginal<typeof import("@/ui/extensions/host")>()).builtInActionColumns,
   addProjectPlanComment: vi.fn(),

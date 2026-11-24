@@ -26,6 +26,13 @@ import {
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   updateActionItem,
+  NO_DONE_COLUMN,
+  boardIntentCurrent,
+  captureBoardIntent,
+  dispatchBoardGesture,
+  doneColumnOf,
+  useActionColumnScopes,
+  type BoardIntent,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
   type ProjectDetail,
@@ -183,6 +190,10 @@ export function ProjectCodingPanelsSurface({
     () => codingSessionActionItems(actionItems, sessionId, projectId),
     [actionItems, projectId, sessionId],
   );
+  // Every scope shown is read: completing goes to each board's done-KIND column.
+  useActionColumnScopes(sessionActionItems.map((item) => item.egregoreProjectId || ""));
+  // The task list as DISPLAYED: a checkbox carries this visit, its scope and its ticket.
+  const shownVisit = captureBoardIntent("", "").visit;
   const extensionRegistryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
     registeredExtensionsRevision,
@@ -516,9 +527,19 @@ export function ProjectCodingPanelsSurface({
     [invokeScaffold],
   );
 
+  // Completing a ticket here carries the row's displayed intent. "Done" is
+  // the ticket's board's done-KIND column, resolved from its loaded columns
+  // BEFORE any side effect (the task_list mirror included); with none, or once
+  // Lens moved on, nothing happens. The write goes through the one dispatch.
   const completeActionTask = useCallback(
-    async (item: PersistedActionItem) => {
+    async (item: PersistedActionItem, intent: BoardIntent) => {
       if (taskBusy) return;
+      const doneTo = doneColumnOf(item.egregoreProjectId || "");
+      if (!doneTo) {
+        setTaskError(NO_DONE_COLUMN);
+        return;
+      }
+      if (!boardIntentCurrent(intent)) return;
       setTaskBusy(item.id);
       setTaskError("");
       let mirroredTaskId = "";
@@ -527,8 +548,8 @@ export function ProjectCodingPanelsSurface({
           item.title,
           item.acceptance_criteria || item.description,
         );
-        await updateActionItem(item.id, {
-          status: "done",
+        await dispatchBoardGesture(intent, () => updateActionItem(item.id, {
+          status: doneTo,
           completedAt: Date.now(),
           updatedAt: Date.now(),
           metadata: {
@@ -536,7 +557,7 @@ export function ProjectCodingPanelsSurface({
             completed_from: "project-coding",
             completed_session_id: sessionId,
           },
-        });
+        }));
         setTaskRefreshToken((current) => current + 1);
       } catch (error) {
         if (mirroredTaskId) {
@@ -823,7 +844,7 @@ export function ProjectCodingPanelsSurface({
                 type="checkbox"
                 checked={isActionItemDone(item)}
                 disabled={Boolean(taskBusy)}
-                onChange={() => void completeActionTask(item)}
+                onChange={() => void completeActionTask(item, { visit: shownVisit, scope: item.egregoreProjectId || "", target: item.id, columns: false })}
               />
               <span className="lens-project-coding-task-main">
                 <span>{item.title}</span>

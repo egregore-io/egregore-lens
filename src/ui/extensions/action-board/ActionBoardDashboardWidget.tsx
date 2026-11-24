@@ -1,4 +1,15 @@
-import { countedActionItems, isOpen, isDone, itemKind } from "./actionBoardColumns";
+import {
+  captureBoardIntent,
+  countedActionItems,
+  dispatchBoardGesture,
+  doneColumnOf,
+  isOpen,
+  isDone,
+  itemKind,
+  itemScope,
+  useActionColumnScopes,
+  type BoardIntent,
+} from "./actionBoardColumns";
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -42,15 +53,22 @@ function ActionsWidget({
   const [completedIds, setCompletedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const completeAction = (item: PersistedActionItem) => {
-    setCompletedIds((current) => new Set(current).add(item.id));
-    updateActionBoardItem(item.id, { status: "done" }).catch(() => {
-      setCompletedIds((current) => {
-        const next = new Set(current);
-        next.delete(item.id);
-        return next;
-      });
+  // Every scope shown is read: "done" is each ticket's board's done-KIND column.
+  useActionColumnScopes(actions.map(itemScope));
+  // The checkbox carries the row's displayed intent. "Done" is resolved
+  // against the ticket's loaded board BEFORE anything happens; with no
+  // done-kind column the check refuses (the row stays as it was). The write
+  // goes through the one dispatch (board feature successor, Bob 2026-11-24).
+  const completeAction = (item: PersistedActionItem, intent: BoardIntent) => {
+    const doneTo = doneColumnOf(itemScope(item));
+    if (!doneTo) return;
+    const restore = () => setCompletedIds((current) => {
+      const next = new Set(current);
+      next.delete(item.id);
+      return next;
     });
+    setCompletedIds((current) => new Set(current).add(item.id));
+    dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo })).catch(restore);
   };
   const openExtensionSurface = useOpenExtensionSurface();
   const navigation = useNavigation();
@@ -118,10 +136,12 @@ function ActionRow({
 }: {
   completed: boolean;
   item: PersistedActionItem;
-  onComplete: (item: PersistedActionItem) => void;
+  onComplete: (item: PersistedActionItem, intent: BoardIntent) => void;
   onOpen: (item: PersistedActionItem) => void;
 }) {
-  const status = completed ? "done" : item.status;
+  const status = completed ? (doneColumnOf(itemScope(item)) ?? item.status) : item.status;
+  // The row as DISPLAYED: its checkbox carries this visit, scope and ticket.
+  const intent = captureBoardIntent(itemScope(item), item.id);
   const title = actionDisplayTitle(item);
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
@@ -132,7 +152,7 @@ function ActionRow({
         disabled={completed}
         title="Mark done"
         aria-label={`Mark "${title}" done`}
-        onChange={() => onComplete(item)}
+        onChange={() => onComplete(item, intent)}
       />
       <button
         type="button"

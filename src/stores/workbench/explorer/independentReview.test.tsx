@@ -3,6 +3,7 @@
 // file asserted the broken outcomes, so the assertions marked INVERTED state the
 // corrected behaviour instead (and the titles say what now holds).
 import { act, renderHook } from "@testing-library/react";
+import { useToasts } from "@/stores/toasts";
 import { expect, it, vi } from "vitest";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 import { useFileEditing, type FileEditBinding } from "./useFileEditing";
@@ -44,4 +45,16 @@ it("a refusal while viewing a historical version keeps the user's draft for Curr
  // INVERTED: were draft "", error null, editing false.
  rerender({canEdit:true});expect(result.current.draft).toBe("mine");expect(result.current.error).toContain("disk full");expect(result.current.editing).toBe(true);
  expect(facts.filter(f=>f.action==="file.edit").map(f=>f.phase)).toEqual(["intent","started","failed"]);stop();
+});
+// Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+it("a save refusal from a retired visit publishes no global error toast", async()=>{
+ let reject!:(e:Error)=>void; const saveFile=()=>new Promise<typeof file>((_r,j)=>{reject=j});
+ const toastView=renderHook(()=>useToasts());
+ const view=renderHook(({visit})=>useFileEditing({canEdit:true,file,visit,openEdit:async()=>disk,saveFile}),{initialProps:{visit:1}});
+ await act(async()=>{await view.result.current.begin()});act(()=>view.result.current.requestSave("edit"));
+ let save!:Promise<void>;act(()=>{save=view.result.current.confirmSave()});view.rerender({visit:2});
+ await act(async()=>{reject(new Error("retired visit refusal"));await save});
+ expect(view.result.current.error).toBeNull();
+ // INVERTED: was true (the retired visit's refusal still toasted).
+ expect(toastView.result.current.some(t=>t.message.includes("retired visit refusal"))).toBe(false);
 });

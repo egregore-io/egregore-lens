@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { useToasts } from "@/stores/toasts";
 import {
   createDefaultLayout,
   createIdFactory,
@@ -135,6 +136,80 @@ function createFilesStateHarness(surfaceId: string): {
 }
 
 describe("useExplorerSurfaceState", () => {
+  it("independent r4: a context-backed selected file opens on disk when the native manager has gone cold",async()=>{
+    mockScaffoldState.files={"/repo/A.md":{attrs:{path:"/repo/A.md"},aux:{source:"baseline",total_lines:1,tokens:1}}};
+    mockProbeNativeFileManager.mockResolvedValueOnce("absent");
+    mockBeginWorkspaceFileEdit.mockImplementationOnce(async(path:string,visitId:string)=>{
+      const admitted = mockReadFile.mock.calls.some(([p,options])=>p===path && options.visitId===visitId);
+      return {path,editable:admitted,text:"baseline",grant_id:admitted?"ok":null,reason:"not opened in Files"};
+    });
+    const view=switchedPane();
+    await show(()=>view.result.current,"/repo/A.md");
+    expect(view.result.current.activeFile?.contents).toBe("baseline");
+    await expect(view.result.current.openFileEdit(view.result.current.activeFile!)).resolves.toMatchObject({writer:"workspace"});
+  });
+  it("previous r3: B loading blocks the old A binding",async()=>{
+    mockReadFile.mockImplementation(async(p:string)=>fileResult(p));
+    const {result}=renderExplorerHook();
+    await show(()=>result.current,"/repo/A.md");
+    let done!:(v:any)=>void;
+    mockReadFile.mockImplementationOnce(()=>new Promise(r=>{done=r;}));
+    let pending!:Promise<void>;
+    act(()=>{pending=result.current.selectOpenFile("/repo/B.md");});
+    expect(result.current.fileLoading).toBe(true);
+    expect(result.current.canEditFile).toBe(false);
+    await expect(result.current.openFileEdit(result.current.activeFile!)).rejects.toThrow();
+    await act(async()=>{done(fileResult("/repo/B.md"));await pending;});
+  });
+  const switchedPane = () => {
+    const { contract } = createFilesStateHarness("review");
+    return renderHook(({id}) => useExplorerSurfaceState({
+      contextScopeBinding:{mode:"fixed",target:{kind:"egregore.session",id}},
+      contextScopeSnapshot:{},instanceState:contract
+    }),{initialProps:{id:"first"}});
+  };
+  it("independent r4: a completed workspace save must not admit old path into a rebound session visit", async () => {
+    mockProbeNativeFileManager.mockResolvedValueOnce("absent");
+    mockReadFile.mockImplementation(async (p:string) => fileResult(p));
+    const view = switchedPane();
+    await show(() => view.result.current,"/repo/A.md");
+    const bound = await view.result.current.openFileEdit(view.result.current.activeFile!);
+    let done!: (v:any)=>void;
+    mockSaveWorkspaceFileEdit.mockImplementationOnce(() => new Promise(resolve => {done = resolve;}));
+    const pending = view.result.current.saveFile(bound,"new","test-save");
+    view.rerender({id:"second"});
+    await show(() => view.result.current,"/repo/B.md");
+    const visitB = mockReadFile.mock.calls.at(-1)![1].visitId;
+    mockReadFile.mockClear();
+    await act(async () => { done({status:"saved"}); await pending; });
+    expect(mockReadFile.mock.calls.some(([p,o])=>p==="/repo/A.md" && o.visitId===visitB)).toBe(false);
+  });
+  it("independent r4: native save refresh cannot replace same-path preview in different bound session", async () => {
+    mockReadFile.mockImplementation(async (p:string) => ({...fileResult(p),contents:"second-session view"}));
+    const view = switchedPane();
+    await show(() => view.result.current,"/repo/A.md");
+    const bound = await view.result.current.openFileEdit(view.result.current.activeFile!);
+    expect(bound.writer).toBe("session");
+    let done!: (v:any)=>void;
+    mockFileManagerRefresh.mockImplementationOnce(() => new Promise(resolve => {done = resolve;}));
+    let pending!: Promise<any>;
+    await act(async () => {pending = view.result.current.saveFile(bound,"old-session refresh","test-native");});
+    view.rerender({id:"second"});
+    await show(() => view.result.current,"/repo/A.md");
+    expect(view.result.current.activeFile?.contents).toBe("second-session view");
+    await act(async () => { done(null); await pending; });
+    expect(view.result.current.activeFile?.contents).toBe("second-session view");
+  });
+  it("independent r4: new blank tab retires a pending file read", async () => {
+    let done!: (v:any)=>void;
+    mockReadFile.mockImplementationOnce(() => new Promise(resolve => {done = resolve;}));
+    const {result} = renderExplorerHook();
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.selectOpenFile("/repo/A.md"); });
+    act(() => {result.current.startNewFileTab();});
+    await act(async () => {done(fileResult("/repo/A.md"));await pending;});
+    expect(result.current.activeFile).toBeNull();
+  });
   afterEach(cleanup);
 
   beforeEach(() => {
@@ -190,6 +265,39 @@ describe("useExplorerSurfaceState", () => {
     });
   });
 
+  // Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  it("an old native save completes after rebind without replacing the new session's current bytes",async()=>{
+    const {contract}=createFilesStateHarness("old-save-visit");
+    const file=fileResult("/repo/shared.txt");
+    mockReadFile.mockImplementation(async()=>({...file,contents:"current bytes"}));
+    let done!:()=>void;
+    mockFileManagerInvoke.mockImplementation(async(op:string)=>{if(op==="edit_exact") await new Promise<void>(r=>{done=r})});
+    const view=renderHook(({id})=>useExplorerSurfaceState({instanceState:contract,contextScopeBinding:{mode:"fixed",target:{kind:"egregore.session",id}},contextScopeSnapshot:{}}),{initialProps:{id:"old"}});
+    await act(async()=>{await view.result.current.selectOpenFile(file.path)});
+    const binding=await view.result.current.openFileEdit(view.result.current.activeFile!);
+    let save!:Promise<WorkspaceFileReadResult>;await act(async()=>{save=view.result.current.saveFile(binding,"stale old-session text","test-id")});
+    view.rerender({id:"new"});await waitFor(()=>expect(view.result.current.sessionId).toBe("new"));
+    await act(async()=>{await view.result.current.selectOpenFile(file.path)});
+    expect(view.result.current.activeFile?.contents).toBe("current bytes");
+    await act(async()=>{done();await save});
+    // INVERTED: was "stale old-session text".
+    expect(view.result.current.activeFile?.contents).toBe("current bytes");
+  });
+  // Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  it("a pending file read does not reopen the file in place of the selected new tab",async()=>{
+    const file=fileResult("/repo/pending.md");
+    let done!:()=>void;
+    mockReadFile.mockImplementationOnce(()=>new Promise(r=>{done=()=>r(file)}));
+    const view=renderExplorerHook();
+    let pending!:Promise<void>;act(()=>{pending=view.result.current.selectOpenFile(file.path)});
+    act(()=>view.result.current.startNewFileTab());
+    expect(view.result.current.newFileTabActive).toBe(true);
+    expect(view.result.current.activeFile).toBe(null);
+    await act(async()=>{done();await pending});
+    // INVERTED: was activeFile.path === file.path (the old read reopened the file).
+    expect(view.result.current.activeFile).toBe(null);
+    expect(view.result.current.newFileTabActive).toBe(true);
+  });
   it("keeps Files tabs and active path across renderer remount", async () => {
     const { contract } = createFilesStateHarness("files-right");
     mockReadFile.mockImplementation(async (path: string) => fileResult(path));
@@ -733,6 +841,52 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.activeFile?.path).toBe("/repo/B.md");
     expect(result.current.fileLoading).toBe(false);
     expect(result.current.fileError).toBeNull();
+  });
+
+  it("closing the active tab retires its pending read", async () => {
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const { result } = renderExplorerHook();
+    await show(() => result.current, "/repo/A.md");
+    let finish!: (value: WorkspaceFileReadResult) => void;
+    mockReadFile.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.selectOpenFile("/repo/B.md"); });
+    await act(async () => { await result.current.closeOpenFile("/repo/B.md"); });
+    await act(async () => { finish(fileResult("/repo/B.md")); await pending; });
+    expect(result.current.activeFile?.path).not.toBe("/repo/B.md");
+    expect(result.current.openPaths).not.toContain("/repo/B.md");
+  });
+
+  it("an uncertain save from a retired visit raises no toast, but still reports its outcome", async () => {
+    mockScaffoldMode.cold = true;
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    let finish!: (value: unknown) => void;
+    mockSaveWorkspaceFileEdit.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const toasts = renderHook(() => useToasts());
+    const { result } = renderExplorerHook();
+    await show(() => result.current, "/notes/notes.md");
+    const binding = await result.current.openFileEdit(result.current.activeFile!);
+    let pending!: Promise<WorkspaceFileReadResult & { durability?: string }>;
+    act(() => { pending = result.current.saveFile(binding, "after", "action-old-visit"); });
+    await show(() => result.current, "/notes/other.md");
+    mockReadFile.mockClear();
+    let outcome: (WorkspaceFileReadResult & { durability?: string }) | undefined;
+    await act(async () => {
+      finish({
+        path: "/notes/notes.md",
+        status: "uncertain",
+        refusal: null,
+        message: "old visit could not confirm",
+        written: true,
+        replayed: false,
+        size_bytes: 5,
+      });
+      outcome = await pending;
+    });
+    expect(outcome?.durability).toBe("unknown");
+    expect(toasts.result.current.some((toast) => toast.message.includes("old visit could not confirm"))).toBe(false);
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(result.current.activeFile?.path).toBe("/notes/other.md");
   });
 
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {

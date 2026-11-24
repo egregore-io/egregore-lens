@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -290,3 +291,17 @@ def test_a_failed_rename_leaves_no_staging_file(tmp_path, monkeypatch):
     assert "unchanged" in receipt.message
     assert path.read_bytes() == b"opened\n"
     assert _staging_leftovers(tmp_path) == []
+
+
+def test_an_existing_access_acl_is_kept_exactly(tmp_path):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"old\n")
+    subprocess.run(["setfacl", "-m", f"u:{os.getuid()}:r--", str(path)], check=True)
+    acl_before = os.getxattr(path, "system.posix_acl_access")
+    mode_before = stat.S_IMODE(os.stat(path).st_mode)
+    grant = _begin(path)
+    assert grant.editable is True, grant.reason
+    assert _save(grant, path, "new\n").status == "saved"
+    assert os.getxattr(path, "system.posix_acl_access") == acl_before
+    assert stat.S_IMODE(os.stat(path).st_mode) == mode_before
+    assert path.read_bytes() == b"new\n"

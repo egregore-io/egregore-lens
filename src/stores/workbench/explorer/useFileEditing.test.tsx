@@ -49,6 +49,15 @@ async function confirm(result: { current: { confirmSave: () => Promise<void> } }
 }
 
 describe("useFileEditing", () => {
+  it("previous r3: same-file revisit drops late inline failure",async()=>{
+    let no!:(e:Error)=>void;
+    const saveFile=()=>new Promise<WorkspaceFileReadResult>((_,r)=>{no=r;});
+    const view=renderHook(({visit})=>useFileEditing({canEdit:true,file,visit,openEdit:openAsWorkspace(),saveFile}),{initialProps:{visit:1}});
+    await begin(view.result); act(()=>view.result.current.requestSave("edit"));
+    let p!:Promise<void>;act(()=>{p=view.result.current.confirmSave();});view.rerender({visit:2});
+    await act(async()=>{no(new Error("disk full"));await p;});
+    expect(view.result.current.error).toBeNull();
+  });
   it("review: a late failed save does not publish an inline error on a new visit", async () => {
     let reject!: (error: Error) => void;
     const saveFile = () => new Promise<WorkspaceFileReadResult>((_, no) => { reject = no; });

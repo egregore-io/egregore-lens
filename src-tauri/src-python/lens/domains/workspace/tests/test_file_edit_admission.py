@@ -171,3 +171,22 @@ def test_a_save_from_another_visit_is_refused(tmp_path):
     assert (receipt.status, receipt.refusal) == ("refused", "retired")
     assert notes.read_bytes() == b"text\n"
     assert os.listdir(folder) == ["notes.md"]
+
+
+def test_begin_refuses_a_target_that_differs_from_what_files_showed(tmp_path):
+    root = tmp_path / "linked"
+    sub = root / "sub"
+    (sub / "dir").mkdir(parents=True)
+    (root / "alt").mkdir()
+    (root / "a.md").write_text("root a")
+    (sub / "a.md").write_text("sub a")
+    (root / "dir").symlink_to(sub / "dir", target_is_directory=True)
+    _link(root)
+    selected = root / "dir" / ".." / "a.md"
+    _read(selected, "v")  # Files showed sub/a.md
+    (root / "dir").unlink()
+    (root / "dir").symlink_to(root / "alt", target_is_directory=True)  # the same spelling now means root/a.md
+    opened = _begin(selected, "v")
+    assert opened["editable"] is False
+    assert "showed" in opened["reason"]
+    assert (root / "a.md").read_text() == "root a"

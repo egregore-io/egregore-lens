@@ -1,6 +1,10 @@
 import { useMemo } from "react";
 import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
-import type { ActionDecisionsListResult } from "@/runtime/types/projects";
+import type {
+  ActionDecisionAnswerInput,
+  ActionDecisionWriteResult,
+  ActionDecisionsListResult,
+} from "@/runtime/types/projects";
 
 type AgentsRuntime = LensRuntimeContract["agents"];
 type ChatRuntime = LensRuntimeContract["chat"];
@@ -57,6 +61,43 @@ export function useOpenDecisionsReader(): OpenDecisionsReader | null {
           ? { state: "open", limit }
           : { project_id: scope.projectId, state: "open", limit },
       );
+  }, [actionItems]);
+}
+/**
+ * The Decisions tab's write door (C43 answer and reopen) and its read of
+ * DECIDED decisions, bound like {@link useOpenDecisionsReader} to the runtime
+ * this hook resolved and never re-resolved. Every write carries the decision
+ * id and the revision the user was looking at; the store commits only at that
+ * revision, in its own transaction, and otherwise answers `conflict`.
+ */
+export type DecisionWriter = Readonly<{
+  answer(id: string, expectedRevision: number, answer: ActionDecisionAnswerInput): Promise<ActionDecisionWriteResult>;
+  reopen(id: string, expectedRevision: number): Promise<ActionDecisionWriteResult>;
+  listDecided(scope: Readonly<{ projectId: string | null }>, limit: number): Promise<ActionDecisionsListResult>;
+}>;
+
+export function useDecisionWriter(): DecisionWriter | null {
+  const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
+  return useMemo(() => {
+    if (
+      !actionItems ||
+      typeof actionItems.answerDecision !== "function" ||
+      typeof actionItems.reopenDecision !== "function" ||
+      typeof actionItems.listDecisions !== "function"
+    ) {
+      return null;
+    }
+    return Object.freeze({
+      answer: (id: string, expectedRevision: number, answer: ActionDecisionAnswerInput) =>
+        actionItems.answerDecision(id, expectedRevision, answer),
+      reopen: (id: string, expectedRevision: number) => actionItems.reopenDecision(id, expectedRevision),
+      listDecided: (scope: Readonly<{ projectId: string | null }>, limit: number) =>
+        actionItems.listDecisions(
+          scope.projectId === null
+            ? { state: "decided", limit }
+            : { project_id: scope.projectId, state: "decided", limit },
+        ),
+    });
   }, [actionItems]);
 }
 export const getProject: ProjectsRuntime["get"] = (...args) =>

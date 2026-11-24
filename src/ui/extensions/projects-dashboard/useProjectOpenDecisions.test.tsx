@@ -6,8 +6,9 @@
 // notification and before Retry; it admits only the current owner's
 // snapshot; and a provider fault is contained as `unavailable` with exactly
 // one host-owned report per owner.
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AdmittedDecision, DecidedDecision } from "./projectDecisions";
 import type { ProjectDecisionsOwner, ProjectDecisionsScope, ProjectDecisionsSource } from "@/ports";
 
 const host = vi.hoisted(() => ({
@@ -15,6 +16,7 @@ const host = vi.hoisted(() => ({
   revision: 0,
   listeners: new Set<() => void>(),
   reader: null as unknown,
+  writer: null as unknown,
   report: vi.fn(),
 }));
 
@@ -26,6 +28,7 @@ vi.mock("@/ui/extensions/host", () => ({
     return () => host.listeners.delete(listener);
   },
   useOpenDecisionsReader: () => host.reader,
+  useDecisionWriter: () => host.writer,
   surfaceUserActionError: host.report,
 }));
 
@@ -93,6 +96,7 @@ beforeEach(() => {
   host.revision = 0;
   host.listeners.clear();
   host.reader = reader;
+  host.writer = null;
   host.report.mockReset();
   reader.mockClear();
   seen.length = 0;
@@ -266,5 +270,181 @@ describe("useProjectOpenDecisions", () => {
     register(scriptedSource());
     act(() => seen.at(-1)!.retry!());
     expect(source.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  describe("writes", () => {
+    const openRow = {
+      id: "d1", ref: "D-3", project_id: "p1", track_id: null, title: "Ship?", context: "", area: "",
+      options: [{ key: "a", label: "Ship now", description: "" }, { key: "b", label: "Wait", description: "" }],
+      recommended_key: "a", recommendation: "", state: "open", origin: "local_user",
+      asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 4,
+      created_at: 1, updated_at: 1, decided_at: null,
+    };
+    const decidedRow = {
+      ...openRow, id: "d0", ref: "D-2", state: "decided", revision: 7, decided_at: 50,
+      answer: { id: "e1", decision_id: "d0", number: 1, action: "answer", option_key: "b", option_label: "Wait",
+        text: null, note: "", by: { type: "user", id: "user", label: "User" }, source: "local_user",
+        decision_revision: 7, created_at: 50 },
+    };
+    function page(decided: unknown[]) {
+      return { decisions: decided, counts: { open: 1, decided: decided.length, withdrawn: 0 }, has_more: false, next_cursor: null };
+    }
+    function writer(over: Record<string, unknown> = {}) {
+      return {
+        answer: vi.fn(async () => ({ status: "ok", decision: {} })),
+        reopen: vi.fn(async () => ({ status: "ok", decision: {} })),
+        listDecided: vi.fn(async () => page([decidedRow])),
+        ...over,
+      };
+    }
+    function mounted(w: ReturnType<typeof writer> | null) {
+      host.writer = w;
+      const source = scriptedSource((owner) => ({ owner, state: "current", decisions: [openRow], openTotal: 1, readAt: 1 }));
+      register(source);
+      render(<Probe scope={p1} />);
+      return source;
+    }
+    const shown = () => {
+      const view = seen.at(-1)!.view;
+      if (view.state !== "current") throw new Error("not current");
+      return view.decisions[0] as AdmittedDecision;
+    };
+
+    it("offers no write without a writer, and reads no decided list", () => {
+      mounted(null);
+      expect(seen.at(-1)?.answer).toBeNull();
+      expect(seen.at(-1)?.reopen).toBeNull();
+      expect(seen.at(-1)?.decided).toEqual({ state: "unavailable" });
+    });
+
+    it("answers at the id and revision shown, then re-reads the open and the decided lists", async () => {
+      const w = writer();
+      const source = mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      expect(w.listDecided).toHaveBeenCalledWith({ projectId: "p1" }, 100);
+      const outcome = await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "b" }));
+      expect(outcome).toEqual({ ok: true });
+      expect(w.answer).toHaveBeenCalledWith("d1", 4, { via: "change", option_key: "b" });
+      expect(source.refresh).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(w.listDecided).toHaveBeenCalledTimes(2));
+    });
+
+    it("sends written words as text, and reopens at the decided row's revision", async () => {
+      const w = writer();
+      mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      await act(() => seen.at(-1)!.answer!(shown(), { kind: "text", text: "Neither" }));
+      expect(w.answer).toHaveBeenCalledWith("d1", 4, { via: "change", text: "Neither" });
+      const decided = seen.at(-1)!.decided;
+      if (decided.state !== "current") throw new Error("not current");
+      const row = decided.decisions[0] as DecidedDecision;
+      expect(row).toEqual({ id: "d0", ref: "D-2", title: "Ship?", answer: "(b) Wait", note: "", decidedAt: 50, revision: 7 });
+      await act(() => seen.at(-1)!.reopen!(row));
+      expect(w.reopen).toHaveBeenCalledWith("d0", 7);
+    });
+
+    it("reports a conflict and a refusal in words, records nothing as decided, and re-reads", async () => {
+      const w = writer({ answer: vi.fn(async () => ({ status: "conflict", decision: {} })) });
+      const source = mounted(w);
+      const conflict = await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }));
+      expect(conflict).toEqual({
+        ok: false,
+        message: "D-3 changed while you were looking at it. It was read again; nothing was recorded.",
+      });
+      expect(source.refresh).toHaveBeenCalledTimes(1);
+      w.answer.mockRejectedValueOnce(new Error("D-3 is decided; reopen it before answering again"));
+      const refused = await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }));
+      expect(refused).toEqual({ ok: false, message: "D-3 is decided; reopen it before answering again" });
+      expect(source.refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows a failed decided read as unknown, and keeps the last list as not current after one", async () => {
+      const w = writer({ listDecided: vi.fn(async () => { throw new Error("store busy"); }) });
+      mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided).toEqual({ state: "failed", error: "store busy" }));
+      cleanup();
+      seen.length = 0;
+      const w2 = writer();
+      mounted(w2);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      w2.listDecided.mockRejectedValueOnce(new Error("store busy"));
+      await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }));
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("stale"));
+      const stale = seen.at(-1)!.decided;
+      if (stale.state !== "stale") throw new Error("not stale");
+      expect(stale.decisions).toHaveLength(1);
+      expect(stale.error).toBe("store busy");
+    });
+
+    it("never shows one project's decided rows in another after a write settles late", async () => {
+      let release: (value: unknown) => void = () => undefined;
+      const rowFor = (id: string, projectId: string) => ({ ...decidedRow, id, project_id: projectId });
+      const w = writer({
+        answer: vi.fn(() => new Promise((resolve) => { release = resolve; })),
+        listDecided: vi.fn(async (scope: { projectId: string | null }) => page([rowFor(`d-${scope.projectId}`, scope.projectId!)])),
+      });
+      host.writer = w;
+      const source = scriptedSource((owner) => ({
+        owner, state: "current", openTotal: 1, readAt: 1,
+        decisions: [{ ...openRow, project_id: owner.scope.kind === "project" ? owner.scope.projectId : null }],
+      }));
+      register(source);
+      const view = render(<Probe scope={p1} />);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      const pending = seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" });
+      view.rerender(<Probe scope={p2} />);
+      const ids = () => {
+        const decided = seen.at(-1)!.decided;
+        return decided.state === "current" ? decided.decisions.map((row) => row.id) : decided.state;
+      };
+      await waitFor(() => expect(ids()).toEqual(["d-p2"]));
+      const refreshed = (source.refresh as ReturnType<typeof vi.fn>).mock.calls.length;
+      await act(async () => {
+        release({ status: "ok", decision: {} });
+        await pending;
+      });
+      await act(async () => { await Promise.resolve(); });
+      expect(ids()).toEqual(["d-p2"]);
+      const decidedCalls = w.listDecided.mock.calls as unknown as Array<[{ projectId: string | null }]>;
+      expect(decidedCalls.filter(([scope]) => scope.projectId === "p1")).toHaveLength(1);
+      expect((source.refresh as ReturnType<typeof vi.fn>).mock.calls.length).toBe(refreshed);
+    });
+
+    it("re-reads a failed decided list on Retry and offers its own retry", async () => {
+      const w = writer({ listDecided: vi.fn(async () => { throw new Error("store busy"); }) });
+      host.writer = w;
+      let failing = true;
+      const source = scriptedSource((owner) =>
+        failing ? { owner, state: "failed", error: "store busy" } : { owner, state: "current", decisions: [openRow], openTotal: 1, readAt: 2 },
+      );
+      register(source);
+      render(<Probe scope={p1} />);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("failed"));
+      expect(seen.at(-1)?.retryDecided).not.toBeNull();
+      w.listDecided.mockImplementation(async () => page([decidedRow]));
+      failing = false;
+      act(() => seen.at(-1)!.retry!());
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      expect(seen.at(-1)?.retryDecided).toBeNull();
+    });
+
+    it("reads and shows no decided list while the Action Board source is faulted or gone", async () => {
+      const w = writer();
+      host.writer = w;
+      const source = scriptedSource(() => { throw new Error("provider exploded"); });
+      register(source);
+      render(<Probe scope={p1} />);
+      await act(async () => { await Promise.resolve(); });
+      expect(seen.at(-1)?.view).toEqual({ state: "unavailable" });
+      expect(seen.at(-1)?.decided).toEqual({ state: "unavailable" });
+      expect(seen.at(-1)?.answer).toBeNull();
+      expect(w.listDecided).not.toHaveBeenCalled();
+    });
+
+    it("refuses a decided page holding another project's row or an open row as unknown, never a shorter list", async () => {
+      const w = writer({ listDecided: vi.fn(async () => page([decidedRow, { ...decidedRow, id: "dx", project_id: "p2" }])) });
+      mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("failed"));
+    });
   });
 });

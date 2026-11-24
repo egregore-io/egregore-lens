@@ -621,6 +621,29 @@ describe("BrowserSurface", () => {
     expect(webview.loadURL).toHaveBeenCalledTimes(2);
   });
 
+  it("a late failure for A does not cover a successful B or offer to retry A", async () => {
+    const tab = browserTabFromSource("https://example.com/");
+    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
+    const webview = await screen.findByTestId("browser-webview") as HTMLElement & {
+      loadURL: (url: string) => Promise<void>; getURL: () => string;
+    };
+    let rejectA!: (reason: Error) => void;
+    webview.loadURL = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectA = reject; }))
+      .mockResolvedValue(undefined);
+    for (const url of ["https://example.com/A", "https://example.com/B"]) {
+      const input = screen.getByRole("textbox", { name: "Web URL" });
+      fireEvent.change(input, { target: { value: url } });
+      fireEvent.submit(input.closest("form")!);
+      fireEvent(webview, new Event("did-start-loading"));
+    }
+    webview.getURL = () => "https://example.com/B";
+    fireEvent(webview, new Event("did-navigate"));
+    view.rerender(<BrowserSurface contract={view.contract} />);
+    await act(async () => { rejectA(new Error("ERR_EMPTY_RESPONSE")); });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("typing an address on the same site navigates the open webview; another site gets its own", async () => {
     const tab = browserTabFromSource("https://example.com/");
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });

@@ -131,12 +131,66 @@ describe("a project board shows and administers its own columns", () => {
 });
 
 describe("the global board", () => {
-  it("keeps the built-in columns and places a ticket by its column's kind", async () => {
-    __actionColumnsTest.publish(scopeWithQa());
+  // Cold: nothing primed the cache; the board reads the scopes its tickets are in.
+  it("keeps the built-in columns and places a ticket by its column's kind, cold", async () => {
     board([ticket("a", "col_qa"), ticket("b", "in_progress", "")], null);
+    await waitFor(() =>
+      expect(within(screen.getByRole("heading", { name: "In Review" }).closest("section")!).queryByText("Ticket a")).not.toBeNull(),
+    );
     expect(columnTitles()).toEqual(["Backlog", "Todo", "In Progress", "In Review", "Blocked", "Done"]);
-    const review = screen.getByRole("heading", { name: "In Review" }).closest("section")!;
-    expect(within(review).getByText("Ticket a")).toBeTruthy();
+    expect(verbs.listColumns).toHaveBeenCalledWith(SCOPE);
     expect(screen.queryByRole("button", { name: "Add column" })).toBeNull();
+  });
+
+  it("Bob: cold global board resolves the kind without a preceding project visit", async () => {
+    board([ticket("review", "col_qa")], null);
+    await waitFor(() => expect(within(screen.getByRole("heading", { name: "In Review" }).closest("section")!).queryByText("Ticket review")).not.toBeNull());
+  });
+
+  it("a ticket whose board's columns cannot be read is shown as unplaced, never as a built-in", async () => {
+    verbs.listColumns.mockImplementation(async (scope: string) => {
+      if (scope === SCOPE) throw new Error("columns unavailable");
+      return builtInColumns(scope);
+    });
+    board([ticket("a", "col_qa")], null);
+    const unplaced = await screen.findByRole("heading", { name: "Unplaced" });
+    expect(within(unplaced.closest("section")!).getByText("Ticket a")).toBeTruthy();
+    for (const name of ["Todo", "In Review"]) {
+      expect(within(screen.getByRole("heading", { name }).closest("section")!).queryByText("Ticket a")).toBeNull();
+    }
+    verbs.listColumns.mockImplementation(async (scope: string) => (scope === SCOPE ? scopeWithQa() : builtInColumns(scope)));
+  });
+});
+
+describe("reads and writes are fenced", () => {
+  it("Bob: a late mount read must not overwrite a committed create", async () => {
+    let resolve!: (value: ActionColumnsResult) => void;
+    verbs.listColumns.mockImplementationOnce(() => new Promise<ActionColumnsResult>((r) => { resolve = r; }));
+    board([]);
+    fireEvent.click(screen.getByRole("button", { name: "Add column" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Column name" }), { target: { value: "QA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(columnTitles()).toContain("QA"));
+    await act(async () => resolve(builtInColumns(SCOPE)));
+    expect(columnTitles()).toContain("QA");
+  });
+
+  it("a replaced runtime's late answer never shows; the new runtime's columns do", async () => {
+    let resolveOld!: (value: ActionColumnsResult) => void;
+    verbs.listColumns.mockImplementationOnce(() => new Promise<ActionColumnsResult>((r) => { resolveOld = r; }));
+    const view = board([]);
+    const replacement = {
+      ...verbs,
+      listColumns: vi.fn(async (scope: string) => ({
+        ...builtInColumns(scope),
+        columns: [...builtInColumns(scope).columns, { id: "col_new", project_scope: scope, name: "From the new runtime", kind: "active" as const, colour: "", position: 7 }],
+      })),
+    };
+    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), ...replacement } }));
+    view.rerender(<KanbanBoard scope={SCOPE} items={[]} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} />);
+    await waitFor(() => expect(columnTitles()).toContain("From the new runtime"));
+    await act(async () => resolveOld(scopeWithQa()));
+    expect(columnTitles()).not.toContain("QA");
+    expect(columnTitles()).toContain("From the new runtime");
   });
 });

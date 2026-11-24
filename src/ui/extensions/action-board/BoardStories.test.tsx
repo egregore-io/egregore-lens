@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __actionColumnsTest } from "./actionBoardColumns";
-import { EMPTY_DRAFT, countedItems, storyProgress, type ActionItem } from "./actionBoardModel";
+import { EMPTY_DRAFT, countedItems, storyCards, storyProgress, type ActionItem } from "./actionBoardModel";
 import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
 
 function ticket(id: string, status: string, fields: Partial<ActionItem> = {}): ActionItem {
@@ -62,6 +62,35 @@ describe("story cards", () => {
     render(<TickTickActionList scope="p1" items={all} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} />);
     expect(screen.getByText("Story")).toBeTruthy();
     expect(screen.queryByText("Slice two")).toBeNull();
+  });
+});
+
+describe("stories in the default list", () => {
+  it("a story row reveals its subtasks with progress, opens one and adds one, without switching to Kanban", () => {
+    const onSelect = vi.fn();
+    const onCreateSubtask = vi.fn();
+    render(<TickTickActionList scope="p1" items={all} allItems={all} selectedId={null} onMove={vi.fn()} onSelect={onSelect} onCreateSubtask={onCreateSubtask} />);
+    const row = screen.getByText("Story").closest(".lens-board-triage-item")!;
+    expect(within(row as HTMLElement).getByText("1/2")).toBeTruthy();
+    fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "Subtasks of Story" }));
+    fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "Open Slice two" }));
+    expect(onSelect).toHaveBeenCalledWith("c2");
+    fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "Add subtask to Story" }));
+    const input = within(row as HTMLElement).getByRole("textbox", { name: "Subtask title" });
+    fireEvent.change(input, { target: { value: "Slice four" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onCreateSubtask).toHaveBeenCalledWith(expect.objectContaining({ id: "story" }), "Slice four");
+  });
+
+  it("a search that matches only a subtask shows its story with that subtask revealed", () => {
+    const matched = [children[1]]; // the filter kept only "Slice two"
+    const { cards, revealed } = storyCards(matched, all);
+    expect(cards.map((item) => item.id)).toEqual(["story"]);
+    expect([...revealed]).toEqual(["story"]);
+    render(<TickTickActionList scope="p1" items={matched} allItems={all} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} />);
+    expect(screen.getByText("Story")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Subtasks of Story" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Open Slice two" })).toBeTruthy();
   });
 });
 

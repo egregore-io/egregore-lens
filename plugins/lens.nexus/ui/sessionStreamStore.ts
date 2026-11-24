@@ -28,8 +28,6 @@ export type NexusStreamRow = {
   text: string;
   tool?: NexusStreamTool | null;
   sourceSeq?: string | number | null;
-  /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
-  settled?: boolean;
 };
 
 export type NexusStreamCursor = {
@@ -256,11 +254,6 @@ export type NexusSessionStreamState = {
   commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
-  /** Exact rowRevision affirmatively settled by an accepted attested final
-   * redraw (`upsert` with `row.settled === true` and a non-null `sourceSeq`)
-   * or an affirmatively attested warm tail `seed`. Absence means settlement is
-   * unknown (e.g. mid-stream snapshot, unqualified upsert, or unstamped settle). */
-  settledRowRevisions: ReadonlyMap<string, number>;
   openRowIds: ReadonlySet<string>;
   revision: number;
 };
@@ -285,21 +278,9 @@ const EMPTY: NexusSessionStreamState = {
   commandReceipts: new Map(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
-  settledRowRevisions: new Map(),
   openRowIds: new Set(),
   revision: 0,
 };
-
-/** True only when an explicit `settle` event affirmatively settled this exact
- * row version and the row is not currently open. */
-export function isRowMarkdownSettled(
-  state: NexusSessionStreamState,
-  rowId: string,
-): boolean {
-  if (state.openRowIds.has(rowId)) return false;
-  const rev = state.rowRevisions.get(rowId);
-  return rev !== undefined && state.settledRowRevisions.get(rowId) === rev;
-}
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
@@ -632,30 +613,19 @@ export class NexusSessionStreamStore {
     const current = this.currentState(session);
     const nextRows = new Map<string, NexusStreamRow>();
     const rowRevisions = new Map<string, number>();
-    const settledRowRevisions = new Map<string, number>();
     const openRowIds = new Set<string>();
     for (const row of rows) {
       const id = rowIdentity(row);
-      const nextRev = current.revision + 1;
       nextRows.set(id, row);
-      rowRevisions.set(id, nextRev);
-      if (row.tool?.status === "running") {
-        openRowIds.add(id);
-      } else if (row.settled === true && row.sourceSeq != null) {
-        settledRowRevisions.set(id, nextRev);
-      }
+      rowRevisions.set(id, current.revision + 1);
+      if (row.tool?.status === "running") openRowIds.add(id);
     }
     // Events can arrive while the one-time snapshot invoke is in flight. Live
     // state wins so bootstrap can never rewind a growing row.
     for (const [id, row] of current.rows) {
       const snapshot = nextRows.get(id);
-      const prevRev = current.rowRevisions.get(id);
-      const wasAffirmativelySettled =
-        prevRev !== undefined &&
-        !current.openRowIds.has(id) &&
-        current.settledRowRevisions.get(id) === prevRev;
       const changedDuringBootstrap =
-        (prevRev ?? 0) > startRevision;
+        (current.rowRevisions.get(id) ?? 0) > startRevision;
       const snapshotIsProvablyNewer =
         snapshot && isSourceNewer(snapshot.sourceSeq, row.sourceSeq);
       const sameLedger =
@@ -676,30 +646,9 @@ export class NexusSessionStreamStore {
           isSourceNewer(row.sourceSeq, snapshot.sourceSeq) ||
           (changedDuringBootstrap && !snapshotIsProvablyNewer))
       ) {
-        const keptRev = prevRev ?? current.revision;
         nextRows.set(id, row);
-        rowRevisions.set(id, keptRev);
-        if (current.openRowIds.has(id)) {
-          openRowIds.add(id);
-          settledRowRevisions.delete(id);
-        } else if (wasAffirmativelySettled) {
-          settledRowRevisions.set(id, keptRev);
-        } else {
-          settledRowRevisions.delete(id);
-        }
-      } else if (
-        snapshot &&
-        sameLedger &&
-        wasAffirmativelySettled &&
-        !openRowIds.has(id) &&
-        row.sourceSeq != null &&
-        snapshot.sourceSeq != null &&
-        snapshot.sourceSeq === row.sourceSeq &&
-        (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null) &&
-        sameCanonicalContent(row, snapshot)
-      ) {
-        const snapRev = rowRevisions.get(id);
-        if (snapRev !== undefined) settledRowRevisions.set(id, snapRev);
+        rowRevisions.set(id, current.rowRevisions.get(id) ?? current.revision);
+        if (current.openRowIds.has(id)) openRowIds.add(id);
       }
     }
     const sameLedger =
@@ -734,15 +683,12 @@ export class NexusSessionStreamStore {
         (page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    trimRows(orderedRows, rowRevisions, openRowIds);
     this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
       rows: orderedRows,
       rowRevisions,
-      settledRowRevisions,
       openRowIds,
       hasBefore: page ? page.hasBefore : current.hasBefore,
       hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
@@ -795,14 +741,11 @@ export class NexusSessionStreamStore {
     }
     const combined = new Map<string, NexusStreamRow>();
     const rowRevisions = new Map(current.rowRevisions);
-    const settledRowRevisions = new Map(current.settledRowRevisions);
     const openRowIds = new Set(current.openRowIds);
     for (const row of rows) {
       const id = rowIdentity(row);
       combined.set(id, row);
-      if (!current.rows.has(id)) {
-        rowRevisions.set(id, current.revision + 1);
-      }
+      rowRevisions.set(id, current.revision + 1);
       if (row.tool?.status === "running") openRowIds.add(id);
     }
     // The already-mounted WebStream/current page is the authoritative overlay.
@@ -821,18 +764,12 @@ export class NexusSessionStreamStore {
     );
     // A bounded backward evidence read must keep the requested older window.
     // Prefer evicting newer committed evidence, never open/live aggregates.
-    const evictedEvidence = trimRows(
-      orderedRows,
-      rowRevisions,
-      openRowIds,
-      rows.some(row => Boolean(row.evidence)),
-      (evicted) => settledRowRevisions.delete(evicted),
-    );
+    const evictedEvidence = trimRows(orderedRows, rowRevisions, openRowIds,
+      rows.some(row => Boolean(row.evidence)));
     this.commit(session, {
       ...current,
       rows: orderedRows,
       rowRevisions,
-      settledRowRevisions,
       openRowIds,
       hasBefore: page.hasBefore,
       loadingBefore: false,
@@ -860,7 +797,6 @@ export class NexusSessionStreamStore {
     }
     const combined = new Map(current.rows);
     const rowRevisions = new Map(current.rowRevisions);
-    const settledRowRevisions = new Map(current.settledRowRevisions);
     const openRowIds = new Set(current.openRowIds);
     let artifactsChanged = false;
     for (const row of rows) {
@@ -873,7 +809,6 @@ export class NexusSessionStreamStore {
       ) {
         combined.set(id, row);
         rowRevisions.set(id, current.revision + 1);
-        settledRowRevisions.delete(id);
         if (row.tool?.status === "running") openRowIds.add(id);
         else if (row.tool) openRowIds.delete(id);
       }
@@ -890,15 +825,12 @@ export class NexusSessionStreamStore {
       combined,
       mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
     );
-    trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
-      settledRowRevisions.delete(evicted),
-    );
+    trimRows(orderedRows, rowRevisions, openRowIds);
     if (artifactsChanged) this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
       rows: orderedRows,
       rowRevisions,
-      settledRowRevisions,
       openRowIds,
       hasAfter: Boolean(page.hasAfter),
       afterCursor: page.afterCursor ?? current.afterCursor,
@@ -1574,10 +1506,6 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "settle") {
-      // Unstamped terminal / settle markers only close openRowIds; Markdown
-      // static settlement requires an accepted final redraw carrying its own
-      // exact-version attestation so a rejected older redraw can never settle
-      // a newer version currently on screen.
       let openRowIds: ReadonlySet<string> = current.openRowIds;
       if (mutation.rowId && current.openRowIds.has(mutation.rowId)) {
         const nextOpen = this.writableSet(current.openRowIds);
@@ -1594,14 +1522,6 @@ export class NexusSessionStreamStore {
 
     const rows = this.writableMap(current.rows);
     const rowRevisions = this.writableMap(current.rowRevisions);
-    let settledRowRevisions: ReadonlyMap<string, number> =
-      current.settledRowRevisions;
-    const clearSettled = (rowId: string) => {
-      if (!settledRowRevisions.has(rowId)) return;
-      const nextSettled = this.writableMap(settledRowRevisions);
-      nextSettled.delete(rowId);
-      settledRowRevisions = nextSettled;
-    };
     const openRowIds = this.writableSet(current.openRowIds);
     let artifactsChanged = false;
     if (mutation.op === "remove" && mutation.rowId) {
@@ -1609,7 +1529,6 @@ export class NexusSessionStreamStore {
       rows.delete(mutation.rowId);
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
-      clearSettled(mutation.rowId);
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
@@ -1618,32 +1537,18 @@ export class NexusSessionStreamStore {
       if (!previous || !isSourceNewer(previous.sourceSeq, incomingSourceSeq)) {
         // Upsert is an authoritative row snapshot, not a delta. Reconnect and
         // settled replays redraw incomplete rows by stable message/tool id.
-        const nextRev = current.revision + 1;
         rows.set(id, {
           ...mutation.row,
           sourceSeq: incomingSourceSeq,
         });
-        rowRevisions.set(id, nextRev);
-        const canAttestSettled =
-          mutation.row.settled === true &&
-          mutation.row.tool?.status !== "running" &&
-          incomingSourceSeq != null &&
-          !(Boolean(mutation.row.messageId) && mutation.row.text === "");
-        if (canAttestSettled) {
+        rowRevisions.set(id, current.revision + 1);
+        if (
+          mutation.row.tool?.status === "running" ||
+          (Boolean(mutation.row.messageId) && mutation.row.text === "")
+        ) {
+          openRowIds.add(id);
+        } else if (mutation.row.tool) {
           openRowIds.delete(id);
-          const nextSettled = this.writableMap(settledRowRevisions);
-          nextSettled.set(id, nextRev);
-          settledRowRevisions = nextSettled;
-        } else {
-          clearSettled(id);
-          if (
-            mutation.row.tool?.status === "running" ||
-            (Boolean(mutation.row.messageId) && mutation.row.text === "")
-          ) {
-            openRowIds.add(id);
-          } else if (mutation.row.tool) {
-            openRowIds.delete(id);
-          }
         }
         artifactsChanged = Boolean(mutation.row.tool);
       }
@@ -1657,7 +1562,6 @@ export class NexusSessionStreamStore {
         });
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
-        clearSettled(mutation.rowId);
       } else if (mutation.op === "append_tool_args" && existing.tool) {
         rows.set(mutation.rowId, {
           ...existing,
@@ -1666,21 +1570,18 @@ export class NexusSessionStreamStore {
         });
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
-        clearSettled(mutation.rowId);
         artifactsChanged = true;
       }
     }
-    trimRows(rows, rowRevisions, openRowIds, false, (evicted) => {
-      clearSettled(evicted);
-      this.retireCanonicalRow(mutation.session, evicted);
-    });
+    trimRows(rows, rowRevisions, openRowIds, false, (evicted) =>
+      this.retireCanonicalRow(mutation.session, evicted),
+    );
     if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
       seenSourceEvents: commitSeen(),
       rows,
       rowRevisions,
-      settledRowRevisions,
       openRowIds,
     });
   }

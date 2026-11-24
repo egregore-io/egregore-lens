@@ -13,7 +13,6 @@ export type AssistantMarkdownComponents =
 export type StreamdownMarkdownProps = {
   components?: AssistantMarkdownComponents;
   content: string;
-  mode?: ComponentProps<typeof Streamdown>["mode"];
   plugins?: ComponentProps<typeof Streamdown>["plugins"];
   /** `false` for complete documents: no incomplete-markdown repair, so blocks are the source verbatim. */
   parseIncompleteMarkdown?: boolean;
@@ -46,7 +45,6 @@ const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
 export default function StreamdownMarkdown({
   components,
   content,
-  mode,
   plugins,
   parseIncompleteMarkdown,
   BlockComponent,
@@ -57,7 +55,6 @@ export default function StreamdownMarkdown({
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
-      {...(mode === undefined ? {} : { mode })}
       {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
       {...(BlockComponent ? { BlockComponent } : {})}
     >

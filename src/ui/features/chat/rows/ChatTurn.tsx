@@ -12,7 +12,6 @@ import {
 } from "../rendering/chatRenderRegistry";
 import {
   AssistantMarkdown,
-  isPositivelySettledMarkdown,
   type AssistantMarkdownComponents,
 } from "../rendering/xmlRenderers";
 import {
@@ -185,8 +184,6 @@ function ChatTurnImpl({
               components={assistantMarkdownComponents}
               content={renderedContent}
               layoutWidth={layoutWidth}
-              mode={isPositivelySettledMarkdown(metadata) ? "static" : undefined}
-              parseIncompleteMarkdown={!isPositivelySettledMarkdown(metadata)}
             />
 	        )}
       </div>

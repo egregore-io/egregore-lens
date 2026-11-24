@@ -505,39 +505,18 @@ export function decodeXmlEntities(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
-/** Returns true only when upstream projection positively attests that this
- * exact row version is settled for static Markdown parsing. Kept separate from
- * native PACT metadata and streaming/action eligibility; unknown callers stay
- * on the existing incomplete-markdown repair path. */
-export function isPositivelySettledMarkdown(
-  metadata?: Record<string, unknown>,
-): boolean {
-  return metadata?.markdownSettled === true;
-}
-
 export function AssistantMarkdown({
   components,
   content,
   layoutWidth: _layoutWidth,
-  mode,
-  parseIncompleteMarkdown,
 }: {
   components?: AssistantMarkdownComponents;
   content: string;
   layoutWidth?: number;
-  mode?: "static" | "streaming";
-  parseIncompleteMarkdown?: boolean;
 }) {
   return (
     <Suspense fallback={content}>
-      <StreamdownMarkdown
-        components={components}
-        content={content}
-        {...(mode === undefined ? {} : { mode })}
-        {...(parseIncompleteMarkdown === undefined
-          ? {}
-          : { parseIncompleteMarkdown })}
-      />
+      <StreamdownMarkdown components={components} content={content} />
     </Suspense>
   );
 }

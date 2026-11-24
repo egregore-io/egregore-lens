@@ -26,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
     ActionItem,
@@ -41,9 +42,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_ACTION_STATUSES = {
-    "backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled",
-}
 _ACTION_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 _ASSIGNEE_TYPES = {"user", "profile", "squad"}
 _ORIGIN_TYPES = {"user", "agent", "plan", "comment", "autopilot"}
@@ -98,14 +96,10 @@ def _flat_primitive_metadata(value: Any) -> dict[str, Any]:
     return out
 
 
-def _legacy_status(value: Any) -> str:
+def _stored_status(value: Any) -> str:
+    """The status as stored: never coerced (the scope's columns decide how it reads)."""
     raw = str(value or "").strip()
-    return {
-        "doing": "in_progress",
-        "review": "in_review",
-        "staged": "todo",
-        "executing": "in_progress",
-    }.get(raw, raw)
+    return raw[:ID_MAX]
 
 
 def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
@@ -114,8 +108,9 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["id"] = str(item.get("id") or uuid.uuid4().hex)
     item["title"] = str(item.get("title") or "Untitled action")
     item["description"] = str(item.get("description") or "")
-    status = _legacy_status(item.get("status"))
-    item["status"] = status if status in _ACTION_STATUSES else "todo"
+    item["status"] = _stored_status(item.get("status"))
+    # Output only (the served projection); never stored.
+    item.pop("statusRaw", None)
     priority = str(item.get("priority") or "").strip()
     item["priority"] = priority if priority in _ACTION_PRIORITIES else "medium"
     assignee = item.get("assignee")
@@ -258,12 +253,28 @@ def _action_item_model(item: dict[str, Any], ref_number: Any) -> ActionItem:
 
 
 def _action_item_from_row(row: Any) -> ActionItem:
-    """``row`` is ``(item_json, ref_number)``."""
+    """``row`` is ``(item_json, ref_number)``. The status is the STORED one."""
     try:
         payload = json.loads(str(row[0] or "{}"))
     except Exception:
         payload = {}
     return _action_item_model(_normalize_action_item_dict(payload), row[1])
+
+
+def served_item(columns: ColumnsCache, item: ActionItem) -> ActionItem:
+    """An item as served: its status read through its scope's columns.
+
+    A stored value that is not a column of the scope (unknown, or a legacy
+    alias) reads as its column or the fallback; the stored value is exposed
+    as ``statusRaw`` and stays stored.
+    """
+    stored = item.status
+    status = columns.get(item.egregoreProjectId or "").serve(stored)
+    return item.model_copy(update={"status": status, "statusRaw": stored if stored != status else None})
+
+
+def served_item_from_row(conn: Any, row: Any) -> ActionItem:
+    return served_item(ColumnsCache(conn), _action_item_from_row(row))
 
 
 def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
@@ -342,26 +353,80 @@ async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResu
         rows = conn.execute(
             "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
-    return ActionItemsListResult(items=[_action_item_from_row(row) for row in rows])
+        columns = ColumnsCache(conn)
+        items = [served_item(columns, _action_item_from_row(row)) for row in rows]
+    return ActionItemsListResult(items=items)
 
 
 async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    """Create (or replace, by id) an item. A given track must be of its project."""
+    """Create (or replace, by id) an item.
+
+    A given track must be of its project. A given status must be a column of
+    the item's scope (refused otherwise, before any normalisation); none means
+    the scope's fallback column.
+    """
     track_id = _requested_track_id(body.item.trackId)
+    requested_status = body.item.status
     item = _action_item_json(body.item)
     item["trackId"] = track_id
     with _write_transaction() as conn:
+        columns = ColumnsCache(conn)
+        scope = columns.get(item_scope(item))
+        item["status"] = scope.require(requested_status) if requested_status else scope.fallback_id
+        item["completedAt"] = completion_after(
+            None, scope.kind_of(item["status"]), None, item.get("completedAt"), item["updatedAt"]
+        )
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
+        served = served_item(columns, _action_item_model(item, ref_number))
     payload: dict[str, Any] = {"id": item["id"], "created": True}
     if track_id is not None:
         payload["trackId"] = track_id
     emit_change(app_handle, "action_items_changed", payload)
-    return _action_item_model(item, ref_number)
+    return served
+
+
+def _status_after_update(
+    columns: ColumnsCache,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    item: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
+    """Set the item's stored status and completion; returns the event additions.
+
+    A ``status`` equal to the stored value, or to the served projection of an
+    unknown or legacy stored value (the board sends whole items back), is an
+    echo and keeps the stored value. Any other value must be a column of the
+    item's (new) scope. Without one, a project move keeps the id when the new
+    scope has it, else takes the new scope's fallback, reported. Completion
+    follows the kind: entering done stamps, staying keeps, leaving clears.
+    """
+    old_scope = columns.get(item_scope(previous))
+    old_served = old_scope.serve(previous["status"])
+    old_kind = old_scope.kind_of(old_served)
+    new_scope = columns.get(item_scope(item))
+    requested = patch.get("status") if "status" in patch else None
+    echo = requested is not None and requested in (previous["status"], old_served)
+    if requested is not None and not echo:
+        item["status"] = new_scope.require(requested)
+    else:
+        item["status"] = previous["status"]
+        if new_scope.scope != old_scope.scope and new_scope.serve(previous["status"]) != old_served:
+            kept = old_served if new_scope.get(old_served) is not None else new_scope.fallback_id
+            item["status"] = kept
+    new_served = new_scope.serve(item["status"])
+    new_kind = new_scope.kind_of(new_served)
+    item["completedAt"] = completion_after(
+        old_kind, new_kind, previous.get("completedAt"), patch.get("completedAt"), now_ms
+    )
+    if new_scope.scope != old_scope.scope and (old_served, old_kind) != (new_served, new_kind):
+        return {"statusChanged": {"from": old_served, "to": new_served, "fromKind": old_kind, "toKind": new_kind}}
+    return {}
 
 
 async def action_item_update_impl(
@@ -380,15 +445,15 @@ async def action_item_update_impl(
             raise RuntimeError(f"action item not found: {action_id}")
         previous = _action_item_from_row(row).model_dump()
         patch = dict(body.patch or {})
+        patch.pop("statusRaw", None)
         patch["id"] = action_id
         patch["updatedAt"] = int(time.time() * 1000)
-        if patch.get("status") == "done" and not patch.get("completedAt"):
-            patch["completedAt"] = patch["updatedAt"]
-        if patch.get("status") and patch.get("status") != "done":
-            patch.setdefault("completedAt", None)
         item = _normalize_action_item_dict({**previous, **patch})
+        columns = ColumnsCache(conn)
+        status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
+        served = served_item(columns, _action_item_model(item, ref_number))
     emit_change(
         app_handle,
         "action_items_changed",
@@ -396,9 +461,10 @@ async def action_item_update_impl(
             "id": item["id"],
             "updated": True,
             **_track_change_payload(previous.get("trackId"), item["trackId"]),
+            **status_report,
         },
     )
-    return _action_item_model(item, ref_number)
+    return served
 
 
 def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:

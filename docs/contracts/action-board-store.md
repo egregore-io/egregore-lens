@@ -102,6 +102,85 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   archive the track instead". Nothing detaches the decision and no history
   is invented for it; archiving the track stays available.
 
+## Columns
+
+The user's own board columns, project data keyed by **(project scope, column
+id)**. `action_columns {project_scope, id, name, kind, colour, position,
+created_at, updated_at}` (primary key `(project_scope, id)`, kind CHECK) and
+`action_column_scopes {project_scope, fallback_id, updated_at}`. The scope is
+a project id, or `""` for tickets with no project (their own set). Rules live
+in `action_column_rules.py`; the verbs in `action_columns.py`.
+
+- **Kind, not name.** `kind` is one of `not_started`, `active`, `waiting`,
+  `review`, `done`, `dropped`. Lens meaning (open or done, progress, totals,
+  digests) reads the kind, never the name. Done is not dropped. `waiting`
+  alone never means waiting on Earl: Needs-you keeps its explicit human-wait
+  signal, and the C43 open-decision count is not a blocked-ticket count.
+- **Built-ins.** A scope with no stored rows reads the seven built-ins in
+  board order, with fallback `todo`. The kinds are pinned by tests:
+  `backlog`, `todo` not_started; `in_progress` active; `in_review` review;
+  `blocked` waiting; `done` done; `cancelled` dropped. The first column
+  write of a scope stores them and its fallback in the same transaction;
+  there is no backfill.
+- **Fallback.** Each scope has one fallback column id (default `todo`), always
+  of kind `not_started`. It is a stored id, never "the first not-started
+  column". It cannot be deleted or re-kinded until another column is the
+  fallback. A new ticket created without a status takes it.
+- **Stored status is never rewritten silently.**
+  - `item_json.status` and the SQL `status` mirror hold the stored value.
+    Reading never coerces it.
+  - A value that is not a column of the ticket's scope is served as its
+    column: a legacy alias (`doing`, `review`, `staged`, `executing`) as the
+    column it names, anything else as the scope's fallback. The stored value
+    is exposed as `statusRaw` (`null` when it is the served one).
+  - An unrelated edit, or an echo of the served value (the board sends whole
+    items back), keeps the stored value. Only a write naming a column
+    changes it.
+- **Ticket writes** (create, update; the assistant and agents use the same
+  verbs) accept only a column id of the ticket's scope, checked before any
+  normalisation, inside the write transaction. An unknown id, an alias or
+  another scope's id is refused with "unknown column '…' for this board;
+  choose one of: …", listing only that scope's ids. `item_json`, the SQL
+  `status` and `completed_at` mirrors change together.
+- **Completion follows the kind.**
+  - Entering a `done` column stamps `completedAt`; a given time wins.
+  - Moving between two `done` columns keeps it (never restamped).
+  - Leaving `done` clears it. `dropped` is not done.
+- **Project moves.** A ticket moved to another project keeps its column id
+  when the new scope has it, else takes the new scope's fallback. When the
+  column or its kind changes (identical ids may carry different kinds in two
+  scopes), the update event reports `statusChanged {from, to, fromKind,
+  toKind}`, and the completion rule applies, leaving done included.
+- **Bounds.** Name: trimmed, 1 to 64 code points, no control characters.
+  Colour: `""` or one of the board's tokens (`slate`, `blue`, `teal`,
+  `green`, `amber`, `orange`, `red`, `pink`, `violet`). At most 40 columns per
+  scope. Ids are `col_<12 hex>`, generated and never reused.
+
+Column administration is its own door: these verbs, used by the board UI.
+Ticket verbs may set a ticket's column; they never administer columns, and
+nothing enumerates other projects' columns for them.
+
+| Wire | Arguments | Result |
+|---|---|---|
+| `projects.action_columns_list` | `{project_scope?}` | `{project_scope, columns, fallback_id}` |
+| `projects.action_column_create` | `{project_scope?, name, kind, colour?}` (appended) | same |
+| `projects.action_column_update` | `{project_scope?, id, name?, kind?, colour?}` | same |
+| `projects.action_columns_reorder` | `{project_scope?, column_ids}`: every column exactly once | same |
+| `projects.action_column_delete` | `{project_scope?, id, destination_id}` | same |
+| `projects.action_column_set_fallback` | `{project_scope?, id}` (a not_started column) | same |
+
+- An unknown project scope is refused ("project not found").
+- **Re-kinding** a column applies the completion rule to its tickets in the
+  same transaction.
+- **Delete** moves the column's tickets (also those whose legacy alias reads
+  as it) atomically to `destination_id`: another column of the same scope,
+  required even when the column is empty. The completion rule applies.
+- Any refusal writes nothing and emits nothing.
+- After commit, every write emits `action_items_changed` with `{kind:
+  "column", change: "created" | "updated" | "reordered" | "deleted" |
+  "fallback", projectScope, columnId?, columnIds?, destinationId?,
+  movedTaskCount?, rewrittenTaskCount?}` (C38: every listener re-reads).
+
 ## Comment threads on tasks
 
 Discussions about a task are core [comment threads](./comment-threads.md)

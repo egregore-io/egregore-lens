@@ -1033,3 +1033,121 @@ def test_a_receipt_whose_sync_failed_stays_partial_after_the_disk_recovers(
     left = survivors(home)
     assert len(left["evidence"]) == 1 and len(left["queue"]) == 2
     assert [line["action_id"] for line in save_lines(home)] == ["act-unsynced"], "readable, yet not a confirmed close"
+
+
+# --- Bob's hold at 04a7ad03 -----------------------------------------------------------------------
+
+
+def _competitor_first(monkeypatch: pytest.MonkeyPatch, home: Path, runner: Any) -> list[Any]:
+    """Another publisher drains the queue just before this caller takes the publication exclusion."""
+    original = nh._exclusion
+    competing: list[Any] = []
+
+    def late(repo: Any) -> Any:
+        monkeypatch.setattr(nh, "_exclusion", original)
+        competing.extend(nh.capture_pending(home, runner=runner))
+        return original(repo)
+
+    monkeypatch.setattr(nh, "_exclusion", late)
+    return competing
+
+
+def test_a_changed_byte_save_closed_by_another_publisher_returns_the_original_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    competing = _competitor_first(monkeypatch, home, runner)
+    first = host_save(home, PAGE, "# Plan A\n\nchanged bytes\n", "act-changed", runner)
+    assert [o.state for o in competing] == ["recorded"]
+    assert first == competing[0], "the original receipt, never a second publication"
+    assert len(save_lines(home)) == 1 and fx.commit_count(home) == 2
+
+
+def test_a_stale_drain_snapshot_never_publishes_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, runner = enrolled_home(tmp_path)
+    lock = fx.hold_index_lock(home)
+    assert host_save(home, PAGE, "# Plan A\n\nqueued\n", "act-stale", runner).state == "pending"
+    lock.unlink()
+    competing = _competitor_first(monkeypatch, home, runner)
+    mine = nh.capture_pending(home, runner=runner)
+    assert [o.state for o in competing] == ["recorded"]
+    assert all(o.state == "recorded" and o.commit == competing[0].commit for o in mine), mine
+    assert len(save_lines(home)) == 1 and fx.commit_count(home) == 2
+
+
+@pytest.mark.parametrize("when", ["after_build", "at_the_ledger_close"])
+def test_a_home_replaced_by_a_copy_never_receives_the_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    parked = tmp_path / "parked-original"
+    baseline = fx.branch_tip(home)
+
+    def replace() -> None:
+        home.rename(parked)
+        shutil.copytree(parked, home, symlinks=True)
+
+    if when == "after_build":
+        done: list[bool] = []
+
+        def after(sub: str, _args: tuple[str, ...]) -> None:
+            if sub == "commit-tree" and not done:
+                done.append(True)
+                replace()
+
+        outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-home", fx.InterceptingRunner(runner, after=after))
+        assert outcome.state == "pending" and "replaced" in outcome.reason, outcome
+        assert (fx.branch_tip(parked), save_lines(parked), fx.branch_tip(home)) == (baseline, [], baseline)
+        return
+    original = nh._append_ledger
+
+    def late(*args: Any, **kwargs: Any) -> Any:
+        replace()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nh, "_append_ledger", late)
+    outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-home", runner)
+    assert fx.branch_tip(home) == baseline and save_lines(home) == [], "the copy's ref never moves"
+    [line] = save_lines(parked)
+    assert line["commit"] == fx.branch_tip(parked) == outcome.commit, "the receipt closes where the ref moved"
+    assert fx.index_rows(parked, PAGE)[0][2] == fx.blob_id_at(parked, outcome.commit, PAGE)
+
+
+def test_an_offline_base_never_adopts_an_unconfirmed_receipt_among_closed_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    baseline = fx.branch_tip(home)
+    with monkeypatch.context() as m:
+        _failing_fsync(m, "/lens/ledger.jsonl")
+        assert host_save(home, PAGE, "# Plan A\n\nunconfirmed\n", "act-a", runner).state == "partial"
+    for n in range(2):
+        assert host_save(home, "docs/b.md", f"# Doc B {n}\n", f"act-b{n}", runner).state == "recorded"
+    for _parse in range(3):  # whatever Python does with the objects of earlier parses
+        offline = nh.save_base(home, PAGE, runner=_offline(home))
+        assert (offline.tip, offline.entry) == (baseline, ("100644", fx.blob_id_at(home, baseline, PAGE)))
+
+
+@pytest.mark.parametrize("case", ["deletion_published", "index_unreadable"])
+def test_a_partial_report_claims_only_what_the_index_proves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+
+    def die(*_args: Any, **_kwargs: Any) -> None:
+        raise fx.SimulatedCrash("died before the ledger close")
+
+    with monkeypatch.context() as m:
+        m.setattr(nh, "_append_ledger", die)
+        with pytest.raises(fx.SimulatedCrash):
+            if case == "deletion_published":
+                host_save(home, "docs/b.md", None, "act-gone", runner)
+            else:
+                host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-gone", runner)
+    reporter: Any = runner
+    if case == "index_unreadable":
+        reporter = fx.failing_at(runner, "ls-files", lambda: nh.GitFailed("the index cannot be read"))
+    [report] = nh.capture_pending(home, runner=reporter)
+    assert report.state == "partial" and report.commit == fx.branch_tip(home)
+    assert "earlier version" not in report.reason, report.reason
+    assert report.commit in report.reason and "not confirmed" in report.reason

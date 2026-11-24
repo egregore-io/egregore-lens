@@ -235,7 +235,7 @@ describe("answers to list items on the wire", () => {
     "no, keep it held",
   ].join("\n");
 
-  it("puts each item as the existing quote block with its answer under it, in one message", () => {
+  it("quotes each item the existing way with its answer under it, in one message", () => {
     expect(
       composeQuotedMessage([], "", [
         itemReply(3, "1. Ship the fix now", "yes, today"),
@@ -269,7 +269,7 @@ describe("answers to list items on the wire", () => {
     expect(text.endsWith(`> 1. Ship the fix now\n\n${answer}`)).toBe(true);
   });
 
-  it("keeps a nested item's parent line and a code block inside the quote", () => {
+  it("keeps a nested item's parent line and a code fence inside the quote", () => {
     const text = composeQuotedMessage([], "", [
       itemReply(5, "2. Hold for Bob\n   - nested a", "a is fine"),
       itemReply(12, "- with code:\n\n  ```ts\n  const x = 1;\n  ```", "rename x"),

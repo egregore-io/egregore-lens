@@ -89,9 +89,79 @@ function quoteBlock(quote: ChatQuote): string {
   return [`> ${quoteAttribution(quote)}`, ...lines.map((line) => (line ? `> ${line}` : ">"))].join("\n");
 }
 
-/** The text that is actually sent: every quote block, then the user's words. */
-export function composeQuotedMessage(quotes: readonly ChatQuote[], text: string): string {
-  return [...quotes.map(quoteBlock), text.trim()].filter(Boolean).join("\n\n");
+/**
+ * An answer to one list item of a message, waiting in the chat bar. The item
+ * rides as an ordinary quote (its text, marker included) with the answer
+ * under it, so every reader already understands it.
+ */
+export type ChatItemReply = {
+  /** The row and the item's source lines: identical words in two items, or two messages, are two replies. */
+  id: string;
+  rowId: string;
+  /** The bus message id the item was read from. */
+  messageId: string;
+  start: number;
+  end: number;
+  quote: ChatQuote;
+  /** What was typed under the item, sent byte for byte. Blank is not sent. */
+  answer: string;
+  /** Bumped by every edit, so a send clears only the version it carried. */
+  revision: number;
+};
+
+/** Whether an item reply has an answer to send. */
+export function hasItemAnswer(item: Pick<ChatItemReply, "answer">): boolean {
+  return item.answer.trim().length > 0;
+}
+
+/**
+ * The text that is actually sent: every quote block, then each answered list
+ * item quoted the same way with the answer under it (in the order given), then
+ * the user's words. Unanswered items are left out.
+ */
+export function composeQuotedMessage(
+  quotes: readonly ChatQuote[],
+  text: string,
+  items: readonly ChatItemReply[] = [],
+): string {
+  const answered = items
+    .filter(hasItemAnswer)
+    .flatMap((item) => [quoteBlock(item.quote), item.answer]);
+  return [...quotes.map(quoteBlock), ...answered, text.trim()].filter(Boolean).join("\n\n");
+}
+
+/** The text a message row shows under its quote cards: its own words, as written. */
+export function shownMessageText(content: string): string {
+  return parseQuotedMessage(stripNexusAttachmentBlock(content)).body;
+}
+
+// Harness names that do not prove an agent: a person, or no known member.
+const UNPROVED_HARNESS = new Set(["human", "other"]);
+
+/**
+ * Whether a row may offer answers to its list items, and the bus message id
+ * they would quote. Only what is proved: a whole Nexus post in a channel or
+ * a DM (never a live session row, never one still streaming), written by a
+ * member who is an agent (a known harness, not a person and not an unknown
+ * name), and not the operator's own message.
+ */
+export function listItemAnswerProof(row: {
+  role: string;
+  metadata?: Record<string, unknown>;
+  streaming?: boolean;
+}): { messageId: string } | null {
+  if (row.role !== "assistant" || row.streaming === true) return null;
+  const metadata = record(row.metadata);
+  if (!metadata || metadata.source !== "nexus") return null;
+  if ("projection" in metadata || "taskDiscussion" in metadata || "recordingEvidence" in metadata) return null;
+  const author = record(metadata.author);
+  const nexus = record(metadata.nexus);
+  if (!author || !nexus || author.kind !== "agent") return null;
+  const harness = text(author.harness);
+  if (!harness || UNPROVED_HARNESS.has(harness)) return null;
+  if (nexus.mode !== "thread" && nexus.mode !== "dm") return null;
+  const messageId = text(nexus.messageId);
+  return messageId ? { messageId } : null;
 }
 
 function parseAttribution(raw: string): Omit<ParsedChatQuote, "text"> {

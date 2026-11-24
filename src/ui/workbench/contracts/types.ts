@@ -571,6 +571,10 @@ export type ChatComposerContract = {
   focus?(): void;
   setDraft?(text: string): void;
   clearDraft?(): void;
+  /** Whether this composer's owner holds something it sends with an empty
+   * draft (answers to list items waiting in the chat bar). Asked when Send is
+   * drawn and again when it is pressed; never counted for a custom submit. */
+  hasPendingContent?(): boolean;
 };
 
 export type ChatLifecycleContract = {

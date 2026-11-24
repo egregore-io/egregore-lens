@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
@@ -13,7 +13,16 @@ import {
 } from "@/ui/features/chat/rows/ChatMessageItem";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { ChatMessageQuotes } from "@/ui/features/chat/quotes/ChatQuoteCards";
-import { parseQuotedMessage } from "@/ui/features/chat/quotes/chatQuotes";
+import {
+  listItemAnswerProof,
+  parseQuotedMessage,
+} from "@/ui/features/chat/quotes/chatQuotes";
+import {
+  ChatListItemRepliesContext,
+  LIST_ITEM_REPLY_COMPONENTS,
+  ListItemReplyBlock,
+  ListItemReplyScope,
+} from "@/ui/features/chat/quotes/ListItemReply";
 import { Identicon } from "./identicon";
 import { isLivePresence } from "./model";
 import { HarnessBadge, Presence } from "./shared";
@@ -71,6 +80,7 @@ export function ChannelMessageTurn({
   content,
   layoutWidth,
   metadata,
+  streaming,
   timestamp,
   role,
 }: SpecialChatRowRendererProps) {
@@ -82,7 +92,12 @@ export function ChannelMessageTurn({
   const { quotes, body: visibleContent } = parseQuotedMessage(
     stripNexusAttachmentBlock(content),
   );
-
+  // An agent's whole post in a channel or DM may offer a reply per list item,
+  // while this chat has a chat bar; anything unproved renders as before.
+  const listItemReplies = useContext(ChatListItemRepliesContext);
+  const replyProof = listItemReplies.enabled
+    ? listItemAnswerProof({ role, metadata, streaming })
+    : null;
   return (
     <div className="nx-channel-row-shell">
       <ChatMessageItem
@@ -112,10 +127,25 @@ export function ChannelMessageTurn({
         <ChatMessageQuotes quotes={quotes} />
         {visibleContent ? (
           <div className="markdown-body u-min-w-0 nxw-markdown">
-            <AssistantMarkdown
-              content={visibleContent}
-              layoutWidth={layoutWidth}
-            />
+            {replyProof ? (
+              <ListItemReplyScope
+                messageId={replyProof.messageId}
+                original={content}
+                visible={visibleContent}
+              >
+                <AssistantMarkdown
+                  BlockComponent={ListItemReplyBlock}
+                  components={LIST_ITEM_REPLY_COMPONENTS}
+                  content={visibleContent}
+                  layoutWidth={layoutWidth}
+                />
+              </ListItemReplyScope>
+            ) : (
+              <AssistantMarkdown
+                content={visibleContent}
+                layoutWidth={layoutWidth}
+              />
+            )}
           </div>
         ) : null}
         <NexusAttachmentCards attachments={attachmentRefs} />

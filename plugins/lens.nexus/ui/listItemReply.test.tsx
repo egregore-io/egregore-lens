@@ -54,11 +54,22 @@ async function harness(options: {
   post?: (args: Record<string, unknown>) => Promise<unknown>;
 } = {}) {
   const threads = options.threads ?? { Nexus: [entry("m_7c41d2e9", "trisha", AT, LIST)] };
+  // History is answered once the roster is: an author is proved an agent only
+  // by the roster, as in the app, where the rail has loaded it first.
+  let rosterServed!: () => void;
+  const roster = new Promise<void>((resolve) => {
+    rosterServed = resolve;
+  });
+  const afterRoster = async () => {
+    await roster;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status":
         return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://gateway" };
       case "members":
+        setTimeout(rosterServed, 0);
         return {
           members: [
             { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", presence: "online" },
@@ -70,10 +81,12 @@ async function harness(options: {
           threads: Object.keys(threads).map((name) => ({ name, members: ["Earl Tan", "trisha", "faye"], lastAt: AT })),
         };
       case "thread_history":
+        await afterRoster();
         return { entries: threads[String(args?.name)] ?? [] };
       case "thread_metadata":
         return { metadata: {} };
       case "dm_history":
+        await afterRoster();
         return { entries: options.dms?.[String(args?.name)] ?? [] };
       case "post":
       case "dm":
@@ -110,8 +123,8 @@ function sent(invoke: ReturnType<typeof vi.fn>, verb: "post" | "dm") {
 }
 
 async function rowWith(text: string, scope: ReturnType<typeof within> | typeof screen = screen): Promise<HTMLElement> {
-  const words = await scope.findByText(text);
-  const row = words.closest<HTMLElement>("[data-chat-row-id]");
+  const words: HTMLElement = await scope.findByText(text);
+  const row = words.closest("[data-chat-row-id]") as HTMLElement | null;
   if (!row) throw new Error(`no transcript row holds ${text}`);
   return row;
 }
@@ -332,7 +345,8 @@ describe("answering an agent's list item by item", () => {
     await screen.findByRole("region", { name: "Pinned interactive elements" });
     expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
     view.unmount();
-    render(<Surface params={{ mode: "dm", target: "trisha", viewAs: "hugo" }} active updateParams={() => {}} />);
+    // An agent-viewpoint DM (`me`) has no chat bar.
+    render(<Surface params={{ mode: "dm", target: "trisha", me: "hugo" }} active updateParams={() => {}} />);
     await screen.findByText("Three options for the build:");
     await waitFor(() => expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0));
     expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
@@ -340,6 +354,11 @@ describe("answering an agent's list item by item", () => {
 
   it("answers a DM post the same way, sent as that DM", async () => {
     const { Surface, invoke } = await harness({ dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] } });
+    // A thread pane loads the roster, as the rail does in the app; a DM pane
+    // alone does not, and an author the roster has not named is not proved.
+    const rail = render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await itemButtons(await rowWith("Three options for the build:"));
+    rail.unmount();
     render(<Surface params={{ mode: "dm", target: "trisha" }} active updateParams={() => {}} />);
     const [, second] = await itemButtons(await rowWith("Three options for the build:"));
     fireEvent.click(second!);

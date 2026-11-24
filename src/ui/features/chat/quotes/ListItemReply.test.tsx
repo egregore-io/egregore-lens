@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The reply button on list items, through the real Markdown renderer
-// (AssistantMarkdown, Streamdown, its block split and the path linker): which
-// items get one, and exactly which source lines and text each item names.
+// (AssistantMarkdown, Streamdown, its section split and the path linker):
+// which items get one, and exactly which source lines and text each names.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
@@ -123,14 +123,26 @@ describe("list item reply buttons", () => {
     expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
   });
 
-  it("draws the list exactly as the plain renderer does when replies are off", async () => {
-    const plain = render(<div data-testid="plain"><AssistantMarkdown content={BODY} /></div>);
-    await waitFor(() => expect(plain.getByTestId("plain").querySelectorAll("li").length).toBeGreaterThan(0));
-    const expected = plain.getByTestId("plain").innerHTML;
+  it("draws the list as the plain renderer does when replies are off, but for its unstyled Tailwind names", async () => {
+    const plain = render(<div className="markdown-body" data-testid="body"><AssistantMarkdown content={BODY} /></div>);
+    await waitFor(() => expect(plain.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0));
+    const expected = plain.getByTestId("body").cloneNode(true) as HTMLElement;
     plain.unmount();
+    // The renderer's own utility names on a list item (read off a plain item)
+    // have no stylesheet in Lens (app/styles/markdown-and-transcript.css);
+    // nothing else may differ.
+    const plainItem = [...expected.querySelectorAll("li")].find((item) => item.textContent === "same")!;
+    const rendererOwn = [...plainItem.classList];
+    expect(rendererOwn.length).toBeGreaterThan(0);
+    for (const item of expected.querySelectorAll("li")) {
+      item.classList.remove(...rendererOwn);
+      if (item.classList.length === 0) item.removeAttribute("class");
+    }
     mount({ enabled: false });
     await waitFor(() => expect(screen.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0));
-    expect(screen.getByTestId("body").innerHTML).toBe(expected);
+    const drawn = screen.getByTestId("body");
+    expect(drawn.querySelector("li.task-list-item")?.getAttribute("data-streamdown")).toBe("list-item");
+    expect(drawn.isEqualNode(expected)).toBe(true);
   });
 
   it("marks an item whose reply is already waiting, and still lets it be reached", async () => {

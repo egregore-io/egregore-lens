@@ -56,9 +56,12 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
-  // Fenced to the visit it started on (Bob 2026-11-24): after every await,
-  // nothing more (a profile write, a session, a message) is sent once Lens
-  // switched runtime. This is a fence, not end-to-end plan isolation.
+  // Fenced to the visit it started on (Bob 2026-11-24): after EVERY await,
+  // here and inside its helpers (the profile read, the session creation, a
+  // refused send and its fallback, the result, the messages), nothing more is
+  // sent or read once Lens switched runtime. The prompt carries no board
+  // columns (the column enrichment is omitted). This is a fence, not planner
+  // isolation: the general assistant lifecycle is the hardening story.
   const visit = currentActionItemsVisit();
   const onVisit = () => {
     if (currentActionItemsVisit() !== visit) throw new Error("Lens switched runtime during the capture; nothing more was sent.");
@@ -69,8 +72,8 @@ export async function createActionPatchesWithAssistant({
   let started: { task_id: string; session_id: string };
   try {
     started = assistantSessionId
-      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt)
-      : await startActionBoardAssistantSession(profileId, prompt);
+      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt, onVisit)
+      : await startActionBoardAssistantSession(profileId, prompt, onVisit);
   } catch (error) {
     if (!isBackendBridgeError(error)) throw error;
     return createLocalActionBoardAssistantResult({
@@ -86,6 +89,7 @@ export async function createActionPatchesWithAssistant({
     started.task_id,
     started.session_id,
   );
+  onVisit();
   if (completed.status !== "ok" || !completed.message?.content) {
     throw new Error(
       completed.error || "Action Board assistant did not return a response.",
@@ -101,6 +105,7 @@ export async function createActionPatchesWithAssistant({
   const messages = await getMessages(started.session_id).catch(
     () => [] as RestoredMessage[],
   );
+  onVisit();
   return { actions: patches, messages, sessionId: started.session_id };
 }
 
@@ -169,17 +174,21 @@ function isBackendBridgeError(error: unknown) {
 async function sendActionBoardAssistantMessage(
   sessionId: string,
   prompt: string,
+  onVisit: () => void = () => undefined,
 ): Promise<{ task_id: string; session_id: string }> {
   try {
     const started = await sendMessage(prompt, "call", sessionId);
     return { task_id: started.task_id, session_id: sessionId };
   } catch (error) {
+    // A refusal that answers after Lens switched runtime starts nothing on the new one.
+    onVisit();
     console.warn(
       "Could not continue Action Board assistant session; starting a new one.",
       error,
     );
-    const profileId = await ensureActionBoardAssistantProfile();
-    return startActionBoardAssistantSession(profileId, prompt);
+    const profileId = await ensureActionBoardAssistantProfile(onVisit);
+    onVisit();
+    return startActionBoardAssistantSession(profileId, prompt, onVisit);
   }
 }
 
@@ -215,8 +224,11 @@ async function ensureActionBoardAssistantProfile(onVisit: () => void = () => und
 async function startActionBoardAssistantSession(
   profileId: string,
   prompt: string,
+  onVisit: () => void = () => undefined,
 ): Promise<{ task_id: string; session_id: string }> {
   const init = await newSession("", [], undefined, undefined, undefined, profileId, false);
+  // The session answered: the prompt is sent only on the visit that asked for it.
+  onVisit();
   const sessionId = init.session_id;
   if (!sessionId) {
     throw new Error("Action Board assistant session was not created.");
@@ -328,7 +340,7 @@ Rules:
 - Use executionMode "run_in_background" for agent-owned work, "manual" for human/unassigned work, and "assist_in_chat" only when the user asks for help drafting/planning.
 - Dates must be ISO yyyy-mm-dd when present. Leave unknown dates empty.
 - Match projects by the provided project names when possible.
-- A status must be one of that board's column ids; never invent one. Leave it empty when unsure.
+- Leave status empty: the board puts a new ticket in its own start column.
 
 Payload schema:
 \`\`\`json
@@ -339,7 +351,7 @@ Payload schema:
       "description": "optional detail",
       "owner": "unassigned | human | agent | mixed",
       "executionMode": "manual | assist_in_chat | run_in_background",
-      "status": "a column id of the item's board (see projects[].columns; boardColumns for no project), or empty for the board's start column",
+      "status": "",
       "priority": "urgent | high | medium | low | none",
       "source": "lens | linear",
       "project": "",
@@ -379,9 +391,7 @@ function buildActionBoardAssistantPrompt({
       projects: projects.map((project) => ({
         id: project.id,
         name: project.name,
-        columns: boardColumnsForPrompt(project.id),
       })),
-      boardColumns: boardColumnsForPrompt(""),
     },
     null,
     2,
@@ -397,11 +407,6 @@ export function parseAssistantJsonActions(
   return rawActions
     .map((raw) => normalizeAssistantActionPatch(raw, projects))
     .filter((patch) => Boolean(patch.title?.trim()));
-}
-
-/** A board's columns as the assistant reads them: id, name and what it means. */
-function boardColumnsForPrompt(scope: string) {
-  return columnsFor(scope).columns.map((column) => ({ id: column.id, name: column.name, kind: column.kind }));
 }
 
 /**

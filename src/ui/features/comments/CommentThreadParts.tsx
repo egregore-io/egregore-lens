@@ -958,6 +958,35 @@ export function CommentMembershipChecklist({
   );
 }
 
+/** On a thread with no recipient yet: the explicit, durable "Add <name> to thread" actions (they send nothing). */
+export function CommentAddToThread({ targets, busy, onAdd }: {
+  targets: readonly CommentDeliveryTarget[];
+  busy: boolean;
+  onAdd: (target: CommentDeliveryTarget) => void;
+}) {
+  if (!targets.length) return null;
+  return (
+    <div className="lens-comments-target-list" role="group" aria-label="Add to thread">
+      {targets.map((target) => (
+        <Button
+          key={target.linkId}
+          variant="ghost"
+          size="xs"
+          className="lens-comments-target-add"
+          aria-label={`Add ${target.label} to thread`}
+          title={joinsThreadText(target.label)}
+          disabled={busy}
+          onClick={() => onAdd(target)}
+        >
+          <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
+          <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+          <span>{target.label}</span>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 /** The recipient control's face: who it goes to (avatars, the first name, +N), or Save only. */
 export function CommentRecipientsFace({ targets }: { targets: readonly CommentDeliveryTarget[] | undefined }) {
   if (targets === undefined) return <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />;

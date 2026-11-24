@@ -32,6 +32,7 @@ import {
   CommentComposer,
   CommentDeliveryNote,
   CommentKeptDraft,
+  CommentAddToThread,
   CommentMembershipChecklist,
   CommentMarksProvider,
   CommentNoticeLine,
@@ -454,12 +455,22 @@ function CommentThreadsPanel({
                 }}
               />
             ) : (
-              <CommentTargetChecklist
-                targets={targets}
-                projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
-                value={pickerValueFor(key, chosen)}
-                onChange={choose}
-              />
+              <>
+                <CommentTargetChecklist
+                  targets={targets}
+                  projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
+                  value={pickerValueFor(key, chosen)}
+                  onChange={choose}
+                />
+                {/* A thread with no recipient: adding someone is also its own explicit action. */}
+                {entry ? (
+                  <CommentAddToThread
+                    targets={targets}
+                    busy={!entry.membershipKnown}
+                    onAdd={(target) => addToThread(entry, target)}
+                  />
+                ) : null}
+              </>
             )}
           </PopoverContent>
         </Popover>

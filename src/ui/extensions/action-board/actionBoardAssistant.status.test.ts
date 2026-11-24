@@ -22,13 +22,13 @@ beforeEach(() => {
 });
 
 describe("assistant statuses", () => {
-  it("keeps a column the board has and starts a missing one in the board's start column", () => {
+  it("keeps a column the board has; a missing status stays absent (the store applies the project's start column)", () => {
     const [qa, missing] = parseAssistantJsonActions(reply([
       { title: "Check it", egregoreProjectId: "p1", status: "col_qa" },
       { title: "Later", egregoreProjectId: "p1" },
     ]), projects);
     expect(qa.status).toBe("col_qa");
-    expect(missing.status).toBe("backlog");
+    expect(missing.status).toBeUndefined();
   });
 
   it("an explicit status the board does not have is reported, not turned into the start column", () => {

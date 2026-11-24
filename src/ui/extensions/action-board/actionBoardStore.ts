@@ -412,6 +412,26 @@ export async function updateActionBoardItem(
 }
 
 /** Persist a whole board item through the store writer (see updateActionBoardItem). */
+/**
+ * Create one item through the store's create door and cache what the store
+ * answered (its served status, its alias). A refusal (an unknown column, an
+ * existing id) rejects with the store's error and caches nothing.
+ */
+export async function createActionBoardItem(item: PersistedActionItem): Promise<PersistedActionItem> {
+  beginPersist();
+  try {
+    const created = await createActionItem(item);
+    try {
+      applyPersistedItem(created);
+    } catch (error) {
+      console.warn("Action Board could not cache a created item.", error);
+    }
+    return created;
+  } finally {
+    endPersist();
+  }
+}
+
 export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionItem> {
   return updateActionBoardItem(item.id, toPersistedActionItem(item));
 }

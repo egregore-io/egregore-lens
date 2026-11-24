@@ -217,8 +217,12 @@ nothing enumerates other projects' columns for them.
   - A ticket whose column is unknown (not read, or unreadable) is shown
     "Unplaced", never as a built-in. A project board whose columns are
     unavailable says so and offers no administration.
-  - Reads and writes are fenced: a write's answer wins over every read issued
-    before it resolved.
+  - Operations are numbered when sent: an answer never replaces a later
+    operation's answer, and a read issued while a write was in flight is
+    dropped (it may predate that commit). A refused write changes nothing.
+  - A failed refresh keeps the same runtime's last answer for display but
+    takes its authority (state `unavailable`: no administration). A runtime
+    without a columns door shows nothing of a former runtime.
   - Every consumer reads the scopes it shows: boards, lists, the filters, the
     rail counts and the assistant (all the project scopes). Retained scopes
     are re-read on each Action Board change through the store's one listener.
@@ -240,10 +244,14 @@ nothing enumerates other projects' columns for them.
   Reopen go to its first done column and its start column. Rings and dots
   draw the column's kind. Counts read kinds: open or done, progress, the
   rail, the widget, the Projects dashboard and the concierge digest.
-- **The assistant** is given each project's columns (id, name, kind). It may
-  set only an existing column of the item's board. A missing status starts
-  in the board's start column; an explicit status a read board does not have
-  is reported and nothing is created (never quietly the start column).
+- **The assistant** is given each project's columns (id, name, kind). Its
+  tickets go through the store's create door one by one:
+  - an absent status is sent absent, so the store applies the project's own
+    start column;
+  - an explicit status is sent exactly as written (no alias is guessed), and
+    one that a read board lacks is reported before sending;
+  - a refusal leaves no ticket, keeps the capture open and shows the store's
+    message.
 
 ## Stories and subtasks
 

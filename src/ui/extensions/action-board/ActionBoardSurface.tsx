@@ -1,4 +1,5 @@
 import { columnsFor, isDone, isDropped, useActionColumnScopes } from "./actionBoardColumns";
+import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
@@ -19,12 +20,11 @@ import {
   type ProjectMeta,
   type RestoredMessage,
 } from "@/ui/extensions/host";
-import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
+import { createActionPatchesWithAssistant, createAssistantItems } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
   countedItems,
   actionDisplayTitle,
-  filterActionItems,
   filterTitle,
   getActionBoardRouteState,
   normalizeActionItem,
@@ -48,6 +48,7 @@ import {
   hideActionBoardDetail,
   projectTabBoardScope,
   readActionBoardAssistantSessionId,
+  createActionBoardItem,
   saveActionBoardItem,
   updateActionBoardItem,
   usePersistentActionItems,
@@ -289,17 +290,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     void refreshAssistantHistory();
   }, [refreshAssistantHistory]);
 
-  const filteredItems = useMemo(
-    () =>
-      filterActionItems(items, {
-        filter,
-        routeProject,
-        routeProjectId,
-        search,
-        track: trackTab,
-      }),
-    [filter, items, routeProject, routeProjectId, search, trackTab],
-  );
+  // Filters that read kinds run again when the boards' columns land (C37).
+  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
 
   const selectAction = useCallback(
     (id: string) => {
@@ -397,27 +389,11 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         writeActionBoardAssistantSessionId(patches.sessionId);
         setAssistantSessionId(patches.sessionId);
         setAssistantMessages(patches.messages);
-        const now = Date.now();
-        let firstId = "";
-        setItems((current) => {
-          const created = patches.actions.map((patch, index): ActionItem => {
-            const id = `action-${now}-${index}`;
-            if (!firstId) firstId = id;
-            const source = patch.source ?? "lens";
-            return {
-              ...EMPTY_DRAFT,
-              ...patch,
-              ...projectDefaults,
-              id,
-              title: patch.title?.trim() || "",
-              source,
-              createdAt: now + index,
-              updatedAt: now + index,
-            };
-          });
-          return [...created, ...current];
-        });
-        if (firstId) openActionDetail(firstId);
+        // Through the store's create door, not an optimistic row: the store
+        // decides the status (an absent one is its project's start column) and
+        // a refusal leaves no ticket, keeps the capture open and says why.
+        const created = await createAssistantItems(patches.actions, projectDefaults, createActionBoardItem);
+        if (created[0]) openActionDetail(created[0].id);
         setCaptureMode("idle");
       } catch (error) {
         const message =
@@ -730,17 +706,8 @@ function ActionBoardControls({
     routeTrack,
     routeProjectId ? projectTracks(tracks, routeProjectId) : [],
   );
-  const filteredItems = useMemo(
-    () =>
-      filterActionItems(items, {
-        filter,
-        routeProject,
-        routeProjectId,
-        search,
-        track: trackTab,
-      }),
-    [filter, items, routeProject, routeProjectId, search, trackTab],
-  );
+  // Filters that read kinds run again when the boards' columns land (C37).
+  const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
 
   const setActionRoute = useCallback(
     (

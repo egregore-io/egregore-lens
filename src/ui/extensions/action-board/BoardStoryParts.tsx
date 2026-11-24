@@ -17,6 +17,12 @@ export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen =
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  // A filter that newly matches a subtask reveals it in an already-shown story (not only on mount).
+  const [revealedFor, setRevealedFor] = useState(defaultOpen);
+  if (defaultOpen !== revealedFor) {
+    setRevealedFor(defaultOpen);
+    if (defaultOpen) setOpen(true);
+  }
   const [adding, setAdding] = useState(false);
   const title = actionDisplayTitle(story);
   const progress = storyProgress(subtasks);

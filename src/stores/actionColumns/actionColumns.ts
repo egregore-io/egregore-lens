@@ -66,17 +66,22 @@ type ColumnsSource = Pick<
 >;
 
 type Entry = {
+  /** The last columns this source answered for the scope (kept for display while its authority lapses). */
   result: ActionColumnsResult | null;
+  /** loaded: `result` is current authority; pending: never read; unavailable: the last read failed. */
   state: ActionColumnsState;
-  /** Operations issued on this entry (reads and writes). */
+  /** Operations issued on this entry, numbered in order (reads and writes). */
   issued: number;
-  /** Answers of operations issued at or before this are stale. */
-  fence: number;
+  /** The number of the operation whose answer is shown; an older answer never replaces it. */
+  shown: number;
+  /** Writes sent and not answered: a read issued meanwhile may predate their commit. */
+  writing: number;
 };
 
 const bySource = new WeakMap<ColumnsSource, Map<string, Entry>>();
-// The source surfaces show: the one the most recent hook bound.
-let currentSource: ColumnsSource | null = null;
+// The source surfaces show. "none": a bound runtime has no columns door, so
+// nothing is authoritative and no former runtime's columns may show.
+let currentSource: ColumnsSource | "none" | null = null;
 const listeners = new Set<() => void>();
 let revision = 0;
 
@@ -93,58 +98,80 @@ function entryOf(source: ColumnsSource, scope: string): Entry {
   }
   let entry = scopes.get(scope);
   if (!entry) {
-    entry = { result: null, state: "pending", issued: 0, fence: 0 };
+    entry = { result: null, state: "pending", issued: 0, shown: 0, writing: 0 };
     scopes.set(scope, entry);
   }
   return entry;
 }
 
-function bind(source: ColumnsSource | null) {
-  // During render: never notify here (reads of the new source notify when they land).
-  if (source) currentSource = source;
-}
-
 function currentEntry(scope: string): Entry | null {
-  return currentSource ? bySource.get(currentSource)?.get(scope) ?? null : null;
+  return currentSource && currentSource !== "none" ? bySource.get(currentSource)?.get(scope) ?? null : null;
 }
 
 /** How authoritative a scope's columns are for the current source. */
 export function columnsState(scope: string): ActionColumnsState {
+  if (currentSource === "none") return "unavailable";
   return currentEntry(scope)?.state ?? "pending";
 }
 
-/** A scope's columns: as read, or the built-ins standing in until then (see `columnsState`). */
+/**
+ * A scope's columns: the current source's last answer, or the built-ins
+ * standing in (see `columnsState`). A retired source's answers never show.
+ */
 export function columnsFor(scope: string): ActionColumnsResult {
   return currentEntry(scope)?.result ?? builtInColumns(scope);
 }
 
-/** A read: shown only when nothing newer (a write's answer) was published since it was issued. */
+/** Show an answer of operation `ticket` unless a later operation's answer is already shown. */
+function publish(source: ColumnsSource, entry: Entry, ticket: number, result: ActionColumnsResult) {
+  if (ticket <= entry.shown) return;
+  entry.shown = ticket;
+  entry.result = result;
+  entry.state = "loaded";
+  if (source === currentSource) changed();
+}
+
+/**
+ * A read. Its answer shows unless a later operation's answer already does,
+ * and never when a write was in flight when it was issued (it may predate
+ * that commit). A failed read keeps the last answer for display but takes
+ * its authority away: the state is unavailable (no administration).
+ */
 function read(source: ColumnsSource, scope: string) {
   const entry = entryOf(source, scope);
   const ticket = ++entry.issued;
+  const duringWrite = entry.writing > 0;
   source.listColumns(scope).then(
     (result) => {
-      if (ticket <= entry.fence) return;
-      entry.fence = ticket;
-      entry.result = result;
-      entry.state = "loaded";
-      if (source === currentSource) changed();
+      if (duringWrite) return;
+      publish(source, entry, ticket, result);
     },
     () => {
-      if (ticket <= entry.fence || entry.result) return;
+      // An older failure never takes authority from a later answer already shown.
+      if (ticket < entry.shown) return;
       entry.state = "unavailable";
       if (source === currentSource) changed();
     },
   );
 }
 
-/** A write's answer is the committed state: it wins over every read issued before it resolved. */
-function written(source: ColumnsSource, scope: string, result: ActionColumnsResult) {
+/** A write: numbered when sent; its answer shows unless a later operation's answer already does. */
+function write(source: ColumnsSource, scope: string, pending: Promise<ActionColumnsResult>): Promise<ActionColumnsResult> {
   const entry = entryOf(source, scope);
-  entry.fence = entry.issued;
-  entry.result = result;
-  entry.state = "loaded";
-  if (source === currentSource) changed();
+  const ticket = ++entry.issued;
+  entry.writing += 1;
+  return pending.then(
+    (result) => {
+      entry.writing -= 1;
+      publish(source, entry, ticket, result);
+      return result;
+    },
+    (error: unknown) => {
+      // A refused write changes nothing that is shown.
+      entry.writing -= 1;
+      throw error;
+    },
+  );
 }
 
 export function itemScope(item: { egregoreProjectId?: string | null }): string {
@@ -219,8 +246,9 @@ const retained = new WeakMap<ColumnsSource, Map<string, number>>();
 
 /** Re-read every scope the current source's surfaces show (the Action Board store calls this on each change event). */
 export function refreshActionColumns(): void {
-  if (!currentSource) return;
-  for (const scope of retained.get(currentSource)?.keys() ?? []) read(currentSource, scope);
+  const source = currentSource;
+  if (!source || source === "none") return;
+  for (const scope of retained.get(source)?.keys() ?? []) read(source, scope);
 }
 
 function retain(source: ColumnsSource, scopes: readonly string[]): () => void {
@@ -246,8 +274,10 @@ function retain(source: ColumnsSource, scopes: readonly string[]): () => void {
 function useColumnsSource(enabled: boolean): ColumnsSource | null {
   const runtime = useLensRuntimeOptional();
   const source: ColumnsSource | null = enabled && runtime?.actionItems?.listColumns ? runtime.actionItems : null;
-  // Bound during render so the first paint already reads this source's entries.
-  bind(source);
+  // Bound during render (never notifying), so the first paint reads this
+  // source's entries. A runtime without a columns door retires the former
+  // source: nothing of it may show. No runtime at all binds nothing.
+  if (enabled && runtime) currentSource = source ?? "none";
   return source;
 }
 
@@ -287,22 +317,16 @@ export function useActionColumns(
 
   const admin = useMemo<ActionColumnsAdmin>(() => {
     if (!source) return { create: unavailable, update: unavailable, reorder: unavailable, remove: unavailable, setFallback: unavailable };
-    const write = (pending: Promise<ActionColumnsResult>) => {
-      entryOf(source, scope).issued += 1;
-      return pending.then((result) => {
-        written(source, scope, result);
-        return result;
-      });
-    };
     return {
-      create: (input) => write(source.createColumn(scope, input)),
-      update: (id, patch) => write(source.updateColumn(scope, id, patch)),
-      reorder: (ids) => write(source.reorderColumns(scope, ids)),
-      remove: (id, destinationId) => write(source.deleteColumn(scope, id, destinationId)),
-      setFallback: (id) => write(source.setColumnFallback(scope, id)),
+      create: (input) => write(source, scope, source.createColumn(scope, input)),
+      update: (id, patch) => write(source, scope, source.updateColumn(scope, id, patch)),
+      reorder: (ids) => write(source, scope, source.reorderColumns(scope, ids)),
+      remove: (id, destinationId) => write(source, scope, source.deleteColumn(scope, id, destinationId)),
+      setFallback: (id) => write(source, scope, source.setColumnFallback(scope, id)),
     };
   }, [source, scope]);
 
+  // Administration needs current authority: retained display data after a failed read is not enough.
   return { ...columnsFor(scope), admin, state: source ? columnsState(scope) : "unavailable" };
 }
 
@@ -317,12 +341,10 @@ export const __actionColumnsTest = {
   },
   /** Load a scope's columns as the current source (binds a fixed test source when none is bound). */
   publish(result: ActionColumnsResult) {
-    const source = currentSource ?? testSource;
+    const source = currentSource && currentSource !== "none" ? currentSource : testSource;
     currentSource = source;
     const entry = entryOf(source, result.project_scope);
-    entry.fence = ++entry.issued;
-    entry.result = result;
-    entry.state = "loaded";
+    publish(source, entry, ++entry.issued, result);
     changed();
   },
 };

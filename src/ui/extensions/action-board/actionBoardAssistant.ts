@@ -9,6 +9,7 @@ import {
   type ProjectMeta,
   type RestoredMessage,
   type TurnCompletePayload,
+  type PersistedActionItem,
 } from "@/ui/extensions/host";
 import {
   normalizeEnum,
@@ -19,6 +20,7 @@ import {
   parseJsonObjectFromText,
   toDateKey,
   type ActionFilter,
+  EMPTY_DRAFT,
   type DraftAction,
 } from "./actionBoardModel";
 import { columnsFor, columnsState } from "./actionBoardColumns";
@@ -391,15 +393,46 @@ function boardColumnsForPrompt(scope: string) {
 }
 
 /**
+ * The assistant's tickets through the store's create door, one by one: an
+ * absent status is sent empty (the store applies the project's own start
+ * column), an explicit one exactly as written (no alias guessed here). A
+ * refusal rejects with the store's own message; nothing refused is kept, and
+ * the caller keeps the capture open with that message.
+ */
+export async function createAssistantItems(
+  patches: Partial<DraftAction>[],
+  defaults: Partial<DraftAction>,
+  create: (item: PersistedActionItem) => Promise<PersistedActionItem>,
+  now = Date.now(),
+): Promise<PersistedActionItem[]> {
+  const created: PersistedActionItem[] = [];
+  for (const [index, patch] of patches.entries()) {
+    const item = {
+      ...EMPTY_DRAFT,
+      ...patch,
+      ...defaults,
+      id: `action-${now}-${index}`,
+      title: patch.title?.trim() || "",
+      source: patch.source ?? "lens",
+      createdAt: now + index,
+      updatedAt: now + index,
+    } as PersistedActionItem;
+    created.push(await create({ ...item, status: patch.status ?? "" }));
+  }
+  return created;
+}
+
+/**
  * The status the assistant set, checked against the item's board: a column
  * that board has is kept; none starts in the board's start column; an
  * explicit status the (read) board does not have is refused, never turned
  * into the start column. While the board is not read, an id is passed on
  * for the store to accept or refuse.
  */
-function assistantStatus(value: unknown, scope: string): string {
+function assistantStatus(value: unknown, scope: string): string | undefined {
   const board = columnsFor(scope || "");
-  if (value === undefined || value === null || value === "") return board.fallback_id;
+  // Absent stays absent: the store applies the project's own start column.
+  if (value === undefined || value === null || value === "") return undefined;
   if (typeof value === "string" && board.columns.some((column) => column.id === value)) return value;
   if (typeof value === "string" && columnsState(scope || "") !== "loaded") return value;
   throw new Error(
@@ -451,7 +484,9 @@ function normalizeAssistantActionPatch(
     project: project?.name ?? projectName,
     egregoreProjectId: project?.id ?? projectId,
     // Only a column of the item's own board; anything else starts where new tickets start.
-    status: assistantStatus(record.status, project?.id ?? projectId),
+    ...(assistantStatus(record.status, project?.id ?? projectId) === undefined
+      ? {}
+      : { status: assistantStatus(record.status, project?.id ?? projectId) }),
     assignee: normalizeAssignee(record.assignee),
     acceptance_criteria: readAssistantString(record.acceptance_criteria),
     origin: normalizeOrigin(record.origin),

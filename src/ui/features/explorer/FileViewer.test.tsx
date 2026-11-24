@@ -587,6 +587,24 @@ describe("FileViewer stale draft from another pane owner", () => {
   // Bob's sequence; assertions marked INVERTED replace his broken-outcome ones. One
   // SEQUENCE CHANGE: the old owner's "Edit on disk" no longer exists to click, so
   // the new owner presses "Edit file" instead.
+  it("the retired banner of a draft whose save is in flight offers Copy but not Discard until it settles",async()=>{
+    const file=fileResult("/repo/in-flight.ts");
+    let finish!:(error:Error)=>void;
+    const onSaveFile=vi.fn(()=>new Promise<WorkspaceFileReadResult>((_resolve,reject)=>{finish=reject;}));
+    const props={...baseProps,file,canEditFile:true,activePath:file.path,openPaths:[file.path],fileVisit:1,
+      onOpenFileEdit:vi.fn(async()=>({writer:"workspace" as const,path:file.path,grantId:"g",baseContents:file.contents,owner:"owner-A"})),onSaveFile};
+    const pane=render(<FileViewer {...props} fileEditOwner="owner-A"/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:0,insert:"in flight "},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2}/>);
+    expect((screen.getByRole("button",{name:"Discard kept text"}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button",{name:"Copy kept text"}) as HTMLButtonElement).disabled).toBe(false);
+    await act(async()=>finish(new Error("disk full")));
+    await waitFor(()=>expect((screen.getByRole("button",{name:"Discard kept text"}) as HTMLButtonElement).disabled).toBe(false));
+  });
   it("an old owner's unknown-native offer is retired; the new chat's Edit selects its own writer",async()=>{
     const file=fileResult("/repo/service.ts");
     const oldOpen=vi.fn(async()=>{throw Object.assign(new Error("unknown native"),{code:"native_unknown"})});

@@ -49,6 +49,70 @@ async function confirm(result: { current: { confirmSave: () => Promise<void> } }
 }
 
 describe("useFileEditing", () => {
+  it("r7 control: a pending save that fails after the owner changed keeps the text, and only then may it be discarded", async () => {
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions((f) => facts.push(f));
+    let fail!: (error: Error) => void;
+    const saveFile = vi.fn(() => new Promise<WorkspaceFileReadResult>((_resolve, reject) => { fail = reject; }));
+    const openEdit = vi.fn(async () => ({ ...workspaceBinding(file), owner: "p1" }));
+    const view = renderHook(({ owner, visit }) => useFileEditing({ canEdit: true, file, owner, visit, openEdit, saveFile }), {
+      initialProps: { owner: "p1", visit: 1 },
+    });
+    await begin(view.result);
+    act(() => view.result.current.requestSave("edited"));
+    let p!: Promise<void>;
+    act(() => { p = view.result.current.confirmSave(); });
+    view.rerender({ owner: "p2", visit: 2 });
+    expect(view.result.current.retiredDrafts.map((kept) => [kept.text, kept.pending])).toEqual([["edited", true]]);
+    act(() => view.result.current.discardRetired("current"));
+    // A new Edit cannot bypass the pending-save lock either.
+    await begin(view.result);
+    expect(openEdit).toHaveBeenCalledTimes(1);
+    await act(async () => { fail(new Error("disk full")); await p; });
+    expect(facts.map((f) => f.phase)).toEqual(["intent", "started", "failed"]);
+    expect(view.result.current.retiredDrafts.map((kept) => [kept.text, kept.pending])).toEqual([["edited", false]]);
+    act(() => view.result.current.discardRetired("current"));
+    expect(view.result.current.retiredDrafts).toEqual([]);
+    expect(facts.map((f) => f.phase)).toEqual(["intent", "started", "failed", "cancelled"]);
+    off();
+  });
+
+  it("r7 control: a pending save that succeeds after the owner changed leaves nothing to recover", async () => {
+    let done!: (v: WorkspaceFileReadResult) => void;
+    const saveFile = vi.fn(() => new Promise<WorkspaceFileReadResult>((resolve) => { done = resolve; }));
+    const openEdit = vi.fn(async () => ({ ...workspaceBinding(file), owner: "p1" }));
+    const view = renderHook(({ owner, visit }) => useFileEditing({ canEdit: true, file, owner, visit, openEdit, saveFile }), {
+      initialProps: { owner: "p1", visit: 1 },
+    });
+    await begin(view.result);
+    act(() => view.result.current.requestSave("edited"));
+    let p!: Promise<void>;
+    act(() => { p = view.result.current.confirmSave(); });
+    view.rerender({ owner: "p2", visit: 2 });
+    await act(async () => { done({ ...file, contents: "edited" }); await p; });
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(view.result.current.retiredDrafts).toEqual([]);
+    expect(view.result.current.hasPendingEdit).toBe(false);
+  });
+
+  it("review r7: a retired banner cannot cancel a write already dispatched", async () => {
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions(f => facts.push(f));
+    let done!: (v: WorkspaceFileReadResult) => void;
+    const saveFile = vi.fn(() => new Promise<WorkspaceFileReadResult>(r => { done = r; }));
+    const openEdit = vi.fn(async () => ({ ...workspaceBinding(file), owner: "p1" }));
+    const view = renderHook(({owner,visit}) => useFileEditing({canEdit:true,file,owner,visit,openEdit,saveFile}), {initialProps:{owner:"p1",visit:1}});
+    await begin(view.result);
+    act(() => view.result.current.requestSave("edited"));
+    let p!: Promise<void>;
+    act(() => { p = view.result.current.confirmSave(); });
+    view.rerender({owner:"p2",visit:2});
+    act(() => view.result.current.discardRetired("current"));
+    await act(async () => { done(file); await p; });
+    off();
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(facts.map(f=>f.phase)).toEqual(["intent","started","succeeded"]);
+  });
   it("previous r3: same-file revisit drops late inline failure",async()=>{
     let no!:(e:Error)=>void;
     const saveFile=()=>new Promise<WorkspaceFileReadResult>((_,r)=>{no=r;});

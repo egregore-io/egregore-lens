@@ -789,6 +789,19 @@ import lens.domains.projects.nerve_history as nh
 
 where, sub = pause_at.split(":", 1)
 
+if sub.startswith("_"):  # a named step of the door itself, such as _append_ledger
+    original = getattr(nh, sub)
+
+    def paused_step(*args, **kwargs):
+        if where == "before":
+            pause()
+        out = original(*args, **kwargs)
+        if where == "after":
+            pause()
+        return out
+
+    setattr(nh, sub, paused_step)
+
 
 class Pausing:
     def __init__(self, inner):
@@ -863,8 +876,10 @@ def start_paused_publisher(
 ) -> PausedPublisher:
     """A second Python process that saves a page and pauses at the named point.
 
-    mode "door" runs the real door; mode "dummy" only exercises the pause and
-    resume signals (the fixture's self-test).
+    pause_at is "before:<git step>", "after:<git step>", or the same around a
+    named step of the door ("before:_append_ledger"). mode "door" runs the
+    real door; mode "dummy" only exercises the pause and resume signals (the
+    fixture's self-test).
     """
     import sys
 

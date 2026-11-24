@@ -423,7 +423,7 @@ function DrilldownTab({
         ) : null}
         <ArtifactCards
           artifacts={drilldown.latest}
-          empty="No fresh artifacts."
+          empty={drilldown.latestEmpty ?? "No fresh artifacts."}
           inTray
         />
       </div>
@@ -451,7 +451,10 @@ function DrilldownTab({
               <ArtifactGroup key={group.id} group={group} />
             ))}
             {history.length === 0 ? (
-              <EmptyState className="lens-brief-empty" body="No earlier artifacts." />
+              <EmptyState
+                className="lens-brief-empty"
+                body={drilldown.earlierEmpty ?? "No earlier artifacts."}
+              />
             ) : null}
             {moreCount > 0 ? (
               <div className="lens-brief-more">
@@ -582,7 +585,10 @@ function MembersTab({
 
 function MemberRow({ member }: { member: SessionBriefMemberRow }) {
   return (
-    <div className="lens-brief-member" data-presence={member.presence}>
+    <div
+      className="lens-brief-member"
+      data-presence={member.presence ?? "unknown"}
+    >
       <SessionBriefAvatar avatar={{ kind: "identicon", seed: member.avatarSeed }} />
       <div className="lens-brief-member-main">
         <div className="lens-brief-member-top">

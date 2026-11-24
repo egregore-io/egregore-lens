@@ -399,9 +399,9 @@ describe("ThreadBrief component", () => {
     expect(screen.queryByText("0 msgs · 24h")).toBeNull();
 
     // Reconnect as a different principal re-fetches and does not reuse old cards while pending.
-    let answerNewPrincipal!: (rows: unknown[]) => void;
+    let answerNewPrincipal!: (rows: (typeof rowB)[]) => void;
     opts.threadHistory.mockImplementationOnce(
-      () => new Promise((resolve) => (answerNewPrincipal = resolve)),
+      () => new Promise<(typeof rowB)[]>((resolve) => (answerNewPrincipal = resolve)),
     );
     opts.snapshot = snapshot("https://a", {
       status: {

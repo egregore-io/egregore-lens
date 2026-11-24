@@ -43,7 +43,7 @@ export type SessionBriefMemberRow = {
   name: string;
   handle?: string;
   role?: string;
-  presence: "online" | "offline" | "idle" | "running";
+  presence?: "online" | "offline" | "idle" | "running" | "unknown";
   detail?: string;
   avatarSeed: string;
   openBrief?: () => void;
@@ -77,6 +77,8 @@ export type SessionBriefContract = {
     /** When the latest reply landed — the tray head's "40s ago" stamp. */
     latestAt?: number;
     latest: readonly SessionBriefArtifact[];
+    latestEmpty?: string;
+    earlierEmpty?: string;
     history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
     search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
   };

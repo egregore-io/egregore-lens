@@ -2385,15 +2385,26 @@ export class NexusUi {
   /** Open a THREAD's brief in the right rail — the ⓘ gesture for thread
    * lanes. Same inspector pattern as the agent brief: one shared kernel
    * renderer, thread-lane contract. */
-  openThreadBrief(target: string | undefined): void {
+  openThreadBrief(target: string | undefined, gatewayUrl?: string): void {
     if (!target) return;
+    const lane = this.lane;
+    const laneGateway =
+      lane?.mode === "thread" && lane.target === target && lane.gatewayUrl
+        ? lane.gatewayUrl
+        : undefined;
+    const resolvedGateway =
+      gatewayUrl ?? laneGateway ?? this.store.getSnapshot().status?.gatewayUrl ?? undefined;
+    const params = {
+      target,
+      ...(resolvedGateway ? { gatewayUrl: resolvedGateway } : {}),
+    };
     this.ctx.nav.openSurface(
       "nexus-thread-brief",
-      { target },
+      params,
       { title: `#${target}` },
     );
     window.dispatchEvent(
-      new CustomEvent("lens:nexus-thread-brief-params", { detail: { target } }),
+      new CustomEvent("lens:nexus-thread-brief-params", { detail: params }),
     );
   }
 

@@ -1035,7 +1035,15 @@
     color: var(--lens-text-primary);
   }
 
+  /* Renaming: the title holding the field shrinks with its column, and the
+     field fills it (never its natural width past the column's edge). */
+  .lens-board-kanban-col-title:has(> .lens-board-column-rename) {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+
   .lens-board-column-rename {
+    inline-size: 100%;
     min-width: 0;
     height: 1.5rem;
     font-size: var(--lens-text-xs);
@@ -1056,7 +1064,12 @@
 
   .lens-board-column-delete-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--lens-space-2);
+  }
+
+  .lens-board-column-delete-actions > button {
+    white-space: nowrap;
   }
 
   .lens-board-column-add {

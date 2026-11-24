@@ -404,7 +404,7 @@ export function KanbanBoard({
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
       columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
-      expandedId={admin.renaming} landed={drag.landed}
+      expandedId={admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
       {({ status, items: columnItems, column, label }) => (
         <>

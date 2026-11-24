@@ -351,6 +351,12 @@ export function ComposerInput({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter while an input method is composing commits the composition; it
+    // is the input method's, never a send (keyCode 229 where isComposing is
+    // not reported).
+    if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+      return;
+    }
     if (
       e.key === "Enter" &&
       e.shiftKey &&

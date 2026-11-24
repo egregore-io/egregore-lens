@@ -33,7 +33,7 @@ import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
-import { parseTaskDiscussion } from "./messageThread";
+import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import {
   NEXUS_RECORDING_EVIDENCE_KIND,
@@ -415,10 +415,14 @@ export function buildNexusChatContract(options: {
       options.surfaceRole ?? "main",
     );
     if (discussion) {
-      const { taskRef, threadRef } = discussion;
+      // A task's discussion and a decision's carry their own metadata key, so
+      // no reader of one ever takes a decision's ref for a task's.
+      const place = isDecisionDiscussion(discussion)
+        ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
+        : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
-        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef, sender: row.author } },
+        metadata: { ...message.metadata, ...place },
       };
       messages.push(projected);
       rows.push({ ...projected, kind: "message" });

@@ -701,6 +701,21 @@ this window.", "No agent is linked to this project yet."
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
   needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
   and to the exact list in `commentsBoundary.test.ts`.
+- Decision comments in the Nexus chat: a `message-thread` envelope of type
+  `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
+  glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no
+  commands shown). Its `D-<n>` button ("Open decision D-<n>, comment thread
+  TH-<m> in a side tab") opens the Action Board's `action-board-decision`
+  right-panel tab (`{decisionRef, threadRef}`, restorable): the decision read
+  by `projects.lookupRef`, its threads in the `discussion` presentation with
+  the requested thread expanded and a live composer, delivery from the
+  decision's own project; an unknown decision says "Decision D-<n> is
+  unavailable.", any other address "Decision discussion unavailable.". The
+  row carries `metadata.decisionDiscussion` (never `taskDiscussion`), is
+  quoted "in comment thread D-<n>/TH-<m>" and offers no list item replies.
+  A decision type with a task id, a task type with a decision id, another
+  type, an extra field or a malformed envelope stays plain text
+  (`decisionDiscussionTile.test.tsx`, `ActionBoardDecisionSurface.test.tsx`).
 - The door: bundled extensions reach the panel only through the extension
   host boundary module `src/ui/extensions/host.ts`, which re-exports by name
   `CommentThreads`, `TaskDiscussionSummaries`, `TaskDiscussionMark` and the public types `CommentThreadsProps`,
@@ -831,9 +846,8 @@ this window.", "No agent is linked to this project yet."
 ## Known limits
 
 - The decision Discuss is not mounted by any surface in this slice (the
-  Projects Decisions tab mounts it next); the Nexus chat tile does not yet
-  open a decision discussion from a `type: "decision"` envelope, which it
-  renders as ordinary text. Its running-app and real-agent checks are pending.
+  Projects Decisions tab mounts it next). Its running-app and real-agent
+  checks are pending.
 
 - The mounted thread, board marks and compact tile have jsdom coverage.
   The outgoing Nexus message was verified live before the command fields

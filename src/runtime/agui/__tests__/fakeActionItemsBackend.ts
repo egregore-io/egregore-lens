@@ -871,6 +871,17 @@ export function createFakeActionItemsBackend() {
           next_cursor: hasMore ? String(page[page.length - 1].number) : null,
         });
       }
+      case "projects.ref_lookup": {
+        // As refs.py, for the aliases this fake keeps: D-<n> and T-<n>.
+        const ref = typeof args.ref === "string" ? args.ref : "";
+        if (!/^(?:D|T)-[1-9]\d*$/.test(ref)) fail(command, "invalid reference: expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>");
+        const none = { task: null, track: null, thread: null, comment: null, decision: null };
+        const decision = [...decisions.values()].find((stored) => stored.ref === ref);
+        if (decision) return clone({ ...none, ref, kind: "decision", decision: decisionView(decision) });
+        const task = [...table.values()].find((item) => item.ref === ref);
+        if (task) return clone({ ...none, ref, kind: "task", task });
+        return fail(command, `reference not found: ${ref}`);
+      }
       default: {
         if (command.startsWith("comments.")) {
           const handled = await comments.handle(command, args);

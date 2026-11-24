@@ -180,7 +180,8 @@ export function listItemRowProof(row: {
   if (row.role !== "assistant" || row.streaming === true) return null;
   const metadata = record(row.metadata);
   if (!metadata || metadata.source !== "nexus") return null;
-  if ("projection" in metadata || "taskDiscussion" in metadata || "recordingEvidence" in metadata) return null;
+  if ("projection" in metadata || "taskDiscussion" in metadata || "decisionDiscussion" in metadata ||
+    "recordingEvidence" in metadata) return null;
   const author = record(metadata.author);
   const nexus = record(metadata.nexus);
   if (!author || !nexus || author.kind !== "agent") return null;
@@ -280,7 +281,7 @@ export function quoteFromRow(
   const metadata = record(row.metadata) ?? {};
   const author = record(metadata.author);
   const nexus = record(metadata.nexus);
-  const discussion = record(metadata.taskDiscussion);
+  const discussion = record(metadata.taskDiscussion) ?? record(metadata.decisionDiscussion);
   const human = row.role === "user";
   const name =
     text(author?.name) ??
@@ -290,11 +291,12 @@ export function quoteFromRow(
   const kind = text(author?.kind);
   const mode = text(nexus?.mode);
   const target = text(nexus?.target);
-  const taskRef = text(discussion?.taskRef);
+  // A task's T-<n> or a decision's D-<n>: either names its comment thread.
+  const subjectRef = text(discussion?.taskRef) ?? text(discussion?.decisionRef);
   const threadRef = text(discussion?.threadRef);
   const where: ChatQuotePlace | null =
-    taskRef && threadRef
-      ? { kind: "comment-thread", id: `${taskRef}/${threadRef}` }
+    subjectRef && threadRef
+      ? { kind: "comment-thread", id: `${subjectRef}/${threadRef}` }
       : mode === "thread" && target
         ? { kind: "channel", name: target }
         : mode === "dm" && target

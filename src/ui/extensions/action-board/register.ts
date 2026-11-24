@@ -7,6 +7,7 @@ import {
   ActionBoardTaskSurface,
 } from "./ActionBoardSurface";
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
+import { ActionBoardDecisionSurface } from "./ActionBoardDecisionSurface";
 import { ActionBoardRail } from "./ActionBoardRail";
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
 
@@ -60,6 +61,18 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     regionClaim: "shared",
     restorableParams: ["taskRef", "threadRef"],
     Render: ActionBoardTaskSurface,
+  });
+  // A decision's comment tile opens here: the decision by its D-<n>, at a thread.
+  host.surfaces.register({
+    id: "action-board-decision",
+    label: "Action Board decision",
+    description: "A decision and its comment threads.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    regionClaim: "shared",
+    restorableParams: ["decisionRef", "threadRef"],
+    Render: ActionBoardDecisionSurface,
   });
   host.surfaces.register({
     id: "action-board-detail",

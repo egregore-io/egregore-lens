@@ -47,7 +47,7 @@ major version. Additive optional fields stay in the type.
 
 | Type | Source | Payload | Drawn as | Since |
 |---|---|---|---|---|
-| `message-thread` | `action-board`, `file-reader` | `id` (`T-n/TH-m` or `TH-n`), `type` (`task`/`file`), `seq`, `content` (or text after the first line), `at` (file), `history`, `reply` (first message) | comment tile for tasks (`signalTile.tsx`) | C39/C40 |
+| `message-thread` | `action-board`, `file-reader` | `id` (`T-n/TH-m`, `D-n/TH-m` or `TH-n`), `type` (`task`/`decision`/`file`; each only with its own id form), `seq`, `content` (or text after the first line), `at` (file), `history`, `reply` (first message) | comment tile for tasks and decisions (`signalTile.tsx`); the ref opens the task's or the decision's Action Board side tab | C39/C40 |
 | `ask-user` | any | `id` (the set id, `[A-Za-z0-9_-]{1,64}`), plus exactly the `lens_ask_user` tool's arguments: `questions`, optional `mode`, `expires_in_seconds` | the ask-user card, as from the tool (`interactiveElements.ts`) | this note |
 
 `message-thread` moved onto the shared parser with its rules unchanged (its

@@ -32,6 +32,16 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 }));
 
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
+import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
+
+it("review: dashboard Mark done uses the project's done-kind column", async () => {
+  const result = builtInColumns("p1");
+  __actionColumnsTest.publish({...result, columns: result.columns.flatMap(c => c.id !== "done" ? [c] : [{...c, kind:"active" as const}, {...c, id:"shipped",name:"Shipped"}])});
+  storeMocks.update.mockResolvedValue(action({status:"shipped"}));
+  renderWidget([action({status:"todo"})]);
+  await act(async () => { fireEvent.click(screen.getByRole("checkbox", {name:'Mark "Ship docs" done'})); });
+  expect(storeMocks.update).toHaveBeenCalledWith("a1", {status:"shipped"});
+});
 
 afterEach(() => {
   cleanup();

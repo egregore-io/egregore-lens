@@ -111,7 +111,101 @@ describe("Bob session successor independent controls", () => {
 });
 
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
+it("review: a title composed on A cannot create in B when Enter follows the switch", async () => {
+  const createB = vi.fn(async (row: PersistedActionItem) => row);
+  render(<GlobalBoard initial={kanban} />);
+  await flush();
+  fireEvent.click(await screen.findByRole("button", { name: "Add subtask to Wire it" }));
+  const input = screen.getByRole("textbox", { name: "Subtask title" });
+  fireEvent.change(input, { target: { value: "only for A" } });
+  act(() => {
+    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), create: createB }, comments: domainCommentsRuntime() }));
+    fireEvent.keyDown(input, { key: "Enter" });
+  });
+  await flush();
+  expect(createB.mock.calls.map(([r]) => [r.title, r.parent_id])).toEqual([]);
+});
+it("review: a displayed A row cannot mark a same-id B ticket done before repaint", async () => {
+  const updateB = vi.fn(async (id: string) => item(id));
+  render(<GlobalBoard initial={{projectId: "p1", project: "Project One"}} />);
+  await flush();
+  const button = await screen.findByRole("button", { name: "Mark Wire it done" });
+  act(() => {
+    installLensRuntime(createTestRuntime({ actionItems: { ...domainActionItemsRuntime(), update: updateB }, comments: domainCommentsRuntime() }));
+    fireEvent.click(button);
+  });
+  await flush();
+  expect(updateB.mock.calls).toEqual([]);
+});
+it("independent: opening a child on A cannot submit its text in B", async () => {
+  const createB = vi.fn(async (row:any) => row);
+  const board = render(<GlobalBoard initial={kanban} />);
+  await flush();
+  fireEvent.click(await screen.findByRole("button",{name:"Add subtask to Wire it"}));
+  const input=screen.getByRole("textbox",{name:"Subtask title"});
+  fireEvent.change(input,{target:{value:"private A notes"}});
+  act(() => installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),create:createB},comments:domainCommentsRuntime()})));
+  board.rerender(<GlobalBoard initial={kanban}/>);
+  await flush();
+  const after = screen.queryByRole("textbox",{name:"Subtask title"});
+  if(after) fireEvent.keyDown(after,{key:"Enter"});
+  await flush();
+  expect(createB.mock.calls.map(([row])=>[row.title,row.parent_id])).toEqual([]);
+});
+it("independent: the real assistant planner does not cross the visit during profile lookup", async () => {
+  let answer!: (value: unknown) => void;
+  const getActive=vi.fn(()=>new Promise(r=>answer=r));
+  installLensRuntime(createTestRuntime({capabilities:{supportsAgentExecution:true} as any, profiles:{getActive} as any,actionItems:domainActionItemsRuntime()}));
+  const {createActionPatchesWithAssistant}= await vi.importActual<typeof import("@/ui/extensions/action-board/actionBoardAssistant")>("@/ui/extensions/action-board/actionBoardAssistant");
+  const pending=createActionPatchesWithAssistant({assistantMessages:[],assistantSessionId:null,filter:"all",projects:[],text:"private A capture"});
+  const saveBundle=vi.fn(async()=>({}));
+  const create=vi.fn(async()=>({session_id:"B"}));
+  const sendMessage=vi.fn(async()=>{throw new Error("stop after send")});
+  installLensRuntime(createTestRuntime({profiles:{saveBundle} as any,sessions:{create} as any,chat:{sendMessage} as any,actionItems:domainActionItemsRuntime()}));
+  answer({bundle:{provider:"A-only-provider"}});
+  await pending.catch(()=>{});
+  expect([saveBundle.mock.calls.length, create.mock.calls.length, sendMessage.mock.calls.length]).toEqual([0,0,0]);
+});
 const creates = () => backend.state.calls.filter((call) => call.command === "projects.action_item_create").map((call) => call.args.item as PersistedActionItem);
+it("independent: Projects outline reports a refused Mark done",async()=>{
+  const update=vi.fn(async()=>{throw new Error("rejected-outline-move")});
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update},projects:{list:domain.listProjects} as any,comments:domainCommentsRuntime()}));
+  render(<GlobalBoard initial={{view:"projects"}}/>);
+  await flush();
+  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  await flush();
+  expect(update).toHaveBeenCalled();
+  expect(screen.queryByText("rejected-outline-move")).not.toBeNull();
+});
+it("independent: delayed move cannot reinsert a subsequently deleted ticket on same visit", async () => {
+  const {deleteActionBoardItem} = await import("@/ui/extensions/action-board/actionBoardStore");
+  let answer!: (row:PersistedActionItem)=>void;
+  const update=vi.fn((id:string,patch:any)=>new Promise<PersistedActionItem>(r=>answer=r));
+  const remove=vi.fn(async (id:string) => {backend.table.delete(id);});
+  const ai={...domainActionItemsRuntime(),update,delete: remove,remove};
+  installLensRuntime(createTestRuntime({actionItems:ai as any,comments:domainCommentsRuntime()}));
+  render(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
+  await flush();
+  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  await act(async()=>{await deleteActionBoardItem("a1")});
+  expect(screen.queryByRole("button",{name:"Mark Wire it done"})).toBeNull();
+  await act(async()=>answer(item("a1",{title:"Wire it",status:"done"})));
+  await flush();
+  expect(screen.queryByRole("button",{name:"Reopen Wire it"})).toBeNull();
+});
+it("independent: A's delayed refusal is not displayed on B",async()=>{
+  let refuse!: (error:Error)=>void;
+  const update=vi.fn(()=>new Promise((r,j)=>refuse=j));
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update:update as any},comments:domainCommentsRuntime()}));
+  const board=render(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
+  await flush();
+  fireEvent.click(await screen.findByRole("button",{name:"Mark Wire it done"}));
+  act(()=>installLensRuntime(createTestRuntime({actionItems:domainActionItemsRuntime(),comments:domainCommentsRuntime()})));
+  board.rerender(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
+  await act(async()=>refuse(new Error("A-only-store-refusal")));
+  await flush();
+  expect(screen.queryByText("A-only-store-refusal")).toBeNull();
+});
 
 describe("subtasks: the visit's own create door, no phantom", () => {
   it("adds a subtask on the same visit under its story, shown once the store accepted it", async () => {

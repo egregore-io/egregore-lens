@@ -105,6 +105,27 @@ afterEach(async () => {
 });
 
 describe("an intent never outlives its visit", () => {
+  it("df7713: list Mark done never writes a stale rendered done id after the board has re-kinded", async () => {
+    const update=vi.fn(async (id:string,patch:Partial<PersistedActionItem>)=>item(id,patch));
+    install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
+    render(<GlobalBoard initial={list}/>);
+    await flush();
+    const button=await screen.findByRole("button",{name:"Mark Wire it done"});
+    act(()=>{__actionColumnsTest.publish(shippedBoard("p1"));fireEvent.click(button)});
+    await flush();
+    expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("done");
+  });
+  it("df7713: list Reopen uses the new fallback after a local fallback change", async () => {
+    backend.table.set("a1",item("a1",{title:"Wire it",ref:"T-1",status:"done"}));
+    const update=vi.fn(async(id:string,patch:Partial<PersistedActionItem>)=>item(id,patch));
+    install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
+    render(<GlobalBoard initial={list}/>);
+    await flush();
+    const button=await screen.findByRole("button",{name:"Reopen Wire it"});
+    act(()=>{__actionColumnsTest.publish({...builtInColumns("p1"),fallback_id:"backlog"});fireEvent.click(button)});
+    await flush();
+    expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("todo");
+  });
   it("A to B to A: a Mark done displayed on the first A visit writes nowhere", async () => {
     const updateA = vi.fn(async (id: string) => item(id, { status: "done" }));
     const a = install({ update: updateA });

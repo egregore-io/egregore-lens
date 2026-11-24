@@ -13,6 +13,7 @@ import type {
   ActionTrackUpdateInput,
 } from "@/runtime/types/projects";
 import {
+  BoardGestureRefused,
   createActionItem,
   currentActionItemsDoor,
   currentActionItemsVisit,
@@ -424,6 +425,17 @@ export function isBoardVisitCurrent(visit: BoardVisit | null): boolean {
   return visit !== null && currentBoardOwner() === visit.door && currentActionItemsVisit() === visit.generation;
 }
 
+/**
+ * The writer of a board gesture, acquired inside dispatchBoardGesture (which
+ * has just found the gesture's intent current): the current door, bound to
+ * the intent's visit, so the store sends and applies only on that visit.
+ */
+export function gestureVisit(intent: { visit: number }): BoardVisit {
+  const door = currentBoardOwner();
+  if (!door) throw new BoardGestureRefused("The Action Board is not available in this window.", false);
+  return { door, generation: intent.visit };
+}
+
 /** A reply that arrived after Lens switched runtime: committed there, never applied here. */
 export class OwnerRetiredError extends Error {
   constructor(readonly committed: PersistedActionItem | null) {
@@ -514,8 +526,8 @@ export async function createActionBoardItem(
   }
 }
 
-export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionItem> {
-  return updateActionBoardItem(item.id, toPersistedActionItem(item));
+export function saveActionBoardItem(item: ActionItem, visit?: BoardVisit): Promise<PersistedActionItem> {
+  return updateActionBoardItem(item.id, toPersistedActionItem(item), visit);
 }
 
 /**
@@ -528,11 +540,18 @@ export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionIt
 export async function deleteActionBoardItem(
   id: string,
   options: { delete_threads?: boolean } = {},
+  visit?: BoardVisit,
 ): Promise<void> {
-  const owner = currentBoardOwner();
+  // A delete bound to a visit is sent only from that visit, through its door.
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  const owner = visit?.door ?? currentBoardOwner();
   beginPersist();
   try {
-    await deleteActionItem(id, options);
+    if (visit) await visit.door.delete(id, options);
+    else await deleteActionItem(id, options);
+    // A committed delete supersedes every older write of the item: a late
+    // reply of an earlier move or edit never puts it back (its tombstone).
+    if (owner) ledger(writesApplied, owner).set(id, Number.POSITIVE_INFINITY);
     // Only the owner it was sent to, still current, drops it from the cache.
     if (currentBoardOwner() !== owner) return;
     try {

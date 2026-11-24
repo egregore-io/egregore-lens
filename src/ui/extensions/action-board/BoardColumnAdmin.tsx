@@ -27,7 +27,12 @@ import {
   COLUMN_COLOURS,
   COLUMN_KIND_LABEL,
   COLUMN_KINDS,
-  actionColumnsVisit,
+  boardIntentCurrent,
+  captureBoardIntent,
+  columnsState,
+  dispatchBoardGesture,
+  reportBoardGesture,
+  type BoardIntent,
   type ActionColumn,
   type ActionColumnKind,
   type ActionColumnsAdmin,
@@ -47,31 +52,56 @@ const COLOUR_LABEL: Record<(typeof COLUMN_COLOURS)[number], string> = {
 };
 
 export type ColumnAdminState = {
+  /** The project scope the board shows now. */
+  scope: string;
   renaming: string | null;
   deleting: string | null;
-  setRenaming(id: string | null): void;
-  setDeleting(id: string | null): void;
-  run(pending: Promise<unknown>): void;
+  /** The intent the open rename field or delete confirmation carries (from the control that opened it). */
+  renamingIntent: BoardIntent | null;
+  deletingIntent: BoardIntent | null;
+  setRenaming(id: string | null, intent?: BoardIntent | null): void;
+  setDeleting(id: string | null, intent?: BoardIntent | null): void;
+  /** An intent for a control displayed or opened now, on this scope. */
+  intent(columnId: string): BoardIntent;
+  /** Every column write goes through the one dispatch, with the intent it carries. */
+  run(intent: BoardIntent | null, write: () => Promise<unknown>): void;
 };
 
 /**
- * A column's open rename field or delete confirmation belongs to the visit
- * (runtime installation) it was opened on (board split (a), Bob 2026-11-24):
- * after a switch it is gone, never carried to the next runtime, even one with
- * the same project and column ids. Only a fresh one acts there.
+ * Column administration by intent (board feature successor, Bob 2026-11-24):
+ * a menu, a rename field, a delete confirmation or the add form carries the
+ * intent taken when it was OPENED (visit, project scope, column, columns
+ * authoritative). It shows only while that intent stands on the board shown
+ * (same visit, same scope, columns loaded), and every write goes through
+ * `dispatchBoardGesture`, which checks it again before the writer is taken.
+ * A confirmation opened on p1 never acts on p2; a lapsed authority refuses;
+ * a menu of a retired visit arms nothing on the next one.
  */
-export function useColumnAdminState(onError: (message: string | null) => void): ColumnAdminState {
-  const [renamingOn, setRenamingOn] = useState<{ id: string; visit: number } | null>(null);
-  const [deletingOn, setDeletingOn] = useState<{ id: string; visit: number } | null>(null);
-  const visit = actionColumnsVisit();
+export function useColumnAdminState(scope: string, onError: (message: string | null) => void): ColumnAdminState {
+  const [renamingOn, setRenamingOn] = useState<{ id: string; intent: BoardIntent } | null>(null);
+  const [deletingOn, setDeletingOn] = useState<{ id: string; intent: BoardIntent } | null>(null);
+  const loaded = columnsState(scope) === "loaded";
+  const stands = (entry: { intent: BoardIntent } | null) =>
+    Boolean(entry && loaded && boardIntentCurrent(entry.intent, scope));
+  const intent = (columnId: string) => captureBoardIntent(scope, columnId, true);
   return {
-    renaming: renamingOn?.visit === visit ? renamingOn.id : null,
-    deleting: deletingOn?.visit === visit ? deletingOn.id : null,
-    setRenaming: (id) => setRenamingOn(id === null ? null : { id, visit: actionColumnsVisit() }),
-    setDeleting: (id) => setDeletingOn(id === null ? null : { id, visit: actionColumnsVisit() }),
-    run(pending) {
+    scope,
+    renaming: stands(renamingOn) ? renamingOn!.id : null,
+    deleting: stands(deletingOn) ? deletingOn!.id : null,
+    renamingIntent: stands(renamingOn) ? renamingOn!.intent : null,
+    deletingIntent: stands(deletingOn) ? deletingOn!.intent : null,
+    setRenaming: (id, given) => setRenamingOn(id === null ? null : { id, intent: given ?? intent(id) }),
+    setDeleting: (id, given) => setDeletingOn(id === null ? null : { id, intent: given ?? intent(id) }),
+    intent,
+    run(given, write) {
       onError(null);
-      pending.catch((error: unknown) => onError(error instanceof Error ? error.message : String(error)));
+      if (!given) return;
+      reportBoardGesture(
+        given,
+        dispatchBoardGesture(given, write, { shownScope: scope }),
+        onError,
+        (error) => (error instanceof Error ? error.message : String(error)),
+      );
     },
   };
 }
@@ -86,6 +116,8 @@ export function ColumnRename({ column, admin, state }: {
   const settled = useRef(false);
   // Only a blur after the field had focus saves (the closing menu still holds focus when this mounts).
   const focused = useRef(false);
+  // The intent of the control that opened the field.
+  const opened = state.renamingIntent;
   useEffect(() => {
     const timer = window.setTimeout(() => {
       input.current?.focus();
@@ -98,7 +130,7 @@ export function ColumnRename({ column, admin, state }: {
     settled.current = true;
     state.setRenaming(null);
     const name = value.trim();
-    if (name && name !== column.name) state.run(admin.update(column.id, { name }));
+    if (name && name !== column.name) state.run(opened, () => admin.update(column.id, { name }));
   };
   return (
     <Input
@@ -132,17 +164,17 @@ export function ColumnMenu({ column, board, admin, state }: {
   const fallback = board.fallback_id === column.id;
   // Rename moves focus into the title field: the closing menu must not take it back.
   const renaming = useRef(false);
-  // Open only on the visit it was opened on: a switch closes it.
-  const [openOn, setOpenOn] = useState<number | null>(null);
-  const open = openOn === actionColumnsVisit();
+  // The menu carries the intent taken when it OPENED; it shows only while that stands.
+  const [openWith, setOpenWith] = useState<BoardIntent | null>(null);
+  const open = Boolean(openWith && boardIntentCurrent(openWith, state.scope));
   const move = (offset: number) => {
     const next = [...ids];
     const [moved] = next.splice(index, 1);
     next.splice(index + offset, 0, moved);
-    state.run(admin.reorder(next));
+    state.run(openWith, () => admin.reorder(next));
   };
   return (
-    <DropdownMenu open={open} onOpenChange={(next) => setOpenOn(next ? actionColumnsVisit() : null)}>
+    <DropdownMenu open={open} onOpenChange={(next) => setOpenWith(next ? state.intent(column.id) : null)}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="lens-board-column-menu" aria-label={`Column menu: ${column.name}`} title={`${column.name}: ${COLUMN_KIND_LABEL[column.kind]}`}>
             <MoreHorizontal aria-hidden="true" />
@@ -153,11 +185,11 @@ export function ColumnMenu({ column, board, admin, state }: {
           renaming.current = false;
           event.preventDefault();
         }}>
-          <DropdownMenuItem onSelect={() => { renaming.current = true; state.setRenaming(column.id); }}>Rename</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { renaming.current = true; state.setRenaming(column.id, openWith); }}>Rename</DropdownMenuItem>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Kind: {COLUMN_KIND_LABEL[column.kind]}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              <DropdownMenuRadioGroup value={column.kind} onValueChange={(kind) => state.run(admin.update(column.id, { kind: kind as ActionColumnKind }))}>
+              <DropdownMenuRadioGroup value={column.kind} onValueChange={(kind) => state.run(openWith, () => admin.update(column.id, { kind: kind as ActionColumnKind }))}>
                 {COLUMN_KINDS.map((kind) => (
                   <DropdownMenuRadioItem key={kind} value={kind} disabled={fallback && kind !== "not_started"}>
                     {COLUMN_KIND_LABEL[kind]}
@@ -168,7 +200,7 @@ export function ColumnMenu({ column, board, admin, state }: {
           </DropdownMenuSub>
           <DropdownMenuSeparator />
           <DropdownMenuLabel>Colour</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={column.colour} onValueChange={(colour) => state.run(admin.update(column.id, { colour }))}>
+          <DropdownMenuRadioGroup value={column.colour} onValueChange={(colour) => state.run(openWith, () => admin.update(column.id, { colour }))}>
             {COLUMN_COLOURS.map((colour) => (
               <DropdownMenuRadioItem key={colour || "none"} value={colour}>
                 <span className="lens-board-column-swatch" data-colour={colour || undefined} aria-hidden="true" />
@@ -180,7 +212,7 @@ export function ColumnMenu({ column, board, admin, state }: {
           <DropdownMenuItem disabled={index <= 0} onSelect={() => move(-1)}>Move left</DropdownMenuItem>
           <DropdownMenuItem disabled={index >= ids.length - 1} onSelect={() => move(1)}>Move right</DropdownMenuItem>
           {column.kind === "not_started" ? (
-            <DropdownMenuItem disabled={fallback} onSelect={() => state.run(admin.setFallback(column.id))}>
+            <DropdownMenuItem disabled={fallback} onSelect={() => state.run(openWith, () => admin.setFallback(column.id))}>
               {fallback ? "New tickets start here" : "Start new tickets here"}
             </DropdownMenuItem>
           ) : null}
@@ -188,7 +220,7 @@ export function ColumnMenu({ column, board, admin, state }: {
           <DropdownMenuItem
             disabled={fallback}
             title={fallback ? "New tickets start here: choose another start column first" : undefined}
-            onSelect={() => state.setDeleting(column.id)}
+            onSelect={() => state.setDeleting(column.id, openWith)}
           >
             Delete column
           </DropdownMenuItem>
@@ -217,8 +249,9 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
       </Select>
       <span className="lens-board-column-delete-actions">
         <Button size="sm" variant="destructive" disabled={!destination} onClick={() => {
+          const confirmed = state.deletingIntent;
           state.setDeleting(null);
-          state.run(admin.remove(column.id, destination));
+          state.run(confirmed, () => admin.remove(column.id, destination));
         }}>Delete</Button>
         <Button size="sm" variant="ghost" onClick={() => state.setDeleting(null)}>Cancel</Button>
       </span>
@@ -228,10 +261,10 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
 
 /** After a project board's last column: add one with a name and a kind. */
 export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: ColumnAdminState }) {
-  // The form belongs to the visit it was opened on: a switch closes it.
-  const [openOn, setOpenOn] = useState<number | null>(null);
-  const open = openOn === actionColumnsVisit();
-  const setOpen = (next: boolean) => setOpenOn(next ? actionColumnsVisit() : null);
+  // The form carries the intent taken when it OPENED; it shows only while that stands.
+  const [openWith, setOpenWith] = useState<BoardIntent | null>(null);
+  const open = Boolean(openWith && boardIntentCurrent(openWith, state.scope));
+  const setOpen = (next: boolean) => setOpenWith(next ? state.intent("") : null);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ActionColumnKind>("active");
   if (!open) {
@@ -247,7 +280,7 @@ export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: 
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    state.run(admin.create({ name: trimmed, kind }));
+    state.run(openWith, () => admin.create({ name: trimmed, kind }));
     setOpen(false);
     setName("");
   };

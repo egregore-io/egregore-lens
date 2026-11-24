@@ -7,12 +7,14 @@ import { ChevronRight, Plus } from "lucide-react";
 import { Input } from "@/ui/design/primitives";
 import { actionDisplayTitle, storyProgress, type ActionItem } from "./actionBoardModel";
 import { statusStage } from "./ActionBoardShared";
+import { boardIntentCurrent, captureBoardIntent, type BoardIntent } from "./actionBoardColumns";
 
 export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen = false }: {
   story: ActionItem;
   subtasks: readonly ActionItem[];
   onOpen?: (id: string) => void;
-  onCreate?: (title: string) => void;
+  /** Add a subtask with the intent taken when "Add subtask" OPENED (its visit, scope and story). */
+  onCreate?: (title: string, intent: BoardIntent) => void;
   /** Revealed from the start (a filter matched one of the subtasks). */
   defaultOpen?: boolean;
 }) {
@@ -23,7 +25,13 @@ export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen =
     setRevealedFor(defaultOpen);
     if (defaultOpen) setOpen(true);
   }
-  const [adding, setAdding] = useState(false);
+  // The field carries the intent taken when it OPENED: shown only while that
+  // visit is current, and its Enter submits with that intent (never another
+  // runtime's, even before a repaint).
+  const [addingWith, setAddingWith] = useState<BoardIntent | null>(null);
+  const adding = Boolean(addingWith && boardIntentCurrent(addingWith));
+  const setAdding = (next: boolean) =>
+    setAddingWith(next ? captureBoardIntent(story.egregoreProjectId || "", story.id) : null);
   const title = actionDisplayTitle(story);
   const progress = storyProgress(subtasks);
   if (!progress && !onCreate) return null;
@@ -31,8 +39,8 @@ export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen =
     if (event.key === "Escape") setAdding(false);
     if (event.key !== "Enter") return;
     const value = event.currentTarget.value.trim();
-    if (!value) return;
-    onCreate?.(value);
+    if (!value || !addingWith) return;
+    onCreate?.(value, addingWith);
     event.currentTarget.value = "";
     setAdding(false);
     setOpen(true);

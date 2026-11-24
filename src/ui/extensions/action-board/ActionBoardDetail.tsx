@@ -38,7 +38,7 @@ import {
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
-import { columnsFor } from "./actionBoardColumns";
+import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
 import { ActionStatusChip, CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
@@ -97,6 +97,8 @@ export type ActionDeleteState =
       phase: "confirm-threads";
       /** The task the user asked to delete, captured at the click. */
       taskId: string;
+      /** The delete's intent (visit, scope, task): the confirmation sends only on it. */
+      intent: BoardIntent;
       alias: string | null;
       count: number | null;
       busy: boolean;

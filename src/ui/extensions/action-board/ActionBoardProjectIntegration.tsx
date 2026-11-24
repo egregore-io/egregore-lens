@@ -1,4 +1,15 @@
-import { countedActionItems, isDone, isDropped, useActionColumns, useActionColumnsRevision } from "./actionBoardColumns";
+import {
+  BoardGestureRefused,
+  boardIntentCurrent,
+  captureBoardIntent,
+  countedActionItems,
+  dispatchBoardGesture,
+  isDone,
+  isDropped,
+  useActionColumns,
+  useActionColumnsRevision,
+  type BoardIntent,
+} from "./actionBoardColumns";
 import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import {
   useCallback,
@@ -152,9 +163,15 @@ export function ActionBoardProjectIntegrationView({
     [items, optimisticStages, projectId],
   );
 
+  // The panel as DISPLAYED: a card's chip or a drop carries this visit, its
+  // scope and its ticket, and the move goes through the one dispatch; its
+  // refusal is said only while that intent is current.
+  const shownVisit = captureBoardIntent("", "").visit;
   const move = (row: ActionItem, stage: ActionStatus) => {
+    const intent: BoardIntent = { visit: shownVisit, scope: row.egregoreProjectId || "", target: row.id, columns: false };
+    if (!boardIntentCurrent(intent)) return;
     setOptimisticStages((current) => new Map(current).set(row.id, stage));
-    void updateActionBoardItem(row.id, { status: stage }).then(
+    void dispatchBoardGesture(intent, () => updateActionBoardItem(row.id, { status: stage })).then(
       async () => {
         try {
           await onRefresh?.();
@@ -164,6 +181,7 @@ export function ActionBoardProjectIntegrationView({
       },
       (error) => {
         clearOptimisticStage(setOptimisticStages, row.id);
+        if (!boardIntentCurrent(intent) || (error instanceof BoardGestureRefused && error.silent)) return;
         surfaceUserActionError(error, {
           area: "projects.action-board",
           action: "move",

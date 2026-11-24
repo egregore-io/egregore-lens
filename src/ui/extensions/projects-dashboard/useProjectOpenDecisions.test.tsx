@@ -376,6 +376,71 @@ describe("useProjectOpenDecisions", () => {
       expect(stale.error).toBe("store busy");
     });
 
+    it("never shows one project's decided rows in another after a write settles late", async () => {
+      let release: (value: unknown) => void = () => undefined;
+      const rowFor = (id: string, projectId: string) => ({ ...decidedRow, id, project_id: projectId });
+      const w = writer({
+        answer: vi.fn(() => new Promise((resolve) => { release = resolve; })),
+        listDecided: vi.fn(async (scope: { projectId: string | null }) => page([rowFor(`d-${scope.projectId}`, scope.projectId!)])),
+      });
+      host.writer = w;
+      const source = scriptedSource((owner) => ({
+        owner, state: "current", openTotal: 1, readAt: 1,
+        decisions: [{ ...openRow, project_id: owner.scope.kind === "project" ? owner.scope.projectId : null }],
+      }));
+      register(source);
+      const view = render(<Probe scope={p1} />);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      const pending = seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" });
+      view.rerender(<Probe scope={p2} />);
+      const ids = () => {
+        const decided = seen.at(-1)!.decided;
+        return decided.state === "current" ? decided.decisions.map((row) => row.id) : decided.state;
+      };
+      await waitFor(() => expect(ids()).toEqual(["d-p2"]));
+      const refreshed = (source.refresh as ReturnType<typeof vi.fn>).mock.calls.length;
+      await act(async () => {
+        release({ status: "ok", decision: {} });
+        await pending;
+      });
+      await act(async () => { await Promise.resolve(); });
+      expect(ids()).toEqual(["d-p2"]);
+      const decidedCalls = w.listDecided.mock.calls as unknown as Array<[{ projectId: string | null }]>;
+      expect(decidedCalls.filter(([scope]) => scope.projectId === "p1")).toHaveLength(1);
+      expect((source.refresh as ReturnType<typeof vi.fn>).mock.calls.length).toBe(refreshed);
+    });
+
+    it("re-reads a failed decided list on Retry and offers its own retry", async () => {
+      const w = writer({ listDecided: vi.fn(async () => { throw new Error("store busy"); }) });
+      host.writer = w;
+      let failing = true;
+      const source = scriptedSource((owner) =>
+        failing ? { owner, state: "failed", error: "store busy" } : { owner, state: "current", decisions: [openRow], openTotal: 1, readAt: 2 },
+      );
+      register(source);
+      render(<Probe scope={p1} />);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("failed"));
+      expect(seen.at(-1)?.retryDecided).not.toBeNull();
+      w.listDecided.mockImplementation(async () => page([decidedRow]));
+      failing = false;
+      act(() => seen.at(-1)!.retry!());
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      expect(seen.at(-1)?.retryDecided).toBeNull();
+    });
+
+    it("reads and shows no decided list while the Action Board source is faulted or gone", async () => {
+      const w = writer();
+      host.writer = w;
+      const source = scriptedSource(() => { throw new Error("provider exploded"); });
+      register(source);
+      render(<Probe scope={p1} />);
+      await act(async () => { await Promise.resolve(); });
+      expect(seen.at(-1)?.view).toEqual({ state: "unavailable" });
+      expect(seen.at(-1)?.decided).toEqual({ state: "unavailable" });
+      expect(seen.at(-1)?.answer).toBeNull();
+      expect(w.listDecided).not.toHaveBeenCalled();
+    });
+
     it("refuses a decided page holding another project's row or an open row as unknown, never a shorter list", async () => {
       const w = writer({ listDecided: vi.fn(async () => page([decidedRow, { ...decidedRow, id: "dx", project_id: "p2" }])) });
       mounted(w);

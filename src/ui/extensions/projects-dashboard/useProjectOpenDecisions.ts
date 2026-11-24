@@ -43,6 +43,8 @@ export type ProjectOpenDecisions = Readonly<{
   reopen: ((decision: DecidedDecision) => Promise<DecisionWriteOutcome>) | null;
   /** The scope's decided decisions, newest first; unknown is never empty. */
   decided: DecidedView;
+  /** Only while the decided list is `failed` or `stale`: one more read of it. */
+  retryDecided: (() => void) | null;
 }>;
 
 const DECIDED_UNAVAILABLE: DecidedView = Object.freeze({ state: "unavailable" as const });
@@ -248,91 +250,95 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
 
   // --- Writes and the decided list ------------------------------------------
   //
-  // One generation per (writer, scope): a late answer of an older scope or
-  // runtime is dropped. The decided list is re-read after every write here
-  // and whenever the open list's source notifies (a change anywhere in the
-  // store), single-flight with one trailing read.
+  // One KEY per (writer, owner): the owner object is already one generation
+  // of registry entry, runtime and scope. The key exists only while the open
+  // list is usable (a writer, an owner, no provider fault); with no key there
+  // is no write, no decided read and no decided row. `activeKey` holds the
+  // key of the mounted, current render: a read or a write that settles after
+  // the scope, the runtime or the Action Board changed finds another key
+  // there and touches nothing. Decided state is stored WITH its key and shown
+  // only under that key, so one scope never shows another's rows.
   const writer = useDecisionWriter();
-  const [decided, setDecided] = useState<DecidedView>(DECIDED_LOADING);
-  const decidedRun = useRef<{ key: object; reading: boolean; again: boolean } | null>(null);
-  const decidedKey = useMemo(() => ({ writer, scopeKey }), [writer, scopeKey]);
+  const usable = writer !== null && owner !== null && !faultReason;
+  const key = useMemo(() => (usable ? Object.freeze({ writer, owner }) : null), [owner, usable, writer]);
+  const activeKey = useRef<object | null>(null);
+  const [decidedState, setDecidedState] = useState<{ key: object; view: DecidedView } | null>(null);
+  const decidedRuns = useRef(new WeakMap<object, { reading: boolean; again: boolean }>());
 
-  const readDecided = useCallback(() => {
-    if (!writer || scopeKey === null) return;
-    let run = decidedRun.current;
-    if (!run || run.key !== decidedKey) {
-      run = { key: decidedKey, reading: false, again: false };
-      decidedRun.current = run;
-    }
-    if (run.reading) {
-      run.again = true;
-      return;
-    }
-    const mine = run;
-    mine.reading = true;
-    void (async () => {
-      try {
-        do {
-          mine.again = false;
-          let next: DecidedView;
-          try {
-            const page = await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE);
-            next = admitDecidedDecisions(page, projectId);
-          } catch (error) {
-            next = Object.freeze({ state: "failed" as const, error: refusalWords(error) });
-          }
-          if (decidedRun.current !== mine) return;
-          setDecided((previous) =>
-            next.state === "failed" && previous.state === "current"
-              ? Object.freeze({ ...previous, state: "stale" as const, error: next.error })
-              : next.state === "failed" && previous.state === "stale"
-                ? Object.freeze({ ...previous, error: next.error })
-                : next,
-          );
-        } while (mine.again && decidedRun.current === mine);
-      } finally {
-        mine.reading = false;
+  const readDecided = useCallback(
+    (forKey: object | null) => {
+      if (!forKey || !writer || activeKey.current !== forKey) return;
+      let run = decidedRuns.current.get(forKey);
+      if (!run) {
+        run = { reading: false, again: false };
+        decidedRuns.current.set(forKey, run);
       }
-    })();
-  }, [decidedKey, projectId, scopeKey, writer]);
+      if (run.reading) {
+        run.again = true;
+        return;
+      }
+      const mine = run;
+      mine.reading = true;
+      void (async () => {
+        try {
+          do {
+            mine.again = false;
+            let next: DecidedView;
+            try {
+              next = admitDecidedDecisions(await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE), projectId);
+            } catch (error) {
+              next = Object.freeze({ state: "failed" as const, error: refusalWords(error) });
+            }
+            if (activeKey.current !== forKey) return;
+            setDecidedState((previous) => {
+              const last = previous && previous.key === forKey ? previous.view : null;
+              if (next.state === "failed" && last && (last.state === "current" || last.state === "stale")) {
+                // The last list read, marked: never empty, never current.
+                return { key: forKey, view: Object.freeze({ ...last, state: "stale" as const, error: next.error }) };
+              }
+              return { key: forKey, view: next };
+            });
+          } while (mine.again && activeKey.current === forKey);
+        } finally {
+          mine.reading = false;
+        }
+      })();
+    },
+    [projectId, writer],
+  );
 
   useEffect(() => {
-    decidedRun.current = null;
-    if (!writer || scopeKey === null) {
-      setDecided(DECIDED_UNAVAILABLE);
-      return;
-    }
-    setDecided(DECIDED_LOADING);
-    readDecided();
+    activeKey.current = key;
+    readDecided(key);
     return () => {
-      decidedRun.current = null;
+      if (activeKey.current === key) activeKey.current = null;
     };
-  }, [readDecided, scopeKey, writer]);
+  }, [key, readDecided]);
 
-  // The open list's source notified: something in the store changed.
+  // The open list was read again: something in the store may have changed.
   const openReadAt = view.state === "current" || view.state === "stale" ? view.readAt : 0;
-  const seenOpenRead = useRef(0);
+  const seenOpenRead = useRef<{ key: object | null; at: number }>({ key: null, at: 0 });
   useEffect(() => {
-    if (openReadAt === 0 || seenOpenRead.current === openReadAt) return;
-    const first = seenOpenRead.current === 0;
-    seenOpenRead.current = openReadAt;
-    if (!first) readDecided();
-  }, [openReadAt, readDecided]);
+    const seen = seenOpenRead.current;
+    if (seen.key === key && seen.at === openReadAt) return;
+    const sameKey = seen.key === key;
+    seenOpenRead.current = { key, at: openReadAt };
+    // The key's own effect made the first read; this is for later re-reads.
+    if (sameKey && openReadAt !== 0) readDecided(key);
+  }, [key, openReadAt, readDecided]);
 
-  const refreshOpen = useCallback(() => {
-    if (!owner || !capture || !captureIsCurrent(capture)) return;
-    try {
-      capture.source.refresh(owner);
-    } catch {
-      setFault({ owner, reason: "refresh threw" });
-    }
-  }, [capture, owner]);
+  const decided: DecidedView =
+    key === null ? DECIDED_UNAVAILABLE : decidedState && decidedState.key === key ? decidedState.view : DECIDED_LOADING;
 
   const write = useCallback(
     async (
+      forKey: object | null,
       ref: string,
       send: () => Promise<{ status: "ok" | "conflict" }>,
     ): Promise<DecisionWriteOutcome> => {
+      if (!forKey || activeKey.current !== forKey) {
+        return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
+      }
       let outcome: DecisionWriteOutcome;
       try {
         const result = await send();
@@ -343,17 +349,24 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
       } catch (error) {
         outcome = { ok: false, message: refusalWords(error) };
       }
-      // Success, conflict or refusal: show what the store holds now.
-      refreshOpen();
-      readDecided();
+      // Success, conflict or refusal: show what the store holds now, but only
+      // where the write was made. A scope left meanwhile reads its own lists.
+      if (activeKey.current === forKey && owner && capture && captureIsCurrent(capture)) {
+        try {
+          capture.source.refresh(owner);
+        } catch {
+          setFault({ owner, reason: "refresh threw" });
+        }
+        readDecided(forKey);
+      }
       return outcome;
     },
-    [readDecided, refreshOpen],
+    [capture, owner, readDecided],
   );
 
   const answer = useCallback(
     (decision: AdmittedDecision, given: DecisionAnswer) =>
-      write(decision.ref, () =>
+      write(key, decision.ref, () =>
         writer!.answer(
           decision.id,
           decision.revision,
@@ -362,22 +375,29 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
             : { via: "change", text: given.text },
         ),
       ),
-    [write, writer],
+    [key, write, writer],
   );
   const reopen = useCallback(
-    (decision: DecidedDecision) => write(decision.ref, () => writer!.reopen(decision.id, decision.revision)),
-    [write, writer],
+    (decision: DecidedDecision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    [key, write, writer],
   );
-  const canWrite = writer !== null && owner !== null && !faultReason;
+  const retryDecided = useCallback(() => readDecided(key), [key, readDecided]);
+  const retryBoth = useCallback(() => {
+    retry();
+    readDecided(key);
+  }, [key, readDecided, retry]);
+  const canWrite = key !== null;
+  const decidedNeedsRetry = decided.state === "failed" || decided.state === "stale";
 
   return useMemo(
     () => ({
       view,
-      retry: canRetry ? retry : null,
+      retry: canRetry ? retryBoth : null,
       answer: canWrite ? answer : null,
       reopen: canWrite ? reopen : null,
       decided,
+      retryDecided: decidedNeedsRetry ? retryDecided : null,
     }),
-    [answer, canRetry, canWrite, decided, reopen, retry, view],
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, reopen, retryBoth, retryDecided, view],
   );
 }

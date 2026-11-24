@@ -43,7 +43,7 @@ function panel(
   more: Partial<ProjectOpenDecisions> = {},
 ) {
   return render(
-    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, decided: NO_DECIDED, ...more }} />,
+    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, decided: NO_DECIDED, retryDecided: null, ...more }} />,
   );
 }
 

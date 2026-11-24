@@ -52,9 +52,12 @@ export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDeci
 
 /** The decisions already made in this scope, newest first, each with Reopen. */
 function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
-  const { decided, reopen } = decisions;
+  const { decided, reopen, retryDecided, view } = decisions;
   const headingId = `${baseId}-decided-heading`;
   if (decided.state === "unavailable") return null;
+  // One problem at a time: while the open list itself cannot be shown, its
+  // own message and Retry (which re-reads both lists) stand alone.
+  if (view.state !== "current" && view.state !== "stale") return null;
   if (decided.state === "current" && decided.total === 0) return null;
   const count =
     decided.state === "current" || decided.state === "stale"
@@ -80,12 +83,23 @@ function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; 
         <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
           <TriangleAlert aria-hidden="true" className="lens-projects-button-icon" />
           <span>Couldn't read the decided list. {decided.error}</span>
+          {retryDecided ? (
+            <Button variant="ghost" size="xs" onClick={retryDecided} aria-label="Retry reading the decided list">
+              <RotateCw aria-hidden="true" className="lens-projects-button-icon" />
+              Retry
+            </Button>
+          ) : null}
         </div>
       ) : (
         <>
           {decided.state === "stale" ? (
             <p className="lens-projects-decision-problem" role="alert">
-              Not current: {decided.error}
+              Not current: {decided.error}{" "}
+              {retryDecided ? (
+                <Button variant="ghost" size="xs" onClick={retryDecided} aria-label="Retry reading the decided list">
+                  Retry
+                </Button>
+              ) : null}
             </p>
           ) : null}
           <ul className="lens-projects-home-rows lens-projects-decisions" aria-label="Decided, newest first">

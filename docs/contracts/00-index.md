@@ -169,6 +169,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C40 explicit-choice successor 4 (Bob held 03d3eeec).
+  - **Exact link.** A registered member's first send and a pre-admission
+    Retry carry the link chosen at the click (id and identity); only a
+    frozen replay is a row alone. `comments.recipient_add` and a new
+    `comments.entry_admit` carry `expected_links`, checked in the store
+    transaction (`comment_link_changed`); a replaced link is never frozen.
+  - **Whole set.** Every pick and the thread's announced changes are
+    checked before each new registration and before admission.
+  - **Local generation.** A proof read crossed by any local membership
+    write is renewed; the lifetime event log is replaced by a bounded
+    per-send watch.
+
 - 2026-11-24 — C40 explicit-choice successor 3 (Bob held ea3cc787).
   - **Superseded reads.** A membership proof read started before any change
     other than the click's own registration proves nothing.

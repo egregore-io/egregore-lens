@@ -509,10 +509,17 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        own registration is told apart from anyone else's change; a read that
        fails proves nothing.
      - A proof read counts only if nothing changed the membership while it
-       was pending: no Add or Remove of this panel running, and no change
-       announced from anywhere except this click's own registration (the
-       added row the event names). A read started before such a change
-       proves nothing, whatever it returns.
+       was pending: no Add or Remove of this panel running; no membership
+       write of this panel started or settled across it (a per-thread LOCAL
+       generation, moved by every Add, Remove and send registration,
+       whether or not it succeeded or announced anything); and nothing
+       announced since the send began except its own registrations (the
+       added rows the events name). A read crossed only by a local write is
+       renewed, at most 3 reads in all; a read crossed by anyone else's
+       change proves nothing, whatever it returns.
+     - What a send has seen announced is kept only while it runs (at most
+       64 changes, then it proves nothing); nothing is logged for the
+       panel's lifetime.
      - These reads stop early; they are not the atomic check. The STORE
        makes it: `comments.recipient_add` and a NEW `comments.entry_admit`
        carry `expected_membership` (the proved active rows and, when read,
@@ -524,12 +531,31 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        nothing more is added or sent, no own add is undone, and the row says
        "Not sent: who this thread goes to changed before it was sent. Choose
        who it goes to again." (no Retry).
-   - **The picked link must still be linked.** Before any new registration
-     or admission, each picked link (its link id and identity) is checked
-     against the host's CURRENT roster, not the one at the click. Unlinked
-     since (say, while the comment's append was answering), nothing is added
-     or sent, the comment stays saved, and the row says "Not sent: <name> is
-     no longer linked to this project. Choose who it goes to again."
+   - **The picked link must still be linked, as picked.**
+     - Each pick is the exact runtime link chosen at the click: its link id
+       and identity. A registered member's first send of a comment (from
+       the composer or the saved row) and a Retry before admission carry
+       it with the row; a row alone is only a frozen admission's replay.
+     - Before EACH new registration and before admission, the WHOLE chosen
+       set (not just the next pick) is checked against the host's CURRENT
+       roster, and nothing may have been announced on the thread but the
+       send's own adds. One pick unlinked, or a membership change between
+       two registrations: nothing more is added or admitted; earlier own
+       adds stay.
+     - The STORE checks it too: every new `comments.recipient_add` and a
+       NEW `comments.entry_admit` carry `expected_links` (the whole chosen
+       set's link ids and identities). Inside the write transaction each
+       must still be the project's current link for its identity (a link
+       replaced by another for the same identity is not), and every row
+       added or admitted must have one; otherwise `comment_link_changed`:
+       nothing is added or admitted, and no other link is frozen in its
+       place. A row-only Retry carries no link, so the store replays its
+       frozen admission and refuses a new one. A frozen replay is not
+       refused.
+     - The comment stays saved and the row says "Not sent: <name> is no
+       longer linked to this project. Choose who it goes to again." (or,
+       for a refusal of a set, "an agent you chose was relinked or unlinked
+       since"), with no Retry, no send and no receipt.
    - **A send that never reached admission** (a failed add, a failed
      admission) has no frozen audience. Its Retry carries the ORIGINAL
      click's baseline and own rows. If the thread changed since (say,

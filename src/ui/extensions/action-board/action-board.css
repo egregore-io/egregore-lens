@@ -2472,6 +2472,15 @@
     overflow-y: auto;
   }
 
+  /* An open task is read whole: its list or board grows with it and the
+     dashboard page scrolls. Never a scroll box around one task. */
+  .lens-project-action-panel-open .lens-project-action-board,
+  .lens-project-action-panel-open .lens-board-columns-frame[data-overflow="true"] .lens-project-action-board,
+  .lens-project-action-panel-open .lens-project-action-cards[data-expanded-group] .lens-project-action-list {
+    max-block-size: none;
+    overflow-y: visible;
+  }
+
   .lens-project-action-more {
     justify-self: start;
     padding: var(--lens-space-1) var(--lens-space-2);
@@ -2645,6 +2654,108 @@
   .lens-project-action-column .lens-project-action-detail .lens-board-detail-aside {
     margin-top: var(--lens-space-2);
     border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  /* --- A task open in the Overview panel, read whole at any widget width --- */
+
+  /* The open row shows its whole title, wrapped. Caret, ref and the task's
+     marks stay on the title's first line. */
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row {
+    --action-row-line: 1.75rem;
+    align-items: flex-start;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-caret {
+    margin-block: calc((var(--action-row-line) - 14px) / 2);
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-board-ref-column {
+    display: flex;
+    block-size: var(--action-row-line);
+    align-items: center;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-row-toggle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--action-row-line) auto;
+    grid-auto-columns: max-content;
+    grid-auto-flow: column;
+    row-gap: 0;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-row-toggle > * {
+    grid-row: 1;
+    align-self: center;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row .lens-project-action-title {
+    grid-row: 1 / span 2;
+    grid-column: 1;
+    align-self: start;
+    padding-block: calc((var(--action-row-line) - 1lh) / 2);
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  /* Under the row: the status and Edit on one compact line, then the text. */
+  .lens-project-action-item .lens-board-detail-header {
+    border-bottom: 0;
+    padding: 0 var(--lens-space-2);
+  }
+
+  .lens-project-action-item .lens-board-detail-header-row[data-inline-controls] {
+    min-height: 1.75rem;
+    justify-content: flex-start;
+  }
+
+  .lens-project-action-item .lens-board-detail-edit {
+    margin-inline-start: auto;
+  }
+
+  .lens-project-action-item .lens-board-detail-body {
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-project-action-panel .lens-board-detail-description {
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-normal);
+  }
+
+  /* The open card shows its whole title; its task below carries the full
+     description, so the one-line preview steps aside. Edit sits in the
+     card's top corner, beside its status and ref, not on a line of its own. */
+  .lens-project-action-column-cards > article[data-selected="true"] {
+    position: relative;
+  }
+
+  .lens-project-action-column-cards > article[data-selected="true"] .lens-board-kanban-card-title {
+    display: block;
+    overflow: visible;
+  }
+
+  .lens-project-action-column-cards > article[data-selected="true"] .lens-board-kanban-card-desc {
+    display: none;
+  }
+
+  .lens-project-action-column-cards .lens-board-detail-header {
+    position: absolute;
+    inset-block-start: var(--lens-space-1);
+    inset-inline-end: var(--lens-space-1);
+    z-index: 2;
+    border-bottom: 0;
+    padding: 0;
+  }
+
+  .lens-project-action-column-cards .lens-board-detail-header-row[data-inline-controls] {
+    min-height: 0;
+  }
+
+  .lens-project-action-column-cards .lens-board-detail-body {
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-2) 0 var(--lens-space-1);
   }
 
   @media (prefers-reduced-motion: reduce) {

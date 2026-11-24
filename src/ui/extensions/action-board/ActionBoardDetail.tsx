@@ -243,6 +243,7 @@ export function ActionDetail({
             {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             {!editing && (
               <IconButton
+                className="lens-board-detail-edit"
                 title="Edit"
                 aria-label="Edit"
                 size="icon-xs"

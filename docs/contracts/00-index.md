@@ -169,6 +169,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 6 (Bob held df7713ef). A list or outline
+  row's Mark done and Reopen resolve their destination at dispatch, from the
+  columns as they are then, and are refused when their meaning changed.
+  Drag and menu destinations stay explicit.
+
 - 2026-11-24 — C37 board successor 5 (Bob held b252755b).
   - **Plan-comment sync.** What to write (reopen, refresh, close or skip,
     and into which column) is decided from the latest ticket and the

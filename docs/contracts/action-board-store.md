@@ -386,6 +386,13 @@ the same verbs):
     the literal id `done`. With no such column (or its columns not read),
     the gesture is refused and says so (the dashboard in its own line),
     before any side effect.
+  - **Semantic gestures resolve at dispatch.** A list or outline row's Mark
+    done and Reopen resolve where they go (the done-kind column, the
+    fallback column) from the board's columns as they are at the click,
+    never from the render. A gesture whose meaning changed since the row
+    was drawn (its column became done-kind, or stopped being so) is refused
+    with its reason. A drag or a status menu names its column explicitly:
+    that is the person's own choice and is sent as chosen.
   - **The coding panel.** Its ticket completion goes to the done-kind
     column, resolved before any side effect. Right before the board write it
     checks again that the ticket is still in that project and that the column

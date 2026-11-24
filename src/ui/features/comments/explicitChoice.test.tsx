@@ -209,6 +209,44 @@ describe("Bob's decisive sequence", () => {
 });
 
 describe("suggestions bind to the exact linked identity", () => {
+  it("scratch: no newly rendered chip for a different source after relink", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    backend.comments.relayEntry(th.id, { body: "Seen", author: { type: "agent", id: BOB.recipient.targetId, label: "bob" }, providerId: "lens.nexus" });
+    const host = delivery();
+    const view = panel(host);
+    await reply("TH-1", "Draft");
+    await screen.findByRole("button", { name: "Add bob to thread (replied here)" });
+    const newSource = agent("other bob", BOB.recipient.targetId, "other-link", { source: "local-new-source" });
+    view.rerender(<Bridge><CommentThreads subject={subject} delivery={{ ...host, targets: [TRISHA, newSource] }} presentation="discussion" marks /></Bridge>);
+    expect(screen.queryByRole("button", {name: "Add other bob to thread (replied here)"})?.getAttribute("aria-label") ?? null).toBeNull();
+  });
+  it("scratch: multiple registered even if only one linked still requires a choice", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    await addCommentRecipient(th.id, identity(BOB));
+    panel(delivery({targets: [TRISHA]}));
+    await reply("TH-1", "Draft");
+    await flush();
+    expect(screen.queryByRole("button", {name:"Send to trisha"})?.getAttribute("aria-label") ?? null).toBeNull();
+  });
+  it("scratch: explicit choice made among members does not re-enroll a removed sole member", async () => {
+    const th = await savedThread();
+    const bob = await addCommentRecipient(th.id, identity(BOB));
+    const host = delivery();
+    panel(host);
+    await reply("TH-1", "Draft");
+    await sendButton("Send to bob");
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("button", { name: "Save only" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    await act(async () => { await removeCommentRecipient(th.id, bob.id); });
+    await waitFor(async () => expect(await members(th.id)).toEqual([]));
+    await flush();
+    await flush();
+    expect(screen.queryByRole("button", {name:"Send to bob"})?.getAttribute("title") ?? null).toBeNull();
+  });
   it("a missing, ambiguous or unlinked suggestion offers no action and sends or adds nothing", async () => {
     const th = await savedThread();
     await addCommentRecipient(th.id, identity(TRISHA));
@@ -258,6 +296,30 @@ describe("suggestions bind to the exact linked identity", () => {
 });
 
 describe("unknown is never none", () => {
+  it("review: an explicit one-comment choice cannot subscribe a removed agent", async () => {
+    const th = await savedThread();
+    const b = await addCommentRecipient(th.id, identity(BOB));
+    const t = await addCommentRecipient(th.id, identity(TRISHA));
+    const host = delivery(); panel(host);
+    await reply("TH-1", "bob only, already on thread");
+    fireEvent.click(within(await checklist()).getByRole("checkbox", {name:"bob"})); closePopover();
+    await sendButton("Send to bob");
+    await act(async () => { await removeCommentRecipient(th.id,b.id); await removeCommentRecipient(th.id,t.id); });
+    await flush(); await flush();
+    const old = screen.queryByRole("button",{name:"Send to bob"}) as HTMLButtonElement | null;
+    if (old && !old.disabled) fireEvent.click(old);
+    await flush(); await flush();
+    expect([await members(th.id), host.send.mock.calls.length]).toEqual([[],0]);
+  });
+  it("review: an active-only membership port cannot establish the PM was not removed", async () => {
+    const th=await savedThread();
+    const r = await addCommentRecipient(th.id,identity(RAY)); await removeCommentRecipient(th.id,r.id);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    panel(delivery({projectManagerLinkId:RAY.linkId}), {...port,listRecipientContext:undefined});
+    await reply("TH-1","private");
+    await flush();
+    expect(screen.queryByRole("button",{name:"Send to ray"})).toBeNull();
+  });
   it("a removed project manager and a failed membership read: no automatic send and no saved-row shortcut", async () => {
     const th = await savedThread();
     const pm = await addCommentRecipient(th.id, identity(RAY));
@@ -324,6 +386,27 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     act(() => backend.comments.notify(threadId, "recipient_removed"));
     await screen.findByRole("textbox", { name: "Comment on TH-1" });
   }
+
+  it("review: refusal and recovery while opening a thread do not resume its sender", async () => {
+    const th = await savedThread();
+    const host = delivery({projectManagerLinkId:RAY.linkId});
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const open = port.openThread.bind(port);
+    let release!:()=>void, reached = false;
+    const gate = new Promise<void>(r=>release=r);
+    panel(host,{...port,openThread:async (...args)=>{ const v=await open(...args); reached=true; await gate; return v; }});
+    await screen.findByRole("textbox", {name:"Comment on TH-1"});
+    fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
+    fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"not authorised after recovery"}});
+    fireEvent.click(await sendButton("Send to ray"));
+    await waitFor(()=>expect(reached).toBe(true));
+    backend.comments.refuse("fixture refusal"); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await waitFor(()=>expect(screen.queryByRole("textbox",{name:"First comment of a new comment thread"})).toBeNull());
+    backend.comments.restore(); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await screen.findByRole("textbox",{name:"First comment of a new comment thread"});
+    await act(async()=>release()); await flush(); await flush();
+    expect(host.send.mock.calls).toHaveLength(0);
+  });
 
   it.each([1, 2])("a held admission never resumes after a refusal and recovery (%i chosen)", async (n) => {
     const th = await savedThread();
@@ -410,3 +493,273 @@ describe("the zero-membership default is said to be durable", () => {
 // Kept for the receipt plumbing used above.
 void admitComment;
 void recordCommentReceipt;
+
+// Lane controls for the explicit-choice successor (Bob held 9371267e). Bob's
+// five "independent panel probes" (witnesses/explicit-choice-hold/panels)
+// PASSED on the held pin: each one demonstrated a defect. They are inverted
+// here to say what his rulings require; each is red on the held pin.
+const UNKNOWN = "Lens could not read who this thread goes to. Save only, or try again.";
+const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
+
+function failRecipientReads() {
+  const invoke = window.lensElectron!.invoke;
+  vi.spyOn(window.lensElectron!, "invoke").mockImplementation(async (command, args) => {
+    if (command === "comments.recipients_list") throw new Error("transient");
+    return invoke(command, args);
+  });
+}
+
+describe("Bob's panel probes, inverted", () => {
+  it("A: two registered and only bob linked: no default send; an explicit choice of bob sends to bob only", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    await addCommentRecipient(th.id, identity(BOB));
+    const host = delivery({ targets: [BOB, RAY], projectManagerLinkId: RAY.linkId });
+    panel(host);
+    await reply("TH-1", "Unchosen");
+    expect(await screen.findByLabelText(SEVERAL)).toBeTruthy();
+    expect((await sendButton("Send")).disabled).toBe(true);
+    fireEvent.click(within(await checklist()).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    fireEvent.click(await sendButton("Send to bob"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(host.send.mock.calls[0]![0].label).toBe("bob");
+    expect(await members(th.id)).toEqual(["a_trisha", "a_bob"]);
+  });
+
+  it("B: the full panel reaches the shared audience controls: a group choice, Add and Remove", async () => {
+    const th = await savedThread();
+    for (const who of [TRISHA, BOB]) await addCommentRecipient(th.id, identity(who));
+    const host = delivery({ targets: [TRISHA, BOB, RAY] });
+    render(<Bridge><CommentThreads subject={subject} delivery={host} presentation="full" /></Bridge>);
+    await reply("TH-1", "Pick");
+    await screen.findByText(SEVERAL);
+    expect((screen.getByRole("combobox", { name: "Send to" }) as HTMLSelectElement).multiple).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: /^Thread recipients/ }));
+    const list = await screen.findByRole("group", { name: "Send to" });
+    fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    fireEvent.click(within(list).getByRole("button", { name: "Add ray to thread" }));
+    await waitFor(async () => expect(await members(th.id)).toEqual(["a_trisha", "a_bob", "a_ray"]));
+    expect(host.send).not.toHaveBeenCalled();
+    closePopover();
+    fireEvent.click(await screen.findByRole("button", { name: "Send comment on TH-1 to trisha and bob" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map(([target]) => target.label).sort()).toEqual(["bob", "trisha"]);
+    fireEvent.click(await screen.findByRole("button", { name: /^Thread recipients/ }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "Send to" })).getByRole("button", { name: "Remove ray from thread" }));
+    await waitFor(async () => expect(await members(th.id)).toEqual(["a_trisha", "a_bob"]));
+    expect(host.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("C: a failed roster read with no linked agent still offers Save only, which saves and sends nothing", async () => {
+    await savedThread();
+    failRecipientReads();
+    const host = delivery({ targets: [] });
+    panel(host);
+    await reply("TH-1", "Save this");
+    await screen.findByLabelText(UNKNOWN);
+    expect((await sendButton("Send")).disabled).toBe(true);
+    const appends = wire("comments.entry_append").length;
+    fireEvent.click(await sendButton("Save only"));
+    await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(appends + 1));
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("D: a failed roster read never reads as an empty thread inside the compact picker", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(BOB));
+    failRecipientReads();
+    panel(delivery());
+    await reply("TH-1", "Save this");
+    await screen.findByLabelText(UNKNOWN);
+    const list = await checklist();
+    expect(within(list).queryByText("No one is on this thread yet.")).toBeNull();
+    expect(within(list).getByText("Lens could not read who this thread goes to.")).toBeTruthy();
+  });
+
+  it("E: removing the explicitly chosen member never turns the choice into an add-and-send", async () => {
+    const th = await savedThread();
+    const member = await addCommentRecipient(th.id, identity(BOB));
+    const host = delivery();
+    panel(host);
+    await reply("TH-1", "For Bob");
+    await sendButton("Send to bob");
+    const group = await checklist();
+    fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    await act(async () => { await removeCommentRecipient(th.id, member.id); });
+    await waitFor(async () => expect(await members(th.id)).toEqual([]));
+    await flush(); await flush();
+    expect(await screen.findByLabelText(CHOOSE_AGAIN)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add bob to thread and send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to bob" })).toBeNull();
+    const button = await sendButton("Send");
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await flush();
+    expect(host.send).not.toHaveBeenCalled();
+    expect(await members(th.id)).toEqual([]);
+  });
+});
+
+describe("ruling 1: a first send that adds someone says so on a visible action", () => {
+  it("a known-empty thread offers the manager as \"Add ray to thread and send\"; it adds ray and sends once", async () => {
+    const th = await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    panel(host);
+    await reply("TH-1", "First ask");
+    expect(screen.queryByRole("button", { name: "Send to ray" })).toBeNull();
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(await members(th.id)).toEqual(["a_ray"]);
+  });
+
+  it("a new thread's first comment to the manager is \"Add ray to thread and send\"", async () => {
+    await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    panel(host);
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.click(screen.getByRole("button", { name: "New comment thread" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "First comment of a new comment thread" }), { target: { value: "Fresh" } });
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+  });
+
+  it("the saved-row action on a known-empty thread names the add and sends that comment, with no duplicate", async () => {
+    const th = await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    panel(host);
+    await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    expect(screen.queryByRole("button", { name: "Send TH-1#1 to ray" })).toBeNull();
+    const appends = wire("comments.entry_append").length;
+    fireEvent.click(await screen.findByRole("button", { name: "Add ray to thread and send TH-1#1" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(wire("comments.entry_append")).toHaveLength(appends);
+    expect(await members(th.id)).toEqual(["a_ray"]);
+  });
+
+  it("with removals unknown (no context read), the manager is not offered; Save only stays", async () => {
+    const th = await savedThread();
+    const r = await addCommentRecipient(th.id, identity(RAY));
+    await removeCommentRecipient(th.id, r.id);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    panel(host, { ...port, listRecipientContext: undefined });
+    await reply("TH-1", "private");
+    await flush();
+    expect(screen.queryByRole("button", { name: "Add ray to thread and send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add ray to thread and send TH-1#1" })).toBeNull();
+    const appends = wire("comments.entry_append").length;
+    fireEvent.click(await sendButton("Save only"));
+    await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(appends + 1));
+    expect(host.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("ruling 2: Save only works in either view with no delivery host", () => {
+  it.each(["full", "discussion"] as const)("%s: a failed roster read and no host still save", async (presentation) => {
+    await savedThread();
+    failRecipientReads();
+    render(<Bridge><CommentThreads subject={subject} delivery={null} presentation={presentation} /></Bridge>);
+    await reply("TH-1", "Kept here");
+    const appends = wire("comments.entry_append").length;
+    const save = await waitFor(() => {
+      const button = screen.getByRole("button", { name: presentation === "full" ? "Send comment on TH-1" : "Save comment" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    fireEvent.click(save);
+    await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(appends + 1));
+  });
+});
+
+describe("one authority from the original click", () => {
+  function holdAfter(command: string) {
+    const invoke = window.lensElectron!.invoke;
+    let reached = false, release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(window.lensElectron!, "invoke").mockImplementation(async (cmd, args) => {
+      const result = await invoke(cmd, args);
+      if (cmd === command) { reached = true; await gate; }
+      return result;
+    });
+    return { reached: () => reached, release };
+  }
+
+  it("a membership change while the comment is being saved keeps the saved comment and adds or sends nothing", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(BOB));
+    const host = delivery();
+    panel(host);
+    await reply("TH-1", "Held save");
+    const hold = holdAfter("comments.entry_append");
+    fireEvent.click(await sendButton("Send to bob"));
+    await waitFor(() => expect(hold.reached()).toBe(true));
+    await act(async () => { await addCommentRecipient(th.id, identity(TRISHA)); });
+    const adds = wire("comments.recipient_add").length;
+    hold.release();
+    await flush(); await flush();
+    expect(host.send).not.toHaveBeenCalled();
+    expect(wire("comments.entry_admit")).toHaveLength(0);
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
+    expect(await members(th.id)).toEqual(["a_bob", "a_trisha"]);
+  });
+
+  it("a several-recipient Retry keeps the rows it registered: it never adds again", async () => {
+    const th = await savedThread();
+    const host = delivery();
+    const invoke = window.lensElectron!.invoke;
+    let admits = 0;
+    vi.spyOn(window.lensElectron!, "invoke").mockImplementation(async (cmd, args) => {
+      if (cmd === "comments.entry_admit" && admits++ === 0) throw new Error("admission hiccup");
+      return invoke(cmd, args);
+    });
+    panel(host);
+    await reply("TH-1", "To both");
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    fireEvent.click(await sendButton("Add trisha and bob to thread and send"));
+    const retry = await screen.findByRole("button", { name: "Send TH-1#2 to trisha, bob again" });
+    const adds = wire("comments.recipient_add").length;
+    expect(adds).toBe(2);
+    fireEvent.click(retry);
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
+    expect(await members(th.id)).toEqual(["a_trisha", "a_bob"]);
+  });
+
+  it("an accepted send whose receipt could not be written says Receipt unavailable for that recipient; Retry resends only it, same key", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    await addCommentRecipient(th.id, identity(BOB));
+    const host = delivery();
+    const invoke = window.lensElectron!.invoke;
+    let receipts = 0;
+    vi.spyOn(window.lensElectron!, "invoke").mockImplementation(async (cmd, args) => {
+      if (cmd === "comments.receipt_record" && ++receipts === 2) throw new Error("disk busy");
+      return invoke(cmd, args);
+    });
+    panel(host);
+    await reply("TH-1", "To both");
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    fireEvent.click(await sendButton("Send to trisha and bob"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    const records = await screen.findByRole("list", { name: "Delivery records for TH-1#2" });
+    await waitFor(() => expect(within(records).getByText("Receipt unavailable")).toBeTruthy());
+    expect(within(records).queryByText(/No receipt yet/)).toBeNull();
+    const failed = host.send.mock.calls[1]!;
+    const other = failed[0].label === "bob" ? "trisha" : "bob";
+    fireEvent.click(within(records).getByRole("button", { name: `Send TH-1#2 to ${failed[0].label} again` }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(3));
+    expect(host.send.mock.calls[2]![0].label).toBe(failed[0].label);
+    expect(host.send.mock.calls[2]![1].key).toBe(failed[1].key);
+    expect(host.send.mock.calls.filter(([target]) => target.label === other)).toHaveLength(1);
+  });
+});

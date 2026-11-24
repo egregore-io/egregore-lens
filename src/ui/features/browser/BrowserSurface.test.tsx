@@ -320,7 +320,7 @@ describe("BrowserSurface", () => {
     const webview = screen.getByTestId("browser-webview");
     expect(webview.getAttribute("partition")).toBe("persist:lens-browser:authorized");
     expect(webview.getAttribute("src")).toBe("https://example.com/");
-    expect(window.lensBrowserWebviews?.["browser:url:https://example.com/"]).toBe(webview);
+    expect(window.lensBrowserWebviews?.["url:https://example.com/"]).toBe(webview);
   });
 
   it("reports an unavailable desktop bridge instead of mounting an unbound guest", () => {
@@ -500,11 +500,10 @@ describe("BrowserSurface", () => {
     });
     expect(screen.getByRole("tab", { name: /^docs$/i })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: /^example\.com$/i })).toBeNull();
-    // The tab keeps its identity, so its webview (history, session) stays.
     expect(view.contract.instanceState.snapshot).toEqual({
       tabs: [
         {
-          id: "url:https://example.com/",
+          id: "url:https://example.com/docs",
           title: "Docs",
           contentType: "url",
           source: { kind: "url", url: "https://example.com/docs" },
@@ -517,136 +516,11 @@ describe("BrowserSurface", () => {
           },
         },
       ],
-      activeTabId: "url:https://example.com/",
+      activeTabId: "url:https://example.com/docs",
       draftOpen: false,
     });
     expect(view.contract.params).toEqual(initialParams);
     expect(updateSurfaceParams).not.toHaveBeenCalled();
-  });
-
-  it.each(["did-navigate", "did-navigate-in-page"])(
-    "a navigation inside the page (%s) keeps its webview, its guest and its src",
-    async (eventName) => {
-      const tab = browserTabFromSource("http://erp.localhost/login");
-      const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
-      const webview = await screen.findByTestId("browser-webview") as HTMLElement & {
-        getTitle: () => string;
-        getURL: () => string;
-      };
-      for (const [url, title] of [["http://erp.localhost/dashboard", "Dashboard"], ["http://erp.localhost/orders?page=2", "Orders"]]) {
-        webview.getURL = () => url!;
-        webview.getTitle = () => title!;
-        fireEvent(webview, new Event(eventName));
-        view.rerender(<BrowserSurface contract={view.contract} />);
-        await act(async () => {});
-      }
-      expect(screen.getByTestId("browser-webview")).toBe(webview);
-      expect(webview.getAttribute("src")).toBe("http://erp.localhost/login");
-      expect(window.lensElectron!.browserResolveGuest).toHaveBeenCalledTimes(1);
-      expect(window.lensElectron!.browserDisposeGuest).not.toHaveBeenCalled();
-      expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
-        activeTabId: tab.id,
-        tabs: [{ id: tab.id, title: "Orders", source: { url: "http://erp.localhost/orders?page=2" } }],
-      });
-      // A remount (pane split, surface move) reopens the page it was on.
-      view.unmount();
-      render(<BrowserSurface contract={view.contract} />);
-      expect((await screen.findByTestId("browser-webview")).getAttribute("src")).toBe("http://erp.localhost/orders?page=2");
-    },
-  );
-
-  it("typing an address on the same site navigates the open webview; another site gets its own", async () => {
-    const tab = browserTabFromSource("https://example.com/");
-    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
-    const webview = await screen.findByTestId("browser-webview") as HTMLElement & { loadURL: (url: string) => void };
-    webview.loadURL = vi.fn();
-    const input = () => screen.getByRole("textbox", { name: "Web URL" });
-
-    fireEvent.change(input(), { target: { value: "https://example.com/docs" } });
-    fireEvent.submit(input().closest("form")!);
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    expect(webview.loadURL).toHaveBeenCalledWith("https://example.com/docs");
-    expect(screen.getByTestId("browser-webview")).toBe(webview);
-    expect(readBrowserSurfaceState(view.contract.instanceState).tabs).toEqual([tab]);
-
-    fireEvent.change(input(), { target: { value: "docs.example.com" } });
-    fireEvent.submit(input().closest("form")!);
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    await waitFor(() => expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("https://docs.example.com/"));
-    expect(webview.loadURL).toHaveBeenCalledTimes(1);
-  });
-
-  it("typing the address a navigated tab was opened with loads it, and an open address is focused, not duplicated", async () => {
-    // Opened at example.com/, since navigated to /docs (its id keeps the first address).
-    const tab = { ...browserTabFromSource("https://example.com/"), source: { kind: "url" as const, url: "https://example.com/docs" } };
-    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
-    await screen.findByTestId("browser-webview");
-    const input = screen.getByRole("textbox", { name: "Web URL" });
-    fireEvent.change(input, { target: { value: "https://example.com/" } });
-    fireEvent.submit(input.closest("form")!);
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    await waitFor(() => expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("https://example.com/"));
-    expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["https://example.com/"]);
-
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    const draft = screen.getByRole("textbox", { name: "Web URL" });
-    fireEvent.change(draft, { target: { value: "example.com" } });
-    fireEvent.submit(draft.closest("form")!);
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["https://example.com/"]);
-    expect(readBrowserSurfaceState(view.contract.instanceState).draftOpen).toBe(false);
-  });
-
-  it("navigation controls drive this pane's webview, not another pane's copy of the tab", async () => {
-    const tab = browserTabFromSource("https://example.com/");
-    const left = createBrowserContract("browser-left", { tabs: [tab], activeTabId: tab.id });
-    const right = createBrowserContract("browser-right", { tabs: [tab], activeTabId: tab.id });
-    render(<><BrowserSurface contract={left} /><BrowserSurface contract={right} /></>);
-    const [leftView, rightView] = await screen.findAllByTestId("browser-webview") as Array<HTMLElement & { reload: () => void }>;
-    await waitFor(() => expect(Object.keys(window.lensBrowserWebviews ?? {})).toHaveLength(2));
-    leftView!.reload = vi.fn();
-    rightView!.reload = vi.fn();
-    fireEvent.click(screen.getAllByRole("button", { name: "Reload" })[0]!);
-    expect(leftView!.reload).toHaveBeenCalledTimes(1);
-    expect(rightView!.reload).not.toHaveBeenCalled();
-  });
-
-  it("a failed load says why instead of a blank page, and offers http for a local https refusal", async () => {
-    const tab = browserTabFromSource("https://erp.localhost/");
-    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
-    const webview = await screen.findByTestId("browser-webview") as HTMLElement & { reload: () => void; loadURL: (url: string) => void };
-    webview.reload = vi.fn();
-    webview.loadURL = vi.fn();
-    const fail = (props: Record<string, unknown>) =>
-      act(() => {
-        fireEvent(webview, Object.assign(new Event("did-fail-load"), props));
-      });
-
-    // An aborted load (a redirect, a new navigation) and a frame's failure are not failures of the page.
-    fail({ errorCode: -3, errorDescription: "ERR_ABORTED", validatedURL: "https://erp.localhost/", isMainFrame: true });
-    fail({ errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://ads.example/", isMainFrame: false });
-    expect(screen.queryByRole("alert")).toBeNull();
-
-    fail({ errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://erp.localhost/", isMainFrame: true });
-    const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("ERR_CONNECTION_REFUSED");
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(webview.reload).toHaveBeenCalledTimes(1);
-
-    // A new load starting clears it.
-    act(() => {
-      fireEvent(webview, new Event("did-start-loading"));
-    });
-    expect(screen.queryByRole("alert")).toBeNull();
-
-    // http is another site (its own session): it opens in a webview of its own, in this tab's place.
-    fail({ errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://erp.localhost/", isMainFrame: true });
-    fireEvent.click(screen.getByRole("button", { name: "Open over http" }));
-    view.rerender(<BrowserSurface contract={view.contract} />);
-    await waitFor(() => expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("http://erp.localhost/"));
-    expect(webview.loadURL).not.toHaveBeenCalled();
-    expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["http://erp.localhost/"]);
   });
 
   it("switches active website tabs through the shared tab strip and persists instance state", () => {

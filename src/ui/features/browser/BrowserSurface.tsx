@@ -18,7 +18,6 @@ import {
   isAllowedBrowserUrl,
   readBrowserSurfaceState,
 } from "./browserSurfaceState";
-import { httpFallbackFor, normalizeBrowserUrl, sameOrigin } from "./browserUrl";
 import "@/ui/features/explorer/ExplorerSurface.css";
 import "./browser.css";
 
@@ -52,7 +51,6 @@ export function BrowserSurface({
   const sectionRef = useRef<HTMLElement>(null);
   const { tabs, activeTabId, draftOpen } = readBrowserSurfaceState(surfaceContract.instanceState);
   const activeTab = draftOpen ? null : tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
-  const paneId = pane?.id ?? surfaceContract.identity.surfaceId;
 
   function setActiveBrowserTab(
     id: string,
@@ -94,32 +92,24 @@ export function BrowserSurface({
   useEffect(() => {
     if (!urlOpenRequest) return;
     if (!consumeBrowserUrlOpenRequest(urlOpenRequest.nonce)) return;
-    const normalized = normalizeBrowserUrl(urlOpenRequest.url);
+    const normalized = normalizeUrl(urlOpenRequest.url);
     if (!normalized) return;
     const current = readBrowserSurfaceState(surfaceContract.instanceState);
     const existing = current.tabs.find((tab) => tab.source.url === normalized);
-    const tab = existing ?? freshBrowserTab(normalized, current.tabs);
+    const tab = existing ?? browserTabFromSource(normalized);
     setActiveBrowserTab(tab.id, existing ? current.tabs : [...current.tabs, tab]);
   });
 
-  // A typed address on the open page's site loads inside its webview (its
-  // history and session stay); another site gets a webview of its own.
   const openUrl = (value: string) => {
-    const normalized = normalizeBrowserUrl(value);
+    const normalized = normalizeUrl(value);
     if (!normalized) return;
-    const current = readBrowserSurfaceState(surfaceContract.instanceState);
+    const tab = browserTabFromSource(normalized);
     if (activeTab) {
-      const webview = window.lensBrowserWebviews?.[webviewKey(paneId, activeTab.id)];
-      if (webview?.loadURL && sameOrigin(activeTab.source.url, normalized)) {
-        webview.loadURL(normalized);
-        return;
-      }
-      replaceBrowserTab(activeTab.id, freshBrowserTab(normalized, current.tabs), true);
+      replaceBrowserTab(activeTab.id, tab, true);
       return;
     }
-    const existing = current.tabs.find((tab) => tab.source.url === normalized);
-    const tab = existing ?? freshBrowserTab(normalized, current.tabs);
-    setActiveBrowserTab(tab.id, existing ? current.tabs : [...current.tabs, tab]);
+    const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
+    setActiveBrowserTab(tab.id, nextTabs);
   };
 
   return (
@@ -130,7 +120,7 @@ export function BrowserSurface({
         autoFocus={draftOpen}
         errorMessage="Enter a valid URL."
         initialValue={activeTab?.source.url ?? ""}
-        leading={<BrowserNavigationControls webview={activeTab ? webviewKey(paneId, activeTab.id) : null} />}
+        leading={<BrowserNavigationControls activeTabId={activeTab?.id ?? null} />}
         onSubmit={openUrl}
         placeholder="https://example.com"
         submitLabel="Open web URL"
@@ -151,12 +141,8 @@ export function BrowserSurface({
         {tabs.length > 0 ? (
           <BrowserTabContent
             activeTabId={activeTab?.id ?? null}
-            onOpenAddress={(previousId, url) => {
-              const current = readBrowserSurfaceState(surfaceContract.instanceState);
-              replaceBrowserTab(previousId, freshBrowserTab(url, current.tabs));
-            }}
             onTabChange={updateBrowserTab}
-            paneId={paneId}
+            paneId={pane?.id ?? surfaceContract.identity.surfaceId}
             tabs={tabs}
           />
         ) : null}
@@ -175,28 +161,15 @@ function requireBrowserContract(
   return contract;
 }
 
-/** This pane's webview for a tab: the same tab can be open in two panes. */
-function webviewKey(paneId: string, tabId: string): string {
-  return `${paneId}:${tabId}`;
-}
-
-/** A tab for `url` whose id no open tab has (ids keep the address a tab was opened with). */
-function freshBrowserTab(url: string, tabs: readonly BrowserTab[]): BrowserTab {
-  const tab = browserTabFromSource(url);
-  let id = tab.id;
-  for (let n = 2; tabs.some((existing) => existing.id === id); n += 1) id = `${tab.id}#${n}`;
-  return { ...tab, id };
-}
-
-function BrowserNavigationControls({ webview }: { webview: string | null }) {
+function BrowserNavigationControls({ activeTabId }: { activeTabId: string | null }) {
   return (
     <div className="browser-navigation-controls" aria-label="Browser navigation controls">
       <IconButton
         aria-label="Go back"
         className="browser-nav-button"
-        disabled={!webview}
+        disabled={!activeTabId}
         onClick={() => {
-          if (webview) window.lensBrowserWebviews?.[webview]?.goBack?.();
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.goBack?.();
         }}
         title="Go back"
         type="button"
@@ -207,9 +180,9 @@ function BrowserNavigationControls({ webview }: { webview: string | null }) {
       <IconButton
         aria-label="Go forward"
         className="browser-nav-button"
-        disabled={!webview}
+        disabled={!activeTabId}
         onClick={() => {
-          if (webview) window.lensBrowserWebviews?.[webview]?.goForward?.();
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.goForward?.();
         }}
         title="Go forward"
         type="button"
@@ -220,9 +193,9 @@ function BrowserNavigationControls({ webview }: { webview: string | null }) {
       <IconButton
         aria-label="Reload"
         className="browser-nav-button"
-        disabled={!webview}
+        disabled={!activeTabId}
         onClick={() => {
-          if (webview) window.lensBrowserWebviews?.[webview]?.reload?.();
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.reload?.();
         }}
         title="Reload"
         type="button"
@@ -337,17 +310,13 @@ function BrowserWebsiteTabs({
   );
 }
 
-type OpenAddress = (previousId: string, url: string) => void;
-
 function BrowserTabContent({
   activeTabId,
-  onOpenAddress,
   onTabChange,
   paneId,
   tabs,
 }: {
   activeTabId: string | null;
-  onOpenAddress: OpenAddress;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
   tabs: readonly BrowserTab[];
@@ -358,7 +327,6 @@ function BrowserTabContent({
         <BrowserWebView
           active={tab.id === activeTabId}
           key={tab.id}
-          onOpenAddress={onOpenAddress}
           onTabChange={onTabChange}
           paneId={paneId}
           tab={tab}
@@ -370,14 +338,11 @@ function BrowserTabContent({
 
 function BrowserWebView({
   active,
-  onOpenAddress,
   onTabChange,
   paneId,
   tab,
 }: {
   active: boolean;
-  /** Open another site's address in this tab's place (a webview and session of its own). */
-  onOpenAddress: OpenAddress;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
   tab: BrowserTab;
@@ -388,14 +353,9 @@ function BrowserWebView({
     partition: string;
   } | null>(null);
   const [guestError, setGuestError] = useState<string | null>(null);
-  const [loadFailure, setLoadFailure] = useState<{ reason: string; url: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const surfaceId = webviewKey(paneId ?? "browser", tab.id);
-  // The page this webview opened on. Later navigations happen inside it (the
-  // guest keeps its history and session) and are committed to the tab for
-  // the address bar and the next mount; they never re-bind the guest or
-  // touch `src`, which would load the page again in a new webview.
-  const [sourceUrl] = useState(tab.source.url);
+  const surfaceId = `${paneId ?? "browser"}:${tab.id}`;
+  const sourceUrl = tab.source.url;
   const allowlistScope = tab.contentType === "live" ? "browser:live" : "browser:url";
   const agentDrivable = tab.capabilities.agentDrivable;
 
@@ -447,42 +407,24 @@ function BrowserWebView({
   useEffect(() => {
     const webview = ref.current;
     if (!guestHandle || !webview) return;
-    registerBrowserWebview(surfaceId, webview);
+    registerBrowserWebview(tab.id, webview);
     const commitNavigation = () => {
       const nextUrl = webview.getURL?.();
       if (!nextUrl || !isAllowedBrowserUrl(nextUrl)) return;
       const nextCanonical = browserTabFromSource(nextUrl);
       const nextTitle = webview.getTitle?.() || nextCanonical.title;
-      // Same tab (same id): its webview stays mounted.
-      onTabChange(tab.id, { ...nextCanonical, id: tab.id, title: nextTitle });
+      onTabChange(tab.id, { ...nextCanonical, title: nextTitle });
     };
-    // A page that cannot load leaves the guest blank: say why instead.
-    const failed = (event: Event) => {
-      const failure = event as Event & {
-        errorCode?: number; errorDescription?: string; validatedURL?: string; isMainFrame?: boolean;
-      };
-      // -3 is an aborted load (a redirect or a newer navigation), not a failure.
-      if (failure.isMainFrame === false || failure.errorCode === -3) return;
-      setLoadFailure({
-        reason: failure.errorDescription || `Error ${failure.errorCode ?? ""}`.trim(),
-        url: failure.validatedURL || webview.getURL?.() || tab.source.url,
-      });
-    };
-    const started = () => setLoadFailure(null);
     webview.addEventListener("did-navigate", commitNavigation);
     webview.addEventListener("did-navigate-in-page", commitNavigation);
     webview.addEventListener("page-title-updated", commitNavigation);
-    webview.addEventListener("did-fail-load", failed);
-    webview.addEventListener("did-start-loading", started);
     return () => {
-      unregisterBrowserWebview(surfaceId, webview);
+      unregisterBrowserWebview(tab.id, webview);
       webview.removeEventListener("did-navigate", commitNavigation);
       webview.removeEventListener("did-navigate-in-page", commitNavigation);
       webview.removeEventListener("page-title-updated", commitNavigation);
-      webview.removeEventListener("did-fail-load", failed);
-      webview.removeEventListener("did-start-loading", started);
     };
-  }, [guestHandle, onTabChange, surfaceId, tab]);
+  }, [guestHandle, onTabChange, tab]);
 
   // Electron fixes a webview's partition at first navigation. Mounting it
   // before host authorization creates a rejected guest that cannot recover
@@ -505,40 +447,17 @@ function BrowserWebView({
     );
   }
 
-  const httpFallback = loadFailure ? httpFallbackFor(loadFailure.url) : null;
   return (
-    <>
-      <webview
-        allowpopups={false}
-        aria-hidden={!active}
-        className="browser-webview"
-        data-testid="browser-webview"
-        partition={guestHandle.partition}
-        ref={ref}
-        src={sourceUrl}
-        tabIndex={active ? 0 : -1}
-      />
-      {loadFailure ? (
-        <div
-          aria-hidden={!active}
-          className="browser-webview-state routed-preview-stub browser-placeholder browser-load-failure"
-          role="alert"
-        >
-          <strong>Page did not load</strong>
-          <span title={loadFailure.url}>{loadFailure.reason}</span>
-          <span className="browser-load-failure-actions">
-            <Button onClick={() => ref.current?.reload?.()} type="button" variant="ghost">
-              Try again
-            </Button>
-            {httpFallback ? (
-              <Button onClick={() => onOpenAddress(tab.id, httpFallback)} title={httpFallback} type="button" variant="ghost">
-                Open over http
-              </Button>
-            ) : null}
-          </span>
-        </div>
-      ) : null}
-    </>
+    <webview
+      allowpopups={false}
+      aria-hidden={!active}
+      className="browser-webview"
+      data-testid="browser-webview"
+      partition={guestHandle.partition}
+      ref={ref}
+      src={tab.source.url}
+      tabIndex={active ? 0 : -1}
+    />
   );
 }
 
@@ -567,7 +486,21 @@ function promoteTab(tab: BrowserTab, contract?: Partial<PaneContributionRenderPr
 }
 
 function isValidUrlInput(value: string): boolean {
-  return normalizeBrowserUrl(value) != null;
+  return normalizeUrl(value) != null;
+}
+
+function normalizeUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^[a-z][a-z\d+.-]*:/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 function registerBrowserWebview(id: string, webview: BrowserWebviewElement) {
@@ -589,6 +522,5 @@ type BrowserWebviewElement = HTMLElement & {
   getURL?: () => string;
   goBack?: () => void;
   goForward?: () => void;
-  loadURL?: (url: string) => void;
   reload?: () => void;
 };

@@ -191,10 +191,7 @@ function resolveUrlSource(source, allowlistScope, policy) {
   const url = normalizeHttpUrl(source.url);
   return {
     identity: `url:${url}`,
-    // One session per site (scheme, host, port): a page's cookies must still
-    // be there after a link, a redirect or a remount lands on another page
-    // of the same site. A partition per address lost every login.
-    partition: partitionFor(`origin:${new URL(url).origin}`, policy),
+    partition: partitionFor(`url:${url}`, policy),
     url,
     allowlistScope,
   };

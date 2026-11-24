@@ -171,19 +171,6 @@ describe("browserGuestHost", () => {
     expect(created[0]?.attachedHosts).toEqual(["host-a", "host-b"]);
   });
 
-  it("keeps one session per site: every page of an origin shares a partition, other origins do not", () => {
-    const { createGuest } = createFakeGuestFactory();
-    const host = createBrowserGuestHost({ createGuest });
-    const partition = (url: string) => host.resolveGuest(urlBinding(url)).partition;
-    // A login on /login must still be there on /dashboard and after a remount there.
-    expect(partition("http://erp.localhost/dashboard")).toBe(partition("http://erp.localhost/login"));
-    expect(partition("http://erp.localhost/orders?page=2")).toBe(partition("http://erp.localhost/login"));
-    expect(partition("https://erp.localhost/login")).not.toBe(partition("http://erp.localhost/login"));
-    expect(partition("http://erp.localhost:8080/login")).not.toBe(partition("http://erp.localhost/login"));
-    expect(partition("http://nexus.localhost/")).not.toBe(partition("http://erp.localhost/"));
-    expect(partition("http://erp.localhost/")).toMatch(/^persist:lens-browser:[a-f0-9]{16}$/);
-  });
-
   it("installs default-deny permission handlers on each host-issued partition", () => {
     const requestHandlers: Array<
       (

@@ -225,11 +225,11 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
-    // The source visit the shown thread or DM rows were read in: their
-    // Gateway, and a count of moves between Gateways in this pane (A, B and
-    // back to A are three visits). Answers to list items are bound to it.
+    // The source visit the shown CHANNEL rows were read in: the Gateway their
+    // history read was bound to, and the visit that read started in. Answers
+    // to list items are bound to it. (DM reads and sends carry no Gateway
+    // binding, so DM rows never get one.)
     const [rowsSource, setRowsSource] = useState<{ gateway: string; visit: number } | null>(null);
-    const sourceVisitRef = useRef<{ gateway: string | null; visit: number }>({ gateway: null, visit: 0 });
     const [loadError, setLoadError] = useState<{
       laneKey: string;
       message: string;
@@ -285,6 +285,28 @@ export function makeConversation(
       null,
     );
     const operator = ui.identityName();
+    // The visit advances the moment the connected source or its authority
+    // changes (another Gateway, a lost connection, sign-in or sign-out, a
+    // different operator), never when a later read lands: A, B and back to A
+    // are three visits even if B's rows never arrive. Only a read started in
+    // the current visit can stamp the shown rows.
+    const sourceIdentity =
+      snapshot.status?.connected === true && snapshot.status.gatewayUrl
+        ? JSON.stringify([snapshot.status.gatewayUrl, snapshot.status.writeAuthenticated === true, operator])
+        : null;
+    const sourceVisitRef = useRef<{ identity: string | null; gateway: string | null; visit: number }>({
+      identity: null,
+      gateway: null,
+      visit: 0,
+    });
+    if (sourceVisitRef.current.identity !== sourceIdentity) {
+      sourceVisitRef.current = {
+        identity: sourceIdentity,
+        gateway: sourceIdentity ? snapshot.status!.gatewayUrl! : null,
+        visit: sourceVisitRef.current.visit + 1,
+      };
+    }
+    const currentVisit = sourceVisitRef.current;
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
@@ -458,27 +480,37 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        // The Gateway these rows are read from: connected before the read
-        // and still the same after it, or the rows prove no source.
-        const connectedGateway = () => {
-          const current = ui.store.getSnapshot().status;
-          return current?.connected === true && current.gatewayUrl ? current.gatewayUrl : null;
-        };
-        const readFrom = connectedGateway();
-        const nextRows = await ui.conversationRows(
-          mode,
-          target,
-          viewAs,
-          linkedThreadGateway ?? undefined,
-        );
-        if (!isCurrent()) return;
-        const source = readFrom !== null && connectedGateway() === readFrom ? readFrom : null;
-        // Each move to another Gateway, back again included, is a new visit.
-        if (source !== null && source !== sourceVisitRef.current.gateway) {
-          sourceVisitRef.current = { gateway: source, visit: sourceVisitRef.current.visit + 1 };
+        // A channel is read BOUND to the visit's Gateway (the backend reads it
+        // only from that Gateway or refuses), and only such a read can make
+        // its rows actionable. A refused bound read falls back to the
+        // ordinary read, whose rows prove no source. DMs read as before.
+        const visit = sourceVisitRef.current;
+        const boundTo =
+          mode === "thread" && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
+            ? visit.gateway
+            : null;
+        let nextRows: readonly NexusConversationRow[];
+        let readBoundTo: string | null = null;
+        if (boundTo !== null) {
+          try {
+            nextRows = await ui.conversationRows(mode, target, viewAs, boundTo);
+            readBoundTo = boundTo;
+          } catch (error) {
+            if (!isCurrent()) return;
+            if (linkedThreadGateway !== null) throw error;
+            nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
+          }
+        } else {
+          nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
         }
+        if (!isCurrent()) return;
+        // A read started in an earlier visit never stamps the shown rows.
+        const stamped =
+          readBoundTo !== null && sourceVisitRef.current.visit === visit.visit && sourceVisitRef.current.gateway === readBoundTo
+            ? { gateway: readBoundTo, visit: visit.visit }
+            : null;
         setRows(nextRows);
-        setRowsSource(source !== null ? { ...sourceVisitRef.current, gateway: source } : null);
+        setRowsSource(stamped);
         setLoadError(null);
       } catch (error) {
         if (!isCurrent()) return;
@@ -529,24 +561,20 @@ export function makeConversation(
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
 
-    // Rows read before the store knew its Gateway prove no source: read them
-    // again once it reports a connected one (or a different one).
-    const connectedGatewayUrl =
-      snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
+    // Channel rows not stamped in the current visit (read before the store
+    // knew its Gateway, or in an earlier visit) are read again, bound, once
+    // per visit: never a loop.
     const rowsLoaded = rows !== null;
-    const provedGateway = rowsSource?.gateway ?? null;
-    // One read again per Gateway the rows are not proved for, never a loop.
-    const reReadFor = useRef<string | null>(null);
+    const stampedVisit = rowsSource?.visit ?? null;
+    const visitNumber = currentVisit.visit;
+    const visitConnected = currentVisit.gateway !== null;
+    const reReadFor = useRef<number | null>(null);
     useEffect(() => {
-      if (mode === "session" || !rowsLoaded || !connectedGatewayUrl) return;
-      if (provedGateway === connectedGatewayUrl) {
-        reReadFor.current = null;
-        return;
-      }
-      if (reReadFor.current === connectedGatewayUrl) return;
-      reReadFor.current = connectedGatewayUrl;
+      if (mode !== "thread" || !rowsLoaded || !visitConnected) return;
+      if (stampedVisit === visitNumber || reReadFor.current === visitNumber) return;
+      reReadFor.current = visitNumber;
       void load();
-    }, [connectedGatewayUrl, load, mode, provedGateway, rowsLoaded]);
+    }, [load, mode, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -649,14 +677,16 @@ export function makeConversation(
       () => projectNexusInteractive(transcriptRows, { mode }),
       [mode, transcriptRows],
     );
-    // The bound source visit, only while the store is still connected to the
-    // Gateway the shown rows came from: #Nexus on Gateway A and #Nexus on
-    // Gateway B share a chat id, never a source.
+    // The bound source visit: a channel only, and only while the shown rows
+    // were stamped by a bound read in THIS visit (#Nexus on Gateway A and
+    // #Nexus on Gateway B share a chat id, never a source; A after B is a new
+    // visit). DMs have none: their history read and their send carry no
+    // Gateway binding, so no answer could be held to one.
     const sourceKey =
-      mode !== "session" &&
+      mode === "thread" &&
       rowsSource &&
-      status?.connected === true &&
-      status.gatewayUrl === rowsSource.gateway
+      rowsSource.visit === currentVisit.visit &&
+      rowsSource.gateway === currentVisit.gateway
         ? `${rowsSource.gateway}#${rowsSource.visit}`
         : undefined;
     const boundSource = useRef<{ key: string; gateway: string } | null>(null);
@@ -824,11 +854,11 @@ export function makeConversation(
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
-            // Answers to list items go only to the source visit they were
-            // written in: still bound now, and (for a thread) fenced to its
-            // Gateway on the wire.
+            // Answers to list items go only to the channel source visit they
+            // were written in: still bound now, and fenced to its Gateway on
+            // the wire. Never from a DM (no Gateway-bound DM send exists).
             const bound = boundSource.current;
-            if (answersSource !== undefined && (!bound || bound.key !== answersSource)) {
+            if (answersSource !== undefined && (mode !== "thread" || !bound || bound.key !== answersSource)) {
               throw new Error("This conversation moved to another Gateway since these answers were written; nothing was sent.");
             }
             const answersGateway = answersSource !== undefined && bound ? bound.gateway : null;

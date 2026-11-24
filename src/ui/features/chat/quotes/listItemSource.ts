@@ -12,6 +12,7 @@
 // What an item is comes from the parsed tree only (its lines, its parent,
 // its nested lists); `listItemText` turns that into text, and the same
 // function checks it again from the message itself when the item is picked.
+import { Lexer, type Token } from "marked";
 import { parseMarkdownIntoBlocks } from "streamdown";
 import { linkifyBareLocalFilePaths } from "@/ui/features/chat/rendering/MarkdownPathLink";
 
@@ -43,13 +44,36 @@ export type ListItemSourceText = {
 export type MessageListSource = {
   /** The message's shown text, line by line, line endings taken off. */
   lines: readonly string[];
-  /** Each section the renderer draws: its exact content and its first line. */
-  blocks: readonly { content: string; start: number }[];
+  /**
+   * Each section the renderer draws: its exact content, its first line, and
+   * whether it holds raw HTML (its list items may sit inside a quote, code or
+   * any other element the Markdown does not show, so none is offered).
+   */
+  blocks: readonly { content: string; start: number; rawHtml: boolean }[];
 };
 
 // Any line ending the Markdown parser knows: CRLF, CR or LF.
 const LINE_BREAK = /\r\n|\r|\n/;
 const MARKER = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+
+// Whether any token, at any depth, is raw HTML (a whole HTML section or an inline tag).
+function holdsHtml(tokens: readonly Token[] | undefined): boolean {
+  for (const token of tokens ?? []) {
+    if (token.type === "html") return true;
+    const nested = token as Token & { tokens?: Token[]; items?: Token[] };
+    if (holdsHtml(nested.tokens) || holdsHtml(nested.items)) return true;
+  }
+  return false;
+}
+
+function sectionHoldsHtml(content: string): boolean {
+  try {
+    return holdsHtml(Lexer.lex(content, { gfm: true }));
+  } catch {
+    // Unreadable is not proved free of HTML.
+    return true;
+  }
+}
 
 /** The sections and lines of a message's shown text, exactly as the renderer is given it. */
 export function messageListSource(shown: string): MessageListSource {
@@ -57,32 +81,50 @@ export function messageListSource(shown: string): MessageListSource {
   const blocks = parseMarkdownIntoBlocks(linkifyBareLocalFilePaths(shown)).map((content) => {
     const start = line;
     line += content.split(LINE_BREAK).length - 1;
-    return { content, start };
+    return { content, start, rawHtml: sectionHoldsHtml(content) };
   });
   return { lines: shown.split(LINE_BREAK), blocks };
 }
 
-/** The first line of the section the renderer drew, or null when it is not the section found here. */
+/**
+ * The first line of the section the renderer drew, or null when it is not
+ * the section found here or it holds raw HTML (nothing in it is offered).
+ */
 export function sectionStart(source: MessageListSource, index: number, content: string): number | null {
   const section = source.blocks[index];
-  return section && section.content === content ? section.start : null;
+  return section && section.content === content && !section.rawHtml ? section.start : null;
+}
+
+/**
+ * The marker of a list line that has words of its own after it, or null: a
+ * line whose words are another list marker ("- - first", compact nesting) or
+ * nothing at all belongs to more than one item, so it names none.
+ */
+function ownMarker(line: string): RegExpExecArray | null {
+  const marker = MARKER.exec(line);
+  if (!marker) return null;
+  const words = line.slice(marker[0].length).trimStart();
+  return words && !MARKER.test(words) ? marker : null;
 }
 
 function dedent(lines: readonly string[], by: number): string[] {
   return lines.map((line) => (line.slice(0, by).trim() ? line : line.slice(by)));
 }
 
-// A top-level marker sits at most three spaces in; a tab there is code.
+// A top-level marker sits at most three spaces in (a tab there is code) and
+// has words of its own after it.
 function topLevelIndent(line: string): { indent: number; marker: string } | null {
-  const marker = MARKER.exec(line);
+  const marker = ownMarker(line);
   if (!marker || marker[1]!.includes("\t") || marker[1]!.length > 3) return null;
   return { indent: marker[1]!.length, marker: marker[2]! };
 }
 
 /**
  * The text of an item, built from a message's lines and the item's parsed
- * spans, or null when those lines do not open with a list marker where the
- * spans say. The one builder for drawing a button and for picking an item.
+ * spans, or null when those lines do not open with a list marker followed by
+ * the item's own words where the spans say (and, for a nested item, its
+ * parent's). Never a sibling's words. The one builder for drawing a button
+ * and for picking an item.
  */
 export function listItemText(
   lines: readonly string[],
@@ -93,7 +135,7 @@ export function listItemText(
   const own = lines
     .slice(item.start - 1, item.end)
     .filter((_, at) => !omitted.some((range) => item.start + at >= range.start && item.start + at <= range.end));
-  const marker = MARKER.exec(own[0] ?? "");
+  const marker = ownMarker(own[0] ?? "");
   if (!marker) return null;
   if (item.depth === 1) {
     const top = item.parentStart === undefined ? topLevelIndent(own[0]!) : null;

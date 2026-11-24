@@ -21,8 +21,8 @@ import {
   DECIDED_PAGE_SIZE,
   NEEDS_YOU_PAGE_SIZE,
   type AdmittedDecision,
-  type DecidedDecision,
   type DecidedView,
+  type DecisionAtRevision,
   type DecisionAnswer,
   type DecisionWriteOutcome,
   type NeedsYouView,
@@ -39,8 +39,10 @@ export type ProjectOpenDecisions = Readonly<{
    * decided before the store says so.
    */
   answer: ((decision: AdmittedDecision, answer: DecisionAnswer) => Promise<DecisionWriteOutcome>) | null;
-  /** Reopen a decided decision at the revision shown. Null like `answer`. */
-  reopen: ((decision: DecidedDecision) => Promise<DecisionWriteOutcome>) | null;
+  /** Reopen a decided or removed decision at the revision given. Null like `answer`. */
+  reopen: ((decision: DecisionAtRevision) => Promise<DecisionWriteOutcome>) | null;
+  /** Take an open decision off the board at the revision shown; `reopen` puts it back. Null like `answer`. */
+  remove: ((decision: AdmittedDecision) => Promise<DecisionWriteOutcome>) | null;
   /** The scope's decided decisions, newest first; unknown is never empty. */
   decided: DecidedView;
   /** Only while the decided list is `failed` or `stale`: one more read of it. */
@@ -334,7 +336,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     async (
       forKey: object | null,
       ref: string,
-      send: () => Promise<{ status: "ok" | "conflict" }>,
+      send: () => Promise<{ status: "ok" | "conflict"; decision?: { revision?: unknown } }>,
     ): Promise<DecisionWriteOutcome> => {
       if (!forKey || activeKey.current !== forKey) {
         return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
@@ -344,7 +346,9 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
         const result = await send();
         outcome =
           result.status === "ok"
-            ? { ok: true }
+            ? typeof result.decision?.revision === "number"
+              ? { ok: true, revision: result.decision.revision }
+              : { ok: true }
             : { ok: false, message: `${ref} changed while you were looking at it. It was read again; nothing was recorded.` };
       } catch (error) {
         outcome = { ok: false, message: refusalWords(error) };
@@ -380,7 +384,11 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     [key, write, writer],
   );
   const reopen = useCallback(
-    (decision: DecidedDecision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    (decision: DecisionAtRevision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    [key, write, writer],
+  );
+  const remove = useCallback(
+    (decision: AdmittedDecision) => write(key, decision.ref, () => writer!.withdraw(decision.id, decision.revision)),
     [key, write, writer],
   );
   const retryDecided = useCallback(() => readDecided(key), [key, readDecided]);
@@ -397,9 +405,10 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
       retry: canRetry ? retryBoth : null,
       answer: canWrite ? answer : null,
       reopen: canWrite ? reopen : null,
+      remove: canWrite ? remove : null,
       decided,
       retryDecided: decidedNeedsRetry ? retryDecided : null,
     }),
-    [answer, canRetry, canWrite, decided, decidedNeedsRetry, reopen, retryBoth, retryDecided, view],
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, remove, reopen, retryBoth, retryDecided, view],
   );
 }

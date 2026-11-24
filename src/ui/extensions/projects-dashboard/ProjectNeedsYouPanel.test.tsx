@@ -43,7 +43,7 @@ function panel(
   more: Partial<ProjectOpenDecisions> = {},
 ) {
   return render(
-    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, decided: NO_DECIDED, retryDecided: null, ...more }} />,
+    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }} />,
   );
 }
 
@@ -207,11 +207,16 @@ describe("ProjectNeedsYouPanel", () => {
       ...over,
     });
     type Answer = NonNullable<ProjectOpenDecisions["answer"]>;
-    function actionable(answer: Answer, given: TestSender | null = sender(), shown = admitted("D-3", { revision: 4 })) {
+    function actionable(
+      answer: Answer,
+      given: TestSender | null = sender(),
+      shown = admitted("D-3", { revision: 4 }),
+      more: Partial<ProjectOpenDecisions> = {},
+    ) {
       const useNoteSender = () => given;
       render(
         <ProjectNeedsYouPanel
-          decisions={{ view: current([shown]), retry: null, answer, reopen: null, decided: NO_DECIDED, retryDecided: null }}
+          decisions={{ view: current([shown]), retry: null, answer, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }}
           useNoteSender={useNoteSender}
         />,
       );
@@ -308,6 +313,39 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(tile(/Ship now/));
       fireEvent.click(screen.getByRole("button", { name: "Record" }));
       await screen.findByText("D-3 recorded. No agent to tell.");
+    });
+  });
+
+  describe("removing", () => {
+    it("takes a decision off the board at the revision shown and offers Undo at the revision it left", async () => {
+      const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: true, revision: 5 }));
+      const reopen = vi.fn<NonNullable<ProjectOpenDecisions["reopen"]>>(async () => ({ ok: true }));
+      const shown = admitted("D-3", { revision: 4 });
+      render(
+        <ProjectNeedsYouPanel
+          decisions={{ view: current([shown]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen, remove, decided: NO_DECIDED, retryDecided: null }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));
+      await screen.findByText(/D-3 removed from the board\./);
+      expect(remove).toHaveBeenCalledWith(shown);
+      fireEvent.click(screen.getByRole("button", { name: "Undo removing D-3" }));
+      await screen.findByText("D-3 is back on the board.");
+      expect(reopen).toHaveBeenCalledWith({ id: "id-D-3", ref: "D-3", revision: 5 });
+    });
+
+    it("says what the store refused and removes nothing; no Remove without the door", async () => {
+      const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: false, message: "D-3 changed." }));
+      const view = render(
+        <ProjectNeedsYouPanel
+          decisions={{ view: current([admitted("D-3")]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen: null, remove, decided: NO_DECIDED, retryDecided: null }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Not removed: D-3 changed.");
+      view.unmount();
+      panel(current([admitted("D-3")]));
+      expect(screen.queryByRole("button", { name: "Remove D-3 from the board" })).toBeNull();
     });
   });
 

@@ -293,6 +293,7 @@ describe("useProjectOpenDecisions", () => {
       return {
         answer: vi.fn(async () => ({ status: "ok", decision: {} })),
         reopen: vi.fn(async () => ({ status: "ok", decision: {} })),
+        withdraw: vi.fn(async () => ({ status: "ok", decision: { revision: 5 } })),
         listDecided: vi.fn(async () => page([decidedRow])),
         ...over,
       };
@@ -341,6 +342,15 @@ describe("useProjectOpenDecisions", () => {
       expect(row).toEqual({ id: "d0", ref: "D-2", title: "Ship?", answer: "(b) Wait", note: "", decidedAt: 50, revision: 7 });
       await act(() => seen.at(-1)!.reopen!(row));
       expect(w.reopen).toHaveBeenCalledWith("d0", 7);
+    });
+
+    it("removes at the id and revision shown and returns the revision the store left it at", async () => {
+      const w = writer();
+      const source = mounted(w);
+      const outcome = await act(() => seen.at(-1)!.remove!(shown()));
+      expect(outcome).toEqual({ ok: true, revision: 5 });
+      expect(w.withdraw).toHaveBeenCalledWith("d1", 4);
+      expect(source.refresh).toHaveBeenCalledTimes(1);
     });
 
     it("reports a conflict and a refusal in words, records nothing as decided, and re-reads", async () => {

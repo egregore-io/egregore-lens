@@ -73,7 +73,13 @@ export type DecisionNoteSender = Readonly<{
 export type UseDecisionNoteSender = (decision: AdmittedDecision) => DecisionNoteSender | null;
 
 /** The result of one answer or reopen, in words the row can show. */
-export type DecisionWriteOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>;
+export type DecisionWriteOutcome =
+  /** `revision`: the stored revision after the write, when the store returned it. */
+  | Readonly<{ ok: true; revision?: number }>
+  | Readonly<{ ok: false; message: string }>;
+
+/** What a reopen needs: the decision and the revision it is at. */
+export type DecisionAtRevision = Readonly<{ id: string; ref: string; revision: number }>;
 
 /** Decided rows read for the Decisions tab (C43 allows 1..100 per page). */
 export const DECIDED_PAGE_SIZE = 100;

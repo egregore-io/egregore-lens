@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { Star } from "lucide-react";
+import { Star, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -7,6 +7,7 @@ import {
   isoTime,
   type AdmittedDecision,
   type DecisionAnswer,
+  type DecisionAtRevision,
   type DecisionNoteSender,
   type DecisionWriteOutcome,
 } from "./projectDecisions";
@@ -23,7 +24,12 @@ const NOTE_HINT =
 type Status = Readonly<{ tone: "info" | "error" | "done"; text: string }> | null;
 
 /** The outcome of recording an answer, for the panel: the card itself leaves the list once decided. */
-export type DecisionNotice = Readonly<{ tone: "error" | "done"; text: string }>;
+export type DecisionNotice = Readonly<{
+  tone: "error" | "done";
+  text: string;
+  /** A removal that can be put back: the decision at the revision the removal left it. */
+  undo?: DecisionAtRevision;
+}>;
 
 /**
  * One open decision the user can act on, in the shape of the original
@@ -41,6 +47,7 @@ export function DecisionAnswerCard({
   sender,
   thread,
   onRecorded,
+  remove,
 }: {
   decision: AdmittedDecision;
   baseId: string;
@@ -49,6 +56,8 @@ export function DecisionAnswerCard({
   thread?: ReactNode;
   /** Told once an answer IS recorded, with whether the agent was told. */
   onRecorded?: (notice: DecisionNotice) => void;
+  /** Take this decision off the board. Absent: no Remove control. */
+  remove?: (decision: AdmittedDecision) => Promise<DecisionWriteOutcome>;
 }) {
   const refId = `${baseId}-${decision.id}-ref`;
   const titleId = `${baseId}-${decision.id}-title`;
@@ -130,6 +139,36 @@ export function DecisionAnswerCard({
     }
   }, [answer, decision, mode, note, onRecorded, picked, recipient, recommended, sender]);
 
+  const onRemove = useCallback(async () => {
+    if (!remove || running.current) return;
+    running.current = true;
+    setBusy(true);
+    setStatus({ tone: "info", text: "Removing…" });
+    try {
+      const outcome = await remove(decision);
+      if (!outcome.ok) {
+        setStatus({ tone: "error", text: `Not removed: ${outcome.message}` });
+        return;
+      }
+      const notice: DecisionNotice = {
+        tone: "done",
+        text: `${decision.ref} removed from the board.`,
+        ...(outcome.revision === undefined
+          ? {}
+          : { undo: { id: decision.id, ref: decision.ref, revision: outcome.revision } }),
+      };
+      if (onRecorded) {
+        setStatus(null);
+        onRecorded(notice);
+      } else {
+        setStatus(notice);
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }, [decision, onRecorded, remove]);
+
   const sendLabel =
     mode === "discuss"
       ? recipient
@@ -155,6 +194,19 @@ export function DecisionAnswerCard({
         >
           {formatRelativeTime(decision.createdAt)}
         </time>
+        {remove ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={busy}
+            aria-label={`Remove ${decision.ref} from the board`}
+            title="Remove from the board"
+            onClick={() => void onRemove()}
+          >
+            <X aria-hidden="true" className="lens-projects-button-icon" />
+          </Button>
+        ) : null}
       </header>
       {decision.context ? <p className="lens-decision-card-body">{decision.context}</p> : null}
       {decision.recommendation ? (

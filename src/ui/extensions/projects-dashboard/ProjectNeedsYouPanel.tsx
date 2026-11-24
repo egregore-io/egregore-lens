@@ -267,9 +267,28 @@ export function NeedsYouBody({
   const reasonId = `${baseId}-reason`;
   // The last recorded answer: its card leaves the list, so the result is said here.
   const [notice, setNotice] = useState<DecisionNotice | null>(null);
+  const reopen = decisions.reopen;
+  const undo = notice?.undo;
+  const onUndo = useCallback(async () => {
+    if (!undo || !reopen) return;
+    const outcome = await reopen(undo);
+    setNotice(
+      outcome.ok
+        ? { tone: "done", text: `${undo.ref} is back on the board.` }
+        : { tone: "error", text: `${undo.ref} was not put back: ${outcome.message}` },
+    );
+  }, [reopen, undo]);
   const recorded = notice ? (
     <p className="lens-decision-status lens-decision-notice" data-tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
       {notice.text}
+      {undo && reopen ? (
+        <>
+          {" "}
+          <Button variant="ghost" size="xs" onClick={() => void onUndo()} aria-label={`Undo removing ${undo.ref}`}>
+            Undo
+          </Button>
+        </>
+      ) : null}
     </p>
   ) : null;
   if (view.state === "unavailable") {
@@ -326,6 +345,7 @@ export function NeedsYouBody({
                 discuss={discuss}
                 useNoteSender={useNoteSender ?? useNoNoteSender}
                 onRecorded={setNotice}
+                remove={decisions.remove}
               />
             ) : (
               <DecisionCard decision={decision} baseId={baseId} discuss={discuss} />
@@ -360,6 +380,7 @@ function ActionableDecision({
   discuss,
   useNoteSender,
   onRecorded,
+  remove,
 }: {
   decision: AdmittedDecision;
   baseId: string;
@@ -367,6 +388,7 @@ function ActionableDecision({
   discuss?: DecisionDiscussRender;
   useNoteSender: UseDecisionNoteSender;
   onRecorded: (notice: DecisionNotice) => void;
+  remove: ProjectOpenDecisions["remove"];
 }) {
   // The host's hook: the same function for the life of the panel.
   const sender = useNoteSender(decision);
@@ -378,6 +400,7 @@ function ActionableDecision({
       sender={sender}
       thread={discuss ? discuss(decision) : undefined}
       onRecorded={onRecorded}
+      remove={remove ?? undefined}
     />
   );
 }

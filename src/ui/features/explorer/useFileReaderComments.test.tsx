@@ -161,6 +161,52 @@ describe("file comment recipients", () => {
     await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
   });
 
+  it.each([
+    ["observing the file fails", () => Promise.reject(new Error("store busy"))],
+    ["the answer does not say whether the file has a project", () => Promise.resolve(undefined)],
+  ])("never falls back to the active project when %s", async (_case, answer) => {
+    const port = portWith(null);
+    vi.mocked(port.observeFile!).mockImplementation(async (path: string) => {
+      const projectId = await answer();
+      return { path, tracked: false, exists: true, changed: false, projectId, change: null } as never;
+    });
+    hoisted.port = port;
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result } = renderReader();
+    await waitFor(() => expect(port.observeFile).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(hoisted.deliveryFor).not.toContain("p-active");
+    const props = openPanel(result);
+    expect(props.delivery).toBeNull();
+    expect(props.projectId).toBeNull();
+  });
+
+  it("never falls back to the active project when the port cannot observe files", async () => {
+    const port = portWith(null);
+    delete (port as { observeFile?: unknown }).observeFile;
+    hoisted.port = port;
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result } = renderReader();
+    await waitFor(() => expect(port.listThreads).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(hoisted.deliveryFor).not.toContain("p-active");
+    expect(openPanel(result).delivery).toBeNull();
+  });
+
+  it("keeps the file's project after a later observation fails", async () => {
+    const port = portWith("p-file");
+    hoisted.port = port;
+    const { result } = renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
+    vi.mocked(port.observeFile!).mockRejectedValue(new Error("store busy"));
+    // A later observation (a thread opened) fails: the earlier answer stands.
+    const listener = vi.mocked(port.subscribe).mock.calls[0]![0];
+    await act(async () => listener({ threadId: "t", subjectKind: "file", subjectKey: PATH, change: "opened" }));
+    await act(async () => undefined);
+    expect(hoisted.deliveryFor.at(-1)).toBe("p-file");
+    expect((openPanel(result).delivery as unknown as { projectId: string }).projectId).toBe("p-file");
+  });
+
   it("saves only when the file is in no project and no project is active", async () => {
     hoisted.port = portWith(null);
     const { result } = renderReader();

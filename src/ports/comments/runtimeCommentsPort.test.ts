@@ -743,4 +743,18 @@ describe("comments port: file-reader comments", () => {
     await port.listFileChanges(path, { olderThan: 4, limit: 500 });
     expect(wire("comments.file_changes_list")).toEqual([{ path, before: 4, limit: 100 }]);
   });
+
+  it("tells a backend's 'no project' apart from an answer that does not say", async () => {
+    const answers: Array<Record<string, unknown>> = [
+      { path: "/a.md", tracked: true, exists: true, changed: false, project_id: null, change: null },
+      { path: "/a.md", tracked: true, exists: true, changed: false, project_id: "p1", change: null },
+      { path: "/a.md", tracked: true, exists: true, changed: false, change: null },
+      { path: "/a.md", tracked: true, exists: true, changed: false, project_id: 7, change: null },
+    ];
+    const stub = createRuntimeCommentsPort({ observeFile: async () => answers.shift() } as never);
+    expect((await stub.observeFile("/a.md")).projectId).toBeNull();
+    expect((await stub.observeFile("/a.md")).projectId).toBe("p1");
+    expect((await stub.observeFile("/a.md")).projectId).toBeUndefined();
+    expect((await stub.observeFile("/a.md")).projectId).toBeUndefined();
+  });
 });

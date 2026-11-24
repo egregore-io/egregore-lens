@@ -24,12 +24,13 @@ export type FileCommentMark = { thread: CommentThreadView; latest: CommentEntryV
 export type FileCommentsState = {
   path: string | null;
   marks: readonly FileCommentMark[];
-  /** The project whose folder holds the file, when the backend knows one. */
+  /** The project the file belongs to (its Nerve Center or linked folder), when the backend knows one. */
   projectId: string | null;
   /**
-   * The file's project has been asked for: after the first observation
-   * settles (or at once when the port cannot observe). Until then a null
-   * `projectId` means "not known yet", not "outside every project".
+   * The backend has answered which project the file belongs to. Never after
+   * a failed observation, an answer that does not say, or a port that cannot
+   * observe: until an answer a null `projectId` means "not known", not
+   * "outside every project", and nothing falls back to another project.
    */
   projectSettled: boolean;
   /** The file's threads have been read at least once (`marks` is not just "not yet"). */
@@ -81,33 +82,32 @@ export function useFileComments(
       : { path, marks, projectId: null, settled: false, loaded: true });
   }, [path, port]);
 
-  /** The file's project is known now (`projectId` given) or cannot be learned. */
-  const settle = useCallback((projectId?: string | null) => {
+  /**
+   * The backend answered which project the file belongs to (`null`: none).
+   * Only such an answer settles it: a failed observation, a port that cannot
+   * observe, or an answer that does not say leaves the project as the last
+   * answer gave it, and unsettled when there was none, so the reader never
+   * falls back to another project on a guess.
+   */
+  const settle = useCallback((projectId: string | null) => {
     setState((current) => {
       const same = current.path === path;
-      const next = projectId === undefined ? (same ? current.projectId : null) : projectId;
-      return same && current.settled && current.projectId === next
+      return same && current.settled && current.projectId === projectId
         ? current
-        : { path, marks: same ? current.marks : NO_MARKS, projectId: next, settled: true, loaded: same && current.loaded };
+        : { path, marks: same ? current.marks : NO_MARKS, projectId, settled: true, loaded: same && current.loaded };
     });
   }, [path]);
 
   const observe = useCallback(async (seq: number) => {
-    if (!port || !path) return;
-    if (!port.observeFile) {
-      // A port that cannot observe never names the file's project.
-      if (seq === generation.current) settle();
-      return;
-    }
+    if (!port || !path || !port.observeFile) return;
     try {
       const result = await port.observeFile(path);
       if (seq !== generation.current) return;
-      settle(result.projectId);
+      if (result.projectId !== undefined) settle(result.projectId);
       if (result.changed) changed.current?.();
     } catch {
       // Observation is best effort: the comments keep their last placement,
-      // and the project stays what it was (none, after a first failure).
-      if (seq === generation.current) settle();
+      // and the project stays what the last answer said (unknown before one).
     }
   }, [path, port, settle]);
 

@@ -91,8 +91,13 @@ export type CommentFileObservationView = {
   tracked: boolean;
   exists: boolean;
   changed: boolean;
-  /** The project whose folder holds the file, when one does. */
-  projectId: string | null;
+  /**
+   * The project the file belongs to (its Nerve Center or linked folder);
+   * `null` only when the backend answered that it is in none; `undefined`
+   * when the answer does not say (an older or unsupported backend), which is
+   * never taken as "none".
+   */
+  projectId?: string | null;
   change: CommentFileChangeView | null;
 };
 

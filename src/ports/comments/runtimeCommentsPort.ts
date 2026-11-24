@@ -237,7 +237,10 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           tracked: Boolean(result.tracked),
           exists: Boolean(result.exists),
           changed: Boolean(result.changed),
-          projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+          // "No project" is only an explicit null; an answer that does not say is undefined.
+          projectId: typeof result.project_id === "string" && result.project_id
+            ? result.project_id
+            : result.project_id === null ? null : undefined,
           change: result.change ? fileChangeView(result.change) : null,
         };
       }),

@@ -169,6 +169,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
+  project's own Nerve Center folder belongs to that project whatever project
+  is active; a legacy file thread with no project takes the file's owner,
+  resolved in the first recipient's transaction (a foreign project is
+  refused before any write); the reader falls back to the active project
+  only on a successful "no project" answer; a saved project-less comment
+  (TH-9) is sent once to an exactly chosen agent. Defaults unchanged.
+
 - 2026-11-23 — C40 shows inbound task comments in the Nexus signal tile
   with their Gateway sender and a link to their exact task discussion.
 

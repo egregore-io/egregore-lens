@@ -708,13 +708,22 @@ this window.", "No agent is linked to this project yet."
   width, the panel growing up to 45% of the height. `useFileComments`
   lists the file's threads and calls `observeFile` on open, after a thread
   opens and every 3 s while visible with comments; a change reloads the shown
-  text. Delivery is the project whose linked folder holds the file
-  (`useProjectCommentDelivery`); once `observeFile` has said the file is in
-  no project folder, the window's active project (the projects rail's
+  text. Delivery is the project the file belongs to as `observeFile`
+  reports it (C39: a document in a project's own Nerve Center folder
+  belongs to that project whatever project is active; else the project
+  whose linked folder holds it) (`useProjectCommentDelivery`). Only a
+  successful answer that the file is in no project (`projectId: null`)
+  permits the fallback to the window's active project (the projects rail's
   `activeProjectIdForRail`: the main surface's project, or its chat
   session's), with its manager preselected, and a new thread's subject then
-  names that project (`projectId`); with neither, comments are saved here
-  only. `FileChangeLog` (the same side pane, opened from the
+  names that project (`projectId`). A failed observation, an answer that
+  does not say (`projectId` undefined) or a port that cannot observe is not
+  "no project": the reader keeps the last answer for the file, and before
+  any answer it offers no agent. With neither project, comments are saved
+  here only. A saved comment of a thread with no project (TH-9) is sent
+  like any saved comment: tick an exact agent of the file's project, then
+  its "Send TH-n#m to <name>"; the store adopts the file's owner (C39).
+  `FileChangeLog` (the same side pane, opened from the
   reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
   lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
   chip per comment the change moved, edited or drifted that opens it.

@@ -54,6 +54,8 @@ async function harness(options: {
   dms?: Record<string, Entry[]>;
   post?: (args: Record<string, unknown>) => Promise<unknown>;
   gateway?: () => string;
+  project?: () => string;
+  membersRefused?: () => boolean;
   /** Runs before a channel's history is answered (to hold or refuse a read). */
   historyGate?: (name: string, gateway: string, expected: string | undefined) => Promise<void> | void;
 } = {}) {
@@ -71,8 +73,10 @@ async function harness(options: {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status":
-        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: options.gateway?.() ?? "http://gateway" };
+        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: options.gateway?.() ?? "http://gateway",
+          localOperatorName: "Earl Tan", localOperatorProject: options.project?.() ?? "first" };
       case "members":
+        if (options.membersRefused?.()) throw Error("roster unavailable");
         setTimeout(rosterServed, 0);
         return {
           members: [
@@ -165,10 +169,99 @@ afterEach(() => {
   cleanup();
   plugin.deactivate?.();
   vi.unstubAllGlobals();
+  // Each test's spy on the store starts empty: a spy left from an earlier
+  // test would hand its store to a later test's `refresh.mock.contexts[0]`.
+  vi.restoreAllMocks();
   localStorage.clear();
 });
 
 describe("answering an agent's list item by item", () => {
+  it("review: two published source changes before React paints still retire A1", async () => {
+    let gateway = "http://A";
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    refresh.mockClear();
+    const { Surface, invoke } = await harness({gateway: () => gateway});
+    render(<Surface params={{mode: "thread", target:"Nexus"}} active updateParams={() => {}} />);
+    const [first] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), {target: {value:"A1 only"}});
+    const store = refresh.mock.contexts[0] as NexusStore;
+    await act(async () => {
+      gateway = "http://B";
+      await store.refresh();
+      expect(store.getSnapshot().status?.gatewayUrl).toBe("http://B");
+      gateway = "http://A";
+      await store.refresh();
+      expect(store.getSnapshot().status?.gatewayUrl).toBe("http://A");
+    });
+    fireEvent.click(sendButton());
+    expect(sent(invoke, "post")).toEqual([]);
+    expect(answers()).toEqual([]);
+  });
+  it("scratch: raw HTML in a GFM table belonging to an item invalidates that item's source", async () => {
+    const {Surface} = await harness({threads:{Nexus:[entry("a","trisha",AT,
+      "Table case:\n\n- with table:\n\n  | one |\n  | --- |\n  | <q>quoted</q> |"), entry("b","trisha",AT+10,LIST)] }});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const row = await rowWith("Table case:");
+    await within(row).findByText("quoted");
+    // The ordinary list proves these rows belong to a stamped read.
+    await itemButtons(await rowWith("Three options for the build:"));
+    const button = within(row).queryByRole("button",{name:/Reply to item/});
+    if (button) fireEvent.click(button);
+    expect(answers()).toHaveLength(0);
+  });
+  it("scratch: an observed B status between A renders invalidates A1", async () => {
+    let gateway = "http://A";
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    const { Surface, invoke } = await harness({gateway: () => gateway});
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [button] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(button!);
+    fireEvent.change(answerFor("1. Ship the fix now"), {target:{value:"A1 only"}});
+    const store = refresh.mock.contexts[0] as NexusStore;
+    await act(async () => {
+      gateway = "http://B";
+      await store.refresh();
+      expect(store.getSnapshot().status?.gatewayUrl).toBe("http://B");
+      gateway = "http://A";
+      await store.refresh();
+      expect(store.getSnapshot().status?.gatewayUrl).toBe("http://A");
+    });
+    fireEvent.click(sendButton());
+    expect(sent(invoke,"post")).toHaveLength(0);
+    expect(answers().map(x=>x.value)).toEqual([]);
+  });
+  it("scratch: B history without B's roster is not proved to come from an agent", async () => {
+    let gateway = "http://A";
+    const threads = { Nexus: [entry("a", "trisha", AT, LIST)] };
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    refresh.mockClear();
+    const { Surface } = await harness({gateway:()=>gateway,threads,membersRefused:()=>gateway==="http://B"});
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    await itemButtons(await rowWith("Three options for the build:"));
+    const store = refresh.mock.contexts[0] as NexusStore;
+    gateway = "http://B";
+    threads.Nexus = [entry("b", "trisha", AT, "Other person's message:\n\n- B only")];
+    await act(async () => {await store.refresh();});
+    const row = await rowWith("Other person's message:");
+    expect(within(row).queryAllByRole("button", {name:/^Reply to item/})).toHaveLength(0);
+  });
+  it("scratch: switching operator project cannot post the previous project's answer", async () => {
+    let project = "first";
+    const refresh = vi.spyOn(NexusStore.prototype,"refresh");
+    refresh.mockClear();
+    const {Surface,invoke} = await harness({project:()=>project});
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [button] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(button!);
+    fireEvent.change(answerFor("1. Ship the fix now"), {target:{value:"first only"}});
+    project="second";
+    const store=refresh.mock.contexts[0] as NexusStore;
+    await act(async()=> {await store.refresh()});
+    expect(store.getSnapshot().status?.localOperatorProject).toBe("second");
+    fireEvent.click(sendButton());
+    expect(sent(invoke,"post")).toHaveLength(0);
+  });
   it("probe Gateway same-name", async () => {
     let gateway = "http://A";
     const accepted: unknown[] = [];

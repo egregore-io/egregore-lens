@@ -570,20 +570,26 @@ export function makeConversation(
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
 
-    // Channel rows not stamped in the current epoch (read before the store
-    // knew its Gateway, or in an earlier epoch) are read again, bound, once
-    // per epoch: never a loop. Unstamped rows stay readable.
+    // Channel rows not stamped for the published (epoch, Gateway) pair are
+    // read again, bound, once per pair: never a loop on refusal. Keyed by the
+    // pair, not the epoch alone: a new authority's epoch begins while the
+    // snapshot still names the retired Gateway, and an attempt against that
+    // Gateway must not use up the first read once the new one is published.
+    // Unstamped rows stay readable.
     const rowsLoaded = rows !== null;
     const stampedVisit = rowsSource?.visit ?? null;
+    const stampedGateway = rowsSource?.gateway ?? null;
     const visitNumber = currentVisit.visit;
-    const visitConnected = currentVisit.gateway !== null;
-    const reReadFor = useRef<number | null>(null);
+    const visitGateway = currentVisit.gateway;
+    const reReadFor = useRef<string | null>(null);
     useEffect(() => {
-      if (mode !== "thread" || !rowsLoaded || !visitConnected || stampedVisit === visitNumber) return;
-      if (reReadFor.current === visitNumber) return;
-      reReadFor.current = visitNumber;
+      if (mode !== "thread" || !rowsLoaded || visitGateway === null) return;
+      if (stampedVisit === visitNumber && stampedGateway === visitGateway) return;
+      const attempt = JSON.stringify([visitNumber, visitGateway]);
+      if (reReadFor.current === attempt) return;
+      reReadFor.current = attempt;
       void load();
-    }, [load, mode, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
+    }, [load, mode, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as

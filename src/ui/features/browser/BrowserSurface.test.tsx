@@ -660,6 +660,59 @@ describe("BrowserSurface", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    const typeAddress = (url: string) => {
+      const input = screen.getByRole("textbox", { name: "Web URL" });
+      fireEvent.change(input, { target: { value: url } });
+      fireEvent.submit(input.closest("form")!);
+    };
+    const rejection = (code: string, errno: number, url: string) =>
+      Object.assign(new Error(`${code} (${errno}) loading '${url}'`), { code, errno, url });
+
+    it("a guest navigation that STARTS (before it commits) retires a pending owned load; its own start does not", async () => {
+      const { view, webview } = await mounted();
+      let rejectA!: (reason: Error) => void;
+      webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectA = reject; }));
+      typeAddress("https://example.com/A");
+      fire(webview, "did-start-navigation", { url: "https://example.com/A", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-start-navigation", { url: "https://example.com/B", isMainFrame: true, isInPlace: false });
+      await act(async () => { rejectA(rejection("ERR_EMPTY_RESPONSE", -324, "https://example.com/A")); });
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      // Positive control: the owned load's own start, then its failure, still shows.
+      let rejectC!: (reason: Error) => void;
+      webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectC = reject; }));
+      typeAddress("https://example.com/C");
+      fire(webview, "did-start-navigation", { url: "https://example.com/C", isMainFrame: true, isInPlace: false });
+      await act(async () => { rejectC(rejection("ERR_EMPTY_RESPONSE", -324, "https://example.com/C")); });
+      expect(screen.getByRole("alert").textContent).toContain("ERR_EMPTY_RESPONSE");
+    });
+
+    it.each(["did-fail-load first", "rejection first"])(
+      "a typed address that redirects and fails keeps the failed target for Retry (%s)",
+      async (order) => {
+        const { view, webview } = await mounted();
+        let reject!: (reason: Error) => void;
+        webview.loadURL = vi.fn(() => new Promise<void>((_, done) => { reject = done; }));
+        typeAddress("https://example.com/redirect");
+        fire(webview, "did-start-navigation", { url: "https://example.com/redirect", isMainFrame: true, isInPlace: false });
+        fire(webview, "did-redirect-navigation", { url: "https://example.com/fail", isMainFrame: true, isInPlace: false });
+        const nativeFailure = () =>
+          fire(webview, "did-fail-load", { errorCode: -324, errorDescription: "ERR_EMPTY_RESPONSE", validatedURL: "https://example.com/fail", isMainFrame: true });
+        const promiseFailure = () => act(async () => { reject(rejection("ERR_EMPTY_RESPONSE", -324, "https://example.com/redirect")); });
+        if (order === "did-fail-load first") {
+          nativeFailure();
+          await promiseFailure();
+        } else {
+          await promiseFailure();
+          nativeFailure();
+        }
+        expect(screen.getByRole("alert").textContent).toContain("ERR_EMPTY_RESPONSE");
+        webview.loadURL = vi.fn(async () => undefined);
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(webview.loadURL).toHaveBeenCalledWith("https://example.com/fail");
+      },
+    );
+
     it("a current failure, also after a redirect, shows and retries the address that failed", async () => {
       const { webview } = await mounted();
       webview.loadURL = vi.fn(async () => undefined);

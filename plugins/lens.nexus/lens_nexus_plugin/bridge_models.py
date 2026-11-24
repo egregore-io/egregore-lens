@@ -94,10 +94,19 @@ class NexusQueueDismissal(_Camel):
     client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
 
 
+class NexusQueueDismissed(NexusQueueDismissal):
+    """A stored dismissal matching a selector, with what it acknowledged:
+    `unconfirmed` (the row was unconfirmed; real evidence shows again) or
+    `other` (what any other row showed)."""
+
+    evidence: Literal["unconfirmed", "other"]
+
+
 class NexusQueueDismissResult(_Camel):
     source_generation: StrictStr = Field(alias="sourceGeneration")
     session_id: StrictStr = Field(alias="sessionId")
-    dismissed: list[NexusQueueDismissal] = Field(default_factory=list)
+    # Always computed by the door: no default, so "unknown" is never "none".
+    dismissed: list[NexusQueueDismissed]
 
 
 class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
@@ -663,6 +672,8 @@ class NexusQueueDismissArgs(_Camel):
     source_generation: StrictStr = Field(alias="sourceGeneration", min_length=1)
     command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
     client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
+    #: What the click acknowledged, captured with the row: required.
+    evidence: Literal["unconfirmed", "other"]
 
 
 class NexusReadMessageArgs(_Camel):

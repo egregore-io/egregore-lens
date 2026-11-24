@@ -1983,6 +1983,7 @@ export class NexusUi {
         wire.sourceGeneration !== this.sessionSourceGeneration
       )
         throw new Error("Foreign submission inspection");
+      // A missing list can only show rows again (never hide one); the backend always sends it.
       const dismissed = parseQueueDismissals(wire.dismissed ?? []);
       if (!dismissed) throw new Error("Invalid queue dismissal inspection");
       syncSelectorScope();
@@ -2153,6 +2154,11 @@ export class NexusUi {
         "Queue dismissal does not match the captured runtime session",
       );
     const selector = this.queueDismissalSelector(command);
+    // What the click acknowledged, captured with the row: an Unconfirmed row
+    // is dismissed as unconfirmed, so real evidence later shows again.
+    const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
+      ? "unconfirmed"
+      : "other";
     const result = await this.ctx.backend.invoke<unknown>("queue_dismiss", {
       name: lane.args.name,
       agentId: lane.args.agentId,
@@ -2160,6 +2166,7 @@ export class NexusUi {
       gateway: lane.args.expectedGatewayUrl,
       sourceGeneration,
       ...selector,
+      evidence,
     });
     if (
       this.disposed ||
@@ -2179,12 +2186,14 @@ export class NexusUi {
       dismissed.length !== 1 ||
       dismissed[0]?.commandId !== selector.commandId ||
       (dismissed[0].clientMessageId !== undefined &&
-        dismissed[0].clientMessageId !== selector.clientMessageId)
+        dismissed[0].clientMessageId !== selector.clientMessageId) ||
+      (dismissed[0].evidence !== undefined &&
+        dismissed[0].evidence !== evidence)
     )
       throw new Error(
         "Queue dismissal acknowledgement does not match the captured row",
       );
-    this.sessionStream.restoreQueueDismissals(key, dismissed);
+    this.sessionStream.restoreQueueDismissals(key, [{ ...dismissed[0]!, evidence }]);
   }
 
   /** Immediate redirect through the daemon-advertised adapter. */
@@ -3875,6 +3884,13 @@ function makeClientMessageId(target: string): string {
     .slice(2, 10)}`;
 }
 
+/** Delivery evidence shown as Unconfirmed (a dismissal of such a row acknowledges just that). */
+const UNCONFIRMED_DELIVERY: ReadonlySet<string> = new Set([
+  "reconciling",
+  "ack_pending_uncertain",
+  "terminal_uncertain",
+]);
+
 function parseQueueDismissals(value: unknown): NexusQueueDismissal[] | null {
   if (!Array.isArray(value) || value.length > 256) return null;
   const selectors: NexusQueueDismissal[] = [];
@@ -3886,13 +3902,19 @@ function parseQueueDismissals(value: unknown): NexusQueueDismissal[] | null {
       !wire.commandId.trim() ||
       (wire.clientMessageId != null &&
         (typeof wire.clientMessageId !== "string" ||
-          !wire.clientMessageId.trim()))
+          !wire.clientMessageId.trim())) ||
+      (wire.evidence != null &&
+        wire.evidence !== "unconfirmed" &&
+        wire.evidence !== "other")
     )
       return null;
     selectors.push({
       commandId: wire.commandId,
       ...(typeof wire.clientMessageId === "string"
         ? { clientMessageId: wire.clientMessageId }
+        : {}),
+      ...(wire.evidence === "unconfirmed" || wire.evidence === "other"
+        ? { evidence: wire.evidence }
         : {}),
     });
   }

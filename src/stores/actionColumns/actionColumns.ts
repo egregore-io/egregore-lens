@@ -91,6 +91,16 @@ export const isDropped = (item: { status: string; egregoreProjectId?: string | n
 export const isOpen = (item: { status: string; egregoreProjectId?: string | null }) => !isDone(item) && !isDropped(item);
 
 /** The first column of a kind in a scope (for a "done" shortcut), or null. */
+/**
+ * Stories and subtasks (C37): the tickets every total counts, stories and
+ * standalone tickets, never subtasks too. A subtask whose story is not in
+ * `all` (a legacy edge) counts as its own ticket.
+ */
+export function countedActionItems<T extends { id: string; parent_id?: string | null }>(items: readonly T[], all: readonly T[] = items): T[] {
+  const ids = new Set(all.map((item) => item.id));
+  return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
+}
+
 export function firstColumnOfKind(scope: string, kind: ActionColumnKind): ActionColumn | null {
   return columnsFor(scope).columns.find((column) => column.kind === kind) ?? null;
 }

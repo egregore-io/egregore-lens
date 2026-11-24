@@ -240,6 +240,20 @@ the same verbs):
   as well. A subtask appears in Needs-you only through the explicit
   human-wait signal (`metadata.waiting_on = "user"`).
 
+**Renderer.**
+- **Cards.** The board's list and kanban show stories and standalone tickets
+  as cards. A subtask whose story is on the board is never its own card,
+  also under a filter; one whose story is gone shows as its own ticket.
+- **A story's card** carries a thin progress bar and `done/total` ("All
+  dropped" when every subtask is dropped). The subtasks fold inside it: each
+  row has a stage dot and opens its own detail.
+- **Add subtask** is on any top-level card. It creates the subtask in the
+  story's project, in the board's start column.
+- **Counting** goes through `countedActionItems` (core, via the host): the
+  rail, the Overview widget and stats, and the dashboard's open and working
+  counts. The dashboard's Needs-you takes a subtask only for
+  `waiting_on: "user"`.
+
 ## Comment threads on tasks
 
 Discussions about a task are core [comment threads](./comment-threads.md)

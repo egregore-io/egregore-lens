@@ -1,5 +1,6 @@
 import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
 import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
+import { StorySubtasks } from "./BoardStoryParts";
 import { columnsFor, firstColumnOfKind, isDone, useActionColumns, useActionColumnsRevision } from "./actionBoardColumns";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
@@ -20,6 +21,8 @@ import {
   actionDisplayTitle,
   addDays,
   byTriageOrder,
+  countedItems,
+  subtasksByStory,
   toDateKey,
   waitingOnLabel,
   type ActionItem,
@@ -99,6 +102,7 @@ export function TickTickActionList({
   onMove,
   onSelect,
   scope = null,
+  allItems,
 }: {
   inline?: InlineTask;
   compact?: boolean;
@@ -109,12 +113,14 @@ export function TickTickActionList({
   onSelect: (id: string) => void;
   /** A project board's scope (its own columns), or null for the global list (built-in groups, by kind). */
   scope?: string | null;
+  /** The whole board (a filtered view still hides a subtask whose story is on it). */
+  allItems?: ActionItem[];
 }) {
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
   );
   useActionColumnsRevision();
-  const groups = statusColumns(items, scope)
+  const groups = statusColumns(countedItems(items, allItems ?? items), scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
   return (
@@ -263,6 +269,8 @@ export function KanbanBoard({
   onMove,
   onSelect,
   scope = null,
+  allItems,
+  onCreateSubtask,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
@@ -271,11 +279,19 @@ export function KanbanBoard({
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
   scope?: string | null;
+  /** The whole board (subtasks of the cards shown); defaults to `items`. */
+  allItems?: ActionItem[];
+  /** Add a subtask under a top-level card. */
+  onCreateSubtask?: (story: ActionItem, title: string) => void;
 }) {
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(setError);
-  const drag = useActionCardDrag(items, (item, status) => {
+  // Stories and standalone tickets are cards; a story's subtasks fold inside it.
+  const whole = allItems ?? items;
+  const cards = countedItems(items, whole);
+  const stories = subtasksByStory(whole);
+  const drag = useActionCardDrag(cards, (item, status) => {
     const target = scope === null ? globalDropTarget(item, status) : status;
     if (!target) {
       setError(`${actionDisplayTitle(item)}: its board has no ${statusLabel(status).toLowerCase()} column`);
@@ -289,7 +305,7 @@ export function KanbanBoard({
     <>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-      columns={statusColumns(items, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
       trailing={scope !== null ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
       {({ status, items: columnItems, column }) => (
         <>
@@ -330,6 +346,12 @@ export function KanbanBoard({
                       ...disclosure(item, inline),
                       onClick: () => onOpenDetail(item.id),
                     }}
+                  />
+                  <StorySubtasks
+                    story={item}
+                    subtasks={stories.get(item.id) ?? []}
+                    onOpen={onOpenDetail}
+                    onCreate={onCreateSubtask ? (title) => onCreateSubtask(item, title) : undefined}
                   />
                   {inline?.openId === item.id && inline.content}
                 </article>

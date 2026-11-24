@@ -29,7 +29,7 @@ import {
 import { ResizeHandle } from "@/ui/design/patterns";
 import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { actionItemKind, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
+import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
   PersistedActionItem,
@@ -436,7 +436,7 @@ function StatsWidget({
   control,
 }: ProjectOverviewProps & { running: number | null; control: ReactNode }) {
   useActionColumns(projectId);
-  const live = actions.filter((item) => actionItemKind(item) !== "dropped");
+  const live = countedActionItems(actions).filter((item) => actionItemKind(item) !== "dropped");
   const cells: StatCell[] = [
     { label: "Running sessions", value: running ?? statusDigest?.running_sessions ?? null },
     {

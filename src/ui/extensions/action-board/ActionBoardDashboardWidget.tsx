@@ -1,4 +1,4 @@
-import { isOpen, isDone, itemKind } from "./actionBoardColumns";
+import { countedActionItems, isOpen, isDone, itemKind } from "./actionBoardColumns";
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -71,7 +71,7 @@ function ActionsWidget({
       params: {},
     });
   };
-  const open = actions
+  const open = countedActionItems(actions)
     .filter((item) => isOpen(item))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_VISIBLE_ACTIONS);

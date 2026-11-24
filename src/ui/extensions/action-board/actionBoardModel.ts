@@ -713,6 +713,47 @@ export function projectTracks(tracks: readonly ActionTrack[], projectId: string)
     .sort((a, b) => a.position - b.position || a.created_at - b.created_at);
 }
 
+// Stories and subtasks (C37): `parent_id`, one level. A subtask is a ticket
+// whose parent is a ticket on the board; one whose story is gone (a legacy
+// edge) is shown and counted as its own ticket.
+
+/** Each story's subtasks, keyed by the story's id. */
+export function subtasksByStory(all: readonly ActionItem[]): Map<string, ActionItem[]> {
+  const ids = new Set(all.map((item) => item.id));
+  const stories = new Map<string, ActionItem[]>();
+  for (const item of all) {
+    if (!item.parent_id || !ids.has(item.parent_id)) continue;
+    const list = stories.get(item.parent_id);
+    if (list) list.push(item);
+    else stories.set(item.parent_id, [item]);
+  }
+  return stories;
+}
+
+/**
+ * The tickets a board shows as cards and every total counts: stories and
+ * standalone tickets, never subtasks too. `all` is the whole board (a
+ * filtered view still hides a subtask whose story is on the board).
+ */
+export function countedItems(items: readonly ActionItem[], all: readonly ActionItem[] = items): ActionItem[] {
+  const ids = new Set(all.map((item) => item.id));
+  return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
+}
+
+/** Derived display progress: done out of not-dropped subtasks; null without subtasks. */
+export function storyProgress(subtasks: readonly ActionItem[]): { done: number; total: number; allDropped: boolean } | null {
+  if (!subtasks.length) return null;
+  let done = 0;
+  let total = 0;
+  for (const item of subtasks) {
+    const kind = itemKind(item);
+    if (kind === "dropped") continue;
+    total += 1;
+    if (kind === "done") done += 1;
+  }
+  return { done, total, allDropped: total === 0 };
+}
+
 /** Done over the track's tasks; cancelled tasks count in neither. */
 export function trackProgress(
   items: readonly ActionItem[],

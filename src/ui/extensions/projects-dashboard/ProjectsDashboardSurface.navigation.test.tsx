@@ -114,6 +114,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   return {
     // Board columns (kinds) are real: counts read what a column means.
     actionColumnsFor: original.actionColumnsFor,
+    countedActionItems: original.countedActionItems,
     actionItemKind: original.actionItemKind,
     isActionItemDone: original.isActionItemDone,
     isActionItemOpen: original.isActionItemOpen,

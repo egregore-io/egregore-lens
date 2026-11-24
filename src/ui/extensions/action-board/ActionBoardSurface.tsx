@@ -1,4 +1,4 @@
-import { isDone, isDropped } from "./actionBoardColumns";
+import { columnsFor, isDone, isDropped } from "./actionBoardColumns";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
@@ -355,6 +355,28 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     [openActionDetail, projectDefaults, setItems],
   );
 
+  // A subtask under a story: its story's project and board, starting where
+  // new tickets start; the story's detail stays as it is.
+  const createSubtask = useCallback(
+    (story: ActionItem, title: string) => {
+      const now = Date.now();
+      const scope = story.egregoreProjectId || "";
+      const subtask: ActionItem = {
+        ...EMPTY_DRAFT,
+        id: `action-${now}`,
+        title: title.trim(),
+        parent_id: story.id,
+        egregoreProjectId: story.egregoreProjectId,
+        project: story.project,
+        status: columnsFor(scope).fallback_id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setItems((current) => [subtask, ...current]);
+    },
+    [setItems],
+  );
+
   const createActionsFromAssistant = useCallback(
     async (submittedText: string) => {
       const text = submittedText.trim();
@@ -566,6 +588,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onSelect={toggleDetail}
                     onMove={moveAction}
                     scope={boardScope}
+                    allItems={items}
                   />
                 ) : view === "kanban" ? (
                   <KanbanBoard
@@ -576,6 +599,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onSelect={selectAction}
                     onMove={moveAction}
                     scope={boardScope}
+                    onCreateSubtask={createSubtask}
+                    allItems={items}
                   />
                 ) : (
                   <CalendarProjection

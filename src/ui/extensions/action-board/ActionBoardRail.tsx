@@ -1,4 +1,4 @@
-import { isDone, itemKind } from "./actionBoardColumns";
+import { countedActionItems, isDone, itemKind } from "./actionBoardColumns";
 import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
@@ -395,7 +395,8 @@ function readActionBoardCounts(): ActionBoardCounts {
     const parsed = readActionBoardItems();
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
-    for (const item of parsed) {
+    // Totals count stories and standalone tickets, never subtasks too.
+    for (const item of countedActionItems(parsed)) {
       const {
         dueDate,
         egregoreProjectId: projectId,

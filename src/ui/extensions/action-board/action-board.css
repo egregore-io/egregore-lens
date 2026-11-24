@@ -1113,6 +1113,130 @@
     white-space: nowrap;
   }
 
+  /* A story card's subtasks (C37 "Stories and subtasks"): a thin progress
+     bar and count, folded rows, Add subtask on hover or focus. */
+  .lens-board-story {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-board-story-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-board-story-toggle {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-board-story-caret {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: 0 0 auto;
+    transition: transform 120ms ease;
+  }
+
+  .lens-board-story-caret[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  .lens-board-story-bar {
+    position: relative;
+    flex: 1 1 auto;
+    height: 0.25rem;
+    overflow: hidden;
+    border-radius: var(--lens-radius-full);
+    background: color-mix(in srgb, var(--lens-text-faint) 30%, transparent);
+  }
+
+  .lens-board-story-bar > span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: inherit;
+    background: var(--lens-project-green);
+  }
+
+  .lens-board-story-count {
+    flex: 0 0 auto;
+    font-family: var(--lens-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-board-story-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 0 auto;
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-board-story-add svg {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+
+  .lens-board-story-add:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-board-story-add--bare {
+    justify-self: end;
+    opacity: 0;
+  }
+
+  .lens-board-kanban-card:is(:hover, :focus-within) .lens-board-story-add--bare {
+    opacity: 1;
+  }
+
+  .lens-board-story-input {
+    height: 1.5rem;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-board-story-list {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: 0;
+    padding: 0 0 0 var(--lens-space-3);
+    list-style: none;
+  }
+
+  .lens-board-story-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-board-story-row-title {
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-board-story-row-title:hover {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
   .lens-board-columns-error {
     margin: 0 0 var(--lens-space-2);
     color: var(--lens-danger);

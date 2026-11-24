@@ -7,6 +7,7 @@ export {
   ACTION_COLUMN_KINDS as COLUMN_KINDS,
   actionColumnOf as columnOf,
   actionColumnsFor as columnsFor,
+  countedActionItems,
   actionItemKind as itemKind,
   builtInActionColumns as builtInColumns,
   firstActionColumnOfKind as firstColumnOfKind,

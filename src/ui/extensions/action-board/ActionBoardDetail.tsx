@@ -28,7 +28,7 @@ import {
   actionDisplayTitle,
   PRIORITY_LABEL,
   SOURCE_LABEL,
-  STATUS_LABEL,
+
   statusLabel,
   assigneeLabel,
   normalizeStringArray,
@@ -38,6 +38,7 @@ import {
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
+import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
 import { ActionStatusChip, CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
@@ -96,6 +97,8 @@ export type ActionDeleteState =
       phase: "confirm-threads";
       /** The task the user asked to delete, captured at the click. */
       taskId: string;
+      /** The delete's intent (visit, scope, task): the confirmation sends only on it. */
+      intent: BoardIntent;
       alias: string | null;
       count: number | null;
       busy: boolean;
@@ -148,7 +151,8 @@ export function ActionDetail({
   stored: DraftAction;
   onEdit: () => void;
   onCancel: () => void;
-  onStatusChange: (status: ActionStatus) => void;
+  /** A pick from the status menu, with the intent taken when that menu opened. */
+  onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -232,9 +236,9 @@ export function ActionDetail({
                 {actionDisplayTitle(stored)}
               </h2>
             )}
-            {placement !== "card" && editing && <Pill tone={statusTone(draft.status)}>{statusLabel(draft.status)}</Pill>}
+            {placement !== "card" && editing && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
             {placement !== "card" && !editing && (
-              <ActionStatusChip status={stored.status} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
+              <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId} target={selected?.id ?? ""} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
             )}
             {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             {!editing && (
@@ -331,7 +335,7 @@ export function ActionDetail({
                       label="Status"
                       value={draft.status}
                       onChange={(status) => onChange({ status })}
-                      options={STATUS_LABEL}
+                      options={Object.fromEntries(columnsFor(draft.egregoreProjectId || "").columns.map((column) => [column.id, column.name])) as Record<ActionStatus, string>}
                     />
                     <SelectField
                       label="Priority"

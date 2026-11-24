@@ -35,6 +35,8 @@ export {
   resolveProjectPlanComment,
   writeProjectDashboardLayout,
   createActionItem,
+  currentActionItemsDoor,
+  currentActionItemsVisit,
   updateActionItem,
   deleteActionItem,
   type PersistedActionItem,
@@ -69,6 +71,41 @@ export {
 export { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { useLayoutMax } from "@/stores/workbench/layout";
+// Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
+export {
+  ACTION_COLUMN_COLOURS,
+  ACTION_COLUMN_KIND_LABEL,
+  ACTION_COLUMN_KINDS,
+  actionColumnOf,
+  columnsFor as actionColumnsFor,
+  countedActionItems,
+  builtInColumns as builtInActionColumns,
+  firstColumnOfKind as firstActionColumnOfKind,
+  isDone as isActionItemDone,
+  isDropped as isActionItemDropped,
+  isOpen as isActionItemOpen,
+  itemKind as actionItemKind,
+  useActionColumns,
+  useActionColumnsRevision,
+  useActionColumnScopes,
+  columnsState as actionColumnsState,
+  knownItemKind as knownActionItemKind,
+  refreshActionColumns,
+  actionColumnsVisit,
+  BoardGestureRefused,
+  NO_DONE_COLUMN,
+  boardIntentCurrent,
+  captureBoardIntent,
+  dispatchBoardGesture,
+  doneColumnOf,
+  reportBoardGesture,
+  type BoardIntent,
+  __actionColumnsTest,
+  type ActionColumn,
+  type ActionColumnKind,
+  type ActionColumnsAdmin,
+  type ActionColumnsResult,
+} from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
@@ -82,7 +119,7 @@ export {
   type Reference,
 } from "@/ui/features/references/references";
 // Open a task (T-24) in a right-panel tab of its own.
-export { useOpenTaskTab } from "@/plugin/taskDiscussionSideOpen";
+export { useOpenTaskTab, useOpenTaskTabOptional } from "@/plugin/taskDiscussionSideOpen";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.

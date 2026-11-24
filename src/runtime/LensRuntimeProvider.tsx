@@ -10,8 +10,20 @@ const LensRuntimeContext = createContext<LensRuntimeContract | null>(null);
 
 let installedRuntime: LensRuntimeContract | null = null;
 
+// Every installation is a new visit, the same runtime installed again included
+// (A to B to A is three visits). Feature paths that must not outlive the
+// runtime they started on compare this number (Action Board columns, stories,
+// column moves and the assistant's capture; board split (a), Bob 2026-11-24).
+let installs = 0;
+
 export function installLensRuntime(runtime: LensRuntimeContract): void {
+  installs += 1;
   installedRuntime = runtime;
+}
+
+/** The current runtime installation's number: a new visit on every install. */
+export function lensRuntimeVisit(): number {
+  return installs;
 }
 
 export function getLensRuntime(): LensRuntimeContract {

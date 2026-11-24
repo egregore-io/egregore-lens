@@ -1,5 +1,9 @@
-import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
-import { Fragment, useMemo, type ReactNode } from "react";
+import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
+import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
+import { StorySubtasks } from "./BoardStoryParts";
+import { backendRefusalText } from "./actionBoardStore";
+import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   CalendarDays,
   Circle,
@@ -15,20 +19,22 @@ import { cn } from "@/lib/utils";
 import {
   SOURCE_LABEL,
   statusLabel,
-  KANBAN_STATUSES,
   actionDisplayTitle,
   addDays,
   byTriageOrder,
+  storyCards,
+  subtasksByStory,
   toDateKey,
   waitingOnLabel,
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { TaskDiscussionMark, type ProjectMeta } from "@/ui/extensions/host";
+import { TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
   statusDotClass,
+  statusStage,
 } from "./ActionBoardShared";
 
 import { useActionCardDrag } from "./useActionCardDrag";
@@ -85,6 +91,55 @@ function disclosure(item: ActionItem, inline?: InlineTask) {
   };
 }
 
+/**
+ * A write the board starts that the store may refuse (a move to a column,
+ * a subtask): the refusal is shown on the board, never swallowed, and
+ * nothing is shown as done before the store answered (board split (a)).
+ */
+function boardAttempt(setError: (message: string | null) => void) {
+  // Shown only while the gesture's intent is current: never on another visit.
+  return (intent: BoardIntent, pending: void | Promise<void>) => {
+    setError(null);
+    reportBoardGesture(intent, Promise.resolve(pending), setError, backendRefusalText);
+  };
+}
+
+/**
+ * Where a row's SEMANTIC gesture goes, resolved at the click (the dispatch)
+ * from the board's columns as they are NOW, never from the render (board
+ * successor 6, Bob 2026-11-24): Mark done goes to the done-kind column, Reopen
+ * to the fallback column, each as it is now. A gesture whose meaning changed
+ * since the row was drawn (its column became done-kind, or stopped being so)
+ * is refused with its reason. `null`: no done-kind column (refused).
+ * Explicit destinations (a drag, a status menu) are the person's own choice
+ * of column and are not resolved here.
+ */
+export function semanticDestination(item: ActionItem, shownDone: boolean): ActionStatus | null | BoardGestureRefused {
+  const scope = item.egregoreProjectId || "";
+  if (isDone(item) !== shownDone) {
+    return new BoardGestureRefused(
+      shownDone
+        ? "This task is no longer in a done column of its board: nothing was changed."
+        : "This task is already in a done column of its board: nothing was changed.",
+      false,
+    );
+  }
+  return shownDone ? columnsFor(scope).fallback_id : doneColumnOf(scope);
+}
+
+/** A move a row offers, or why there is none ("done" is the scope's done kind; none: refused). */
+function moveOrRefuse(
+  attempt: ReturnType<typeof boardAttempt>,
+  onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>,
+) {
+  return (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) =>
+    attempt(intent, status instanceof BoardGestureRefused
+      ? Promise.reject(status)
+      : status === null
+        ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
+        : onMove(id, status, intent));
+}
+
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
@@ -96,26 +151,45 @@ export function TickTickActionList({
   selectedId,
   onMove,
   onSelect,
+  scope = null,
+  allItems,
+  onCreateSubtask,
 }: {
   inline?: InlineTask;
   compact?: boolean;
   items: ActionItem[];
   projects?: ProjectMeta[];
   selectedId: string | null;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why (board split (a)). */
+  onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
+  /** A project board's scope (its own columns), or null for the global list (built-in groups, by kind). */
+  scope?: string | null;
+  /** The whole board (a filtered view still hides a subtask whose story is on it). */
+  allItems?: ActionItem[];
+  /** Add a subtask under a top-level row. */
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
 }) {
   const projectColors = new Map(
     projects.map((project) => [project.name, project.color || null]),
   );
-  const groups = KANBAN_STATUSES.map((status) => ({
-    status,
-    items: items
-      .filter((item) => item.status === status)
-      .sort(byTriageOrder),
-  })).filter((group) => group.items.length > 0);
+  const whole = allItems ?? items;
+  // Stories and standalone rows; a story whose subtask alone matched shows with it revealed.
+  const { cards, revealed } = storyCards(items, whole);
+  // A subtask opens in a task tab of its own when it has a ref (it has no row to open under).
+  const openTask = useOpenTaskTabOptional();
+  const stories = subtasksByStory(whole);
+  useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
+  useActionColumnsRevision();
+  const [error, setError] = useState<string | null>(null);
+  const attempt = boardAttempt(setError);
+  const move = moveOrRefuse(attempt, onMove);
+  const groups = statusColumns(cards, scope)
+    .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
+    .filter((group) => group.items.length > 0);
   return (
     <div className="lens-board-triage">
+      {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {groups.map((group) => (
         <section
           key={group.status}
@@ -125,26 +199,40 @@ export function TickTickActionList({
           <SectionHeaderCount
             as="header"
             className="lens-board-triage-head"
-            leading={<StatusRing status={group.status} />}
-            title={statusLabel(group.status)}
+            leading={<StatusRing status={group.status} scope={scope ?? ""} />}
+            title={group.column?.name ?? group.label ?? statusLabel(group.status)}
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
           />
           {group.items.map((item) => (
             <Fragment key={item.id}>
-              <TriageRow
-                disclosureProps={disclosure(item, inline)}
-                item={item}
-                compact={compact}
-                projectColor={
-                  item.project ? (projectColors.get(item.project) ?? null) : null
-                }
-                selected={selectedId === item.id}
-                onMove={onMove}
-                onSelect={onSelect}
-              />
-              {inline?.openId === item.id && inline.content}
+              <div className="lens-board-triage-item">
+                <TriageRow
+                  disclosureProps={disclosure(item, inline)}
+                  item={item}
+                  compact={compact}
+                  projectColor={
+                    item.project ? (projectColors.get(item.project) ?? null) : null
+                  }
+                  selected={selectedId === item.id}
+                  onMove={move}
+                  onSelect={onSelect}
+                />
+                {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
+                {inline?.openId === item.id && inline.content}
+                <StorySubtasks
+                  story={item}
+                  subtasks={stories.get(item.id) ?? []}
+                  defaultOpen={revealed.has(item.id)}
+                  onOpen={(id) => {
+                    const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+                    if (subtask?.ref && openTask) openTask(subtask.ref);
+                    else onSelect(id);
+                  }}
+                  onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
+                />
+              </div>
             </Fragment>
           ))}
         </section>
@@ -166,13 +254,22 @@ export function TriageRow({
   disclosureProps?: ReturnType<typeof disclosure>;
   compact?: boolean;
   item: ActionItem;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
+  onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
   projectColor: string | null;
   selected: boolean;
 }) {
   const waitingOn = waitingOnLabel(item);
-  const done = item.status === "done";
+  const done = isDone(item);
+  // Follows its board's columns (a memoised row too: the outline), so "done" is current.
+  useActionColumnsRevision();
+  // The intent of the row as DISPLAYED (its visit, scope and ticket).
+  const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
+  // Its own board's columns, for the hover words only: where Reopen goes as
+  // drawn. The click resolves its destination again from the columns as
+  // they are then (semanticDestination), never from this render.
+  const reopenTo = columnsFor(item.egregoreProjectId || "").fallback_id;
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
@@ -188,14 +285,14 @@ export function TriageRow({
         type="button"
         className="lens-board-triage-status"
         onKeyDown={(event) => event.stopPropagation()}
-        title={done ? `Reopen (move to ${statusLabel("todo")})` : "Mark done"}
+        title={done ? `Reopen (move to ${statusLabel(reopenTo, item)})` : "Mark done"}
         aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
-          onMove(item.id, done ? "todo" : "done");
+          void onMove(item.id, semanticDestination(item, done), intent);
         }}
       >
-        <StatusRing status={item.status} />
+        <StatusRing status={item.status} scope={item.egregoreProjectId} />
       </button>
       <span className="lens-board-ref-column">
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
@@ -243,6 +340,12 @@ function dueLabel(dueDate: string): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/**
+ * The kanban. A project board (`scope`: a project id, or "" for tickets with
+ * no project) shows that board's own columns and administers them in place;
+ * the global board (`scope` null) keeps the built-in columns and places each
+ * ticket by its column's kind (C37 "Columns").
+ */
 export function KanbanBoard({
   inline,
   items,
@@ -250,32 +353,76 @@ export function KanbanBoard({
   selectedId,
   onMove,
   onSelect,
+  scope = null,
+  allItems,
+  onCreateSubtask,
+  onOpenSubtask,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
   onOpenDetail: (id: string) => void;
   selectedId: string | null;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A refusal rejects: the board says why (board split (a)). */
+  onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
+  scope?: string | null;
+  /** The whole board (subtasks of the cards shown); defaults to `items`. */
+  allItems?: ActionItem[];
+  /** Add a subtask under a top-level card. */
+  onCreateSubtask?: (story: ActionItem, title: string, intent: BoardIntent) => void | Promise<void>;
+  /** Open a subtask (it has no card of its own; default: `onOpenDetail`). */
+  onOpenSubtask?: (id: string) => void;
 }) {
-  const drag = useActionCardDrag(items, (item, status) => {
-    onMove(item.id, status);
+  const board = useActionColumns(scope ?? "", scope !== null);
+  const [error, setError] = useState<string | null>(null);
+  const admin = useColumnAdminState(scope ?? "", setError);
+  const attempt = boardAttempt(setError);
+  const move = moveOrRefuse(attempt, onMove);
+  const whole = allItems ?? items;
+  // Stories and standalone tickets are cards; a story whose subtask alone matched a filter shows with it revealed.
+  const { cards, revealed } = storyCards(items, whole);
+  // The columns of every board these tickets are on (a cold global board reads them too).
+  useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
+  // Unreadable columns are never presented as the built-ins: no administration, and a notice.
+  const editable = board.state !== "unavailable";
+  const stories = subtasksByStory(whole);
+  // A subtask has no card: it opens in a task tab of its own (never replacing the board).
+  const openTask = useOpenTaskTabOptional();
+  const drag = useActionCardDrag(cards, (item, status, started) => {
+    const target = scope === null ? globalDropTarget(item, status) : status;
+    if (!target) {
+      setError(`${actionDisplayTitle(item)}: its board has no ${statusLabel(status).toLowerCase()} column`);
+      return;
+    }
+    setError(null);
+    move(item.id, target, started);
     onSelect(item.id);
   });
   return (
+    <>
+    {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+    {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-      columns={statusColumns(items)} columnProps={drag.columnProps} openId={inline?.openId}>
-      {({ status, items: columnItems }) => (
+      columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
+      {({ status, items: columnItems, column, label }) => (
         <>
           <SectionHeaderCount
             className="lens-board-kanban-col-header"
-            leading={<span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />}
-            title={statusLabel(status)}
-            titleAs="h2"
+            leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
+            title={column && admin.renaming === column.id
+              ? <ColumnRename column={column} admin={board.admin} state={admin} />
+              : (column?.name ?? label ?? statusLabel(status))}
+            titleAs={column && admin.renaming === column.id ? "div" : "h2"}
             titleClassName="lens-board-kanban-col-title"
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
-          />
+          >
+            {column && editable ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
+          </SectionHeaderCount>
+          {column && admin.deleting === column.id ? (
+            <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
+          ) : null}
           <div className="lens-board-kanban-col-body">
             {columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">
@@ -291,12 +438,24 @@ export function KanbanBoard({
                   <ActionCardFace
                     dragProps={drag.cardProps(item.id)}
                     item={item}
-                    onMove={(next) => onMove(item.id, next)}
+                    onMove={(next, opened) => move(item.id, next, opened)}
                     toggleProps={{
                       "aria-label": `Open ${actionDisplayTitle(item)}`,
                       ...disclosure(item, inline),
                       onClick: () => onOpenDetail(item.id),
                     }}
+                  />
+                  <StorySubtasks
+                    story={item}
+                    subtasks={stories.get(item.id) ?? []}
+                    defaultOpen={revealed.has(item.id)}
+                    onOpen={(id) => {
+                      const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+                      if (onOpenSubtask) onOpenSubtask(id);
+                      else if (subtask?.ref && openTask) openTask(subtask.ref);
+                      else onOpenDetail(id);
+                    }}
+                    onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
                   />
                   {inline?.openId === item.id && inline.content}
                 </article>
@@ -306,6 +465,7 @@ export function KanbanBoard({
         </>
       )}
     </BoardColumnsViewport>
+    </>
   );
 }
 
@@ -447,7 +607,7 @@ export function CalendarProjection({
                     <span
                       className={cn(
                         "lens-board-status-dot u-shrink-0",
-                        statusDotClass(item.status),
+                        statusDotClass(item.status, item.egregoreProjectId),
                       )}
                       style={{ width: 8, height: 8 }}
                     />
@@ -488,7 +648,7 @@ function CalendarItem({
       <span
         className={cn(
           "lens-board-status-dot u-shrink-0",
-          statusDotClass(item.status),
+          statusDotClass(item.status, item.egregoreProjectId),
         )}
         style={{ width: 6, height: 6 }}
       />

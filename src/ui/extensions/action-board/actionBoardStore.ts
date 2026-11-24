@@ -13,10 +13,14 @@ import type {
   ActionTrackUpdateInput,
 } from "@/runtime/types/projects";
 import {
+  BoardGestureRefused,
   createActionItem,
+  currentActionItemsDoor,
+  currentActionItemsVisit,
   createExtensionStorage,
   deleteActionItem,
   listActionItems,
+  refreshActionColumns,
   updateActionItem,
   useOpenExtensionSurface,
   type PersistedActionItem,
@@ -96,6 +100,16 @@ export function listenSelectedActionIdChange(refresh: () => void) {
 
 export function readActionBoardItems(): ActionItem[] {
   return readCachedItems();
+}
+
+/**
+ * A ticket's project scope in the item cache NOW ("" for none), or `null`
+ * when it is not there: what an opened control resolves its target against
+ * at dispatch (a ticket moved to another project is a stale target).
+ */
+export function cachedItemScope(id: string): string | null {
+  const item = readCachedItems().find((candidate) => candidate.id === id);
+  return item ? item.egregoreProjectId || "" : null;
 }
 
 /**
@@ -281,9 +295,15 @@ async function runRefreshLoop(): Promise<void> {
 }
 
 async function readBackendOnce(): Promise<void> {
+  const owner = currentBoardOwner();
   const startedAtRevision = localRevision;
   const startedAtCache = actionBoardStorage.readText(ITEMS_CACHE_KEY);
   const { items: next, failure } = await loadBackendItems();
+  // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
+  if (currentBoardOwner() !== owner) {
+    refreshRequested = true;
+    return;
+  }
   setReadFailure(failure);
   if (pendingPersists > 0) {
     refreshAfterPersists = true;
@@ -319,6 +339,8 @@ function onBackendActionItemsChanged() {
   if (itemSubscribers > 0) void refreshActionBoardItems();
   if (trackSubscribers > 0) void refreshActionBoardTracks();
   for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
+  // Board columns (C37 "Columns") ride this one listener too.
+  refreshActionColumns();
 }
 
 function retainBackendChangeListener() {
@@ -381,36 +403,146 @@ async function loadBackendItems(): Promise<{
 // cache only if no later write of the same item was cached first, so a late
 // answer to an older write never puts an older row back (its outcome is still
 // returned to its caller as it was).
-const itemWritesSent = new Map<string, number>();
-const itemWritesCached = new Map<string, number>();
+// Every awaited item reply is applied only by its OWNER (the runtime's
+// action-items door it was sent to, still current) and only when no later
+// write of the same item, to the same owner, was applied first.
+type BoardOwner = LensRuntimeContract["actionItems"];
+
+/** The door board reads and writes go to right now; null without a runtime. */
+export function currentBoardOwner(): BoardOwner | null {
+  try {
+    return currentActionItemsDoor();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The visit a feature write belongs to (board split (a), Bob 2026-11-24):
+ * the door AND the runtime installation, so A to B to the same A is a new
+ * visit. A subtask, a column move and the assistant's capture are bound to
+ * the visit the person acted on: nothing is sent from a retired one, and an
+ * answer after the switch is applied nowhere.
+ */
+export type BoardVisit = { door: BoardOwner; generation: number };
+
+export function currentBoardVisit(): BoardVisit | null {
+  const door = currentBoardOwner();
+  return door ? { door, generation: currentActionItemsVisit() } : null;
+}
+
+export function isBoardVisitCurrent(visit: BoardVisit | null): boolean {
+  return visit !== null && currentBoardOwner() === visit.door && currentActionItemsVisit() === visit.generation;
+}
+
+/**
+ * The writer of a board gesture, acquired inside dispatchBoardGesture (which
+ * has just found the gesture's intent current): the current door, bound to
+ * the intent's visit, so the store sends and applies only on that visit.
+ */
+export function gestureVisit(intent: { visit: number }): BoardVisit {
+  const door = currentBoardOwner();
+  if (!door) throw new BoardGestureRefused("The Action Board is not available in this window.", false);
+  return { door, generation: intent.visit };
+}
+
+/** A reply that arrived after Lens switched runtime: committed there, never applied here. */
+export class OwnerRetiredError extends Error {
+  constructor(readonly committed: PersistedActionItem | null) {
+    super("Lens switched to another runtime while this was saving; it was not applied here.");
+  }
+}
+
+const writesSent = new WeakMap<object, Map<string, number>>();
+const writesApplied = new WeakMap<object, Map<string, number>>();
+
+function ledger(table: WeakMap<object, Map<string, number>>, owner: object): Map<string, number> {
+  let entries = table.get(owner);
+  if (!entries) {
+    entries = new Map();
+    table.set(owner, entries);
+  }
+  return entries;
+}
+
+/** The next write number of an item for an owner. */
+function sendWrite(owner: object, id: string): number {
+  const sent = ledger(writesSent, owner);
+  const order = (sent.get(id) ?? 0) + 1;
+  sent.set(id, order);
+  return order;
+}
+
+/** Apply a reply when its owner is current and no later write of the item was applied. */
+function applyReply(owner: object, id: string, order: number, reply: PersistedActionItem): boolean {
+  if (currentBoardOwner() !== owner) return false;
+  const applied = ledger(writesApplied, owner);
+  if (order <= (applied.get(id) ?? 0)) return false;
+  applied.set(id, order);
+  try {
+    applyPersistedItem(reply);
+  } catch (error) {
+    console.warn("Action Board could not cache a saved item.", error);
+  }
+  return true;
+}
 
 export async function updateActionBoardItem(
   id: string,
   patch: Partial<PersistedActionItem>,
+  visit?: BoardVisit,
 ): Promise<PersistedActionItem> {
-  const order = (itemWritesSent.get(id) ?? 0) + 1;
-  itemWritesSent.set(id, order);
+  // A write bound to a visit is sent only from that visit. Every write is
+  // applied only on the visit it was SENT on (given, or current at the send):
+  // an A1 reply never caches into A2, even with the same door reinstalled.
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  const sentOn = visit ?? currentBoardVisit();
+  const owner = sentOn?.door ?? currentBoardOwner();
+  if (!owner) return updateActionItem(id, patch);
+  const order = sendWrite(owner, id);
   beginPersist();
   try {
-    const updated = await updateActionItem(id, patch);
-    // The backend write succeeded; failing to cache it is not a failed write.
-    try {
-      if (order > (itemWritesCached.get(id) ?? 0)) {
-        itemWritesCached.set(id, order);
-        applyPersistedItem(updated);
-      }
-    } catch (error) {
-      console.warn("Action Board could not cache an updated item.", error);
-    }
+    const updated = await owner.update(id, patch);
+    // The backend write succeeded; applying it is the owner's and the newest write's alone.
+    if (isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
     return updated;
   } finally {
     endPersist();
   }
 }
 
-/** Persist a whole board item through the store writer (see updateActionBoardItem). */
-export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionItem> {
-  return updateActionBoardItem(item.id, toPersistedActionItem(item));
+/**
+ * Create one item through the store's create door of `owner` (by default the
+ * current one) and cache what it answered (its served status, its alias). A
+ * refusal (an unknown column, an existing id) rejects with the store's error
+ * and caches nothing. A reply after the owner was retired is not applied
+ * (OwnerRetiredError carries what was committed there); a reply older than
+ * an already applied write of the same item never replaces it.
+ */
+export async function createActionBoardItem(
+  item: PersistedActionItem,
+  owner: BoardOwner | null = currentBoardOwner(),
+  visit?: BoardVisit,
+): Promise<PersistedActionItem> {
+  // A create bound to a visit is sent only from that visit (never queued for the next).
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  if (!owner) return createActionItem(item);
+  // Applied only on the visit it was SENT on (given, or current at the send).
+  const sentOn = visit ?? (owner === currentBoardOwner() ? currentBoardVisit() : null);
+  const order = sendWrite(owner, item.id);
+  beginPersist();
+  try {
+    const created = await owner.create(item);
+    if (currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) throw new OwnerRetiredError(created);
+    applyReply(owner, item.id, order, created);
+    return created;
+  } finally {
+    endPersist();
+  }
+}
+
+export function saveActionBoardItem(item: ActionItem, visit?: BoardVisit): Promise<PersistedActionItem> {
+  return updateActionBoardItem(item.id, toPersistedActionItem(item), visit);
 }
 
 /**
@@ -423,10 +555,31 @@ export function saveActionBoardItem(item: ActionItem): Promise<PersistedActionIt
 export async function deleteActionBoardItem(
   id: string,
   options: { delete_threads?: boolean } = {},
+  visit?: BoardVisit,
 ): Promise<void> {
+  // A delete bound to a visit is sent only from that visit, through its door.
+  if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
+  // Applied only on the exact visit it was SENT on (given, or current at the send).
+  const sentOn = visit ?? currentBoardVisit();
+  const owner = sentOn?.door ?? currentBoardOwner();
+  // The delete takes its place in the item's write order: it supersedes every
+  // write sent BEFORE it (a late move reply never puts the ticket back), and
+  // nothing sent after it (a genuine same-id recreation and its edits apply;
+  // wiki tickets use deterministic ids).
+  const order = owner ? sendWrite(owner, id) : 0;
   beginPersist();
   try {
-    await deleteActionItem(id, options);
+    if (visit) await visit.door.delete(id, options);
+    else await deleteActionItem(id, options);
+    if (!owner) return;
+    // Its reply counts only on its own visit and only if no LATER write of
+    // the item was applied meanwhile: then (and only then) its place in the
+    // order is recorded and the row leaves the cache. A stale reply (A1 on
+    // A2, or after a same-id recreation) changes nothing.
+    if (!isBoardVisitCurrent(sentOn)) return;
+    const applied = ledger(writesApplied, owner);
+    if (order <= (applied.get(id) ?? 0)) return;
+    applied.set(id, order);
     try {
       localRevision += 1;
       writeCachedItems(readCachedItems().filter((item) => item.id !== id));

@@ -205,3 +205,35 @@ def test_digest_excludes_concierge_sessions(tmp_path: Path, monkeypatch: pytest.
     assert digest.running_sessions == 0
     assert digest.idle_sessions == 0
     assert digest.sessions == []
+
+
+def test_digest_sample_rows_carry_their_column_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Board feature successor (Bob 2026-11-24, optional): a sample row in a
+    # custom column says which KIND of column it is in, beside its id, so a
+    # reader never has to guess what "col_..." means.
+    handle = _FakeHandle()
+    _wire(tmp_path, monkeypatch)
+    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None)
+
+    from lens.domains.projects.crud import create_project_impl
+    from lens.domains.projects.action_columns import action_column_create_impl
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.domains.projects.concierge import project_status_digest_impl
+    from lens.schemas import ActionColumnCreateArgs, ActionItemCreateArgs, CreateProjectArgs, ProjectStatusDigestArgs
+
+    project = _run(create_project_impl(CreateProjectArgs(name="Kinds Project"), handle))
+    columns = _run(action_column_create_impl(
+        ActionColumnCreateArgs(project_scope=project.id, name="Review", kind="active"), handle))
+    review = next(column.id for column in columns.columns if column.name == "Review")
+    _run(action_item_create_impl(ActionItemCreateArgs(
+        item=_make_action("Reviewing", project_id=project.id, status=review)), handle))
+    _run(action_item_create_impl(ActionItemCreateArgs(
+        item=_make_action("Queued", project_id=project.id, status="todo")), handle))
+
+    digest = _run(project_status_digest_impl(ProjectStatusDigestArgs(project_id=project.id), handle))
+
+    rows = {row["title"]: row for row in digest.actions}
+    assert rows["Reviewing"]["status"] == review
+    assert rows["Reviewing"]["kind"] == "active"
+    assert rows["Queued"]["kind"] == "not_started"
+    assert digest.in_progress_actions == 1

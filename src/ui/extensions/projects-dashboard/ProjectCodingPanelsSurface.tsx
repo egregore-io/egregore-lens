@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -26,12 +27,17 @@ import {
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   updateActionItem,
+  NO_DONE_COLUMN,
+  doneColumnOf,
+  useActionColumnScopes,
+  useActionColumnsRevision,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
   type ProjectDetail,
   type ProjectGitChange,
   type ProjectPlanCommentsResult,
   type ProjectResource,
+  isActionItemDone,
 } from "@/ui/extensions/host";
 import {
   codingChangeStats,
@@ -178,9 +184,18 @@ export function ProjectCodingPanelsSurface({
     () => (codeComments?.comments ?? []).filter((comment) => !comment.resolved),
     [codeComments?.comments],
   );
+  // Every ticket's board is read BEFORE the open filter (a ticket whose column
+  // turns out open is never hidden for good), and the filter runs again when
+  // a column's kind arrives: whether a ticket is open is its column's KIND.
+  useActionColumnScopes(actionItems.map((item) => item.egregoreProjectId || ""));
+  // The tickets as they are NOW: a completion resolves its ticket against them after each await.
+  const actionItemsRef = useRef(actionItems);
+  actionItemsRef.current = actionItems;
+  const columnsRevision = useActionColumnsRevision();
   const sessionActionItems = useMemo(
     () => codingSessionActionItems(actionItems, sessionId, projectId),
-    [actionItems, projectId, sessionId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a column kind arriving refilters
+    [actionItems, projectId, sessionId, columnsRevision],
   );
   const extensionRegistryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
@@ -515,27 +530,56 @@ export function ProjectCodingPanelsSurface({
     [invokeScaffold],
   );
 
+  // The task_list mirror is the base behaviour (board successor 4, Bob
+  // 2026-11-24: split out to its own story, "coding panel task-list mirror:
+  // parse the real scaffold result, visit-fence its status"); this panel
+  // makes no claim about it. Only the board write changed: "done" is the
+  // ticket's board's done-KIND column, resolved BEFORE any side effect (none:
+  // nothing happens), and checked again right before the write against the
+  // ticket's board NOW (the ticket still in that project, the column still
+  // of the done kind). Otherwise the board is not written.
+  // This panel's view can be stale (another window moved the ticket and the
+  // change has not arrived), so the write itself asserts the project it was
+  // checked in: the store refuses it inside its transaction when the ticket
+  // is elsewhere (board successor 5), and that is said as a move.
   const completeActionTask = useCallback(
     async (item: PersistedActionItem) => {
       if (taskBusy) return;
+      const scope = item.egregoreProjectId || "";
+      const doneTo = doneColumnOf(scope);
+      if (!doneTo) {
+        setTaskError(NO_DONE_COLUMN);
+        return;
+      }
       setTaskBusy(item.id);
       setTaskError("");
+      const MOVED_AWAY = "This task moved to another project while it was being completed: it was not marked done.";
       let mirroredTaskId = "";
       try {
         mirroredTaskId = await addCompletedTaskToScaffold(
           item.title,
           item.acceptance_criteria || item.description,
         );
-        await updateActionItem(item.id, {
-          status: "done",
-          completedAt: Date.now(),
-          updatedAt: Date.now(),
-          metadata: {
-            ...item.metadata,
-            completed_from: "project-coding",
-            completed_session_id: sessionId,
-          },
-        });
+        const now = actionItemsRef.current.find((candidate) => candidate.id === item.id);
+        if (!now || (now.egregoreProjectId || "") !== scope) throw new Error(MOVED_AWAY);
+        if (doneColumnOf(scope) !== doneTo) {
+          throw new Error(`${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`);
+        }
+        try {
+          await updateActionItem(item.id, {
+            status: doneTo,
+            completedAt: Date.now(),
+            updatedAt: Date.now(),
+            metadata: {
+              ...item.metadata,
+              completed_from: "project-coding",
+              completed_session_id: sessionId,
+            },
+          }, { expectedProjectId: scope });
+        } catch (error) {
+          if (/(^|[\s:'])action_item_project_mismatch\b/.test(errorMessage(error, ""))) throw new Error(MOVED_AWAY);
+          throw error;
+        }
         setTaskRefreshToken((current) => current + 1);
       } catch (error) {
         if (mirroredTaskId) {
@@ -820,7 +864,7 @@ export function ProjectCodingPanelsSurface({
             <label key={item.id} className="lens-project-coding-task-row">
               <input
                 type="checkbox"
-                checked={item.status === "done"}
+                checked={isActionItemDone(item)}
                 disabled={Boolean(taskBusy)}
                 onChange={() => void completeActionTask(item)}
               />

@@ -55,6 +55,10 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
+  actionItemKind,
+  actionColumnOf,
+  countedActionItems,
+  isActionItemOpen,
 } from "@/ui/extensions/host";
 import type {
   PaneParams,
@@ -720,13 +724,16 @@ function HomeCommandCenter({
   projects: ProjectMeta[];
   session: DashboardSessionCapability;
 }) {
+  const counted = new Set(countedActionItems(actions));
   const attention = actions
-    .filter((item) => item.status !== "done" && item.status !== "cancelled")
+    .filter((item) => isActionItemOpen(item))
     .filter(
       (item) =>
-        item.status === "blocked" ||
+        // A subtask needs you only through the explicit human-wait signal.
+        // Waiting is a KIND (C37), never the literal id "blocked".
+        (counted.has(item) && actionItemKind(item) === "waiting") ||
         `${item.metadata?.waiting_on ?? ""}` === "user" ||
-        !item.assignee?.id,
+        (counted.has(item) && !item.assignee?.id),
     )
     .sort((left, right) => right.updatedAt - left.updatedAt)
     .slice(0, 5);
@@ -756,8 +763,8 @@ function HomeCommandCenter({
           <div className="lens-projects-home-rows">
             {attention.map((item) => (
               <div key={item.id}>
-                <span data-tone={item.status === "blocked" ? "warning" : "muted"}>
-                  {item.status === "blocked" ? "Blocked" : "Unassigned"}
+                <span data-tone={actionItemKind(item) === "waiting" ? "warning" : "muted"}>
+                  {actionItemKind(item) === "waiting" ? actionColumnOf(item)?.name ?? "Waiting" : "Unassigned"}
                 </span>
                 <strong>{item.title || item.description || "Untitled action"}</strong>
                 <small>{item.project || "No project"}</small>
@@ -1135,10 +1142,10 @@ function HomeHero({
   actions: PersistedActionItem[];
   projects: ProjectMeta[];
 }) {
-  const open = actions.filter(
-    (item) => item.status !== "done" && item.status !== "cancelled",
+  const open = countedActionItems(actions).filter(
+    (item) => isActionItemOpen(item),
   );
-  const working = open.filter((item) => item.status === "in_progress").length;
+  const working = open.filter((item) => actionItemKind(item) === "active").length;
   const waitingOnYou = open.filter(
     (item) => `${item.metadata?.waiting_on ?? ""}` === "user",
   ).length;

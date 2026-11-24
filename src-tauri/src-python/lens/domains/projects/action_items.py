@@ -26,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
     ActionItem,
@@ -41,9 +42,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_ACTION_STATUSES = {
-    "backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled",
-}
+
+class ActionItemProjectMismatchError(RuntimeError):
+    """An update whose expected project is not the item's project now.
+
+    Raised inside the write transaction, before any mutation or event: the
+    item is not written. The message names neither project.
+    """
+
+    code = "action_item_project_mismatch"
+
+    def __init__(self, action_id: str) -> None:
+        super().__init__(
+            f"{self.code}: action item {action_id} is not in the expected project; nothing was written"
+        )
+
 _ACTION_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 _ASSIGNEE_TYPES = {"user", "profile", "squad"}
 _ORIGIN_TYPES = {"user", "agent", "plan", "comment", "autopilot"}
@@ -98,14 +111,14 @@ def _flat_primitive_metadata(value: Any) -> dict[str, Any]:
     return out
 
 
-def _legacy_status(value: Any) -> str:
-    raw = str(value or "").strip()
-    return {
-        "doing": "in_progress",
-        "review": "in_review",
-        "staged": "todo",
-        "executing": "in_progress",
-    }.get(raw, raw)
+def _stored_status(value: Any) -> str:
+    """The status exactly as stored: never trimmed, clipped or coerced.
+
+    The scope's columns decide how it reads (``served_item``); only NEW values
+    are bounded, by being one of the scope's column ids.
+    """
+    return value if isinstance(value, str) else str(value or "")
+
 
 
 def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
@@ -114,8 +127,9 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["id"] = str(item.get("id") or uuid.uuid4().hex)
     item["title"] = str(item.get("title") or "Untitled action")
     item["description"] = str(item.get("description") or "")
-    status = _legacy_status(item.get("status"))
-    item["status"] = status if status in _ACTION_STATUSES else "todo"
+    item["status"] = _stored_status(item.get("status"))
+    # Output only (the served projection); never stored.
+    item.pop("statusRaw", None)
     priority = str(item.get("priority") or "").strip()
     item["priority"] = priority if priority in _ACTION_PRIORITIES else "medium"
     assignee = item.get("assignee")
@@ -225,17 +239,93 @@ def _resolve_update_track(
     return requested
 
 
+def _requested_parent_id(value: Any) -> str | None:
+    """A ``parent_id`` from a caller: ``None``/empty means no parent (standalone)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RuntimeError("invalid parent_id")
+    parent_id = value.strip()
+    if not parent_id:
+        return None
+    if len(parent_id) > ID_MAX or has_control_character(parent_id):
+        raise RuntimeError("invalid parent_id")
+    return parent_id
+
+
+def _subtask_count(conn: Any, item_id: str) -> int:
+    (count,) = conn.execute("SELECT COUNT(*) FROM action_items WHERE parent_id = ?", (item_id,)).fetchone()
+    return int(count)
+
+
+def _require_story(conn: Any, item_id: str, project_id: str, parent_id: str) -> None:
+    """One level: the parent is an existing ticket of the same project that is
+    not itself a subtask, and the ticket is not itself a story with subtasks."""
+    if parent_id == item_id:
+        raise RuntimeError("a ticket cannot be its own subtask")
+    row = conn.execute("SELECT project_id, parent_id FROM action_items WHERE id = ?", (parent_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"parent ticket not found: {parent_id}")
+    if str(row[0] or "") != project_id:
+        raise RuntimeError("a subtask belongs to a story of the same project")
+    if row[1]:
+        raise RuntimeError("subtasks have one level: that ticket is itself a subtask")
+    if _subtask_count(conn, item_id):
+        raise RuntimeError("a story that has subtasks cannot become a subtask")
+
+
+def _parent_after_update(
+    conn: Any,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    item: dict[str, Any],
+) -> dict[str, Any]:
+    """Set the item's parent after an update; returns the event additions.
+
+    A ``parent_id`` equal to the stored one is an echo and is never
+    re-validated (a stored edge is never rewritten by an unrelated edit). A
+    story with subtasks cannot move to another project; a subtask that moves
+    is detached unless the same write names a valid parent there.
+    """
+    old_parent = previous.get("parent_id") or None
+    old_project = str(previous.get("egregoreProjectId") or "")
+    new_project = str(item.get("egregoreProjectId") or "")
+    supplied = "parent_id" in patch
+    # The raw stored value echoed back is an echo, before any interpretation
+    # (a legacy id with surrounding spaces is never rewritten by an unrelated edit).
+    raw_echo = supplied and patch.get("parent_id") == previous.get("parent_id")
+    requested = _requested_parent_id(patch.get("parent_id")) if supplied and not raw_echo else old_parent
+    is_request = supplied and requested != old_parent
+    moved = new_project != old_project
+    if moved and _subtask_count(conn, item["id"]):
+        raise RuntimeError("a story with subtasks stays in its project: move or detach its subtasks first")
+    if is_request and requested is not None:
+        _require_story(conn, item["id"], new_project, requested)
+        parent = requested
+    elif is_request:
+        parent = None
+    elif moved and old_parent is not None:
+        parent = None
+    else:
+        parent = old_parent
+    item["parent_id"] = parent
+    if parent == old_parent:
+        return {}
+    change: dict[str, Any] = {"parentId": parent, "previousParentId": old_parent}
+    if moved and not is_request:
+        change["detached"] = True
+    return {"parentChanged": change}
+
+
 def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
     """Make every item of a track track-less, in the caller's transaction."""
     rows = conn.execute(
-        "SELECT item_json, ref_number FROM action_items WHERE track_id = ? ORDER BY id",
+        "SELECT item_json, id FROM action_items WHERE track_id = ? ORDER BY id",
         (track_id,),
     ).fetchall()
     for row in rows:
-        item = _action_item_from_row(row).model_dump()
-        item["trackId"] = None
-        item["updatedAt"] = now_ms
-        _upsert_action_item(conn, _normalize_action_item_dict(item))
+        # Only the track and its mirror change; every other stored byte is kept.
+        _patch_stored_item(conn, str(row[1]), _stored_payload(row), {"trackId": None, "updatedAt": now_ms})
     return len(rows)
 
 
@@ -258,12 +348,70 @@ def _action_item_model(item: dict[str, Any], ref_number: Any) -> ActionItem:
 
 
 def _action_item_from_row(row: Any) -> ActionItem:
-    """``row`` is ``(item_json, ref_number)``."""
+    """``row`` is ``(item_json, ref_number)``. The status is the STORED one."""
     try:
         payload = json.loads(str(row[0] or "{}"))
     except Exception:
         payload = {}
     return _action_item_model(_normalize_action_item_dict(payload), row[1])
+
+
+def _stored_payload(row: Any) -> dict[str, Any]:
+    """``item_json`` exactly as stored (every key, also ones this version does not know)."""
+    try:
+        payload = json.loads(str(row[0] or "{}"))
+    except Exception:
+        payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _stored_item(row: Any) -> dict[str, Any]:
+    """The stored item, normalised for a merge, keeping keys this version does not know."""
+    return _normalize_action_item_dict(_stored_payload(row))
+
+
+def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: dict[str, Any]) -> None:
+    """Write only `fields` into a stored item and their SQL mirrors; every other byte of
+    the item is kept (a bulk write owns its fields, nothing else)."""
+    payload = {**payload, **fields}
+    mirrors = {"status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id"}
+    sets = ["item_json = ?"]
+    values: list[Any] = [_json_text(payload)]
+    for key, column in mirrors.items():
+        if key not in fields:
+            continue
+        value = fields[key]
+        if key in ("completedAt", "updatedAt"):
+            value = float(value) / 1000 if isinstance(value, int) else None
+        sets.append(f"{column} = ?")
+        values.append(value)
+    conn.execute(f"UPDATE action_items SET {', '.join(sets)} WHERE id = ?", (*values, row_id))
+
+
+@contextmanager
+def _snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """One read transaction: every read inside sees the same committed state."""
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    finally:
+        conn.rollback()
+
+
+def served_item(columns: ColumnsCache, item: ActionItem) -> ActionItem:
+    """An item as served: its status read through its scope's columns.
+
+    A stored value that is not a column of the scope (unknown, or a legacy
+    alias) reads as its column or the fallback; the stored value is exposed
+    as ``statusRaw`` and stays stored.
+    """
+    stored = item.status
+    status = columns.get(item.egregoreProjectId or "").serve(stored)
+    return item.model_copy(update={"status": status, "statusRaw": stored if stored != status else None})
+
+
+def served_item_from_row(conn: Any, row: Any) -> ActionItem:
+    return served_item(ColumnsCache(conn), _action_item_from_row(row))
 
 
 def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
@@ -338,30 +486,111 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    with _read_connection() as conn:
+    # Items and the columns that serve them come from one snapshot: a column
+    # write between the two reads can never mix states.
+    with _read_connection() as conn, _snapshot(conn):
         rows = conn.execute(
             "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
-    return ActionItemsListResult(items=[_action_item_from_row(row) for row in rows])
+        columns = ColumnsCache(conn)
+        items = [served_item(columns, _action_item_from_row(row)) for row in rows]
+    return ActionItemsListResult(items=items)
 
 
 async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    """Create (or replace, by id) an item. A given track must be of its project."""
+    """Create an item. An existing id is refused: nothing is written or sent
+    (a change to an existing item goes through update and its checks).
+
+    A given track must be of its project. A given status must be a column of
+    the item's scope (refused otherwise, before any normalisation); none means
+    the scope's fallback column.
+    """
     track_id = _requested_track_id(body.item.trackId)
+    parent_id = _requested_parent_id(body.item.parent_id)
+    requested_status = body.item.status
     item = _action_item_json(body.item)
     item["trackId"] = track_id
+    item["parent_id"] = parent_id
     with _write_transaction() as conn:
+        if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
+            raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
+        if parent_id is not None:
+            _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
+        columns = ColumnsCache(conn)
+        scope = columns.get(item_scope(item))
+        item["status"] = scope.require(requested_status) if requested_status else scope.fallback_id
+        item["completedAt"] = completion_after(
+            None, scope.kind_of(item["status"]), None, item.get("completedAt"), item["updatedAt"]
+        )
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
+        served = served_item(columns, _action_item_model(item, ref_number))
     payload: dict[str, Any] = {"id": item["id"], "created": True}
     if track_id is not None:
         payload["trackId"] = track_id
     emit_change(app_handle, "action_items_changed", payload)
-    return _action_item_model(item, ref_number)
+    return served
+
+
+def _status_after_update(
+    columns: ColumnsCache,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    item: dict[str, Any],
+    now_ms: int,
+) -> dict[str, Any]:
+    """Set the item's stored status and completion; returns the event additions.
+
+    A ``status`` equal to the SERVED value (the board sends whole items back)
+    is an echo and keeps the stored value byte for byte. Any other value,
+    also an unknown or legacy stored value sent explicitly, must be a column
+    of the item's (new) scope. Without one, a project move keeps the STORED id
+    when it is a column of the new scope, else the column the ticket showed
+    when the new scope has it, else the new scope's
+    fallback; a move that changes the column, its kind or the stored value is
+    reported (``fromRaw`` names a stored value that differed from what was
+    shown). Completion follows the kind: entering done stamps, staying keeps,
+    leaving clears.
+    """
+    old_scope = columns.get(item_scope(previous))
+    old_served = old_scope.serve(previous["status"])
+    old_kind = old_scope.kind_of(old_served)
+    new_scope = columns.get(item_scope(item))
+    # Omitting the status keeps it; an explicit value (null included) is a
+    # request, and one the board does not have refuses the WHOLE write.
+    supplied = "status" in patch
+    requested = patch.get("status") if supplied else None
+    if supplied and requested is None:
+        new_scope.require(requested)
+    # Only the served value is an echo (the board sends whole items back); the
+    # stored value of an unknown or legacy status, sent explicitly, is a request.
+    echo = requested is not None and requested == old_served
+    if requested is not None and not echo:
+        item["status"] = new_scope.require(requested)
+    else:
+        item["status"] = previous["status"]
+        # A move resolves the ACTUAL stored id in the destination: kept when it
+        # is a column there; else the column it showed, when the destination
+        # has it; else the destination's fallback.
+        if new_scope.scope != old_scope.scope and not new_scope.resolves(previous["status"]):
+            kept = old_served if new_scope.get(old_served) is not None else new_scope.fallback_id
+            item["status"] = kept
+    new_served = new_scope.serve(item["status"])
+    new_kind = new_scope.kind_of(new_served)
+    item["completedAt"] = completion_after(
+        old_kind, new_kind, previous.get("completedAt"), patch.get("completedAt"), now_ms
+    )
+    moved = new_scope.scope != old_scope.scope
+    if moved and ((old_served, old_kind) != (new_served, new_kind) or item["status"] != previous["status"]):
+        change: dict[str, Any] = {"from": old_served, "to": new_served, "fromKind": old_kind, "toKind": new_kind}
+        if previous["status"] != old_served:
+            change["fromRaw"] = previous["status"]
+        return {"statusChanged": change}
+    return {}
 
 
 async def action_item_update_impl(
@@ -378,17 +607,24 @@ async def action_item_update_impl(
         ).fetchone()
         if row is None:
             raise RuntimeError(f"action item not found: {action_id}")
-        previous = _action_item_from_row(row).model_dump()
+        previous = _stored_item(row)
+        # The caller's expected project, checked against the item AS STORED,
+        # in this transaction: a ticket moved since the caller read it gets no
+        # write meant for its old project.
+        expected = body.expected_project_id
+        if expected is not None and str(previous.get("egregoreProjectId") or "") != expected:
+            raise ActionItemProjectMismatchError(action_id)
         patch = dict(body.patch or {})
+        patch.pop("statusRaw", None)
         patch["id"] = action_id
         patch["updatedAt"] = int(time.time() * 1000)
-        if patch.get("status") == "done" and not patch.get("completedAt"):
-            patch["completedAt"] = patch["updatedAt"]
-        if patch.get("status") and patch.get("status") != "done":
-            patch.setdefault("completedAt", None)
         item = _normalize_action_item_dict({**previous, **patch})
+        columns = ColumnsCache(conn)
+        status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
+        parent_report = _parent_after_update(conn, previous, patch, item)
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
+        served = served_item(columns, _action_item_model(item, ref_number))
     emit_change(
         app_handle,
         "action_items_changed",
@@ -396,9 +632,11 @@ async def action_item_update_impl(
             "id": item["id"],
             "updated": True,
             **_track_change_payload(previous.get("trackId"), item["trackId"]),
+            **status_report,
+            **parent_report,
         },
     )
-    return _action_item_model(item, ref_number)
+    return served
 
 
 def _delete_task_threads(conn: Any, task_id: str, delete_threads: bool) -> int:
@@ -451,6 +689,9 @@ async def action_item_delete_impl(
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
+        # No implicit cascade: a story's subtasks are detached or moved first.
+        if _subtask_count(conn, action_id):
+            raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
         threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
     payload: dict[str, Any] = {"id": action_id, "deleted": True}

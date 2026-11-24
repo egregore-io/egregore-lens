@@ -1,4 +1,5 @@
 import {
+  currentActionItemsVisit,
   getActiveProfile,
   getMessages,
   newSession,
@@ -9,6 +10,7 @@ import {
   type ProjectMeta,
   type RestoredMessage,
   type TurnCompletePayload,
+  type PersistedActionItem,
 } from "@/ui/extensions/host";
 import {
   normalizeEnum,
@@ -19,8 +21,11 @@ import {
   parseJsonObjectFromText,
   toDateKey,
   type ActionFilter,
+  EMPTY_DRAFT,
   type DraftAction,
 } from "./actionBoardModel";
+import { columnsFor, columnsState } from "./actionBoardColumns";
+import { OwnerRetiredError, currentBoardOwner, currentBoardVisit, isBoardVisitCurrent, type BoardVisit } from "./actionBoardStore";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -51,13 +56,24 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
-  const profileId = await ensureActionBoardAssistantProfile();
+  // Fenced to the visit it started on (Bob 2026-11-24): after EVERY await,
+  // here and inside its helpers (the profile read, the session creation, a
+  // refused send and its fallback, the result, the messages), nothing more is
+  // sent or read once Lens switched runtime. The prompt carries no board
+  // columns (the column enrichment is omitted). This is a fence, not planner
+  // isolation: the general assistant lifecycle is the hardening story.
+  const visit = currentActionItemsVisit();
+  const onVisit = () => {
+    if (currentActionItemsVisit() !== visit) throw new Error("Lens switched runtime during the capture; nothing more was sent.");
+  };
+  const profileId = await ensureActionBoardAssistantProfile(onVisit);
+  onVisit();
   const prompt = buildActionBoardAssistantPrompt({ filter, projects, text });
   let started: { task_id: string; session_id: string };
   try {
     started = assistantSessionId
-      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt)
-      : await startActionBoardAssistantSession(profileId, prompt);
+      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt, onVisit)
+      : await startActionBoardAssistantSession(profileId, prompt, onVisit);
   } catch (error) {
     if (!isBackendBridgeError(error)) throw error;
     return createLocalActionBoardAssistantResult({
@@ -68,10 +84,12 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
+  onVisit();
   const completed = await waitForActionBoardAssistantResult(
     started.task_id,
     started.session_id,
   );
+  onVisit();
   if (completed.status !== "ok" || !completed.message?.content) {
     throw new Error(
       completed.error || "Action Board assistant did not return a response.",
@@ -87,6 +105,7 @@ export async function createActionPatchesWithAssistant({
   const messages = await getMessages(started.session_id).catch(
     () => [] as RestoredMessage[],
   );
+  onVisit();
   return { actions: patches, messages, sessionId: started.session_id };
 }
 
@@ -155,22 +174,27 @@ function isBackendBridgeError(error: unknown) {
 async function sendActionBoardAssistantMessage(
   sessionId: string,
   prompt: string,
+  onVisit: () => void = () => undefined,
 ): Promise<{ task_id: string; session_id: string }> {
   try {
     const started = await sendMessage(prompt, "call", sessionId);
     return { task_id: started.task_id, session_id: sessionId };
   } catch (error) {
+    // A refusal that answers after Lens switched runtime starts nothing on the new one.
+    onVisit();
     console.warn(
       "Could not continue Action Board assistant session; starting a new one.",
       error,
     );
-    const profileId = await ensureActionBoardAssistantProfile();
-    return startActionBoardAssistantSession(profileId, prompt);
+    const profileId = await ensureActionBoardAssistantProfile(onVisit);
+    onVisit();
+    return startActionBoardAssistantSession(profileId, prompt, onVisit);
   }
 }
 
-async function ensureActionBoardAssistantProfile() {
+async function ensureActionBoardAssistantProfile(onVisit: () => void = () => undefined) {
   const active = await getActiveProfile();
+  onVisit();
   const provider = active.bundle.provider;
   if (!provider) {
     throw new Error(
@@ -200,8 +224,11 @@ async function ensureActionBoardAssistantProfile() {
 async function startActionBoardAssistantSession(
   profileId: string,
   prompt: string,
+  onVisit: () => void = () => undefined,
 ): Promise<{ task_id: string; session_id: string }> {
   const init = await newSession("", [], undefined, undefined, undefined, profileId, false);
+  // The session answered: the prompt is sent only on the visit that asked for it.
+  onVisit();
   const sessionId = init.session_id;
   if (!sessionId) {
     throw new Error("Action Board assistant session was not created.");
@@ -313,6 +340,7 @@ Rules:
 - Use executionMode "run_in_background" for agent-owned work, "manual" for human/unassigned work, and "assist_in_chat" only when the user asks for help drafting/planning.
 - Dates must be ISO yyyy-mm-dd when present. Leave unknown dates empty.
 - Match projects by the provided project names when possible.
+- Leave status empty: the board puts a new ticket in its own start column.
 
 Payload schema:
 \`\`\`json
@@ -323,7 +351,7 @@ Payload schema:
       "description": "optional detail",
       "owner": "unassigned | human | agent | mixed",
       "executionMode": "manual | assist_in_chat | run_in_background",
-      "status": "backlog | todo | in_progress | in_review | done | blocked | cancelled",
+      "status": "",
       "priority": "urgent | high | medium | low | none",
       "source": "lens | linear",
       "project": "",
@@ -370,7 +398,7 @@ function buildActionBoardAssistantPrompt({
   );
 }
 
-function parseAssistantJsonActions(
+export function parseAssistantJsonActions(
   content: string,
   projects: ProjectMeta[],
 ): Partial<DraftAction>[] {
@@ -379,6 +407,115 @@ function parseAssistantJsonActions(
   return rawActions
     .map((raw) => normalizeAssistantActionPatch(raw, projects))
     .filter((patch) => Boolean(patch.title?.trim()));
+}
+
+/**
+ * A capture that stopped part way: `committed` were created (never created
+ * again: a retry of the same patches skips them), `remaining` were not, and
+ * the message is the store's own (or the runtime switch that stopped it).
+ */
+export class CaptureIncompleteError extends Error {
+  constructor(
+    message: string,
+    readonly committed: PersistedActionItem[],
+    readonly remaining: Partial<DraftAction>[],
+  ) {
+    super(message);
+  }
+}
+
+// What each patch became, and the id it was first sent with: a retry of the
+// same patch reuses both, so an accepted ticket is never created twice.
+const committedPatches = new WeakMap<object, PersistedActionItem>();
+const patchIds = new WeakMap<object, string>();
+
+type CreateDoor = (
+  item: PersistedActionItem,
+  owner?: ReturnType<typeof currentBoardOwner>,
+  visit?: BoardVisit,
+) => Promise<PersistedActionItem>;
+
+/**
+ * The assistant's tickets through the store's create door, one by one, all
+ * to the VISIT current when the capture started (its door and runtime
+ * installation; board split (a), Bob 2026-11-24): it stops before any further
+ * write once Lens switched runtime, A to B to the same A included. An absent status is sent empty (the store
+ * applies the project's own start column), an explicit one exactly as
+ * written. A refusal or a switch rejects with CaptureIncompleteError, naming
+ * the committed prefix and the unresolved remainder; nothing refused is kept.
+ */
+export async function createAssistantItems(
+  patches: Partial<DraftAction>[],
+  defaults: Partial<DraftAction>,
+  create: CreateDoor,
+  now = Date.now(),
+  visit: BoardVisit | null = currentBoardVisit(),
+): Promise<PersistedActionItem[]> {
+  const owner = visit?.door ?? currentBoardOwner();
+  const created: PersistedActionItem[] = [];
+  for (const [index, patch] of patches.entries()) {
+    const done = committedPatches.get(patch);
+    if (done) {
+      created.push(done);
+      continue;
+    }
+    if (visit ? !isBoardVisitCurrent(visit) : currentBoardOwner() !== owner) {
+      throw new CaptureIncompleteError(
+        `Lens switched runtime: ${created.length} of ${patches.length} created; the rest were not sent.`,
+        created,
+        patches.slice(index),
+      );
+    }
+    let id = patchIds.get(patch);
+    if (!id) {
+      id = `action-${now}-${index}`;
+      patchIds.set(patch, id);
+    }
+    const item = {
+      ...EMPTY_DRAFT,
+      ...patch,
+      ...defaults,
+      id,
+      title: patch.title?.trim() || "",
+      source: patch.source ?? "lens",
+      createdAt: now + index,
+      updatedAt: now + index,
+    } as PersistedActionItem;
+    try {
+      const result = await create({ ...item, status: patch.status ?? "" }, owner, visit ?? undefined);
+      committedPatches.set(patch, result);
+      created.push(result);
+    } catch (error) {
+      if (error instanceof OwnerRetiredError) {
+        if (error.committed) committedPatches.set(patch, error.committed);
+        throw new CaptureIncompleteError(
+          `Lens switched runtime: ${created.length + (error.committed ? 1 : 0)} of ${patches.length} created there; the rest were not sent.`,
+          error.committed ? [...created, error.committed] : created,
+          patches.slice(index + 1),
+        );
+      }
+      throw new CaptureIncompleteError(error instanceof Error ? error.message : String(error), created, patches.slice(index));
+    }
+  }
+  return created;
+}
+
+/**
+ * The status the assistant set, checked against the item's board: a column
+ * that board has is kept; none starts in the board's start column; an
+ * explicit status the (read) board does not have is refused, never turned
+ * into the start column. While the board is not read, an id is passed on
+ * for the store to accept or refuse.
+ */
+function assistantStatus(value: unknown, scope: string): string | undefined {
+  const board = columnsFor(scope || "");
+  // Absent stays absent: the store applies the project's own start column.
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "string" && board.columns.some((column) => column.id === value)) return value;
+  if (typeof value === "string" && columnsState(scope || "") !== "loaded") return value;
+  throw new Error(
+    `The assistant chose a column its board does not have: ${JSON.stringify(value)}. Nothing was created; ask again or pick one of: ${board.columns.map((column) => column.name).join(", ")}.`,
+  );
 }
 
 function normalizeAssistantActionPatch(
@@ -424,11 +561,10 @@ function normalizeAssistantActionPatch(
     ),
     project: project?.name ?? projectName,
     egregoreProjectId: project?.id ?? projectId,
-    status: normalizeEnum(
-      record.status,
-      ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"] as const,
-      "todo",
-    ),
+    // Only a column of the item's own board; anything else starts where new tickets start.
+    ...(assistantStatus(record.status, project?.id ?? projectId) === undefined
+      ? {}
+      : { status: assistantStatus(record.status, project?.id ?? projectId) }),
     assignee: normalizeAssignee(record.assignee),
     acceptance_criteria: readAssistantString(record.acceptance_criteria),
     origin: normalizeOrigin(record.origin),

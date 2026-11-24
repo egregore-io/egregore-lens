@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { countedActionItems, isDone, itemKind, useActionColumnScopes, useActionColumnsRevision } from "./actionBoardColumns";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Archive,
   CalendarCheck,
@@ -370,6 +371,10 @@ function useActionBoardCounts(): ActionBoardCounts {
     const refresh = () => setCounts(readActionBoardCounts());
     return subscribeActionBoardItems(refresh);
   }, []);
+  // Review and done counts read each board's columns: read the boards the tickets are on, and recount when they land.
+  const columnsRevision = useActionColumnsRevision();
+  useEffect(() => setCounts(readActionBoardCounts()), [columnsRevision]);
+  useActionColumnScopes(useMemo(() => ["", ...Object.keys(counts.projectIds)], [counts.projectIds]));
 
   return counts;
 }
@@ -394,14 +399,14 @@ function readActionBoardCounts(): ActionBoardCounts {
     const parsed = readActionBoardItems();
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
-    for (const item of parsed) {
+    // Totals count stories and standalone tickets, never subtasks too.
+    for (const item of countedActionItems(parsed)) {
       const {
         dueDate,
         egregoreProjectId: projectId,
         owner,
         project,
         source,
-        status,
       } = item;
       empty.all += 1;
       if (dueDate === today) empty.today += 1;
@@ -409,11 +414,11 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (!project) empty.inbox += 1;
       if (!projectId) empty.noProject += 1;
       if (owner === "unassigned") empty.staging += 1;
-      if (status === "in_review") empty.review += 1;
+      if (itemKind(item) === "review") empty.review += 1;
       if (owner === "agent" || owner === "mixed") empty.agent += 1;
       if (owner === "human" || owner === "mixed") empty.human += 1;
       if (source === "linear") empty.linear += 1;
-      if (status === "done") empty.done += 1;
+      if (isDone(item)) empty.done += 1;
       if (projectId)
         empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
       if (project)

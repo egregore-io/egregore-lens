@@ -15,22 +15,23 @@ import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   AssistantMarkdown,
   MarkdownPathLink,
-  createActionItem,
+  boardIntentCurrent,
+  captureBoardIntent,
   linkifyReferences,
   referenceFor,
   referenceFromHref,
-  listActionItems,
+  useActionColumnScopes,
+  useActionColumnsRevision,
   surfaceUserActionError,
-  updateActionItem,
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectPlanComment,
   type ProjectPlanCommentsResult,
 } from "@/ui/extensions/host";
 import {
-  buildPlanCommentActionItem,
   formatDocDate as formatDate,
   planCommentActionId,
+  syncPlanCommentActionItem,
 } from "./planCommentStore";
 import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
@@ -97,54 +98,40 @@ export function ProjectDocumentView({
     setSelectedCommentId("");
   }, [doc?.slug]);
 
+  // The plan-comment ticket follows its project's board by column KIND (see
+  // syncPlanCommentActionItem). The board's columns are read for it; the sync
+  // runs again once they arrive, and it is bound to the project and visit it
+  // started on: a newer render (another project or document) or another
+  // runtime makes it write nothing.
+  useActionColumnScopes(doc?.kind === "plans" ? [projectId] : []);
+  const columnsRevision = useActionColumnsRevision();
   useEffect(() => {
     if (!doc || doc.kind !== "plans" || !commentState.result) return;
     const openCount = commentState.result.open_count;
-    const actionId = planCommentActionId(projectId, doc.slug);
-    void listActionItems()
-      .then(({ items }) => {
-        const existing = items.find((item) => item.id === actionId);
-        if (openCount > 0) {
-          const next = buildPlanCommentActionItem({ doc, openCount, projectId });
-          if (existing) {
-            return updateActionItem(actionId, {
-              title: next.title,
-              description: next.description,
-              status: "todo",
-              completedAt: null,
-              linkedFile: next.linkedFile,
-              metadata: next.metadata,
-              updatedAt: Date.now(),
-            });
-          }
-          return createActionItem(next);
-        }
-        if (existing && existing.status !== "done") {
-          return updateActionItem(actionId, {
-            status: "done",
-            completedAt: Date.now(),
-            metadata: {
-              ...existing.metadata,
-              open_comments: 0,
-            },
-            updatedAt: Date.now(),
-          });
-        }
-        return null;
-      })
-      .catch((err) => {
-        surfaceUserActionError(err, {
-          action: "plan-comment.action-sync",
-          area: "project-wiki",
-          details: {
-            open_count: openCount,
-            project_id: projectId,
-            slug: doc.slug,
-          },
-          message: "Could not sync plan comments to Action Board.",
-        });
+    const startedOn = captureBoardIntent(projectId, planCommentActionId(projectId, doc.slug));
+    let current = true;
+    void syncPlanCommentActionItem({
+      doc,
+      openCount,
+      projectId,
+      live: () => current && boardIntentCurrent(startedOn),
+    }).catch((err) => {
+      if (!current || !boardIntentCurrent(startedOn)) return;
+      surfaceUserActionError(err, {
+        action: "plan-comment.action-sync",
+        area: "project-wiki",
+        details: {
+          open_count: openCount,
+          project_id: projectId,
+          slug: doc.slug,
+        },
+        message: "Could not sync plan comments to Action Board.",
       });
-  }, [commentState.result, doc, projectId]);
+    });
+    return () => {
+      current = false;
+    };
+  }, [commentState.result, doc, projectId, columnsRevision]);
 
   if (error) return <div className="lens-project-wiki-error">{error}</div>;
   if (!doc) {

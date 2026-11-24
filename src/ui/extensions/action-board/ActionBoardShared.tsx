@@ -3,6 +3,17 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
 import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
+import type { BuiltInActionStatus } from "@/runtime/types/projects";
+import {
+  builtInColumns,
+  captureBoardIntent,
+  columnOf,
+  columnsFor,
+  itemKind,
+  useActionColumnsRevision,
+  type ActionColumnKind,
+  type BoardIntent,
+} from "./actionBoardColumns";
 
 type FieldProps = {
   children: ReactNode;
@@ -96,25 +107,70 @@ export function CopyAlias({
 }
 
 /** The column header supplies the visible label for a card's status. */
-export function ActionStatusChip({ status, cardTitle, disabled, onChange }: {
+/**
+ * The stage a ring or dot paints: the column's KIND (C37). A built-in id keeps
+ * its own stage (Backlog's ring, say) only while its column still has the
+ * built-in's kind: a "done" column re-kinded review never draws the check.
+ */
+export function statusStage(status: ActionStatus, scope = ""): string {
+  const kind = itemKind({ status, egregoreProjectId: scope });
+  if (status in STATUS_LABEL && BUILT_IN_KIND.get(status) === kind) return status;
+  return KIND_STAGE[kind];
+}
+
+/** Each built-in column's own kind (its id's meaning while not re-kinded). */
+const BUILT_IN_KIND = new Map(builtInColumns("").columns.map((column) => [column.id, column.kind]));
+
+const KIND_STAGE: Record<ActionColumnKind, string> = {
+  not_started: "todo",
+  active: "in_progress",
+  waiting: "blocked",
+  review: "in_review",
+  done: "done",
+  dropped: "cancelled",
+};
+
+/** The status menu offers the ticket's own board's columns (its scope's), in board order. */
+export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange }: {
   status: ActionStatus;
+  /** The ticket's project id ("" for none): whose columns to offer. */
+  scope?: string;
+  /** The ticket's id: what the menu's intent names. */
+  target?: string;
   cardTitle?: string;
   disabled?: boolean;
-  onChange: (status: ActionStatus) => void;
+  /**
+   * The chosen column, with the intent taken when THIS menu opened (its
+   * visit, project and ticket): held through rerenders, never rebuilt from
+   * later props, so a pick after a runtime switch or a project move is
+   * refused by the dispatch, not sent to the new owner.
+   */
+  onChange: (status: ActionStatus, opened: BoardIntent) => void;
 }) {
-  const label = statusLabel(status);
+  useActionColumnsRevision();
+  // The opening intent of the menu that is open now (one per open instance).
+  const [opened, setOpened] = useState<BoardIntent | null>(null);
+  const label = statusLabel(status, { egregoreProjectId: scope });
   const name = cardTitle ? `Change status of ${cardTitle}: ${label}` : `Change status: ${label}`;
+  const column = columnOf({ status, egregoreProjectId: scope });
+  // The columns offered are the ones of the board the menu was opened on.
+  const offered = opened ? opened.scope : scope;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setOpened(open ? captureBoardIntent(scope, target) : null)}>
       <DropdownMenuTrigger asChild>
         <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
-          <span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />
+          <span className="lens-project-action-dot" data-stage={statusStage(status, scope)} data-colour={column?.colour || undefined} aria-hidden="true" />
           {!cardTitle && label}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((next) => (
-          <DropdownMenuItem key={next} onSelect={() => onChange(next)}>{statusLabel(next)}</DropdownMenuItem>
+        {columnsFor(offered).columns.map((next) => (
+          <DropdownMenuItem
+            key={next.id}
+            onSelect={() => onChange(next.id, opened ?? captureBoardIntent(scope, target))}
+          >
+            {next.name}
+          </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -123,21 +179,24 @@ export function ActionStatusChip({ status, cardTitle, disabled, onChange }: {
 
 export function statusTone(
   status: ActionStatus,
+  scope = "",
 ): "default" | "amber" | "blue" | "green" {
-  if (status === "in_progress") return "blue";
-  if (status === "in_review" || status === "blocked") return "amber";
-  if (status === "done") return "green";
+  const kind = itemKind({ status, egregoreProjectId: scope });
+  if (kind === "active") return "blue";
+  if (kind === "review" || kind === "waiting") return "amber";
+  if (kind === "done") return "green";
   return "default";
 }
 
-export function statusDotClass(status: ActionStatus) {
+export function statusDotClass(status: ActionStatus, scope = "") {
+  const kind = itemKind({ status, egregoreProjectId: scope });
   return cn(
     "lens-board-status-dot",
-    status === "in_progress"
+    kind === "active"
       ? "lens-board-status-dot--doing"
-      : status === "in_review" || status === "blocked"
+      : kind === "review" || kind === "waiting"
         ? "lens-board-status-dot--review"
-        : status === "done"
+        : kind === "done"
           ? "lens-board-status-dot--done"
           : "lens-board-status-dot--todo",
   );
@@ -164,7 +223,7 @@ export function Pill({
 // Status is a progress ring (empty -> partial -> filled-with-check); priority
 // is a three-bar meter. Both are icon-coded so dense rows stay scannable.
 
-const STATUS_RING: Record<ActionStatus, { progress: number; tone: string }> = {
+const STATUS_RING: Record<BuiltInActionStatus, { progress: number; tone: string }> = {
   backlog: { progress: 0, tone: "var(--lens-text-faint)" },
   todo: { progress: 0, tone: "var(--lens-text-muted)" },
   in_progress: { progress: 0.45, tone: "var(--lens-warning)" },
@@ -174,7 +233,9 @@ const STATUS_RING: Record<ActionStatus, { progress: number; tone: string }> = {
   cancelled: { progress: 0, tone: "var(--lens-text-faint)" },
 };
 
-export function StatusRing({ status }: { status: ActionStatus }) {
+export function StatusRing({ status: id, scope = "" }: { status: ActionStatus; scope?: string }) {
+  // A custom column draws the ring of its kind's built-in stage.
+  const status = statusStage(id, scope) as keyof typeof STATUS_RING;
   const meta = STATUS_RING[status];
   const radius = 5;
   const circumference = 2 * Math.PI * radius;

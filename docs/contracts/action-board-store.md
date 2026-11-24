@@ -90,7 +90,7 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
 - An unknown or deleted track id, or a track of another project, is refused
   and nothing is written. Archived tracks may still be assigned, to a task
   and to a new decision (C43) alike.
-- `projects.action_item_create` (an upsert by id) validates the given track
+- `projects.action_item_create` (refused for an existing id, with no write and no event; see "Create never replaces") validates the given track
   against the given project.
 - `projects.action_track_delete` makes the track's tasks track-less in the
   same transaction and reports how many (`cleared_task_count`). The tasks
@@ -101,6 +101,355 @@ The invariant is enforced in the same `BEGIN IMMEDIATE` write as the item:
   TR-<n> cannot be deleted: <k> decision refers / decisions refer to it;
   archive the track instead". Nothing detaches the decision and no history
   is invented for it; archiving the track stays available.
+
+## Columns
+
+The user's own board columns, project data keyed by **(project scope, column
+id)**. `action_columns {project_scope, id, name, kind, colour, position,
+created_at, updated_at}` (primary key `(project_scope, id)`, kind CHECK) and
+`action_column_scopes {project_scope, fallback_id, updated_at}`. The scope is
+a project id, or `""` for tickets with no project (their own set). Rules live
+in `action_column_rules.py`; the verbs in `action_columns.py`.
+
+- **Kind, not name.** `kind` is one of `not_started`, `active`, `waiting`,
+  `review`, `done`, `dropped`. Lens meaning (open or done, progress, totals,
+  digests) reads the kind, never the name. Done is not dropped. `waiting`
+  alone never means waiting on Earl: Needs-you keeps its explicit human-wait
+  signal, and the C43 open-decision count is not a blocked-ticket count.
+- **Built-ins.** A scope with no stored rows reads the seven built-ins in
+  board order, with fallback `todo`. The kinds are pinned by tests:
+  `backlog`, `todo` not_started; `in_progress` active; `in_review` review;
+  `blocked` waiting; `done` done; `cancelled` dropped. The first column
+  write of a scope stores them and its fallback in the same transaction;
+  there is no backfill.
+- **Fallback.** Each scope has one fallback column id (default `todo`), always
+  of kind `not_started`. It is a stored id, never "the first not-started
+  column". It cannot be deleted or re-kinded until another column is the
+  fallback. A new ticket created without a status takes it.
+- **Stored status is never rewritten silently.**
+  - `item_json.status` and the SQL `status` mirror hold the stored value.
+  - Reading never coerces it, trims it or clips it. Only new values are
+    bounded (by being a column id).
+  - Identity is exact bytes: only a known column id or an explicit legacy
+    alias, byte for byte, reads as a column (no trimming, no case folding).
+  - A value that is not a column of the ticket's scope is served as its
+    column: a legacy alias (`doing`, `review`, `staged`, `executing`) as the
+    column it names, anything else as the scope's fallback. The stored value
+    is exposed, byte for byte, as `statusRaw` (`null` when it is the served
+    one).
+  - An unrelated edit keeps the stored value. So does an echo of the SERVED
+    value (the board sends whole items back).
+  - The stored value of an unknown or legacy status, sent explicitly, is a
+    request, refused like any unknown id.
+- **Ticket writes** (create, update; the assistant and agents use the same
+  verbs) accept only a column id of the ticket's scope, checked before any
+  normalisation, inside the write transaction.
+  - An unknown id, an alias or another scope's id is refused with "unknown
+    column '…' for this board; choose one of: …", listing only that scope's
+    ids.
+  - `item_json`, the SQL `status` and `completed_at` mirrors change
+    together.
+  - Update merges the stored item with every key it holds, also ones this
+    version does not know.
+  - An omitted status is allowed (the stored one stays). An explicit
+    `status: null` is an invalid column, and it refuses the WHOLE write:
+    nothing else in that write (a title, say) is committed and no `updated`
+    is emitted.
+- **Create never replaces.** `action_item_create` with an existing id is
+  refused inside the transaction, with no write and no event. A change to an
+  existing ticket goes through update and its story, status and completion
+  checks.
+- **Completion follows the kind.**
+  - Entering a `done` column stamps `completedAt`; a given time wins.
+  - Moving between two `done` columns keeps it (never restamped).
+  - Leaving `done` clears it. `dropped` is not done.
+- **Project moves** resolve the ACTUAL stored id in the destination:
+  - it is kept when it is a column there (exactly, or as a legacy alias);
+  - else the column the ticket showed is used, when the destination has it;
+  - else the destination's fallback.
+  - When the column, its kind or the stored value changes (identical ids may
+    carry different kinds in two scopes), the update event reports
+    `statusChanged {from, to, fromKind, toKind, fromRaw?}` and the
+    completion rule applies, leaving done included. `fromRaw` names a stored
+    value that differed from the one shown.
+- **One snapshot.** The item list reads tickets and the columns that serve
+  them in one read transaction: a column write in between never mixes
+  states.
+- **Bounds.** Name: trimmed, 1 to 64 code points, no control characters.
+  Colour: `""` or a project colour token (`red`, `orange`, `amber`,
+  `green`, `blue`, `indigo`, `purple`, `pink`: `--lens-project-*`). At most 40 columns per
+  scope. Ids are `col_<12 hex>`, generated and never reused.
+
+Column administration is its own door: these verbs, used by the board UI.
+Ticket verbs may set a ticket's column; they never administer columns, and
+nothing enumerates other projects' columns for them.
+
+| Wire | Arguments | Result |
+|---|---|---|
+| `projects.action_columns_list` | `{project_scope?}` | `{project_scope, columns, fallback_id}` |
+| `projects.action_column_create` | `{project_scope?, name, kind, colour?}` (appended) | same |
+| `projects.action_column_update` | `{project_scope?, id, name?, kind?, colour?}` | same |
+| `projects.action_columns_reorder` | `{project_scope?, column_ids}`: every column exactly once | same |
+| `projects.action_column_delete` | `{project_scope?, id, destination_id}` | same |
+| `projects.action_column_set_fallback` | `{project_scope?, id}` (a not_started column) | same |
+
+- An unknown project scope is refused ("project not found").
+- **Re-kinding** a column applies the completion rule to its tickets in the
+  same transaction.
+- **Delete** moves the column's tickets (also those whose legacy alias reads
+  as it) atomically to `destination_id`: another column of the same scope,
+  required even when the column is empty. The completion rule applies.
+  Positions are compacted, and a new column always goes after the last one.
+- **Bulk writes own their fields.** Re-kind, delete and track clearing write
+  only `status`, `completedAt`, `updatedAt` (or `trackId`) and their SQL
+  mirrors. Every other stored byte of each item is kept.
+- Any refusal writes nothing and emits nothing.
+- After commit, every write emits `action_items_changed` with `{kind:
+  "column", change: "created" | "updated" | "reordered" | "deleted" |
+  "fallback", projectScope, columnId?, columnIds?, destinationId?,
+  movedTaskCount?, rewrittenTaskCount?}` (C38: every listener re-reads).
+
+**Renderer.**
+- **One core cache, keyed by visit and scope** (`src/stores/actionColumns`),
+  exposed through the host (`useActionColumns`, `useActionColumnScopes`,
+  `actionItemKind`, `knownActionItemKind`, `actionColumnsState`, ...), so
+  the Action Board and the Projects dashboard read the same columns.
+  - A visit is one runtime installation (`lensRuntimeVisit()`, a new one on
+    every `installLensRuntime`, the same runtime installed again included:
+    A to B to A is three visits; board split (a), Bob 2026-11-24).
+  - Only the current visit's entries show. A retired visit's late answer,
+    read or write, publishes nothing and starts nothing (no deferred re-read,
+    no further write); a write from a retired visit is not sent.
+  - A column's menu, rename field, delete confirmation and add form belong
+    to the visit they were opened on: after a switch they are closed, never
+    carried to the next runtime even with the same project and column ids,
+    and only a fresh one acts there.
+  - Each scope is `loaded`, `pending` (the built-ins stand in provisionally)
+    or `unavailable` (the read failed: nothing stands in as authoritative).
+  - A ticket whose column is unknown (not read, or unreadable) is shown
+    "Unplaced", never as a built-in. A project board whose columns are
+    unavailable says so and offers no administration.
+  - Operations are numbered when sent: an answer (success or failure) never replaces a later
+    operation's answer, and a read issued while a write was in flight is
+    not shown (it may predate that commit): its failure is ignored, and if it
+    carried data the scope is read again once the writes settle, so an
+    external change is not lost even when the write is refused. A refused
+    write changes nothing and invents no authority.
+  - A failed refresh keeps the same runtime's last answer for display but
+    takes its authority (state `unavailable`: no administration). A runtime
+    without a columns door shows nothing of a former runtime.
+  - Every consumer reads the scopes it shows: boards, lists, the filters, the
+    rail counts and the assistant (all the project scopes). Retained scopes
+    are re-read on each Action Board change through the store's one listener.
+  - Administration publishes the backend's answer; a refusal is shown on the
+    board.
+- **A project board** (a project tab, or "No project" for scope `""`) shows
+  its own columns in order and administers them on the board:
+  - the column menu renames in place, sets the kind and the colour, moves
+    the column left or right, makes a not-started column the start column,
+    and deletes it, asking where its tickets go;
+  - Add column sits beside the scrolling columns (never past their visible
+    edge) at every width and takes a name and a kind;
+  - an empty column is drawn as a strip and opens as the drop target while
+    a card is dragged over it; a drop there lands whether the pointer is
+    held or released at once (columns accept dragenter as well as
+    dragover, and a dragleave whose pointer is still inside the column is
+    a move within it).
+- **The global board** keeps the built-in columns. A ticket shows in its own
+  id when that is a built-in column of the same kind, else in the built-in
+  column of its kind. A drop there moves the ticket to that id when its
+  board has it with that kind, else to its board's first column of the
+  kind; with neither, nothing moves and the board says why.
+- **Status everywhere follows the ticket's own board.** The status chip and
+  the detail's Status field offer the ticket's board's columns. Done and
+  Reopen go to its first done column and its start column. Rings and dots
+  draw the column's kind. Counts read kinds: open or done, progress, the
+  rail, the widget, the Projects dashboard and the concierge digest.
+- **Owner and generation on every awaited reply.**
+  - A board write goes to the action-items door of the runtime current when
+    it starts (its owner).
+  - The reply is applied only while that owner is still current, and only
+    when no later write of the same item, to the same owner, was applied
+    first. This covers create, update, delete and the item list read.
+  - A reply from a replaced runtime is never cached. Under a new owner the
+    list is read again.
+  - Column operations are ordered per runtime and scope (above).
+- **A capture is owned by its runtime.**
+  - An assistant capture writes only to the owner current when it started,
+    and stops before any further write once Lens switches.
+  - A capture that stops part way names its committed prefix. Resubmitting
+    the same text sends only the unresolved remainder, so an accepted ticket
+    is never created twice. Nothing is cached or opened for a retired
+    runtime.
+- **The assistant** is given each project's id and name (no board columns: the enrichment is omitted). Its
+  tickets go through the store's create door one by one:
+  - an absent status is sent absent, so the store applies the project's own
+    start column;
+  - an explicit status is sent exactly as written (no alias is guessed), and
+    one that a read board lacks is reported before sending;
+  - a refusal leaves no ticket, keeps the capture open and shows the store's
+    message.
+
+## Stories and subtasks
+
+A board card is a user story; the slices it is delivered in are its
+subtasks. The one discriminator is `parent_id` (in `item_json` and the SQL
+`parent_id` mirror), one level deep. Checked in code inside every write
+transaction (create, update, delete; the board, the assistant and agents use
+the same verbs):
+
+- **The parent.** It is an existing ticket of the same project (both with no
+  project is the same scope). It is never the ticket itself and never itself
+  a subtask. A ticket that has subtasks never becomes one, so there is no
+  cycle and no grandchild.
+- **An unchanged `parent_id` is an echo.** It is never re-validated, and an
+  unrelated edit never rewrites a stored edge (a legacy edge that breaks the
+  rules stays as stored until a write changes it). The echo is compared as
+  sent, byte for byte, before anything interprets it: a whole-item edit
+  echoing a stored parent id with surrounding spaces keeps that edge exactly
+  and emits no `parentChanged`.
+- **Moves.** A story with subtasks cannot move to another project; its
+  subtasks are moved or detached first. A subtask moved to another project
+  is detached, unless the same write names a valid parent there. The update
+  event reports `parentChanged {parentId, previousParentId, detached?}`.
+- **Delete.** A story with subtasks cannot be deleted until they are
+  detached or moved. There is no implicit cascade. T-refs, ids, decisions and
+  comment threads are untouched.
+- **No empty-story state.** A childless top-level ticket is simply
+  standalone, with Add subtask available. Progress is derived for display:
+  done out of not-dropped subtasks. It reads "all dropped" when every
+  subtask is dropped, and shows nothing without subtasks. It never completes
+  the story or grants execution.
+- **Counting.** Totals count stories and standalone tickets, never subtasks
+  as well. A subtask appears in Needs-you only through the explicit
+  human-wait signal (`metadata.waiting_on = "user"`). The concierge digest
+  counts the same way, over EVERY ticket of the project (only its examples
+  are bounded): open and in-progress totals are top-level tickets,
+  and a subtask waiting on the user stays in its waiting count.
+
+**Renderer.**
+- **Cards.** The board's list and kanban show stories and standalone tickets
+  as cards. A subtask whose story is on the board is never its own card,
+  also under a filter; one whose story is gone shows as its own ticket. A
+  filter that keeps only a subtask shows its story with the subtasks revealed.
+- **A story's card or list row** carries a thin progress bar and `done/total` ("All
+  dropped" when every subtask is dropped). The subtasks fold inside it: each
+  row has a stage dot and opens in a task tab of its own, never replacing
+  the board. The Overview's Action Board panel shows the project's own
+  columns and its stories and standalone tickets only.
+- **Add subtask** is on any top-level card. It creates the subtask in the
+  story's project, in the column the store starts new tickets in (no status
+  is sent). It is sent at once through the create door of the visit the
+  person acted on, never queued for whichever runtime is current later; it
+  shows once the store accepted it, and a refusal leaves no row and is shown
+  on the board (board split (a), Bob 2026-11-24).
+- **Moving a ticket to another column** (drag, Mark done, Reopen) is a status
+  write through the update door of the visit the person acted on: the ticket
+  moves once the store accepted it; a refusal (a column the board no longer
+  has) leaves it where it was and is shown on the board. The assistant's
+  capture (its batch and its retry remainder) belongs to its visit end to
+  end: a plan answering after a switch creates nothing, and a remainder is
+  retried only on the same visit AND the same board scope (the same project,
+  on the global board too). A capture starts at its submit as a NEW
+  text-only request: it never carries another visit's assistant session,
+  messages or projects. The plan prompt carries no board columns (the column
+  enrichment is omitted). The planner checks its visit after every await,
+  including inside its helpers (the session creation, a refused send and its
+  fallback): a fence, not planner isolation.
+- **One intent, one dispatch** (board feature successor, Bob 2026-11-24).
+  - **The intent.** Every board write a person makes carries an *intent*:
+    `{visit, project scope, target (ticket or column id), columns}`
+    (`captureBoardIntent`, core, via the host).
+  - **Opened controls.** An OPENED control takes its intent ONCE, when it
+    opens, and holds it through every rerender; it is never rebuilt from
+    later props. This covers a status menu (card, Overview card, detail), a
+    drag (taken when it starts), the detail's edit form (and its Delete and
+    the Delete-with-threads confirmation), Add subtask, and the column menus
+    and forms.
+  - **The dispatch.** A write is sent only through `dispatchBoardGesture`.
+    It refuses unless all of these still hold:
+    - the intent's visit is current;
+    - the scope is still the one shown;
+    - the scope's columns are still authoritative when the write needs them;
+    - the target, resolved NOW against the opening intent (`currentScope`),
+      is still in the same project and on the board.
+
+    Only then does it take the writer. A stale control closes or refuses
+    ("This task moved to another project since this was opened"). Fresh
+    controls on the destination work.
+  - **No writer at the click.** No control takes a writer when it is clicked
+    or submitted.
+  - **Refusals.** A refusal is said where the gesture was made, and only
+    while its intent is current: a reply or refusal of A is never shown on
+    B. An assistant capture starts at its submit (it carries no displayed
+    ticket).
+  - **Replies.** The store applies every write's reply only on the visit the
+    write was SENT on (given, or current at the send).
+- **"Done" is a kind, for readers and writers.**
+  - **Writers.** Mark done, the dashboard's checkbox, the coding panel's
+    ticket completion and the plan-comment sync all go to the ticket's
+    board's column of the `done` kind, read from its loaded columns, never
+    the literal id `done`. With no such column (or its columns not read),
+    the gesture is refused and says so (the dashboard in its own line),
+    before any side effect.
+  - **Semantic gestures resolve at dispatch.** A list or outline row's Mark
+    done and Reopen resolve where they go (the done-kind column, the
+    fallback column) from the board's columns as they are at the click,
+    never from the render. A gesture whose meaning changed since the row
+    was drawn (its column became done-kind, or stopped being so) is refused
+    with its reason. A drag or a status menu names its column explicitly:
+    that is the person's own choice and is sent as chosen.
+  - **The coding panel.** Its ticket completion goes to the done-kind
+    column, resolved before any side effect. Right before the board write it
+    checks again that the ticket is still in that project and that the column
+    is still of the done kind; otherwise the board is not written. The panel's
+    own view can be stale, so the write ASSERTS that project too
+    (`expected_project_id`, below): a ticket another window already moved is
+    refused by the store, and the panel says it moved. Its task_list mirror
+    (add, complete, best-effort removal) is the base behaviour and is NOT
+    part of this contract: parsing the real scaffold result and
+    visit-fencing the panel's status are a separate story. It never retries
+    an add. Each ticket's board is its own scope ("" for a ticket with no
+    project).
+  - **The plan-comment sync.** It creates and reopens in the board's fallback
+    column, closes into its done-kind column, skips a ticket already
+    done-kind, and writes nothing when the columns are not read. It writes
+    nothing to a ticket that is on another project, nothing once its
+    project or visit is gone, and every update ASSERTS its project: the
+    store checks `expected_project_id` inside its write transaction (below),
+    so a ticket moved after the sync's read is refused there, and that reads
+    as "moved", not a failure. What it writes (or whether it writes at all:
+    reopen, refresh, close, skip; the fallback and done-kind columns) is
+    decided from the LATEST ticket and the columns' kinds after its FINAL
+    await, never carried over from an earlier read.
+  - **Readers.** Rings and dots draw the KIND: a built-in id keeps its own
+    stage only while its column keeps the built-in's kind. Waiting and
+    dropped are read by kind too, never by the literal ids `blocked` or
+    `cancelled`. A missing or unrecognised local status is kept as it is
+    (never an invented `todo`) until the scope's columns resolve it.
+  - **The dashboard's optimistic tick.** It is keyed by the visit it was made
+    on, and cleared when its write settles after Lens moved on.
+- **The update door's expected project.** `projects.action_item_update` takes
+  an optional `expected_project_id`, for project-scoped automations.
+  - Given: the update is refused with `action_item_project_mismatch` unless
+    the stored item's project is exactly that id ("" for no project). The
+    check is made inside the write transaction, before any mutation or
+    event, and the refusal names neither project.
+  - Omitted: the door is unchanged. The board's own writes (the dashboard's
+    two-argument call included) do not send it.
+- **A delete takes its place in the write order.** A delete's reply counts
+  only on the exact visit it was sent on, and only if no later write of the
+  ticket was applied meanwhile. Then, and only then, it supersedes every
+  write sent BEFORE it (a late move reply never puts the ticket back) and
+  the row leaves the cache. A stale reply (an A1 reply on A2, or one that
+  arrives after a same-id recreation) changes nothing. A genuine same-id
+  recreation and its edits apply (wiki tickets use deterministic ids).
+- **Counting** goes through `countedActionItems` (core, via the host): the
+  rail, the Overview widget and stats, and the dashboard's open and working
+  counts. The dashboard's Needs-you takes a subtask only for
+  `waiting_on: "user"`. The project status digest's sample rows carry each
+  ticket's column `kind` beside its `status` id (a custom column's id says
+  nothing on its own).
 
 ## Comment threads on tasks
 
@@ -123,7 +472,7 @@ are unique within this Lens data root only.
   derived from `COUNT`/`MAX`, never changed and never recycled after a delete.
 - Stored in the nullable `ref_number` columns (unique indexes) of
   `action_items` and `action_tracks`, never in `item_json`. A `ref` sent by a
-  caller is ignored. Upserting an existing item id keeps its number.
+  caller is ignored. A create never reaches an existing row (it is refused), so a number never changes.
 - Rows that exist without a number (stored before the column, or by older
   code) are numbered by the migration in `(created_at, id)` order, so two
   copies of the same store number identically. This writes only

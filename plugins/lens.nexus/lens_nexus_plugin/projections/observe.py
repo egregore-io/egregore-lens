@@ -490,8 +490,7 @@ class ObserveReader:
                     and proof[0] == bound
                     and proof[2] == snapshot.get("occurrenceId")
                     and proof[3] == str(source_seq)
-                    and proof[4]
-                    == hashlib.sha256(snapshot.get("text", "").encode("utf-8")).digest()
+                    and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
                 ):
                     snapshot["settled"] = True
                 if snapshot.get("tool") or snapshot.get("text"):
@@ -2546,9 +2545,7 @@ class ObserveReader:
                                 identity[0],
                                 message_id,
                                 str(displayed_seq),
-                                hashlib.sha256(
-                                    snapshot.get("text", "").encode("utf-8")
-                                ).digest(),
+                                _markdown_text_digest(snapshot.get("text", "")),
                             )
                     mutations.append(
                         {
@@ -3527,6 +3524,11 @@ def _bounded_add(values: set[str], value: str, limit: int) -> None:
 def _bounded_update(values: set[str], additions, limit: int) -> None:
     for value in additions:
         _bounded_add(values, str(value), limit)
+
+
+def _markdown_text_digest(text: str) -> bytes:
+    """Total, deterministic digest over exact str code units (including split surrogates)."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).digest()
 
 
 def _parse_positive_int_seq(value: Any) -> int | None:

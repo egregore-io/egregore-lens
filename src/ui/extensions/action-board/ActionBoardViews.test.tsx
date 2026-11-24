@@ -82,7 +82,7 @@ describe("board card face", () => {
     fireEvent.keyDown(status, { key: "Enter" });
     expect(screen.getByRole("menuitem", { name: "Cancelled" })).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: "In Review" }));
-    expect(onMove).toHaveBeenCalledWith(item.id, "in_review");
+    expect(onMove).toHaveBeenCalledWith(item.id, "in_review", expect.objectContaining({ target: item.id })); // adapted: the move carries its displayed intent
     expect(onOpenDetail).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: `Open ${title}` }));
     expect(onOpenDetail).toHaveBeenCalledWith(item.id);
@@ -136,7 +136,7 @@ describe("board card face", () => {
     fireEvent.dragStart(card.querySelector("[draggable=true]")!, { dataTransfer });
     expect(dataTransfer.setData).toHaveBeenCalledWith("text/plain", item.id);
     fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
-    expect(onMove).toHaveBeenCalledWith(item.id, "done");
+    expect(onMove).toHaveBeenCalledWith(item.id, "done", expect.objectContaining({ target: item.id })); // adapted: the drop carries its displayed intent
     expect(onSelect).toHaveBeenCalledWith(item.id);
   });
 });

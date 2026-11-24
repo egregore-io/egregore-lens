@@ -399,20 +399,21 @@ def test_track_delete_and_task_clearing_are_one_transaction(tmp_path, events, mo
     a = _create("A", egregoreProjectId=project.id, trackId=track.id)
     _create("B", egregoreProjectId=project.id, trackId=track.id)
     before = _rows(tmp_path)
-    real_upsert = items_mod._upsert_action_item
+    # Clearing writes each task through the owned-fields patch (C37: other bytes kept).
+    real_upsert = items_mod._patch_stored_item
     calls = {"n": 0}
 
-    def failing_upsert(conn: Any, item: dict[str, Any]) -> None:
+    def failing_upsert(conn: Any, *args: Any) -> None:
         calls["n"] += 1
         if calls["n"] == 2:
             raise sqlite3.OperationalError("disk I/O error")
-        real_upsert(conn, item)
+        real_upsert(conn, *args)
 
-    monkeypatch.setattr(items_mod, "_upsert_action_item", failing_upsert)
+    monkeypatch.setattr(items_mod, "_patch_stored_item", failing_upsert)
     emitted = len(events)
     with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
         _delete_track(track.id)
-    monkeypatch.setattr(items_mod, "_upsert_action_item", real_upsert)
+    monkeypatch.setattr(items_mod, "_patch_stored_item", real_upsert)
 
     assert calls["n"] == 2
     assert _rows(tmp_path) == before

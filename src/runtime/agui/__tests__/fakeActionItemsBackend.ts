@@ -24,6 +24,7 @@ import type {
   ProjectMeta,
 } from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
+import { builtInColumns } from "@/stores/actionColumns/actionColumns";
 
 /** As lens/domains/projects/action_decisions.py (C43). */
 const DECISION_BOUNDS = {
@@ -153,6 +154,12 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     updateTrack: domain.updateActionTrack,
     reorderTracks: domain.reorderActionTracks,
     deleteTrack: domain.deleteActionTrack,
+    listColumns: domain.listActionColumns,
+    createColumn: domain.createActionColumn,
+    updateColumn: domain.updateActionColumn,
+    reorderColumns: domain.reorderActionColumns,
+    deleteColumn: domain.deleteActionColumn,
+    setColumnFallback: domain.setActionColumnFallback,
     listDecisions: domain.listActionDecisions,
     createDecision: domain.createActionDecision,
     answerDecision: domain.answerActionDecision,
@@ -563,6 +570,12 @@ export function createFakeActionItemsBackend() {
   async function invoke(command: string, args: Record<string, unknown>) {
     state.calls.push({ command, args: clone(args) });
     switch (command) {
+      // As action_columns.py for a scope nobody customised: the seven built-in
+      // columns, Todo as the start column (the board's columns are then read,
+      // so "done" resolves to the scope's done-kind column).
+      case "projects.action_columns_list": {
+        return builtInColumns(typeof args.project_scope === "string" ? args.project_scope : "");
+      }
       case "projects.list_projects": {
         state.projectListCalls += 1;
         const listed = [...projectMeta.values()].map(clone);
@@ -595,6 +608,10 @@ export function createFakeActionItemsBackend() {
         const id = String(args.id);
         const previous = table.get(id);
         if (!previous) throw new Error(`action item not found: ${id}`);
+        // The store's expected-project precondition (before any write or event).
+        if (typeof args.expected_project_id === "string" && (previous.egregoreProjectId ?? "") !== args.expected_project_id) {
+          throw new Error(`action_item_project_mismatch: action item ${id} is not in the expected project; nothing was written`);
+        }
         const patch = { ...(args.patch as Record<string, unknown>) };
         state.updateCalls.push({ id, patch: clone(patch) });
         state.clock += 1000;

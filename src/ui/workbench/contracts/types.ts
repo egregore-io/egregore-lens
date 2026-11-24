@@ -518,6 +518,13 @@ export type ChatIdentityContract = {
   branchId?: string | null;
   /** Surface presentation mode; absent ⇒ `"conversation"`. */
   presentation?: ChatPresentation;
+  /** The source visit the shown transcript was read in (its Gateway, and
+   * which visit to it), when the owner can prove one. Answers to list items
+   * are bound to it: absent, none are offered. */
+  sourceKey?: string;
+  /** The bound source visit as its owner holds it NOW (before any repaint);
+   * anything other than `sourceKey` means that visit is over. */
+  sourceKeyNow?(): string | undefined;
 };
 
 export type ChatTranscriptContract = {
@@ -571,6 +578,10 @@ export type ChatComposerContract = {
   focus?(): void;
   setDraft?(text: string): void;
   clearDraft?(): void;
+  /** Whether this composer's owner holds something it sends with an empty
+   * draft (answers to list items waiting in the chat bar). Asked when Send is
+   * drawn and again when it is pressed; never counted for a custom submit. */
+  hasPendingContent?(): boolean;
 };
 
 export type ChatLifecycleContract = {

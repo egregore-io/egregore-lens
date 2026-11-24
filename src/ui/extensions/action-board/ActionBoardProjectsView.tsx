@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useMemo, type ReactNode } from "react";
+import { memo, useCallback, useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button, Meter, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { useNavigation } from "@/ui/extensions/host";
@@ -15,6 +15,8 @@ import {
 import { useActionBoardProjects, useProjectsViewPrefs } from "./actionBoardProjectsSource";
 import type { ActionBoardTracks } from "./actionBoardStore";
 import { openActionBoardRailSurface } from "./ActionBoardRail";
+import { backendRefusalText } from "./actionBoardStore";
+import { BoardGestureRefused, NO_DONE_COLUMN, itemScope, reportBoardGesture, useActionColumnScopes, type BoardIntent } from "./actionBoardColumns";
 import { TriageRow } from "./ActionBoardViews";
 
 // The id the board registers under (register.ts); "Open project" goes back
@@ -32,7 +34,7 @@ type OutlineContext = {
   projectColors: ReadonlyMap<string, string | null>;
   selectedId: string | null;
   onToggle: (key: string) => void;
-  onMove: (id: string, status: ActionStatus) => void;
+  onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void;
   onSelect: (id: string) => void;
 };
 
@@ -66,10 +68,13 @@ export function ActionBoardProjectsView({
   filter: ActionFilter;
   search: string;
   selectedId: string | null;
-  onMove: (id: string, status: ActionStatus) => void;
+  /** A move (the outline's Mark done, Reopen) with the row's displayed intent; a refusal rejects. */
+  onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
 }) {
   const navigation = useNavigation();
+  // Every scope it shows is read, so a row's "done" is its board's done-kind column.
+  useActionColumnScopes(items.map(itemScope));
   const { projects, status } = useActionBoardProjects();
   const [prefs, updatePrefs] = useProjectsViewPrefs();
   const collapsed = useMemo(() => new Set(prefs.collapsed), [prefs.collapsed]);
@@ -119,15 +124,31 @@ export function ActionBoardProjectsView({
     [navigation],
   );
 
+  // A row's move goes through the surface's dispatch; its refusal is said
+  // here (only while the row's intent is current), never swallowed.
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const move = useCallback(
+    (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => {
+      setMoveError(null);
+      const pending = status instanceof BoardGestureRefused
+        ? Promise.reject(status)
+        : status === null
+        ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
+        : Promise.resolve(onMove(id, status, intent));
+      reportBoardGesture(intent, pending, setMoveError, backendRefusalText);
+    },
+    [onMove],
+  );
   const ctx = useMemo<OutlineContext>(
-    () => ({ collapsed, filtering, projectColors, selectedId, onToggle, onMove, onSelect }),
-    [collapsed, filtering, onMove, onSelect, onToggle, projectColors, selectedId],
+    () => ({ collapsed, filtering, projectColors, selectedId, onToggle, onMove: move, onSelect }),
+    [collapsed, filtering, move, onSelect, onToggle, projectColors, selectedId],
   );
   const nothing = outline.projects.length === 0 && outline.noProject === null;
 
   return (
     <TooltipProvider>
       <section className="lens-board-outline" aria-label="Projects outline">
+        {moveError ? <p className="lens-board-columns-error" role="alert">{moveError}</p> : null}
         <div className="lens-board-outline-toolbar">
           <Button
             variant="ghost"

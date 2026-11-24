@@ -2,7 +2,11 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
-import type { WorkspaceTreeResult } from "@/runtime/types/workspace";
+import type {
+  WorkspaceFileEditBeginResult,
+  WorkspaceFileEditSaveResult,
+  WorkspaceTreeResult,
+} from "@/runtime/types/workspace";
 import type { ActiveProfileResult } from "@/runtime/types/profiles";
 import type {
   LensChannel,
@@ -29,7 +33,7 @@ export interface ExplorerPort {
   getUserHomePath(): Promise<string | null>;
   readFile(
     path: string,
-    options?: { cwd?: string | null; maxBytes?: number | null },
+    options?: { cwd?: string | null; maxBytes?: number | null; visitId?: string | null },
   ): Promise<WorkspaceFileReadResult>;
   // The browsable tree is a filesystem VIEW (decoupled from the model's open
   // set), not scaffold state — file_manager has no `tree` field.
@@ -41,6 +45,27 @@ export interface ExplorerPort {
       maxItems?: number | null;
     },
   ): Promise<WorkspaceTreeResult>;
+  /**
+   * Session-independent: opens the exact bytes of the path the user selected in
+   * Files in this visit and mints its edit grant (the host admits it first).
+   */
+  beginWorkspaceFileEdit(
+    path: string,
+    visitId: string | null,
+  ): Promise<WorkspaceFileEditBeginResult>;
+  /** Session-independent: the one workspace writer. Not a PACT edit or version. */
+  saveWorkspaceFileEdit(input: {
+    grantId: string;
+    path: string;
+    content: string;
+    actionId: string;
+    visitId: string | null;
+  }): Promise<WorkspaceFileEditSaveResult>;
+  /**
+   * Whether this session has a live file_manager right now, answered by the
+   * backend (never a cached state map). Rejects when the answer is unavailable.
+   */
+  probeNativeFileManager(sessionId: string): Promise<"bound" | "absent">;
   listFileVersions(
     sessionId: string,
     path: string,

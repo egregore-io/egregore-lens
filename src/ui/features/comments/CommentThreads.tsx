@@ -8,7 +8,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { ChevronDown, CircleCheck, MessageSquarePlus, Send } from "lucide-react";
+import { CircleCheck, MessageSquarePlus, Send } from "lucide-react";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
@@ -27,7 +27,7 @@ import {
   settleCommentDraft,
   type CommentDrafts,
 } from "./commentDrafts";
-import { NOT_SENT_TOOLTIP, unavailableText } from "./commentFormat";
+import { NOT_SENT_TOOLTIP, SAVE_ONLY_OPTION, SEND_TO_LABEL, unavailableText } from "./commentFormat";
 import {
   CommentComposer,
   CommentDeliveryNote,
@@ -37,6 +37,8 @@ import {
   CommentStoreAnnouncer,
   CommentStoreReadOnly,
   CommentSubjectChip,
+  CommentRecipientsFace,
+  CommentTargetChecklist,
   CommentTargetPicker,
   CommentThreadCard,
   CommentUnavailableLine,
@@ -90,10 +92,36 @@ export type CommentThreadsProps = {
    * apart for parts of one subject (one section of a file), without a remount.
    */
   scope?: string;
+  /**
+   * The host refuses a new thread here now (the reason is the composer's
+   * hint; Save stays off). Replies to existing threads are unaffected.
+   */
+  newThreadBlocked?: string | null;
+  /**
+   * Checked when a new thread is saved, before anything is written (a fresh
+   * read of what it is about): a reason refuses, keeping the draft.
+   */
+  checkBeforeNew?: () => Promise<string | null>;
+  /**
+   * The action that opened the panel, a new object per action: `create` opens
+   * the new-thread composer at once (also beside existing threads, and again
+   * after a Cancel); otherwise it closes it so text goes to the opened
+   * thread. Drafts are kept either way.
+   */
+  composeRequest?: { create: boolean } | null;
 };
 
-// undefined while initial reads are pending, null for Save only.
-type ComposerTarget = CommentDeliveryTarget | null | undefined;
+// undefined while initial reads are pending, [] for Save only.
+type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
+
+/** An explicitly chosen agent is no longer linked: the draft waits for a new choice. */
+const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
+
+/** "triage", "triage and ray", "triage, ray and bravo". */
+function namesOf(targets: readonly CommentDeliveryTarget[]): string {
+  const names = targets.map((target) => target.label);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
 
 /**
  * Comment threads about one subject (C40). Everything goes through the
@@ -121,6 +149,9 @@ function CommentThreadsPanel({
   initialThreadRef,
   threadFilter,
   scope,
+  newThreadBlocked = null,
+  checkBeforeNew,
+  composeRequest = null,
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -142,8 +173,8 @@ function CommentThreadsPanel({
     setReplyThreads((previous) => ({ ...previous, [local]: id }));
     setComposingNew((previous) => previous === local ? null : previous);
   };
-  // The person's explicit target per draft key: a link id, or "" to save only.
-  const [choices, setChoices] = useState<Readonly<Record<string, string>>>({});
+  // The person's explicit targets per draft key: link ids, or [] to save only.
+  const [choices, setChoices] = useState<Readonly<Record<string, readonly string[]>>>({});
 
   const unavailable = Boolean(unavailableReason) || state.unavailable;
   // A refused comment store (latched in the hook, which also refuses these
@@ -162,6 +193,9 @@ function CommentThreadsPanel({
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
+  // What the panel is on now, for an answer that arrives after an await.
+  const latestRef = useRef({ owner, newKey, blocked: newThreadBlocked });
+  latestRef.current = { owner, newKey, blocked: newThreadBlocked };
   const taskId = compact && subject.kind === "task" ? subject.taskId : null;
   const contextThreadId = useInitialCommentThread(taskId);
   const requestedThread = initialThreadRef ?? contextThreadId;
@@ -173,9 +207,18 @@ function CommentThreadsPanel({
   const replyThread = selectedId || requestedThread
     ? visibleThreads.find((entry) => entry.thread.id === selectedId)
     : visibleThreads.find((entry) => entry.thread.state === "open");
+  // Each fresh action decides the new-thread composer (see `composeRequest`).
+  useEffect(() => {
+    if (!composeRequest) return;
+    if (composeRequest.create) setComposingNew(local);
+    else setComposingNew((current) => (current === local ? null : current));
+  }, [composeRequest, local]);
   const showNewComposer =
     canWrite &&
     (composingNew === local || (state.phase === "ready" && !state.loadError && visibleThreads.length === 0));
+  // The save-time check of a new thread: in progress, and its last refusal for this draft.
+  const [checkingNew, setCheckingNew] = useState(false);
+  const [newRefusal, setNewRefusal] = useState<{ key: string; reason: string } | null>(null);
 
   // A project row can point past the first page of this task's discussions.
   const { loadOlderThreads } = threads;
@@ -222,11 +265,25 @@ function CommentThreadsPanel({
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
+  // Who a draft goes to (C40): the person's explicit choice (one, several, or
+  // none for Save only); else the thread's ONE current recipient; else the
+  // project manager, then the assignee; else Save only. Sending to several
+  // is only ever an explicit choice. Undefined while the defaults are being
+  // read, or while an explicit choice names an agent that is no longer
+  // linked (`staleChoice`): the draft waits for a new choice, never a
+  // substitute and never a subset.
+  const staleChoice = (key: string): boolean => {
+    const choice = choices[key];
+    return Boolean(choice?.length && !delivery?.loading
+      && choice.some((linkId) => !targets.some((target) => target.linkId === linkId)));
+  };
   const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
     const choice = choices[key];
-    if (choice === "") return null;
-    const override = targets.find((target) => target.linkId === choice);
-    if (override) return override;
+    if (choice) {
+      if (choice.length === 0) return [];
+      const picked = targets.filter((target) => choice.includes(target.linkId));
+      return picked.length === choice.length ? picked : undefined;
+    }
     if (deliveryOn && (delivery.loading || (targets.length > 0 && entry?.recipientsLoaded === false))) {
       return undefined;
     }
@@ -234,46 +291,72 @@ function CommentThreadsPanel({
       const current = targets.filter((target) =>
         entry.recipients.some((recipient) => sameRecipient(target.recipient, recipient)),
       );
-      if (current.length === 1) return current[0];
+      if (current.length === 1) return current;
     }
-    return projectManager ?? assignee ?? null;
+    const fallback = projectManager ?? assignee;
+    return fallback ? [fallback] : [];
   };
-  const picker = (key: string, target: ComposerTarget) => {
-    if (!deliveryOn || (!targets.length && !delivery.loading)) return null;
-    const select = (
-      <CommentTargetPicker
-        targets={targets}
-        value={target === undefined ? undefined : target?.linkId ?? ""}
-        onChange={(linkId) => setChoices((current) => ({ ...current, [key]: linkId }))}
-      />
-    );
-    if (!compact) return select;
+  /** The checklist's ticks: the choice's agents still linked (a stale choice stays editable). */
+  const pickerValueFor = (key: string, chosen: ComposerTarget): readonly string[] | undefined => {
+    if (staleChoice(key)) return (choices[key] ?? []).filter((linkId) => targets.some((target) => target.linkId === linkId));
+    return chosen?.map((target) => target.linkId);
+  };
+  const picker = (key: string, chosen: ComposerTarget) => {
+    // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
+    if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
+    const choose = (linkIds: readonly string[]) => setChoices((current) => ({ ...current, [key]: linkIds }));
+    if (!compact) {
+      return (
+        <CommentTargetPicker
+          targets={targets}
+          value={chosen === undefined ? undefined : chosen[0]?.linkId ?? ""}
+          onChange={(linkId) => choose(linkId ? [linkId] : [])}
+        />
+      );
+    }
+    // The compact panel (file and document comments, task discussions): the
+    // control shows who it goes to and opens the same picker as a checklist.
+    const who = chosen === undefined ? "" : chosen.length ? namesOf(chosen) : SAVE_ONLY_OPTION;
     return (
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label="Change recipient" title="Change recipient">
-            <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+          <Button
+            variant="ghost"
+            size="xs"
+            className="lens-comments-recipient-control"
+            aria-label={who ? `Change recipient: ${who}` : "Change recipient"}
+            title={who ? `${SEND_TO_LABEL} ${who}` : "Change recipient"}
+          >
+            <CommentRecipientsFace targets={chosen} />
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" aria-label="Change recipient">{select}</PopoverContent>
+        <PopoverContent align="start" aria-label="Change recipient">
+          <CommentTargetChecklist
+            targets={targets}
+            projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
+            value={pickerValueFor(key, chosen)}
+            onChange={choose}
+          />
+        </PopoverContent>
       </Popover>
     );
   };
-  const composerLabels = (base: string, target: ComposerTarget) => {
-    if (!compact) return { sendLabel: sendLabelFor(base, target) };
-    const sendText = target ? `Send to ${target.label}` : target === null ? "Save comment" : "Send";
+  const composerLabels = (base: string, chosen: ComposerTarget) => {
+    const names = chosen?.length ? namesOf(chosen) : null;
+    if (!compact) return { sendLabel: names ? `${base} to ${names}` : base };
+    const sendText = names ? `Send to ${names}` : chosen ? "Save comment" : "Send";
     if (marks) {
-      // The action keeps its full name; it shows where it goes as a mark and a name.
+      // The action keeps its full name; who it goes to is on the recipient control.
       return {
-        sendText: target ? target.label : target === null ? "Save" : "Send",
-        sendMark: target ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
+        sendText: names ? "Send" : chosen ? "Save" : "Send",
+        sendMark: names ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
         sendLabel: sendText,
-        placeholder: target ? `Comment or ask ${target.label}` : "Write a comment",
+        placeholder: names ? `Comment or ask ${names}` : "Write a comment",
       };
     }
     return {
       sendText, sendLabel: sendText,
-      placeholder: target ? `Comment or ask ${target.label} about this` : "Write a comment",
+      placeholder: names ? `Comment or ask ${names} about this` : "Write a comment",
     };
   };
   const deliveryNote = deliveryOn && !delivery.loading && !targets.length ? delivery.unavailableReason : null;
@@ -294,26 +377,49 @@ function CommentThreadsPanel({
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
-  const sendTo = async (thread: CommentThreadView, target: ComposerTarget) => {
+  const sendTo = async (thread: CommentThreadView, chosen: ComposerTarget) => {
     const key = commentDraftKey(identity, thread.id);
     const body = readCommentDraft(drafts, key);
-    if (!body.trim() || target === undefined) return;
+    if (!body.trim() || chosen === undefined) return;
     const intent = sendIntent.capture();
     const result = await threads.appendTo(
       thread.id,
       body,
-      target && delivery ? { target, delivery } : undefined,
+      chosen.length && delivery ? { targets: chosen, delivery } : undefined,
     );
     sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
-    if (result.ok) acknowledge(key, result.entry, target !== null);
+    // The choice belonged to that draft: the next one starts from the default again.
+    if (result.ok) setChoices((current) => (key in current ? withoutKey(current, key) : current));
+    if (result.ok) acknowledge(key, result.entry, chosen.length > 0);
   };
 
   const sendNew = async () => {
     const body = readCommentDraft(drafts, newKey);
-    if (!body.trim() || newTarget === undefined) return;
+    // The host's refusal as of this render: checked again at the moment of saving.
+    if (!body.trim() || newTarget === undefined || newThreadBlocked || checkingNew) return;
+    if (checkBeforeNew) {
+      // A fresh check of what the thread is about, before anything is written.
+      // Its answer counts only if the panel is still on the same owner and
+      // selection when it arrives; either way the draft stays until saved.
+      const ownerAtStart = owner;
+      const keyAtStart = newKey;
+      setCheckingNew(true);
+      let reason: string | null;
+      try {
+        reason = await checkBeforeNew();
+      } catch {
+        reason = "Lens could not check what this comment is about. Try again.";
+      } finally {
+        setCheckingNew(false);
+      }
+      const now = latestRef.current;
+      if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return;
+      setNewRefusal(reason ? { key: keyAtStart, reason } : null);
+      if (reason) return;
+    }
     const intent = sendIntent.capture();
-    const result = await threads.startThread(body, newTarget && delivery ? { target: newTarget, delivery } : undefined);
+    const result = await threads.startThread(body, newTarget.length && delivery ? { targets: newTarget, delivery } : undefined);
     sendIntent.settle(intent, result);
     if (compact && result.threadId) {
       const id = result.threadId;
@@ -322,7 +428,8 @@ function CommentThreadsPanel({
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
-      acknowledge(threadKey, result.entry, newTarget !== null);
+      setChoices((current) => (newKey in current ? withoutKey(current, newKey) : current));
+      acknowledge(threadKey, result.entry, newTarget.length > 0);
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
       return;
@@ -332,6 +439,11 @@ function CommentThreadsPanel({
       // moves to that thread, where it can be sent again.
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "failed", threadKey));
+      // Its explicit recipients (an explicit Save only included) move with it:
+      // the retry is checked against them again, never given a default.
+      setChoices((current) => (newKey in current
+        ? { ...withoutKey(current, newKey), [threadKey]: current[newKey]! }
+        : current));
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
     }
@@ -356,8 +468,10 @@ function CommentThreadsPanel({
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
     const target = targetFor(key, entry);
-    const sendTargets = projectManager && projectManager !== target ? [projectManager] : [];
-    if (target) sendTargets.push(target);
+    const sendTargets = [
+      ...(projectManager && !target?.includes(projectManager) ? [projectManager] : []),
+      ...(target ?? []),
+    ];
     const open = thread.state === "open";
     const active = replyThread?.thread.id === thread.id && !showNewComposer;
     const threadAction = canWrite ? (
@@ -419,7 +533,7 @@ function CommentThreadsPanel({
           }}
           onSend={() => void sendTo(thread, target)}
           target={picker(key, target)}
-          note={deliveryNote}
+          note={staleChoice(key) ? CHOOSE_AGAIN : deliveryNote}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
@@ -515,7 +629,7 @@ function CommentThreadsPanel({
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...composerLabels("Send first comment of a new comment thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
-            busy={state.openingThread || newTarget === undefined}
+            busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
             onChange={(text) => {
               if (compact) setComposingNew(local);
@@ -523,7 +637,7 @@ function CommentThreadsPanel({
             }}
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
-            note={deliveryNote}
+            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))
@@ -740,10 +854,6 @@ function focusWasLost(control: Element | null): boolean {
 }
 
 /** Send's accessible name says where it goes when it goes to an agent. */
-function sendLabelFor(base: string, target: ComposerTarget): string {
-  return target ? `${base} to ${target.label}` : base;
-}
-
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];

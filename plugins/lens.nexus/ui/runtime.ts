@@ -10,6 +10,7 @@ import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
+  isRowMarkdownSettled,
   isSourceNewer,
   normalizeTurnObservation,
   rowIdentity,
@@ -58,6 +59,10 @@ export type NexusConversationIdentity = Readonly<{
   sessionId: string;
   surfaceId: string;
   agentId?: string;
+  /** The source visit the shown transcript was read in (ChatIdentityContract.sourceKey). */
+  sourceKey?: string;
+  /** That visit as the store holds it now (ChatIdentityContract.sourceKeyNow). */
+  sourceKeyNow?(): string | undefined;
 }>;
 
 export function deriveNexusConversationIdentity(input: {
@@ -152,6 +157,8 @@ type HistoryRow = {
   model?: string | null;
   replies?: NexusReplyInfo | null;
   tool?: NexusObserveToolCall | null;
+  /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
+  markdownSettled?: boolean;
 };
 
 type NexusTranscriptPageWire = {
@@ -691,6 +698,9 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    // Another operator identity is another source authority: the store
+    // advances its source epoch (list item answers of the old one retire).
+    this.store.noteAuthorityChange();
     for (const listener of this.identityListeners) listener();
   }
 
@@ -1510,11 +1520,19 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): readonly HistoryRow[] {
     const key = this.sessionLaneKey(target, authority);
-    const events = [...this.sessionStream.getSnapshot(key).rows.values()];
+    const state = this.sessionStream.getSnapshot(key);
+    const events = [...state.rows.values()];
     const member = this.memberForAgent(target, authority);
     return events.map((event) => ({
       key: observeEventKey(event),
-      ...(event.evidence ? { evidence: event.evidence } : { projection: "live-aggregate" as const }),
+      ...(event.evidence
+        ? { evidence: event.evidence }
+        : {
+            projection: "live-aggregate" as const,
+            ...(isRowMarkdownSettled(state, rowIdentity(event))
+              ? { markdownSettled: true }
+              : {}),
+          }),
       ...(event.occurrenceId ? { occurrenceId: event.occurrenceId } : {}),
       messageId: event.evidence ? null : event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : member?.name ?? target,
@@ -2605,6 +2623,20 @@ export class NexusUi {
       this.ctx.fail(`nexus.remove_thread_member(${clean})`, error);
       throw error;
     }
+  }
+
+  /**
+   * The roster of ONE Gateway, read only from that Gateway (`channel_roster`:
+   * the backend's captured client; another connection reads nothing and
+   * throws). For proving a channel sender, never for the ordinary roster.
+   */
+  async channelRoster(
+    gatewayUrl: string,
+  ): Promise<readonly { name: string; kind?: string | null }[]> {
+    const result = await this.ctx.backend.invoke<{
+      members?: readonly { name: string; kind?: string | null }[];
+    }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
+    return Array.isArray(result?.members) ? result.members : [];
   }
 
   async threadDescription(name: string): Promise<string> {

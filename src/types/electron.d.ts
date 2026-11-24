@@ -100,9 +100,12 @@ declare global {
         surfaceId: string;
       }): Promise<void>;
     };
+    /** Mounted browser webviews by `<pane id>:<tab id>` (one tab can be open in two panes). */
     lensBrowserWebviews?: Record<string, {
       goBack?: () => void;
       goForward?: () => void;
+      /** Electron resolves when the load finishes and rejects when it fails or is aborted. */
+      loadURL?: (url: string) => Promise<void>;
       reload?: () => void;
     }>;
   }

@@ -53,6 +53,17 @@
   min-height: 0;
 }
 
+/* Covers the blank guest it explains. */
+.browser-load-failure {
+  background: var(--lens-bg-primary);
+}
+
+.browser-load-failure-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2, 8px);
+}
+
 .browser-webview[aria-hidden="true"],
 .browser-webview-state[aria-hidden="true"] {
   visibility: hidden;

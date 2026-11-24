@@ -12,6 +12,9 @@ export function FileEditBar({
   onCancelSave,
   onConfirmSave,
   onRequestSave,
+  onChooseWorkspaceSave,
+  busy = false,
+  writer = null,
 }: {
   confirmingSave: boolean;
   dirty: boolean;
@@ -22,6 +25,12 @@ export function FileEditBar({
   onCancelSave: () => void;
   onConfirmSave: () => void;
   onRequestSave: () => void;
+  /** Offered only after a session save failed: an explicit move to the disk writer. */
+  onChooseWorkspaceSave?: () => void;
+  /** A writer choice is opening: no save may be confirmed until it settles. */
+  busy?: boolean;
+  /** The writer chosen when the edit began. */
+  writer?: "session" | "workspace" | null;
 }) {
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
 
@@ -51,6 +60,18 @@ export function FileEditBar({
         {!confirmingSave ? (
           <span>{dirty ? "Unsaved changes" : "No changes"}</span>
         ) : null}
+        {writer ? (
+          <span
+            data-file-edit-writer={writer}
+            title={
+              writer === "session"
+                ? "Saves through this chat's file manager"
+                : "Saves straight to the file on disk; not a version or context sync"
+            }
+          >
+            {writer === "session" ? "Through chat" : "On disk"}
+          </span>
+        ) : null}
       </div>
       {error ? (
         <div className="file-edit-error" role="alert">
@@ -74,7 +95,7 @@ export function FileEditBar({
             >
               Keep editing
             </Button>
-            <Button disabled={savePending} onClick={onConfirmSave} size="xs" variant="primary">
+            <Button disabled={savePending || busy} onClick={onConfirmSave} size="xs" variant="primary">
               {savePending ? "Saving…" : "Save file"}
             </Button>
           </>
@@ -83,6 +104,17 @@ export function FileEditBar({
             <Button disabled={savePending} onClick={onCancel} size="xs" variant="ghost">
               Discard edits
             </Button>
+            {onChooseWorkspaceSave ? (
+              <Button
+                disabled={savePending || busy}
+                onClick={onChooseWorkspaceSave}
+                size="xs"
+                title={`Save this text straight to ${fileName} on disk, after a new confirmation`}
+                variant="ghost"
+              >
+                Save on disk instead
+              </Button>
+            ) : null}
             <Button disabled={!dirty || savePending} onClick={onRequestSave} size="xs" variant="primary">
               Save changes
             </Button>

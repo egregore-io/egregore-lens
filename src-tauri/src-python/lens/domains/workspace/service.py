@@ -22,15 +22,20 @@ from lens.domains.workspace.files import (
     read_workspace_file,
     resolve_workspace_file_target,
 )
+from lens.domains.workspace import file_edit
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    BeginWorkspaceFileEditArgs,
     ExportConversationArgs,
     ExportConversationResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
     ReadWorkspaceFileArgs,
     ReadWorkspaceTreeArgs,
+    SaveWorkspaceFileEditArgs,
+    WorkspaceFileEditBeginResult,
+    WorkspaceFileEditSaveResult,
     WorkspaceFileReadResult,
     WorkspaceTreeResult,
 )
@@ -67,12 +72,74 @@ class WorkspaceService(CommandService):
         body: ReadWorkspaceFileArgs,
         app_handle: "AppHandle",
     ) -> WorkspaceFileReadResult:
-        """Read a file for the UI preview only.  wire: workspace.read_workspace_file"""
-        return read_workspace_file(
+        """Read a file for the UI preview only.  wire: workspace.read_workspace_file
+
+        With ``visit_id`` (the Files pane only) the host also records that this
+        visit read this selected path: the admission a workspace edit needs.
+        """
+        result = read_workspace_file(
             body.path,
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
+        )
+        if body.visit_id:
+            file_edit.record_visit_read(
+                body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
+            )
+        return result
+
+    @register_command
+    async def begin_file_edit(
+        self,
+        body: BeginWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditBeginResult:
+        """Open an existing regular file's exact bytes for a session-independent edit.
+
+        Admits only a path the Files pane read in this visit whose target lies
+        inside a folder linked to a project (not read-only), then mints the grant
+        ``save_file_edit`` requires. No session, agent or scaffold.
+        wire: workspace.begin_file_edit
+        """
+        declined = file_edit.admit_file_edit(
+            body.path,
+            body.visit_id,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+        if declined:
+            return WorkspaceFileEditBeginResult(path=body.path, editable=False, reason=declined)
+        return file_edit.begin_file_edit(
+            body.path,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+            visit_id=body.visit_id,
+            admitted=True,
+        )
+
+    @register_command
+    async def save_file_edit(
+        self,
+        body: SaveWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditSaveResult:
+        """Write a confirmed edit to the file its grant names: the only workspace writer.
+
+        Stages the complete bytes beside the file, keeps its metadata, re-checks
+        the target and version, and publishes with one rename. Refused or failed
+        means the file is unchanged; uncertain means published but not confirmed
+        durable. One action id keeps one receipt. Not a PACT edit, version,
+        restore point or context sync.  wire: workspace.save_file_edit
+        """
+        return file_edit.save_file_edit(
+            grant_id=body.grant_id,
+            raw_path=body.path,
+            content=body.content,
+            action_id=body.action_id,
+            confirmed=body.confirmed,
+            visit_id=body.visit_id,
+            default_cwd=DEFAULT_STARTING_CWD,
         )
 
     @register_command

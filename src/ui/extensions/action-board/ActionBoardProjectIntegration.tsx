@@ -1,3 +1,14 @@
+import {
+  BoardGestureRefused,
+  boardIntentCurrent,
+  countedActionItems,
+  dispatchBoardGesture,
+  isDone,
+  isDropped,
+  useActionColumns,
+  useActionColumnsRevision,
+  type BoardIntent,
+} from "./actionBoardColumns";
 import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import {
   useCallback,
@@ -57,9 +68,10 @@ export function projectActionRows(
   actions: readonly ActionItem[],
   projectId: string,
 ): ActionItem[] {
-  return actions
+  // Stories and standalone tickets: a story's subtasks are not rows of their own.
+  return countedActionItems(actions.filter((item) => item.egregoreProjectId === projectId))
     .filter((item) => item.egregoreProjectId === projectId)
-    .filter((item) => item.status !== "cancelled")
+    .filter((item) => !isDropped(item))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -150,9 +162,22 @@ export function ActionBoardProjectIntegrationView({
     [items, optimisticStages, projectId],
   );
 
-  const move = (row: ActionItem, stage: ActionStatus) => {
+  // A card's status menu or a drag carries the intent taken when it OPENED
+  // or STARTED (its visit, project and ticket), held through rerenders; the
+  // move goes through the one dispatch, which resolves the ticket's project
+  // NOW against it. Its refusal is said only while that intent is current.
+  // The panel's tickets as they are now: what an opened menu or drag resolves its ticket against.
+  const itemsNow = useRef(items);
+  itemsNow.current = items;
+  const move = (row: ActionItem, stage: ActionStatus, intent: BoardIntent) => {
+    if (!boardIntentCurrent(intent)) return;
     setOptimisticStages((current) => new Map(current).set(row.id, stage));
-    void updateActionBoardItem(row.id, { status: stage }).then(
+    void dispatchBoardGesture(intent, () => updateActionBoardItem(row.id, { status: stage }), {
+      currentScope: () => {
+        const now = itemsNow.current.find((candidate) => candidate.id === row.id);
+        return now ? now.egregoreProjectId || "" : null;
+      },
+    }).then(
       async () => {
         try {
           await onRefresh?.();
@@ -162,6 +187,7 @@ export function ActionBoardProjectIntegrationView({
       },
       (error) => {
         clearOptimisticStage(setOptimisticStages, row.id);
+        if (!boardIntentCurrent(intent) || (error instanceof BoardGestureRefused && error.silent)) return;
         surfaceUserActionError(error, {
           area: "projects.action-board",
           action: "move",
@@ -242,7 +268,15 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
-  const columns = useMemo(() => statusColumns(rows), [rows]);
+  // The project's own columns (C37 "Columns").
+  useActionColumns(projectId);
+  const columnsRevision = useActionColumnsRevision();
+  // Dropped tickets are not rows here, so dropped columns are not shown either.
+  const columns = useMemo(
+    () => statusColumns(rows, projectId).filter((column) => column.column?.kind !== "dropped"),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, projectId, columnsRevision],
+  );
   const groups = columns.map(column => {
     const expanded = expandedGroup === column.status;
     const preview = column.items.slice(0, PREVIEW_LIMIT);
@@ -263,7 +297,7 @@ export function ActionBoardProjectIntegrationView({
     );
   };
   const visibleRows = mode === "summary"
-    ? rows.filter(row => row.status !== "done").slice(0, 5)
+    ? rows.filter(row => !isDone(row)).slice(0, 5)
     : groups.flatMap(group => group.shown);
   let cards;
   if (rows.length === 0) {
@@ -293,7 +327,7 @@ export function ActionBoardProjectIntegrationView({
             <div key={stage} role="group" aria-labelledby={stageLabelId(stage)} className="lens-project-action-group">
               <div className="lens-project-action-group-head">
                 <StageDot stage={stage} />
-                <span id={stageLabelId(stage)}>{statusLabel(stage)}</span>
+                <span id={stageLabelId(stage)}>{statusLabel(stage, { egregoreProjectId: projectId })}</span>
                 <span className="lens-project-action-count">{staged.length}</span>
               </div>
               {group.shown.map((row) => listRow(row, true))}
@@ -313,7 +347,7 @@ export function ActionBoardProjectIntegrationView({
             <>
               <header className="lens-project-action-column-head">
                 <StageDot stage={stage} />
-                <h4 id={stageLabelId(stage)}>{statusLabel(stage)}</h4>
+                <h4 id={stageLabelId(stage)}>{statusLabel(stage, { egregoreProjectId: projectId })}</h4>
                 <span className="lens-project-action-count">{staged.length}</span>
               </header>
               <div className="lens-project-action-column-cards">
@@ -322,7 +356,7 @@ export function ActionBoardProjectIntegrationView({
                     <ActionCardFace
                       dragProps={drag.cardProps(row.id)}
                       item={row}
-                      onMove={(next) => move(row, next)}
+                      onMove={(next, opened) => move(row, next, opened)}
                       titleId={titleId(row)}
                       ownerLabelId={ownerId(row)}
                       ageLabelId={ageId(row)}

@@ -700,6 +700,8 @@ export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
   max_bytes?: number | null,
+  // Files pane only: the host records that this visit read this selected path.
+  visit_id?: string | null,
 ): Promise<WorkspaceFileReadResult> {
   return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
     command: "workspace.read_workspace_file",
@@ -707,6 +709,7 @@ export async function readWorkspaceFile(
       path,
       cwd: cwd ?? null,
       max_bytes: max_bytes ?? null,
+      ...(visit_id ? { visit_id } : {}),
     },
     fallback: () => {
       const params = new URLSearchParams({ path });
@@ -717,6 +720,89 @@ export async function readWorkspaceFile(
       );
     },
     fallbackPolicy: "onlyWithoutBackend",
+  });
+}
+
+/**
+ * The exact opened version of one existing regular file, or why it cannot be
+ * edited. `text` is the strict UTF-8 decode of the full bytes (BOM removed):
+ * the edit's baseline, unlike the lossy `readWorkspaceFile` preview.
+ */
+export interface WorkspaceFileEditBeginResult {
+  path: string;
+  editable: boolean;
+  reason: string | null;
+  grant_id: string | null;
+  text: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+  line_ending: "lf" | "crlf" | "cr" | "none" | null;
+  bom: boolean;
+}
+
+/** Every refusal code the Python door can return (checked against its schema by a test). */
+export const WORKSPACE_FILE_EDIT_REFUSALS = [
+  "retired",
+  "not_admitted",
+  "policy_unavailable",
+  "read_only",
+  "other_host",
+  "target_changed",
+  "target_missing",
+  "replaced",
+  "linked",
+  "stale",
+  "text_policy",
+  "too_large",
+  "metadata",
+  "unencodable",
+  "action_reused",
+] as const;
+
+export type WorkspaceFileEditRefusal = (typeof WORKSPACE_FILE_EDIT_REFUSALS)[number];
+
+/**
+ * `refused` and `failed` happen before publication: the file on disk is
+ * unchanged. `uncertain` happens after it: the bytes were published but the
+ * folder sync failed. Never retried blindly.
+ */
+export interface WorkspaceFileEditSaveResult {
+  path: string;
+  status: "saved" | "refused" | "failed" | "uncertain";
+  refusal: WorkspaceFileEditRefusal | null;
+  message: string | null;
+  written: boolean;
+  replayed: boolean;
+  size_bytes: number | null;
+}
+
+/** `path` is the path the user selected in Files, not the resolved preview. */
+export async function beginWorkspaceFileEdit(
+  path: string,
+  visitId: string | null,
+): Promise<WorkspaceFileEditBeginResult> {
+  return invokeBackend<WorkspaceFileEditBeginResult>("workspace.begin_file_edit", {
+    path,
+    cwd: null,
+    visit_id: visitId,
+  });
+}
+
+/** The session-independent workspace writer: one confirmed save of one grant. */
+export async function saveWorkspaceFileEdit(input: {
+  grantId: string;
+  path: string;
+  content: string;
+  actionId: string;
+  visitId: string | null;
+}): Promise<WorkspaceFileEditSaveResult> {
+  return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_file_edit", {
+    grant_id: input.grantId,
+    path: input.path,
+    content: input.content,
+    action_id: input.actionId,
+    confirmed: true,
+    visit_id: input.visitId,
   });
 }
 

@@ -408,11 +408,22 @@ def _impeccable_critique_path_for_slug(project_id: str, slug: str) -> Path | Non
     return None
 
 
+def is_project_doc_page(path: Path) -> bool:
+    """The document view's own rule for what is a page in a kind folder: a
+    Markdown file that is neither hidden nor the generated ``index.md``.
+    (Shared with the workspace door's project-document admission.)"""
+    return path.suffix == ".md" and not path.name.startswith(".") and path.name != "index.md"
+
+
+# The kinds the document view lists and indexes as pages.
+PROJECT_PAGE_KINDS = frozenset(_PROJECT_DOC_INDEX_KINDS)
+
+
 def _project_doc_summaries(project_id: str, kind: str) -> list[ProjectDocSummary]:
     folder = _project_doc_dir(project_id, kind)
     docs: list[ProjectDocSummary] = []
     for path in sorted(folder.glob("*.md")):
-        if path.name.startswith(".") or path.name == "index.md":
+        if not is_project_doc_page(path):
             continue
         try:
             docs.append(_project_doc_summary(project_id, kind, path))

@@ -403,7 +403,13 @@ class ActionItem(BaseModel):
     ref: str | None = None
     title: str
     description: str = ""
-    status: str = "todo"
+    # A column id of the item's scope (C37 "Columns"). Empty on create means
+    # the scope's fallback column. Served projected: an unknown or legacy
+    # stored value reads as its column (or the fallback), with the stored
+    # value in ``statusRaw``.
+    status: str = ""
+    # Output only: the stored status when it differs from the served one.
+    statusRaw: str | None = None
     owner: str = "unassigned"
     executionMode: str = "manual"
     priority: str = "medium"
@@ -452,8 +458,15 @@ class ActionItemCreateArgs(BaseModel):
 
 
 class ActionItemUpdateArgs(BaseModel):
+    """``expected_project_id``: an optional precondition for project-scoped
+    automations (the plan-comment sync). When given, the update is refused
+    (code ``action_item_project_mismatch``) unless the stored item's project
+    is exactly that id ("" meaning no project), checked inside the write
+    transaction before any mutation or event. Omitted: unchanged behaviour."""
+
     id: str
     patch: dict[str, Any] = {}
+    expected_project_id: str | None = None
 
 
 class ActionItemDeleteArgs(BaseModel):
@@ -528,6 +541,78 @@ class ActionTrackDeleteResult(BaseModel):
     id: str
     project_id: str
     cleared_task_count: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Action Board columns (C37 "Columns"). Project data keyed by
+# ``(project_scope, id)``; ``project_scope`` is a project id or ``""`` for
+# tickets with no project. Argument models refuse unknown fields.
+# ---------------------------------------------------------------------------
+
+
+class ActionColumn(BaseModel):
+    id: str
+    project_scope: str
+    name: str
+    # not_started | active | waiting | review | done | dropped
+    kind: str
+    colour: str = ""
+    position: int
+
+
+class ActionColumnsResult(BaseModel):
+    project_scope: str
+    columns: list[ActionColumn] = []
+    # New tickets with no column go here; always of kind ``not_started``.
+    fallback_id: str
+
+
+class ActionColumnsListArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+
+
+class ActionColumnCreateArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+    name: StrictStr
+    kind: StrictStr
+    colour: StrictStr = ""
+
+
+class ActionColumnUpdateArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+    id: StrictStr
+    name: StrictStr | None = None
+    kind: StrictStr | None = None
+    colour: StrictStr | None = None
+
+
+class ActionColumnsReorderArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+    column_ids: list[StrictStr]
+
+
+class ActionColumnDeleteArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+    id: StrictStr
+    # Where the column's tickets go, in the same scope (required, even when empty).
+    destination_id: StrictStr
+
+
+class ActionColumnFallbackArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_scope: StrictStr = ""
+    id: StrictStr
 
 
 # ---------------------------------------------------------------------------

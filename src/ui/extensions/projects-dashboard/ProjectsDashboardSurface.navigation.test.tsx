@@ -77,6 +77,8 @@ vi.mock("@/runtime", () => ({
   // The Action Board card view's detail reads through its store, which takes
   // the runtime when there is one.
   useLensRuntimeOptional: () => null,
+  // No runtime is ever installed here: one visit (the board gesture intent reads it).
+  lensRuntimeVisit: () => 0,
 }));
 
 vi.mock("@/ui/design/primitives", async (importOriginal) => ({
@@ -91,7 +93,8 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
-  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = await importOriginal<typeof import("@/ui/extensions/host")>();
+  const original = await importOriginal<typeof import("@/ui/extensions/host")>();
+  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = original;
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -111,6 +114,35 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     dispose: async () => {},
   };
   return {
+    // Board columns (kinds) are real: counts read what a column means.
+    actionColumnsFor: original.actionColumnsFor,
+    countedActionItems: original.countedActionItems,
+    actionItemKind: original.actionItemKind,
+    isActionItemDone: original.isActionItemDone,
+    isActionItemOpen: original.isActionItemOpen,
+    useActionColumns: original.useActionColumns,
+    useActionColumnsRevision: original.useActionColumnsRevision,
+    useActionColumnScopes: original.useActionColumnScopes,
+    actionColumnsState: original.actionColumnsState,
+    knownActionItemKind: original.knownActionItemKind,
+    useOpenTaskTabOptional: original.useOpenTaskTabOptional,
+    refreshActionColumns: original.refreshActionColumns,
+    ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
+    ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
+    ACTION_COLUMN_KINDS: original.ACTION_COLUMN_KINDS,
+    actionColumnOf: original.actionColumnOf,
+    builtInActionColumns: original.builtInActionColumns,
+    firstActionColumnOfKind: original.firstActionColumnOfKind,
+    isActionItemDropped: original.isActionItemDropped,
+    __actionColumnsTest: original.__actionColumnsTest,
+    // The board gesture intent and dispatch are real (board feature successor).
+    BoardGestureRefused: original.BoardGestureRefused,
+    NO_DONE_COLUMN: original.NO_DONE_COLUMN,
+    boardIntentCurrent: original.boardIntentCurrent,
+    captureBoardIntent: original.captureBoardIntent,
+    dispatchBoardGesture: original.dispatchBoardGesture,
+    doneColumnOf: original.doneColumnOf,
+    reportBoardGesture: original.reportBoardGesture,
     CommentThreads,
     TaskDiscussionMark,
     TaskDiscussionSummaries,

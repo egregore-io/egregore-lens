@@ -645,12 +645,14 @@ async def comment_thread_open_impl(
             if row is None:
                 raise RuntimeError(f"action item not found: {subject.task_id}")
             project_id = None if row[0] is None else str(row[0])
+        elif subject.kind == "file" and (found := project_for_path(conn, subject.key)) is not None:
+            # The project the file belongs to (its Nerve Center or linked
+            # folder), so its agents can be asked, whatever project the
+            # reader named; the named one is only for a file in no project.
+            project_id = found
         elif project_id is not None:
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
                 raise RuntimeError(f"project not found: {project_id}")
-        elif subject.kind == "file":
-            # The project whose folder holds the file, so its agents can be asked.
-            project_id = project_for_path(conn, subject.key)
         thread_id = uuid.uuid4().hex
         conn.execute(
             """
@@ -757,13 +759,23 @@ async def comment_thread_reopen_impl(body: CommentThreadStateArgs, app_handle: "
 def _adopt_recipient_project(conn: Any, thread: CommentThread, project_id: str) -> None:
     """A ``file`` thread with no project takes its first recipient's project.
 
-    A file in no linked folder has no project when its thread opens; the
-    reader then offers the active project's agents. The first recipient added
+    A file in no project has no project when its thread opens; the reader
+    then offers the active project's agents. The first recipient added
     captures that project (only an existing one) as the thread's, once: it is
     never changed afterwards, and a task thread never takes one this way.
+    A thread saved before its file had an owner (a Nerve Center document
+    before that rule) takes the file's owner, resolved here in the same
+    transaction: a first recipient of any other project is refused before
+    anything is written.
     """
     if thread.subject_kind != "file" or thread.project_id is not None:
         return
+    owner = project_for_path(conn, thread.subject_key)
+    if owner is not None and owner != project_id:
+        raise RuntimeError(
+            f"comment thread {thread.ref} is about a file that belongs to another project; "
+            "choose one of that project's agents"
+        )
     if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
         return
     conn.execute(

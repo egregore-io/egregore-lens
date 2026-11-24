@@ -62,6 +62,11 @@ describe("file comment placement", () => {
     expect(long).toContain(anchor.split("\n").at(-1));
   });
 
+  it("keeps a leading blank line in the anchor (it is part of the lines' text)", () => {
+    expect(anchorText(["one", "", "selected", "four"], 2, 3)).toBe("\nselected");
+    expect(anchorText(["", "", "x"], 1, 3)).toBe("\n\nx");
+  });
+
   it("labels lines compactly", () => {
     expect([lineLabel(3, 3), lineLabel(3, 9)]).toEqual(["L3", "L3–9"]);
   });

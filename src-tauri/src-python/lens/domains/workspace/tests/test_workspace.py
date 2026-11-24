@@ -50,6 +50,8 @@ def test_workspace_commands_registered():
         "workspace.read_workspace_file",
         "workspace.read_workspace_tree",
         "workspace.open_external_editor",
+        "workspace.begin_file_edit",
+        "workspace.save_file_edit",
     }
     registered = {k for k in _REGISTRY if k.startswith("workspace.")}
     assert expected == registered

@@ -172,7 +172,10 @@ def test_references_never_change_on_later_writes(store):
     patch = {**task.model_dump(), "ref": "T-999", "title": "Edited"}
     edited = _update(task.id, patch)
     moved = _update(task.id, {"egregoreProjectId": other.id})
-    replaced = _task("Same id, new body", item_id=task.id)
+    # A create with an existing id is refused (C37): it never replaces the row or its alias.
+    with pytest.raises(RuntimeError, match="already exists"):
+        _task("Same id, new body", item_id=task.id)
+    replaced = _tasks()[task.id]
 
     assert edited.ref == moved.ref == replaced.ref == "T-1"
     conn = _db(store)

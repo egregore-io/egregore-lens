@@ -30,7 +30,15 @@ import {
 import { ChatContractProvider } from "./chatContractContext";
 import { FooterStatusBar } from "./FooterStatusBar";
 import { ChatQuoteMenu } from "./quotes/ChatQuoteMenu";
-import { ChatQuoteNavigationContext, ChatQuoteTray } from "./quotes/ChatQuoteCards";
+import {
+  ChatItemReplyTray,
+  ChatQuoteNavigationContext,
+  ChatQuoteTray,
+} from "./quotes/ChatQuoteCards";
+import {
+  ChatListItemRepliesContext,
+  INERT_LIST_ITEM_REPLIES,
+} from "./quotes/ListItemReply";
 import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import "./chat-shell.css";
@@ -98,16 +106,33 @@ export function ChatPanel({
   // ride its next send (through the contract, never the composer's draft).
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
-      bottomChromeRef.current
-        ?.querySelector<HTMLTextAreaElement>("textarea:not([disabled])")
-        ?.focus();
+      // The chat bar's own box, never an answer line in the quote tray above it.
+      const boxes =
+        bottomChromeRef.current?.querySelectorAll<HTMLTextAreaElement>("textarea:not([disabled])") ?? [];
+      for (const box of boxes) {
+        if (box.closest(".lens-chat-quote-tray-seat")) continue;
+        box.focus();
+        return;
+      }
+    });
+  }, []);
+  // An item reply's answer line, found by its row id (never a selector built
+  // from the id, which may hold any character).
+  const focusItem = useCallback((id: string) => {
+    window.requestAnimationFrame(() => {
+      const rows = bottomChromeRef.current?.querySelectorAll<HTMLElement>("[data-item-reply-id]") ?? [];
+      for (const row of rows) {
+        if (row.getAttribute("data-item-reply-id") !== id) continue;
+        row.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+        return;
+      }
     });
   }, []);
   const revealRow = useCallback(
     (rowId: string) => rowReveal.reveal(rowId),
     [rowReveal],
   );
-  const chatQuotes = useChatQuotes({ contract, focusComposer, revealRow });
+  const chatQuotes = useChatQuotes({ contract, focusComposer, focusItem, revealRow });
   const footerStatusNode = footerStatus ? (
     <FooterStatusBar
       contract={footerStatus.contract}
@@ -201,15 +226,19 @@ export function ChatPanel({
           onQuote={chatQuotes.addQuote}
           quotable={chatQuotes.quotable}
         >
-          <LensChatHistory
-            assistantMarkdownComponents={assistantMarkdownComponents}
-            assistantMarkdownTransform={assistantMarkdownTransform}
-            bottomOcclusionPx={bottomOcclusionPx}
-            className="lens-chat-shell-history"
-            contract={contract}
-            surfaceId={surfaceId}
-            topOcclusionPx={topOcclusionPx}
-          />
+          <ChatListItemRepliesContext.Provider
+            value={composer != null ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
+          >
+            <LensChatHistory
+              assistantMarkdownComponents={assistantMarkdownComponents}
+              assistantMarkdownTransform={assistantMarkdownTransform}
+              bottomOcclusionPx={bottomOcclusionPx}
+              className="lens-chat-shell-history"
+              contract={contract}
+              surfaceId={surfaceId}
+              topOcclusionPx={topOcclusionPx}
+            />
+          </ChatListItemRepliesContext.Provider>
         </ChatQuoteMenu>
       ) : (
         transcriptFallback ?? null
@@ -232,11 +261,18 @@ export function ChatPanel({
           className="lens-chat-shell-bottom-chrome-inner"
           data-reserve-status-space={composer != null && !footerStatus ? "true" : undefined}
         >
-          {composer != null && chatQuotes.quotes.length > 0 ? (
+          {composer != null &&
+          (chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
             <div className="lens-chat-quote-tray-seat">
               <ChatQuoteTray
                 onRemove={chatQuotes.removeQuote}
                 quotes={chatQuotes.quotes}
+              />
+              <ChatItemReplyTray
+                items={chatQuotes.items}
+                onAdvance={chatQuotes.advanceItem}
+                onAnswer={chatQuotes.setItemAnswer}
+                onRemove={chatQuotes.removeItem}
               />
             </div>
           ) : null}

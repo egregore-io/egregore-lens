@@ -111,6 +111,123 @@
     background: var(--lens-bg-tertiary);
   }
 
+  /* ── Answers to list items, above the chat bar ───────────────────────── */
+
+  .lens-chat-item-reply-tray {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    width: calc(100% - 2.75rem);
+    max-width: 42rem;
+    max-height: min(40vh, 18rem);
+    margin-inline: auto;
+    overflow-y: auto;
+  }
+
+  .lens-chat-quote-tray + .lens-chat-item-reply-tray {
+    margin-top: var(--lens-space-1);
+  }
+
+  .lens-chat-item-reply {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    border-left: 2px solid var(--lens-md-accent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 92%, transparent);
+    padding: 2px var(--lens-space-1) var(--lens-space-1) var(--lens-space-2);
+  }
+
+  .lens-chat-item-reply:focus-within {
+    border-color: var(--lens-focus-ring);
+  }
+
+  .lens-chat-item-reply-quote {
+    display: flex;
+    min-width: 0;
+    height: var(--lens-space-6);
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-chat-item-reply-answer {
+    width: 100%;
+    min-width: 0;
+    resize: none;
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    padding: 0;
+  }
+
+  .lens-chat-item-reply-answer:focus {
+    outline: none;
+  }
+
+  .lens-chat-item-reply-answer::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  /* ── The reply button on an agent's list items ───────────────────────── */
+
+  li[data-list-item-reply] {
+    position: relative;
+    padding-inline-end: var(--lens-space-6);
+  }
+
+  .lens-list-item-reply {
+    position: absolute;
+    top: var(--lens-space-1);
+    right: 0;
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast) ease;
+  }
+
+  li[data-list-item-reply]:hover > .lens-list-item-reply,
+  .lens-list-item-reply:focus-visible,
+  .lens-list-item-reply[data-selected="true"] {
+    opacity: 1;
+  }
+
+  .lens-list-item-reply:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-list-item-reply[data-selected="true"] {
+    color: var(--lens-md-accent);
+  }
+
+  .lens-list-item-reply:focus-visible {
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* No hover on touch screens: the button is always there. */
+  @media (hover: none) {
+    .lens-list-item-reply {
+      opacity: 1;
+    }
+  }
+
   /* ── Quote cards in a sent message ─────────────────────────────────── */
 
   .lens-chat-quotes {

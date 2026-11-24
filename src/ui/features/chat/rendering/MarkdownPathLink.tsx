@@ -243,11 +243,47 @@ function linkifyMarkdownLine(line: string): string {
   for (const match of line.matchAll(MARKDOWN_PROTECTED_SPAN_RE)) {
     const start = match.index ?? 0;
     next += linkifyPlainTextLocalPaths(line.slice(index, start));
-    next += match[0];
+    next += localizeMarkdownLink(match[0]);
     index = start + match[0].length;
   }
   next += linkifyPlainTextLocalPaths(line.slice(index));
   return next;
+}
+
+const MARKDOWN_LINK_RE = /^(\[[^\]\n]+\]\()([^\)\n]+)(\))$/;
+
+/**
+ * A Markdown link to a local file written as a file URL (agy writes
+ * `[router.ts](file:///abs/router.ts#L190)`) is rewritten to the absolute
+ * path form (`/abs/router.ts:190`) before rendering. The renderer's sanitizer
+ * drops hrefs with a scheme it does not allow (file: among them) and shows
+ * "[blocked]", so the path link below would never see them. Only local file
+ * URLs change; every other link, safe or not, reaches the sanitizer as written.
+ */
+function localizeMarkdownLink(span: string): string {
+  const match = MARKDOWN_LINK_RE.exec(span);
+  if (!match) return span;
+  const [, open, rawDestination, close] = match;
+  const angled = rawDestination.startsWith("<") && rawDestination.endsWith(">");
+  const destination = angled ? rawDestination.slice(1, -1) : rawDestination;
+  if (!/^file:\/\//i.test(destination)) return span;
+  const target = parseLocalFileUrl(destination);
+  if (!target) return span;
+  const located = `${target.path}${target.line ? `:${target.line}${target.column ? `:${target.column}` : ""}` : ""}`;
+  // Spaces and brackets survive only in the angle form of a destination.
+  const written = /[\s()<>]/.test(located) ? `<${located}>` : located;
+  return `${open}${written}${close}`;
+}
+
+/** A file URL on this machine (no host, or localhost); never a remote file share. */
+function parseLocalFileUrl(source: string): LocalFileLinkTarget | null {
+  try {
+    const url = new URL(source);
+    if (url.protocol !== "file:" || (url.host && url.host !== "localhost")) return null;
+  } catch {
+    return null;
+  }
+  return parseFileUrl(source);
 }
 
 function linkifyPlainTextLocalPaths(text: string): string {
@@ -298,6 +334,15 @@ function parseRawLocalFileLink(
   if (SCHEME_RE.test(source)) return null;
 
   const normalized = safeDecode(source).replace(/[),.;]+$/u, "");
+  // `/abs/file.ts#L42` (or `#L42C5`, `#L42-L50`): the line is in the fragment.
+  const hash = normalized.indexOf("#");
+  if (hash > 0) {
+    const location = FILE_HASH_LOCATION_RE.exec(normalized.slice(hash));
+    const target = location ? parseAbsolutePath(normalized.slice(0, hash), source) : null;
+    if (target && location) {
+      return { ...target, line: Number(location[1]) || undefined, column: Number(location[2]) || undefined };
+    }
+  }
   return parseAbsolutePath(normalized, source);
 }
 

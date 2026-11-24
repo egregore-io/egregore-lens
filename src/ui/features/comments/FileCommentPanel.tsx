@@ -3,7 +3,7 @@
 // component, plus a line for each comment whose text moved on. Delivery is
 // the host's.
 import "./file-comments.css";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Code2,
   FileText,
@@ -21,8 +21,9 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
   blockKey,
   blockName,
@@ -53,21 +54,155 @@ export type FileCommentPanelProps = {
    * (the host's active project, whose agents `delivery` offers).
    */
   projectId?: string | null;
+  /** The saved file's text: an exact placement is checked against it before a new thread. */
+  contents?: string | null;
+  /** The saved file was read cut short (its last line is incomplete). */
+  truncated?: boolean;
+  /**
+   * The viewer's refusal now (what it shows is not the saved file): a new
+   * thread on exact lines waits, even in a panel opened before.
+   */
+  sourceBlocked?: string | null;
+  /**
+   * A fresh read of the saved file (the exact lines are checked against it
+   * when a new comment is saved, not against what was shown); null or a
+   * failure is unreadable.
+   */
+  readSaved?: () => Promise<{ contents: string; truncated: boolean } | null>;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
 };
 
-export function FileCommentPanel({ focus, marks, port, delivery, projectId, onClose, onFocus }: FileCommentPanelProps) {
-  const { block, blocks, placement, path } = focus;
+function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
+  return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
+    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+}
+
+/**
+ * A rendered placement's identity still holds: proved, on the document
+ * shown, still kept (and proved) by this reader's visit, under the comments
+ * owner the visit began with. No identity: nothing to hold.
+ */
+function held(
+  focus: FileCommentPanelProps["focus"],
+  shown: string | null | undefined,
+  port: CommentsPort | null | undefined,
+): boolean {
+  const { choice, choices } = focus;
+  if (!choice) return true;
+  if (!choice.proved || (typeof shown === "string" && choice.provedOn !== shown)) return false;
+  const kept = choices?.choices.get(choice.id);
+  if (!choices || !kept || kept.lost || !kept.proved) return false;
+  return choices.owner === undefined || choices.owner === (port ?? null);
+}
+
+/** The placement's first and last lines are rows of one rendered table (by its source lines). */
+function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePlacement): boolean {
+  const first = blocks.find((entry) => entry.row && entry.start === placement.startLine);
+  const last = blocks.find((entry) => entry.row && entry.start === placement.endLine);
+  return Boolean(first?.table && last?.table && first.table.start === last.table.start && first.table.end === last.table.end);
+}
+
+export function FileCommentPanel({
+  focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, readSaved, onClose, onFocus,
+}: FileCommentPanelProps) {
+  const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
     () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
     [path, placement, projectId],
   );
+  // The thread it was opened on is shown by its identity, wherever its
+  // comment sits now. Exact lines show the threads that start in them, and
+  // only those; a rendered block shows the threads whose section it is.
+  const opened = focus.threadAliases;
   const inBlock = useCallback(
-    (thread: CommentThreadView) => threadInBlock(thread, block, blocks),
-    [block, blocks],
+    (thread: CommentThreadView) => {
+      // Opened on a set of threads: exactly that set, by identity.
+      if (opened?.length) return opened.includes(thread.alias);
+      if (thread.alias === threadAlias) return true;
+      // The rendered document groups by section, also for exact table rows.
+      if (!focus.exact || focus.rendered) return threadInBlock(thread, block, blocks);
+      const location = thread.location;
+      return Boolean(location && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
+    },
+    [block, blocks, focus.exact, focus.rendered, opened, path, threadAlias],
   );
+  // A placement whose identity a refresh could not prove (rendered view), or
+  // was proved on another document than the one shown now (a change while the
+  // margin was away), or rendered rows that are no longer a complete run of
+  // one table's rows, wait for the person to choose again.
+  const unproved = held(focus, contents, port) ? null : CODE_LINE_REFUSALS.changed;
+  // Another comments owner (a new port) ends this visit's proof: this
+  // reader's picks are retired, and only a new pick holds again.
+  const [, retired] = useState(0);
+  useEffect(() => {
+    const store = focus.choices;
+    if (!store) return;
+    const owner = port ?? null;
+    if (store.owner === undefined) {
+      store.owner = owner;
+    } else if (store.owner !== owner) {
+      store.choices.clear();
+      store.provedOn = null;
+      store.owner = owner;
+      retired((count) => count + 1);
+    }
+  }, [focus.choices, port]);
+  const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
+  const newThreadBlocked = unproved || (focus.exact
+    ? sourceBlocked || notRows || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
+    : null);
+  // Each action (a new focus object) decides the composer: Comment opens it, Open closes it.
+  const composeRequest = useMemo(
+    () => (focus.intent ? { create: focus.intent === "create" } : null),
+    [focus],
+  );
+  // What the panel shows now, for a check that outlives the render it began in.
+  const latest = useRef({ focus, contents, port, cut: Boolean(truncated) });
+  latest.current = { focus, contents, port, cut: Boolean(truncated) };
+  // At save: the placement is taken at the click and must still be the same
+  // one, still proved, when the check ends; exact lines are checked against
+  // a fresh read of the file, which for rendered rows must be the very
+  // document shown (whose rendering proved them).
+  const checkBeforeNew = useMemo(
+    () => ((focus.exact && readSaved) || focus.choice
+      ? async () => {
+          const taken = latest.current.focus;
+          if (!held(taken, latest.current.contents, latest.current.port)) return CODE_LINE_REFUSALS.changed;
+          let saved: { contents: string; truncated: boolean } | null = null;
+          if (taken.exact) {
+            if (!readSaved) return CODE_LINE_REFUSALS.unreadable;
+            try {
+              saved = await readSaved();
+            } catch {
+              saved = null;
+            }
+          }
+          const now = latest.current;
+          const same = now.focus.choice?.id === taken.choice?.id && held(now.focus, now.contents, now.port)
+            && samePlacement(now.focus.placement, taken.placement);
+          if (!same) return CODE_LINE_REFUSALS.changed;
+          if (!taken.exact) return null;
+          if (!saved) return CODE_LINE_REFUSALS.unreadable;
+          if (taken.rendered && (saved.contents !== now.contents || saved.truncated !== now.cut)) {
+            return CODE_LINE_REFUSALS.changed;
+          }
+          return codeLineRefusal(saved.contents, taken.placement, { truncated: saved.truncated });
+        }
+      : undefined),
+    [focus.choice, focus.exact, readSaved],
+  );
+  // A draft, a recipient choice and an open composer belong to the placement
+  // itself: its identity when it has one (rendered view), else its section,
+  // its own lines and words.
+  const section = block.row ? "row:" : block.inner ? "table:" : "";
+  const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
+    ? `@${placement.startLine}-${placement.endLine}`
+    : "";
+  const scope = focus.choice
+    ? `choice:${focus.choice.id}`
+    : `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
@@ -137,8 +272,11 @@ export function FileCommentPanel({ focus, marks, port, delivery, projectId, onCl
         presentation="discussion"
         marks
         threadFilter={inBlock}
-        scope={`${blockKey(block)}${placement.quote ? `#${placement.quote}` : ""}`}
+        scope={scope}
         initialThreadRef={focus.threadAlias}
+        newThreadBlocked={newThreadBlocked}
+        checkBeforeNew={checkBeforeNew}
+        composeRequest={composeRequest}
         label={`Comments on ${lines}`}
       />
     </aside>

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from lens.bridge_events import emit_change
 from lens.domains.comments.file_anchors import relocate, short_diff, split_lines
 from lens.domains.comments.subjects import absolute_path
+from lens.domains.projects import _helpers as project_helpers
 from lens.domains.projects._helpers import _project_ms
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
@@ -55,13 +56,32 @@ def change_ref(ref_number: Any) -> str:
     return f"FC-{int(ref_number)}"
 
 
-def project_for_path(conn: Any, path: str) -> str | None:
-    """The project whose linked folder holds ``path`` (the deepest one), else None.
+def nerve_center_project(conn: Any, path: str) -> str | None:
+    """The existing project whose own Lens folder (``<data home>/projects/<id>/``,
+    its Nerve Center) holds ``path``, else None. A string rule on the data
+    home as Lens resolved it; never touches the filesystem."""
+    root = str(project_helpers.LENS_DATA_HOME / "projects").rstrip("/") + "/"
+    if not path.startswith(root):
+        return None
+    project_id, _, rest = path[len(root):].partition("/")
+    if not project_id or not rest:
+        return None
+    row = conn.execute("SELECT id FROM projects WHERE id = ?", (project_id,)).fetchone()
+    return None if row is None else str(row[0])
 
-    Linked workspace folders only (C44 ``repo``/``folder`` rows, not Lens's
-    internal ones). String rules on the stored absolute paths; never touches
-    the filesystem.
+
+def project_for_path(conn: Any, path: str) -> str | None:
+    """The project a file belongs to, else None.
+
+    A document inside a project's own Nerve Center folder belongs to that
+    project. Otherwise the project whose linked folder holds ``path`` (the
+    deepest one): linked workspace folders only (C44 ``repo``/``folder``
+    rows, not Lens's internal ones). String rules on the stored absolute
+    paths; never touches the filesystem.
     """
+    own = nerve_center_project(conn, path)
+    if own is not None:
+        return own
     best: tuple[int, str] | None = None
     rows = conn.execute(
         """

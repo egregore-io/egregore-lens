@@ -12,9 +12,11 @@ import {
   type Ref,
 } from "react";
 import {
+  ChevronDown,
   CircleCheck,
   CircleHelp,
   CircleSlash,
+  Crown,
   FileClock,
   Info,
   Lock,
@@ -646,7 +648,12 @@ export function CommentDeliveryNote({
   }
   const retryButton = (request: CommentDeliveryRequest) => {
     if (!controls?.canAct) return false;
-    const name = `Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`;
+    const who = request.kind === "target"
+      ? request.target.label
+      : request.kind === "several"
+        ? request.targets.map((target) => target.label).join(", ")
+        : request.displayLabel;
+    const name = `Send ${entry.alias} to ${who} again`;
     return (
       <Button
         variant="ghost"
@@ -772,6 +779,100 @@ export function CommentTargetPicker({
         })}
       </Select>
     </span>
+  );
+}
+
+/** The project manager first, then the project's other agents in stored order. */
+export function targetsInPickerOrder(
+  targets: readonly CommentDeliveryTarget[],
+  projectManagerLinkId: string | null,
+): CommentDeliveryTarget[] {
+  const manager = targets.filter((target) => target.linkId === projectManagerLinkId);
+  return [...manager, ...targets.filter((target) => target.linkId !== projectManagerLinkId)];
+}
+
+/**
+ * The same picker as a checklist (the compact panel): one or several of the
+ * project's agents, the project manager first and marked; none chosen is
+ * Save only. Presence words stay on hover.
+ */
+export function CommentTargetChecklist({
+  targets,
+  projectManagerLinkId,
+  value,
+  onChange,
+}: {
+  targets: readonly CommentDeliveryTarget[];
+  projectManagerLinkId: string | null;
+  value: readonly string[] | undefined;
+  onChange: (linkIds: string[]) => void;
+}) {
+  const chosen = new Set(value ?? []);
+  const ordered = targetsInPickerOrder(targets, projectManagerLinkId);
+  return (
+    <div className="lens-comments-target-list" role="group" aria-label={SEND_TO_LABEL}>
+      {ordered.map((target) => {
+        const word = targetStateWord(target.state);
+        return (
+          <label key={target.linkId} className="lens-comments-target-option" title={word ? `${target.label}, ${word}` : target.label}>
+            <input
+              type="checkbox"
+              aria-label={target.label}
+              checked={chosen.has(target.linkId)}
+              disabled={value === undefined}
+              onChange={(event) => {
+                const next = ordered
+                  .map((candidate) => candidate.linkId)
+                  .filter((linkId) => (linkId === target.linkId ? event.target.checked : chosen.has(linkId)));
+                onChange(next);
+              }}
+            />
+            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            <span>{target.label}</span>
+            {target.linkId === projectManagerLinkId ? (
+              <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
+                <Crown aria-hidden="true" className="lens-comments-mark-icon" />
+              </span>
+            ) : null}
+          </label>
+        );
+      })}
+      {/* An explicit Save only (also when no agent is left to tick); it never sends. */}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="lens-comments-target-save-only"
+        aria-pressed={value !== undefined && chosen.size === 0}
+        onClick={() => onChange([])}
+      >
+        {SAVE_ONLY_OPTION}
+      </Button>
+    </div>
+  );
+}
+
+/** The recipient control's face: who it goes to (avatars, the first name, +N), or Save only. */
+export function CommentRecipientsFace({ targets }: { targets: readonly CommentDeliveryTarget[] | undefined }) {
+  if (targets === undefined) return <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />;
+  if (!targets.length) {
+    return (
+      <>
+        <CircleSlash aria-hidden="true" className="lens-comments-mark-icon" />
+        <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+      </>
+    );
+  }
+  return (
+    <>
+      <span className="lens-comments-recipient-avatars">
+        {targets.slice(0, 3).map((target) => (
+          <Identicon key={target.linkId} seed={target.recipient.targetId} className="lens-comments-avatar" />
+        ))}
+      </span>
+      <span className="lens-comments-recipient-name">{targets[0]!.label}</span>
+      {targets.length > 1 ? <span className="lens-comments-recipient-more">+{targets.length - 1}</span> : null}
+      <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+    </>
   );
 }
 

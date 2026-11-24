@@ -1,9 +1,9 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
-import { IconButton, Skeleton } from "@/ui/design/primitives";
+import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import {
   ContextMenu,
@@ -15,8 +15,10 @@ import {
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import {
   useFileEditing,
+  type FileEditWriter,
   type FileVersionPreview,
-  type SaveWorkspaceFile,
+  type OpenFileEdit,
+  type SaveFileEdit,
 } from "@/stores/workbench/explorer";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
@@ -25,7 +27,14 @@ import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
-import { FileCommentMarks, type FileReaderComments } from "@/ui/features/comments/fileReader";
+import {
+  CODE_LINE_REFUSALS,
+  codeLineFocus,
+  codeLineThreads,
+  syncedCodeLineFocus,
+  FileCommentMarks,
+  type FileReaderComments,
+} from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -72,8 +81,12 @@ export function FileViewer({
   onPrefetchFileVersions,
   onOpenFileVersions,
   canEditFile = false,
+  fileEditWriter = "workspace",
+  fileEditOwner,
+  fileVisit,
+  onOpenFileEdit,
+  onOpenWorkspaceFileEdit,
   onSaveFile,
-  userActionSessionId,
   fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
@@ -111,8 +124,19 @@ export function FileViewer({
   onPrefetchFileVersions?: (path: string) => void;
   onOpenFileVersions?: (path: string) => void;
   canEditFile?: boolean;
-  onSaveFile?: SaveWorkspaceFile;
-  userActionSessionId?: string | null;
+  /**
+   * The writer an edit started now would use, when it is known before Edit
+   * (`workspace` with no session bound); null when Edit decides it.
+   */
+  fileEditWriter?: FileEditWriter | null;
+  /** Moves on every new visit of a file; fences late edit results. */
+  fileVisit?: number;
+  /** The pane visit (mount and session) edits started now belong to. */
+  fileEditOwner?: string | null;
+  onOpenFileEdit?: OpenFileEdit;
+  /** The workspace route only, for the explicit "save on disk instead" choice. */
+  onOpenWorkspaceFileEdit?: OpenFileEdit;
+  onSaveFile?: SaveFileEdit;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
 }) {
@@ -131,9 +155,75 @@ export function FileViewer({
   const fileEditing = useFileEditing({
     canEdit: canEditFile && !versionPreview,
     file,
+    openEdit: onOpenFileEdit,
+    openWorkspaceEdit: onOpenWorkspaceFileEdit,
     saveFile: onSaveFile,
-    sessionId: userActionSessionId,
+    visit: fileVisit,
+    owner: fileEditOwner,
   });
+  // Locked from Save file until the save settles.
+  const editorWritable = fileEditing.editing && !fileEditing.savePending;
+
+  // Comments on lines of the code view: the same file threads as the
+  // rendered Markdown margin, on the current file only (never a past version).
+  const lineCommentHost =
+    !versionPreview && fileComments && displayedFile && fileComments.path === displayedFile.path
+      ? fileComments
+      : null;
+  // Comments are placed on the saved file only, so what the editor shows must
+  // be the saved file: a draft that differs (typed, or the file refreshed on
+  // disk under an open edit) turns starting one off; marks still follow the
+  // draft and open their threads where those are in the saved file.
+  const hostMarks = lineCommentHost?.marks;
+  const shownIsSaved = !fileEditing.editing || !displayedFile || fileEditing.draft === displayedFile.contents;
+  const sourceBlock = shownIsSaved
+    ? null
+    : fileEditing.dirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
+  const lineComments = useMemo(
+    () => (hostMarks ? { threads: codeLineThreads(hostMarks), blocked: sourceBlock } : undefined),
+    [hostMarks, sourceBlock],
+  );
+  const lineCommentKind = fileType === "code" ? "code" : "block";
+  const savedTruncated = displayedFile?.truncated === true;
+  const codeLineComments = lineCommentHost && displayedFile
+    ? {
+        lineComments,
+        onLineRangeComment: (range: { start: number; end: number }, threadAliases?: readonly string[]) => {
+          if (!threadAliases?.length && sourceBlock) return;
+          lineCommentHost.onFocus(codeLineFocus({
+            path: lineCommentHost.path,
+            contents: displayedFile.contents,
+            range,
+            marks: lineCommentHost.marks,
+            kind: lineCommentKind,
+            truncated: savedTruncated,
+            ...(threadAliases?.length ? { threadAliases } : {}),
+          }));
+        },
+      }
+    : {};
+  // A panel opened before the draft changed hears the refusal too (checked at save).
+  const hostOnSourceBlock = lineCommentHost?.onSourceBlock;
+  useEffect(() => {
+    if (!hostOnSourceBlock) return;
+    hostOnSourceBlock(sourceBlock);
+    return () => hostOnSourceBlock(null);
+  }, [hostOnSourceBlock, sourceBlock]);
+  // In the code view (source mode), a thread asked for elsewhere (the change
+  // log) opens at its lines, and an open thread's panel follows its thread.
+  const sourceShown = activeMode === "source";
+  const hostFocus = lineCommentHost?.focus ?? null;
+  const hostPath = lineCommentHost?.path ?? null;
+  const hostOnFocus = lineCommentHost?.onFocus;
+  const savedContents = lineCommentHost ? displayedFile?.contents : undefined;
+  useEffect(() => {
+    if (!sourceShown || !hostPath || !hostOnFocus || !hostMarks || savedContents === undefined) return;
+    const next = syncedCodeLineFocus({
+      focus: hostFocus, path: hostPath, contents: savedContents, marks: hostMarks, kind: lineCommentKind,
+      truncated: savedTruncated,
+    });
+    if (next) hostOnFocus(next);
+  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
 
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;
@@ -144,7 +234,7 @@ export function FileViewer({
     if (file && hasPreviewMode) {
       setViewModesByPath((current) => ({ ...current, [file.path]: "source" }));
     }
-    fileEditing.begin();
+    void fileEditing.begin();
   };
 
   let mainContent: ReactNode;
@@ -213,10 +303,11 @@ export function FileViewer({
             >
               <CodeMirrorViewer
                 contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-                editable={fileEditing.editing}
-                onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
-                onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+                editable={editorWritable}
+                onChange={editorWritable ? fileEditing.setDraft : undefined}
+                onSave={editorWritable ? fileEditing.requestSave : undefined}
                 path={displayedFile.path}
+                {...codeLineComments}
               />
             </Suspense>
           )
@@ -231,10 +322,11 @@ export function FileViewer({
           >
             <CodeMirrorViewer
               contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-              editable={fileEditing.editing}
-              onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
-              onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+              editable={editorWritable}
+              onChange={editorWritable ? fileEditing.setDraft : undefined}
+              onSave={editorWritable ? fileEditing.requestSave : undefined}
               path={displayedFile.path}
+              {...codeLineComments}
             />
           </Suspense>
         );
@@ -307,22 +399,29 @@ export function FileViewer({
               <IconButton
                 aria-label="Edit file"
                 className="file-preview-edit-toggle"
+                aria-busy={fileEditing.opening}
                 disabled={
                   !canEditFile ||
                   file.binary ||
                   file.truncated ||
                   !onSaveFile ||
+                  !onOpenFileEdit ||
+                  fileEditing.opening ||
                   (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
                 }
                 onClick={beginEditing}
                 title={
-                  !canEditFile
-                    ? "Editing requires a session with the file manager scaffold"
+                  !canEditFile || !onSaveFile || !onOpenFileEdit
+                    ? "Editing is not available here"
                     : file.binary || file.truncated
                       ? "Only complete text files can be edited"
                       : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
                         ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
-                      : "Edit file"
+                      : fileEditing.openError
+                        ? fileEditing.openError
+                      : fileEditWriter === "workspace"
+                        ? "Edit file (saves to the file on disk)"
+                        : "Edit file"
                 }
                 type="button"
                 variant="ghost"
@@ -347,6 +446,60 @@ export function FileViewer({
           onConfirmRestore={onConfirmVersionRestore}
         />
       ) : null}
+      {/* Pane-local: an earlier visit's unsaved text stays recoverable whatever
+          file (or none) is shown now. It has no editor and no Save. */}
+      {fileEditing.retiredDrafts.map((kept) => (
+        <div className="file-edit-bar" data-retired-draft={kept.path} key={kept.id} role="status">
+          <div className="file-edit-label">
+            <Pencil aria-hidden="true" size={13} />
+            <span>
+              Unsaved text for {kept.name} from an earlier visit (another chat or pane) is kept.
+              It cannot be saved from here.
+            </span>
+          </div>
+          <div className="file-edit-actions">
+            <Button
+              aria-label="Discard kept text"
+              disabled={kept.pending}
+              onClick={() => fileEditing.discardRetired(kept.id)}
+              title={kept.pending ? "Its save is still in progress" : undefined}
+              size="xs"
+              variant="ghost"
+            >
+              Discard
+            </Button>
+            <Button
+              aria-label="Copy kept text"
+              onClick={() => void navigator.clipboard?.writeText(kept.text)}
+              size="xs"
+              variant="primary"
+            >
+              Copy text
+            </Button>
+          </div>
+        </div>
+      ))}
+      {!fileEditing.editing && fileEditing.diskChoice && file ? (
+        <div className="file-edit-bar" role="status">
+          <div className="file-edit-label">
+            <Pencil aria-hidden="true" size={13} />
+            <span>{fileEditing.diskChoice}</span>
+          </div>
+          <div className="file-edit-actions">
+            <Button onClick={fileEditing.dismissDiskChoice} size="xs" variant="ghost">
+              Not now
+            </Button>
+            <Button
+              onClick={() => void fileEditing.editOnDisk()}
+              size="xs"
+              title={`Edit ${fileName(file.path)} and save it straight to disk, without the chat`}
+              variant="primary"
+            >
+              Edit on disk
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {fileEditing.editing && file ? (
         <FileEditBar
           confirmingSave={fileEditing.confirmingSave}
@@ -354,6 +507,13 @@ export function FileViewer({
           error={fileEditing.error}
           fileName={fileName(file.path)}
           savePending={fileEditing.savePending}
+          writer={fileEditing.writer}
+          busy={fileEditing.opening}
+          onChooseWorkspaceSave={
+            fileEditing.canChooseWorkspaceSave
+              ? () => void fileEditing.chooseWorkspaceSave()
+              : undefined
+          }
           onCancel={() => fileEditing.cancel()}
           onCancelSave={fileEditing.cancelSaveConfirmation}
           onConfirmSave={() => void fileEditing.confirmSave()}

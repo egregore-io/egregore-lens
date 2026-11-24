@@ -8,6 +8,7 @@ import {
   type ActionTrackTab,
 } from "./actionBoardModel";
 import type { ActionBoardTracks } from "./actionBoardStore";
+import { itemKind } from "./actionBoardColumns";
 import { Pill } from "./ActionBoardShared";
 
 type TracksApi = Pick<ActionBoardTracks, "create" | "update" | "reorder" | "remove" | "status">;
@@ -200,7 +201,8 @@ export function ActionBoardTrackOverview({
   const [deleting, setDeleting] = useState<ActionTrack | null>(null);
   const active = tracks.filter((track) => track.state === "active");
   const archived = tracks.filter((track) => track.state === "archived");
-  const loose = items.filter((item) => !item.trackId && item.status !== "cancelled").length;
+  // Dropped is a KIND (C37): its board's dropped column, never the literal id "cancelled".
+  const loose = items.filter((item) => !item.trackId && itemKind(item) !== "dropped").length;
 
   const run = async (what: string, write: () => Promise<unknown>) => {
     onError(null);

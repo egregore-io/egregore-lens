@@ -395,6 +395,23 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    Never a silent default. Send's accessible name ends "to <label>" when it
    will send. No targets: no picker, and the reason as a quiet line under
    the composer.
+   Several recipients (explicit only): the compact presentation's Change
+   recipient control shows who the comment goes to (avatars, the first name,
+   +N) and opens the same picker as a checklist of the project's linked
+   agents, the project manager first and marked; none ticked is Save only.
+   Choosing several is the only way to send to several: the default above is
+   unchanged. The whole audience is visible before sending (control, Send's
+   accessible name "to a and b"). If an explicitly chosen agent stops being a
+   target, the draft keeps its text and waits for a new choice: never the
+   default instead, never the rest of the choice. A choice belongs to its
+   draft and is cleared when that draft is saved (not when the save fails).
+   Several recipients are admitted in ONE `comments.entry_admit` (frozen),
+   then sent one by one in admission order; each recipient's outcome is its
+   own record (sent, refused, unknown) with its own Retry, which re-admits
+   the same frozen set (the store replays it) and sends to that recipient
+   only, with its original message and key. A refused store stops every
+   further dispatch. An admission that did not complete is said once, and
+   its Retry names and asks for the whole choice.
 3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
    SAME owner sends it (an operation chained like open plus first comment;
    the save's result does not wait for the send). A saved, unsent comment
@@ -669,14 +686,69 @@ this window.", "No agent is linked to this project yet."
   reader's right gutter (absolutely placed, never moving the document), a
   counted mark beside each block with comments (avatar of an agent's last
   word, warning tone when drifted or edited) and an add mark on the block
-  under the pointer. Words selected inside one block show a Comment button
+  under the pointer. A Markdown table row is one source line, so each
+  rendered row (the header row and body rows, never the delimiter; in a list
+  or quote too; not an HTML table's) also carries `data-source-row` (its line,
+  from the renderer's position of the row in its block) and is a section of
+  its own with the same marks beside it: a row comment is the same `file`
+  placement on that line (`block` `table`, the row's source as `anchor`),
+  relocated, edited and drifted by the same anchors (C39). Each Markdown
+  `table` also carries its own source lines (`data-source-table-start`/
+  `-end`, its delimiter included), so a table inside a quote or a list is a
+  section of its own over those lines, also when they are all of the
+  container's, and a table with no body rows still spans its delimiter. A
+  thread stored as `table` shows on the row its first line is, except
+  several lines from a header row down, which are that table's while they
+  stay within it (else the block's); a thread stored with another kind (a
+  whole quote or list) is its block's even on a table's lines. A table's own
+  marks sit at its bottom edge, and no margin control covers another or a
+  cell (a wide table scrolls sideways in its own box; the selection's
+  Comment button stays inside the document). Words selected across rows of
+  one table, or Shift (Shift+Enter) on another row's mark, place a comment
+  on those rows' lines; the open thread's rows are highlighted. Rows are
+  placed exactly, as the code view places lines (`exact`, with `rendered` so
+  the panel still groups by section): the anchor is the rows' full saved
+  text, and lines too long to store whole, or the line a cut-short preview
+  ends inside, are refused with the draft kept. Each placement picked in the
+  rendered view has an identity of its own (`choice`: exact rows, a whole
+  section or words in a block, with the full source text of its lines as its
+  evidence, kept apart from the stored anchor, which may be cut), and drafts
+  and recipient choices are kept by it: by that one occurrence, never by
+  line numbers or by identical text, so exact rows and a whole section stay
+  apart on the same lines. Choices belong to one reader's visit of the
+  file: its host's focus carries them, above the view switch, so a view
+  switch keeps them while the panel stays, two readers of one file never
+  share or retire each other's, they end with the visit, and a new comments
+  owner (port) retires them. A refresh moves a choice only where the
+  unchanged lines at the start and at the end of an edit put it, taken both
+  ways (the longest unchanged start, and the longest unchanged end), and
+  only when its full text is there; where the two put it in different
+  places (an inserted or removed twin beside it: one survivor proves
+  neither original) or neither does (its lines were edited), it is lost:
+  nothing searches for its text or guesses
+  between twins, and no later look proves it again. A lost choice comes
+  back only through the person's own pick of its text when it is the one
+  lost choice of that text (several: none), and never two old choices onto
+  one place. Only a pick (a click or a selection) may bring one back: when
+  the display follows a thread (a panel opened on it, or a thread asked for
+  by another view), the thread is shown by its alias where it is now, but
+  a new draft in that panel keeps the panel's own choice and its own proof,
+  so following never authorizes a new thread. While its rendered structure is missing (a table put in a
+  fence) it is not proved. Unproved, lost or unknown, it stays as chosen and
+  the panel refuses a new thread until the person chooses again; a choice
+  proved on another document than the one shown (a change while the margin
+  was away) is refused too. The code view's exact lines are not converted on
+  entering the rendered view: they keep their draft and their own checks. At
+  save the placement taken at the click must still be the same, proved
+  choice when the check ends, and for rendered rows the fresh read must be
+  the very document shown; otherwise nothing is opened and the draft stays. Words selected inside one block show a Comment button
   beside the selection; it places a highlight comment on the lines holding
   the words (markup characters ignored; the whole block when they cannot be
   placed) with the exact `quote`. Open, located comments with a quote stay
   highlighted (CSS Custom Highlight API, no element added); clicking the
   highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
   pane: the block's threads through `CommentThreads` (`presentation:
-  "discussion"`, `marks`, `threadFilter` to that block, `scope` per block), a
+  "discussion"`, `marks`, `threadFilter` to that block, `scope` per placement), a
   line per drifted or edited comment with its original anchor (a warning or
   pencil mark; the word is its hover and spoken text). `marks` density
   (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that
@@ -691,13 +763,22 @@ this window.", "No agent is linked to this project yet."
   width, the panel growing up to 45% of the height. `useFileComments`
   lists the file's threads and calls `observeFile` on open, after a thread
   opens and every 3 s while visible with comments; a change reloads the shown
-  text. Delivery is the project whose linked folder holds the file
-  (`useProjectCommentDelivery`); once `observeFile` has said the file is in
-  no project folder, the window's active project (the projects rail's
+  text. Delivery is the project the file belongs to as `observeFile`
+  reports it (C39: a document in a project's own Nerve Center folder
+  belongs to that project whatever project is active; else the project
+  whose linked folder holds it) (`useProjectCommentDelivery`). Only a
+  successful answer that the file is in no project (`projectId: null`)
+  permits the fallback to the window's active project (the projects rail's
   `activeProjectIdForRail`: the main surface's project, or its chat
   session's), with its manager preselected, and a new thread's subject then
-  names that project (`projectId`); with neither, comments are saved here
-  only. `FileChangeLog` (the same side pane, opened from the
+  names that project (`projectId`). A failed observation, an answer that
+  does not say (`projectId` undefined) or a port that cannot observe is not
+  "no project": the reader keeps the last answer for the file, and before
+  any answer it offers no agent. With neither project, comments are saved
+  here only. A saved comment of a thread with no project (TH-9) is sent
+  like any saved comment: tick an exact agent of the file's project, then
+  its "Send TH-n#m to <name>"; the store adopts the file's owner (C39).
+  `FileChangeLog` (the same side pane, opened from the
   reader's toolbar, the panel header or a drifted comment's `FC-<n>` chip)
   lists `listFileChanges`: when, +added/−removed, the bounded diff, and a
   chip per comment the change moved, edited or drifted that opens it.

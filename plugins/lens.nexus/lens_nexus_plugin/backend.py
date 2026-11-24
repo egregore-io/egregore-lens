@@ -126,6 +126,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusThreadMetadataResult,
     NexusThreadHistoryArgs,
     NexusThreadsArgs,
+    NexusChannelRosterArgs,
     NexusThreadsResult,
 )
 
@@ -1489,6 +1490,25 @@ class NexusBackend:
                     "human" if _member_has_nature(member, "human") else "other"
                 )
         return NexusMembersResult(members=members)
+
+    async def channel_roster(
+        self, body: NexusChannelRosterArgs, app_handle: "AppHandle"
+    ) -> NexusMembersResult:
+        """One Gateway's roster, read only from that Gateway: the client
+        captured for `expectedGatewayUrl` serves the request (compared once
+        against the resolved client, every request checked against that
+        Gateway and auth, the result discarded if the source moved during the
+        read). Nothing is subscribed and nothing is re-resolved ambiently;
+        the rows are the Gateway's own, with no Lens affordances joined and
+        no defaults filled in. Lens uses it to prove that a channel sender is
+        an agent on the same Gateway the channel was read from. The ordinary
+        `members` route is unchanged."""
+        client, _gateway, _auth = await self._captured_source(
+            body.expected_gateway_url,
+            mismatch="roster gateway no longer matches the captured gateway",
+        )
+        page = await client.members.list()
+        return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
     async def _lens_agent_affordances(self, agent_ref: str) -> dict[str, str]:
         payload = await self._get(

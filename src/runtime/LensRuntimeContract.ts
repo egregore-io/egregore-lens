@@ -177,6 +177,13 @@ export interface LensActionItemsRuntime {
   updateTrack: typeof Domain.updateActionTrack;
   reorderTracks: typeof Domain.reorderActionTracks;
   deleteTrack: typeof Domain.deleteActionTrack;
+  /** Columns (C37 "Columns"): the board's own administration door. */
+  listColumns: typeof Domain.listActionColumns;
+  createColumn: typeof Domain.createActionColumn;
+  updateColumn: typeof Domain.updateActionColumn;
+  reorderColumns: typeof Domain.reorderActionColumns;
+  deleteColumn: typeof Domain.deleteActionColumn;
+  setColumnFallback: typeof Domain.setActionColumnFallback;
   /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
   listDecisions: typeof Domain.listActionDecisions;
   createDecision: typeof Domain.createActionDecision;
@@ -251,6 +258,8 @@ export interface LensScaffoldsRuntime {
 export interface LensWorkspaceRuntime {
   getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
+  beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
+  saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
   readTree: typeof Ipc.readWorkspaceTree;
   openDefaultApplication: typeof Ipc.openDefaultApplication;
   openExternalEditor: typeof Ipc.openExternalEditor;

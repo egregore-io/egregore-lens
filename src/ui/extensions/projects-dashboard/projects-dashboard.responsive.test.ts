@@ -25,6 +25,15 @@ describe("Projects dashboard responsive contract", () => {
     expect(rule(".lens-projects-nerve > button")).not.toContain("margin-left: auto");
   });
 
+  it("grows the Action Board tab with the board so the footer below it never overlaps task rows", () => {
+    // The project-tab board has no scroller of its own (see the Action Board's
+    // "Project board scroll ownership" test): a fixed or capped box here lets
+    // the board overflow it and the Nerve center footer land on its rows.
+    const tab = rule(".lens-projects-board-tab");
+    expect(tab).toContain("min-height:");
+    expect(tab).not.toMatch(/(?:^|\s)(?:max-)?height:|overflow:\s*(auto|hidden|scroll)/);
+  });
+
   it("collapses header shortcuts by pane width and keeps the title and actions on one row", () => {
     expect(css).toMatch(/container:\s*project-header\s*\/\s*inline-size/);
     expect(rule(".lens-projects-hero-actions")).toContain("flex-wrap: nowrap");

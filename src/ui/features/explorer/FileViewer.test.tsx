@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, afterEach, beforeAll } from "vitest";
-import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
+import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
 
 const baseProps = {
   file: null,
@@ -389,9 +391,15 @@ describe("FileViewer skeleton", () => {
         activePath={file.path}
         canEditFile
         file={file}
+        fileEditWriter="workspace"
+        onOpenFileEdit={vi.fn(async (target: WorkspaceFileReadResult) => ({
+          writer: "workspace" as const,
+          path: target.path,
+          grantId: "grant-1",
+          baseContents: target.contents,
+        }))}
         onSaveFile={vi.fn(async () => file)}
         openPaths={[file.path]}
-        userActionSessionId="session-1"
       />,
     );
 
@@ -399,12 +407,17 @@ describe("FileViewer skeleton", () => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("false");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    const edit = screen.getByRole("button", { name: "Edit file" }) as HTMLButtonElement;
+    // No session needed: the workspace edit is offered and says where it saves.
+    expect(edit.disabled).toBe(false);
+    expect(edit.title).toBe("Edit file (saves to the file on disk)");
+    fireEvent.click(edit);
     await waitFor(() => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("true");
     });
     expect(screen.getByText("Editing app.ts")).toBeTruthy();
+    expect(screen.getByText("On disk").getAttribute("data-file-edit-writer")).toBe("workspace");
     expect(
       (screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement)
         .disabled,
@@ -415,6 +428,252 @@ describe("FileViewer skeleton", () => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("false");
     });
+  });
+});
+
+describe("FileViewer edit writer and save lock", () => {
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
+  afterEach(() => { cleanup(); });
+
+  const file = {
+    path: "/repo/notes.md",
+    contents: "# Notes",
+    lines: 1,
+    tokens: 2,
+    size_bytes: 7,
+    ...({ [["trunca", "ted"].join("")]: false } as object),
+    binary: false,
+  } as WorkspaceFileReadResult;
+  const workspace = async (target: WorkspaceFileReadResult) => ({
+    writer: "workspace" as const,
+    path: target.path,
+    grantId: "grant-1",
+    baseContents: target.contents,
+  });
+
+  it("asks before editing on disk when the chat's file manager cannot be confirmed", async () => {
+    const unknown = Object.assign(new Error("Lens could not confirm whether this chat's file manager is running."), {
+      code: "native_unknown",
+    });
+    const onOpenWorkspaceFileEdit = vi.fn(workspace);
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        canEditFile
+        file={file}
+        fileEditWriter={null}
+        onOpenFileEdit={vi.fn(async () => { throw unknown; })}
+        onOpenWorkspaceFileEdit={onOpenWorkspaceFileEdit}
+        onSaveFile={vi.fn(async () => file)}
+        openPaths={[file.path]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    const choice = await screen.findByRole("button", { name: "Edit on disk" });
+    expect(onOpenWorkspaceFileEdit).not.toHaveBeenCalled();
+    fireEvent.click(choice);
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+    });
+    expect(onOpenWorkspaceFileEdit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("On disk")).toBeTruthy();
+  });
+
+  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("blocks a chat retry while the disk choice is opening, so the disk intent completes as its own save", async () => {
+    let opened!:(value:Awaited<ReturnType<typeof workspace>>)=>void;
+    const onOpenWorkspaceFileEdit=()=>new Promise<Awaited<ReturnType<typeof workspace>>>(r=>{opened=r});
+    let saved!:(value:WorkspaceFileReadResult)=>void;
+    const onSaveFile=vi.fn().mockRejectedValueOnce(new Error("chat refused")).mockImplementationOnce(()=>new Promise<WorkspaceFileReadResult>(r=>{saved=r}));
+    const facts:UserActionFact[]=[];const stop=subscribeUserActions(f=>facts.push(f));
+    const pane=render(<FileViewer {...baseProps} activePath={file.path} canEditFile file={file} onOpenFileEdit={async()=>({writer:"session",sessionId:"S",path:file.path,baseContents:file.contents})} onOpenWorkspaceFileEdit={onOpenWorkspaceFileEdit} onSaveFile={onSaveFile} openPaths={[file.path]}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:7,insert:" unsaved draft"},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    fireEvent.click(await screen.findByRole("button",{name:"Save on disk instead"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    await act(async()=>opened(await workspace(file)));
+    expect(screen.getByText("On disk")).toBeTruthy();
+    // INVERTED: the chat retry clicked during the disk choice was not dispatched.
+    expect(onSaveFile).toHaveBeenCalledTimes(1);
+    // SEQUENCE CHANGE: saved(file) -> saved?.(file). The chat retry is never
+    // dispatched now, so no resolver for it exists.
+    await act(async()=>saved?.(file));
+    // INVERTED: was "no edit bar" (the chat retry closed the disk edit). The disk
+    // edit is still waiting for its own confirmation...
+    expect(screen.getByText("Save changes to notes.md?")).toBeTruthy();
+    expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent"]);
+    // ...and completes as its own action (an addition after his sequence).
+    fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    await waitFor(()=>expect(onSaveFile).toHaveBeenCalledTimes(2));
+    await act(async()=>saved(file));
+    await waitFor(()=>expect(screen.queryByText("Save changes to notes.md?")).toBeNull());
+    expect(onSaveFile.mock.calls[1]![0]).toMatchObject({writer:"workspace"});
+    expect(facts.filter(f=>f.details?.mode==="workspace").map(f=>f.phase)).toEqual(["intent","started","succeeded"]);stop();
+  });
+  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("keeps the draft when a save fails while history is visible, and shows it again on Current", async () => {
+    let reject!:(e:Error)=>void;
+    const onSaveFile=vi.fn(()=>new Promise<WorkspaceFileReadResult>((_r,j)=>{reject=j}));
+    const props={...baseProps,activePath:file.path,canEditFile:true,file,fileEditWriter:"session" as const,onOpenFileEdit:async()=>({writer:"session" as const,sessionId:"S",path:file.path,baseContents:file.contents}),onSaveFile,openPaths:[file.path]};
+    const pane=render(<FileViewer {...props}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:7,insert:" unsaved draft"},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    pane.rerender(<FileViewer {...props} versionPreview={{item:{} as never,result:{exists:true} as never,file:{...file,contents:"earlier version"}}}/>);
+    await act(async()=>reject(new Error("disk full")));
+    pane.rerender(<FileViewer {...props}/>);
+    // INVERTED: were "no edit bar", "# Notes" and no alert.
+    expect(screen.getByText("Editing notes.md")).toBeTruthy();
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.textContent).toBe("# Notes unsaved draft"));
+    expect(screen.getByRole("alert").textContent).toContain("disk full");
+  });
+  it("makes the editor read-only from Save file until the save settles", async () => {
+    let finish: (value: WorkspaceFileReadResult) => void = () => {};
+    const onSaveFile = vi.fn(
+      () => new Promise<WorkspaceFileReadResult>((resolve) => { finish = resolve; }),
+    );
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        canEditFile
+        file={file}
+        fileEditWriter="workspace"
+        onOpenFileEdit={vi.fn(workspace)}
+        onSaveFile={onSaveFile}
+        openPaths={[file.path]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+    });
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!);
+    expect(view).toBeTruthy();
+    act(() => view!.dispatch({ changes: { from: 7, insert: " edited" }, userEvent: "input" }));
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => {
+      expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    });
+    finish({ ...file, contents: "# Notes edited" });
+    await waitFor(() => expect(screen.queryByText("Editing notes.md")).toBeNull());
+  });
+});
+
+describe("FileViewer stale draft from another pane owner", () => {
+  async function startDraft(){
+    const file=fileResult("/repo/from-owner-A.ts");
+    const props={...baseProps,file,canEditFile:true,activePath:file.path,openPaths:[file.path],fileEditOwner:"owner-A",fileVisit:1,
+      onOpenFileEdit:vi.fn(async()=>({writer:"workspace" as const,path:file.path,grantId:"grant-A",baseContents:file.contents,owner:"owner-A"})),onSaveFile:vi.fn(async()=>file)};
+    const pane=render(<FileViewer {...props}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:0,to:file.contents.length,insert:"text that exists only in the draft"},userEvent:"input"}));
+    return {pane,props};
+  }
+  // Bravo's sequence; assertions marked INVERTED replace his broken-outcome ones. One
+  // SEQUENCE CHANGE: the old owner's "Edit on disk" no longer exists to click, so
+  // the new owner presses "Edit file" instead.
+  it("the retired banner of a draft whose save is in flight offers Copy but not Discard until it settles",async()=>{
+    const file=fileResult("/repo/in-flight.ts");
+    let finish!:(error:Error)=>void;
+    const onSaveFile=vi.fn(()=>new Promise<WorkspaceFileReadResult>((_resolve,reject)=>{finish=reject;}));
+    const props={...baseProps,file,canEditFile:true,activePath:file.path,openPaths:[file.path],fileVisit:1,
+      onOpenFileEdit:vi.fn(async()=>({writer:"workspace" as const,path:file.path,grantId:"g",baseContents:file.contents,owner:"owner-A"})),onSaveFile};
+    const pane=render(<FileViewer {...props} fileEditOwner="owner-A"/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:0,insert:"in flight "},userEvent:"input"}));
+    fireEvent.click(screen.getByRole("button",{name:"Save changes"}));fireEvent.click(screen.getByRole("button",{name:"Save file"}));
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2}/>);
+    expect((screen.getByRole("button",{name:"Discard kept text"}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button",{name:"Copy kept text"}) as HTMLButtonElement).disabled).toBe(false);
+    await act(async()=>finish(new Error("disk full")));
+    await waitFor(()=>expect((screen.getByRole("button",{name:"Discard kept text"}) as HTMLButtonElement).disabled).toBe(false));
+  });
+  it("an old owner's unknown-native offer is retired; the new chat's Edit selects its own writer",async()=>{
+    const file=fileResult("/repo/service.ts");
+    const oldOpen=vi.fn(async()=>{throw Object.assign(new Error("unknown native"),{code:"native_unknown"})});
+    const newOpen=vi.fn(async()=>({writer:"session" as const,sessionId:"S2",owner:"visit-S2",path:file.path,baseContents:file.contents}));
+    const disk=vi.fn(async()=>({writer:"workspace" as const,owner:"visit-S2",path:file.path,baseContents:file.contents,grantId:"g2"}));
+    const props={...baseProps,file,activePath:file.path,openPaths:[file.path],canEditFile:true,onSaveFile:vi.fn(async()=>file),onOpenWorkspaceFileEdit:disk};
+    const pane=render(<FileViewer {...props} fileEditOwner="visit-S1" fileVisit={1} onOpenFileEdit={oldOpen}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));await screen.findByRole("button",{name:"Edit on disk"});
+    pane.rerender(<FileViewer {...props} file={null} activePath={null} openPaths={[]} fileEditOwner="visit-S2" fileVisit={2} onOpenFileEdit={newOpen}/>);
+    pane.rerender(<FileViewer {...props} fileEditOwner="visit-S2" fileVisit={3} onOpenFileEdit={newOpen}/>);
+    // INVERTED: the S1 offer was clickable here.
+    expect(screen.queryByRole("button",{name:"Edit on disk"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    // INVERTED: was "On disk" with the disk opener called once and S2's opener never.
+    await waitFor(()=>expect(screen.getByText("Through chat")).toBeTruthy());
+    expect(disk).not.toHaveBeenCalled();expect(newOpen).toHaveBeenCalledTimes(1);
+  });
+  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("an earlier owner's draft stays recoverable with no file or another file open, and does not block editing",async()=>{
+    const {pane,props}=await startDraft();const other=fileResult("/repo/current-owner-B.ts");
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={null} openPaths={[]} activePath={null}/>);
+    // INVERTED: was no Copy control with no file open.
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    expect(screen.getByText(/from-owner-A\.ts/)).toBeTruthy();
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={3} file={other} openPaths={[other.path]} activePath={other.path}/>);
+    // INVERTED: Edit was disabled; Copy and Discard were absent.
+    expect((screen.getByRole("button",{name:"Edit file"}) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();expect(screen.getByRole("button",{name:"Discard kept text"})).toBeTruthy();
+    expect(props.onSaveFile).not.toHaveBeenCalled();
+  });
+  // Bravo's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("a truncated same-path preview under the new owner keeps the preserved draft recoverable",async()=>{
+    const {pane,props}=await startDraft();const changed={...props.file,truncated:true,contents:"new snapshot"};
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={changed}/>);
+    // INVERTED: was no Copy control (the draft had been reset).
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={3}/>);
+    // INVERTED: was no Copy control after returning to the complete text.
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    expect((screen.getByRole("button",{name:"Edit file"}) as HTMLButtonElement).disabled).toBe(false);
+    expect(props.onSaveFile).not.toHaveBeenCalled();
+  });
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
+  afterEach(() => { cleanup(); });
+
+  it("keeps the other owner's text recoverable and lets the user discard it before a new edit", async () => {
+    const file = {
+      path: "/repo/notes.md", contents: "# Notes", lines: 1, tokens: 2, size_bytes: 7,
+      ...({ [["trunca", "ted"].join("")]: false } as object), binary: false,
+    } as WorkspaceFileReadResult;
+    const onOpenFileEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
+      writer: "workspace" as const, path: target.path, grantId: "g", baseContents: target.contents, owner: "pane-1",
+    }));
+    const props = { ...baseProps, activePath: file.path, canEditFile: true, file, fileEditWriter: "workspace" as const,
+      onOpenFileEdit, onSaveFile: vi.fn(async () => file), openPaths: [file.path] };
+    const pane = render(<FileViewer {...props} fileEditOwner="pane-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor = EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(() => editor.dispatch({ changes: { from: 7, insert: " kept" }, userEvent: "input" }));
+    pane.rerender(<FileViewer {...props} fileEditOwner="pane-2" />);
+    expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard kept text" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy kept text" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(onOpenFileEdit).toHaveBeenCalledTimes(2));
   });
 });
 

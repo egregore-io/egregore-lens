@@ -12,7 +12,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
+import type { AssistantMarkdownComponents, StreamdownMarkdownProps } from "./StreamdownMarkdown";
 
 export type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
 
@@ -505,18 +505,43 @@ export function decodeXmlEntities(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
+/** Returns true only when upstream projection positively attests that this
+ * exact row version is settled for static Markdown parsing. Kept separate from
+ * native PACT metadata and streaming/action eligibility; unknown callers stay
+ * on the existing incomplete-markdown repair path. */
+export function isPositivelySettledMarkdown(
+  metadata?: Record<string, unknown>,
+): boolean {
+  return metadata?.markdownSettled === true;
+}
+
 export function AssistantMarkdown({
+  BlockComponent,
   components,
   content,
   layoutWidth: _layoutWidth,
+  mode,
+  parseIncompleteMarkdown,
 }: {
+  /** Wraps each rendered section (list item replies read which section an item is in). */
+  BlockComponent?: StreamdownMarkdownProps["BlockComponent"];
   components?: AssistantMarkdownComponents;
   content: string;
   layoutWidth?: number;
+  mode?: "static" | "streaming";
+  parseIncompleteMarkdown?: boolean;
 }) {
   return (
     <Suspense fallback={content}>
-      <StreamdownMarkdown components={components} content={content} />
+      <StreamdownMarkdown
+        {...(BlockComponent ? { BlockComponent } : {})}
+        components={components}
+        content={content}
+        {...(mode === undefined ? {} : { mode })}
+        {...(parseIncompleteMarkdown === undefined
+          ? {}
+          : { parseIncompleteMarkdown })}
+      />
     </Suspense>
   );
 }

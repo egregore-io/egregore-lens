@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -9,6 +11,9 @@ class ReadWorkspaceFileArgs(BaseModel):
     path: str
     cwd: str | None = None
     max_bytes: int | None = None
+    # Set only by the Files pane: the host records that this visit read this
+    # selected path, which a later workspace edit must show (C30 admission).
+    visit_id: str | None = None
 
 
 class WorkspaceFileReadResult(BaseModel):
@@ -65,3 +70,73 @@ class OpenExternalEditorResult(BaseModel):
     ok: bool
     target: str
     command: list[str]
+
+
+# --- Session-independent workspace file edit (C30 file editor, workspace route) ---
+
+WorkspaceFileLineEnding = Literal["lf", "crlf", "cr", "none"]
+WorkspaceFileEditRefusal = Literal[
+    "retired",
+    "not_admitted",
+    "policy_unavailable",
+    "read_only",
+    "other_host",
+    "target_changed",
+    "target_missing",
+    "replaced",
+    "linked",
+    "stale",
+    "text_policy",
+    "too_large",
+    "metadata",
+    "unencodable",
+    "action_reused",
+]
+
+
+class BeginWorkspaceFileEditArgs(BaseModel):
+    # The path as the user selected it in Files (not the resolved preview).
+    path: str
+    cwd: str | None = None
+    visit_id: str | None = None
+
+
+class WorkspaceFileEditBeginResult(BaseModel):
+    """The exact opened version of one existing regular file, or why it can't be edited.
+
+    ``text`` is the strict UTF-8 decode of the full bytes with any BOM removed;
+    it is the edit's baseline, unlike the lossy ``read_workspace_file`` preview.
+    """
+
+    path: str
+    editable: bool
+    reason: str | None = None
+    grant_id: str | None = None
+    text: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+    line_ending: WorkspaceFileLineEnding | None = None
+    bom: bool = False
+
+
+class SaveWorkspaceFileEditArgs(BaseModel):
+    grant_id: str
+    path: str
+    content: str
+    action_id: str
+    confirmed: bool = False
+    visit_id: str | None = None
+
+
+class WorkspaceFileEditSaveResult(BaseModel):
+    """``refused`` and ``failed`` happen before publication: the file on disk is
+    unchanged. ``uncertain`` happens after it: the new bytes were published but
+    the folder sync failed, so durability is unknown; never retried."""
+
+    path: str
+    status: Literal["saved", "refused", "failed", "uncertain"]
+    refusal: WorkspaceFileEditRefusal | None = None
+    message: str | None = None
+    written: bool = False
+    replayed: bool = False
+    size_bytes: int | None = None

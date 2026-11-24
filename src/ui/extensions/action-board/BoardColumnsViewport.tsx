@@ -1,14 +1,73 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { KANBAN_STATUSES, statusLabel, type ActionItem, type ActionStatus } from "./actionBoardModel";
+import { builtInColumns, columnsFor, columnsState, firstColumnOfKind, itemScope, knownItemKind, type ActionColumn, type ActionColumnKind } from "./actionBoardColumns";
+import { statusStage } from "./ActionBoardShared";
 import type { useActionCardDrag } from "./useActionCardDrag";
 
 const STRIP_REM = 2;
 const CARD_MIN_REM = 11;
 
-type Column = { status: ActionStatus; items: ActionItem[] };
+type Column = { status: ActionStatus; items: ActionItem[]; column?: ActionColumn; label?: string };
 
-export function statusColumns(rows: readonly ActionItem[]): Column[] {
-  return KANBAN_STATUSES.map(status => ({ status, items: rows.filter(row => row.status === status) }));
+/** The global board's column for tickets whose board's columns are not known (not read yet, or unreadable). */
+export const UNPLACED = "__unplaced";
+
+// The built-in column each kind lands in on the global board.
+const KIND_HOME: Record<ActionColumnKind, ActionStatus> = {
+  not_started: "todo",
+  active: "in_progress",
+  waiting: "blocked",
+  review: "in_review",
+  done: "done",
+  dropped: "cancelled",
+};
+const BUILT_IN_KIND = new Map(builtInColumns("").columns.map((column) => [column.id, column.kind] as const));
+
+/**
+ * The global board's column for a ticket: its own id when it is a built-in
+ * column that still means what the built-in means, else the built-in column
+ * of its kind. Names never decide.
+ */
+export function globalColumnOf(item: ActionItem): ActionStatus {
+  const known = knownItemKind(item);
+  if (known === null) return UNPLACED;
+  return BUILT_IN_KIND.get(item.status) === known ? item.status : KIND_HOME[known];
+}
+
+/** Where a drop on global column `status` puts a ticket of another board: that id, or its board's first column of the same kind. */
+export function globalDropTarget(item: ActionItem, status: ActionStatus): ActionStatus | null {
+  const kind = BUILT_IN_KIND.get(status);
+  if (!kind) return null;
+  const scope = itemScope(item);
+  const own = columnsFor(scope).columns.find((column) => column.id === status);
+  if (own?.kind === kind) return status;
+  return firstColumnOfKind(scope, kind)?.id ?? null;
+}
+
+/**
+ * A board's columns with their tickets. A project board (`scope` a project
+ * id, "" for tickets with no project) shows that scope's own columns; the
+ * global board (`scope` null) keeps the built-in columns and places each
+ * ticket by its column's kind.
+ */
+export function statusColumns(rows: readonly ActionItem[], scope: string | null = null): Column[] {
+  if (scope === null) {
+    const placed: Column[] = KANBAN_STATUSES.map(status => ({ status, items: rows.filter(row => globalColumnOf(row) === status) }));
+    // Never shown as a built-in: a ticket whose board's columns are unknown is unplaced until they are read.
+    const unplaced = rows.filter(row => globalColumnOf(row) === UNPLACED);
+    return unplaced.length ? [...placed, { status: UNPLACED, items: unplaced, label: "Unplaced" }] : placed;
+  }
+  const { columns, fallback_id } = columnsFor(scope);
+  const known = new Set(columns.map((column) => column.id));
+  // Until the board's columns are read, a ticket of a column the defaults do not have is unplaced, not put in one.
+  const loaded = columnsState(scope) === "loaded";
+  const placed: Column[] = columns.map(column => ({
+    status: column.id,
+    column,
+    items: rows.filter(row => row.status === column.id || (loaded && !known.has(row.status) && column.id === fallback_id)),
+  }));
+  const unplaced = loaded ? [] : rows.filter(row => !known.has(row.status));
+  return unplaced.length ? [...placed, { status: UNPLACED, items: unplaced, label: "Unplaced" }] : placed;
 }
 
 // Each snap position starts a page of complete columns. Only the occupied
@@ -29,12 +88,14 @@ function columnPages<C extends Column>(columns: C[], widthRem: number) {
   return pages;
 }
 
-export function BoardColumnsViewport<C extends Column>({ columns, columnProps, openId, className, columnClassName, children }: {
+export function BoardColumnsViewport<C extends Column>({ columns, columnProps, openId, className, columnClassName, trailing, children }: {
   columns: C[];
   columnProps: ReturnType<typeof useActionCardDrag>["columnProps"];
   openId?: string | null;
   className: string;
   columnClassName: string;
+  /** After the last column (a project board's Add column). */
+  trailing?: ReactNode;
   children(column: C): ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -85,7 +146,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
     };
   }, [pages.length]);
 
-  return (
+  const frame = (
     <div className="lens-board-columns-frame" data-overflow={overflow}>
       <div ref={ref} className={`lens-board-columns-viewport ${className}`} data-pages={pages.length}
         tabIndex={0} role="region" aria-label="Status columns">
@@ -114,9 +175,10 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
               }
               return (
                 <section key={column.status} className={`lens-board-column ${columnClassName}`} {...drop}
-                  data-stage={column.status} data-collapsed={collapsed} data-page-start={index === 0}
+                  data-stage={statusStage(column.status, column.column?.project_scope)} data-collapsed={collapsed} data-page-start={index === 0}
+                  data-colour={column.column?.colour || undefined}
                   data-open={openId && column.items.some(row => row.id === openId) ? true : undefined}
-                  title={collapsed ? statusLabel(column.status) : undefined} style={style}>
+                  title={collapsed ? (column.column?.name ?? column.label ?? statusLabel(column.status)) : undefined} style={style}>
                   {children(column)}
                 </section>
               );
@@ -124,6 +186,18 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
           })}
         </div>
       </div>
+    </div>
+  );
+  if (!trailing) return frame;
+  // The trailing control (a project board's Add column) sits BESIDE the
+  // scrolling columns, never inside them: the columns fill the viewport
+  // exactly and it snaps to page starts, so anything after the last column
+  // lay past the visible edge and could not be scrolled to (live check
+  // 2026-11-24). Its open form takes its width from the columns.
+  return (
+    <div className="lens-board-columns-row">
+      {frame}
+      <div className="lens-board-columns-trailing">{trailing}</div>
     </div>
   );
 }

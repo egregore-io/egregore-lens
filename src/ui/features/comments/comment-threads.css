@@ -620,6 +620,64 @@
     font-size: var(--lens-text-xs);
   }
 
+  /* The compact recipient control: avatars and the first name, +N. */
+  .lens-comments-recipient-control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    max-width: 10rem;
+    min-width: 0;
+  }
+
+  .lens-comments-recipient-avatars {
+    display: inline-flex;
+    flex: none;
+  }
+
+  .lens-comments-recipient-avatars > * + * {
+    margin-left: -6px;
+  }
+
+  .lens-comments-recipient-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-recipient-more {
+    flex: none;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  /* Its picker: one or several of the project's agents, the manager first. */
+  .lens-comments-target-list {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-width: 12rem;
+  }
+
+  .lens-comments-target-option {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+    cursor: pointer;
+  }
+
+  .lens-comments-target-option > span:not([role]) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-target-pm {
+    display: inline-flex;
+    color: var(--lens-accent);
+  }
+
   .lens-comments-delivery-row,
   .lens-comments-delivery-record {
     display: flex;

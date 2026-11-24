@@ -4,6 +4,7 @@ import { EditorView, ViewPlugin } from "@codemirror/view";
 import { selectAll } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import { toast } from "@/stores/toasts";
+import { commentOnSelectedLines, lineCommentsAvailable, lineCommentsBlocked } from "./lineComments";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -277,6 +278,18 @@ export function EditorContextMenu({
           <ContextMenuItem onSelect={pick((taken) => void selectAll(taken.view))}>Select all</ContextMenuItem>
           {findEnabled ? (
             <ContextMenuItem onSelect={pick(() => {}, { focus: "find" })}>Find</ContextMenuItem>
+          ) : null}
+          {lineCommentsAvailable(ready.view) ? (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={lineCommentsBlocked(ready.view.state) !== null}
+                title={lineCommentsBlocked(ready.view.state) ?? undefined}
+                onSelect={pick((taken) => void commentOnSelectedLines(taken.view))}
+              >
+                Comment on lines
+              </ContextMenuItem>
+            </>
           ) : null}
         </ContextMenuContent>
       ) : null}

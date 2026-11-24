@@ -41,9 +41,243 @@ background work do not synthesize human intent.
 
 ## File editor application
 
+### Choosing the writer
+
+The writer is chosen once, when edit mode begins, and is never switched by a
+refusal, a timeout or a rebind. A session id, a cached `file_manager` map or
+a successful `{}` scaffold read proves neither binding nor writability, so
+the choice is made at Edit against the session bound at that moment:
+
+- **No session bound.** The workspace route.
+- **A session bound.** Lens asks the backend whether that session has a live
+  `file_manager` now (`scaffolds.list_scaffold_states`, which lists only a
+  live agent's mounted scaffolds). If it does, the session route. If the answer is
+  that it does not, the workspace route. If there is no answer (unavailable
+  or unknown), no writer is chosen: Files says so and offers `Edit on disk`,
+  which the user must press. If the pane rebinds while Edit is deciding, Edit
+  stops and asks to be pressed again.
+
+**Session route.** Confirming Save routes one compare-and-set `edit_exact`
+through that scaffold. The frontend `action_id` becomes the stable PACT
+filesystem operation id; successful replay cannot execute the write twice.
+If the pane no longer binds the session the edit began in, Save is refused
+and the draft is kept.
+
+**Workspace route.** The session-independent workspace door:
+`workspace.begin_file_edit(path, visit_id)` and
+`workspace.save_file_edit(grant_id, path, content, action_id, confirmed, visit_id)`.
+A workspace save is not a PACT edit, version, restore point or Sync to
+context.
+
+### Where the host admits a file
+
+Files has no path authority of its own: its path bar opens any absolute
+path, and `workspace.read_workspace_file` follows links and decodes with
+`errors="replace"`, so its preview is neither a write grant nor an edit
+baseline. The host admits a file for a workspace edit only when both hold:
+
+1. **Exactly what Files showed in this visit.** Every Files read sends the
+   pane's visit id (one per pane mount and bound session), and the host
+   records the path as the user spelled it together with the target the
+   reader showed for it. Neither side collapses `..` as text; the filesystem
+   decides what `a/link/../b` names. `begin_file_edit` must name a spelling
+   read in that visit, and its canonical target must be the one Files showed;
+   otherwise Begin refuses and asks to open the file again. Files keeps the
+   selected path apart from the resolved preview path and begins on the
+   selected one, so a link opened in Files is still declined. A tab Files
+   shows from a scaffold or context cache was never read by the host. Before
+   a disk Begin, Files takes the exact visit-tagged preview of the selected
+   path, and cached bytes never count as a host read. Edit is exposed only
+   when the grant names the file the pane displayed. If the path now names
+   another file, Files shows that file and requires a new explicit Edit.
+2. **Either a project's own page, or inside a folder currently linked to a
+   project, writable.**
+   - *Project-document admission* (host-owned, separate from C44
+     discovery): an existing page in the home Lens created for a project,
+     `<data home>/projects/<id>/`, directly under `plans/`, `docs/` or
+     `reports/`. It counts as a page by the document view's own rule
+     (`is_project_doc_page`: Markdown, not hidden, not the generated
+     `index.md`). The project exists and is not retired, and the home and kind
+     folders are real directories that resolve to themselves (no symlink
+     escape). The project has a matching trusted internal folder record for
+     exactly that home. The active project does not matter, and nothing is
+     linked, ensured or registered. Inside a project home, workspace links can
+     only restrict: any read-only link covering the page refuses it. Host
+     indexes (`index.md`, `.index.json`), dotfiles, `.git`, comments data,
+     config, scripts, logs and every other internal file are refused. This is
+     permission for Files Save of those pages only, not general internal-folder
+     write or Git authority.
+   - *Workspace links* (C44): everywhere else, the target must lie inside a
+     `repo` or `folder` linked to a project. The most specific covering links
+     decide, and every one of them must be writable. When several projects
+     link the same folder and any of those links is read-only, editing is
+     denied, whatever the row order: Files names no project.
+
+This is the linked-folder first slice Bravo ruled on, plus project pages. A
+file outside both (for example in `~/Downloads`) stays readable, and Edit
+says why disk editing is unavailable. Lens never links a folder by itself.
+
+The link and project policy is read fail-closed, at Begin and at
+publication. A successful read with no links lets the project-page case
+stand. A failed read (for example a locked database) never counts as "no
+restriction": Begin declines and Save refuses (`policy_unavailable`), saying
+it could not read the project settings and to try again. Nothing is
+published.
+
+### The rule
+
+Every condition Begin (with the host's admission before it) checks is
+re-evaluated against current state at publication, under the same lock as
+the rename, or the save is refused. Nothing checked once at Begin is trusted
+later. The conditions:
+
+1. the grant exists and belongs to this visit;
+2. this host;
+3. the admission: an exact Files read of the selected spelling in this visit
+   that showed this same target, and either the project-document admission
+   (existing, not retired project; verified home; matching trusted internal
+   record; a page by the document view's rule; no read-only link over it) or
+   a currently linked folder whose most specific links are all writable;
+4. the named path is the selected path, is not a link, and resolves to the
+   granted target;
+5. a regular file with one link and the granted identity (device, inode);
+6. the whole file is at most 2 MiB and holds the granted bytes;
+7. the file is writable;
+8. its owner and group can be kept, its extended attributes can be read and
+   kept (a failure to read them fails closed), and its folder is writable;
+9. after staging: its mode, owner, group and change time are what they were
+   when the bytes were staged, so a later permission or ACL change is never
+   overwritten with old metadata; and the staged file's mode, owner, group
+   and extended attributes (ACL included) equal the target's exactly. Staging
+   removes any attribute it inherited (for example a folder's default ACL)
+   and refuses if it cannot make them equal.
+
+The Python lock serialises Lens's own saves; it does not exclude other
+programs (see the rename below).
+
+### Begin
+
+`begin_file_edit` opens an existing regular file with one link only. It
+declines, with a reason, a link, a non-regular file, a file with other hard
+links, a file over 2 MiB, a read-only file, one whose owner, group or
+extended attributes the door cannot read or keep, one whose folder is not
+writable, and bytes it could not keep exactly: binary, not UTF-8, or mixed
+line endings. The grant binds this host, the selected path and its canonical
+target, the file identity (device, inode), the SHA-256 of the full bytes, the
+BOM, the line-ending kind, the visit and whether the host admitted it.
+
+### Save
+
+`save_file_edit` is the only workspace writer:
+
+1. It checks the request against the grant and the text the door promised to
+   keep (no NUL, no second BOM, the file's own line-ending kind, valid UTF-8)
+   and a result of at most 2 MiB including the BOM.
+2. It evaluates the conditions above against the current file, reading it
+   whole (never a bounded prefix; a larger file is stale).
+3. It stages the complete new bytes in a private file with a short name
+   (`.lens-save-` plus a random suffix) in the same folder, so on the same
+   filesystem and valid for any valid target name. It reconciles the staged
+   file's extended attributes to exactly the target's, sets its owner, group
+   and mode, verifies all of them, keeps the access time, and syncs it. From
+   this moment until the rename or its removal the staging file is owned:
+   every exit, including an I/O error in any later check, removes it and
+   returns `failed`.
+4. It evaluates every condition again (the rule), including condition 9.
+5. It closes the synced staging file, then publishes with one rename over
+   the target, then syncs the folder. A close error is known before the
+   rename. The save stops there: the stage is discarded, nothing is renamed,
+   the original keeps its identity and bytes, and the result is `failed` with
+   `written: false`; the draft is kept. Cleanup runs on every exit, even when
+   closing a stage during an earlier refusal fails.
+
+Outcomes: `refused` or `failed` happen before the rename, so the file on disk
+is unchanged and the message says so. `uncertain` means the rename happened
+but the folder sync after it failed. The new bytes are in place, but
+durability is unknown; the same request replays `uncertain`. `saved` means
+published and synced.
+
+A later request whose bytes are already in place (a retry after a lost reply,
+with a new `action_id`) never renames again. It reports `saved` only if a new
+sync of the file and its folder succeeds; otherwise `uncertain`. Matching
+bytes prove presence, not durability.
+
+The rename is not compare-and-set. If another program writes the file
+between the final check (step 4) and the rename (step 5), that write is replaced.
+The Lens process lock does not exclude other editors.
+
+Each `action_id` keeps the receipt of the request that published (or found
+its exact bytes already on disk). The same request again (same grant, path
+and text) returns that receipt, marked `replayed`. Any other request with the
+same `action_id` is refused (`action_reused`).
+
+### Lifecycle and fencing
+
 Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling
-emits `cancelled`. Confirming Save routes one compare-and-set `edit_exact`
-through Egregore's `file_manager` scaffold. The frontend `action_id` becomes
-the stable PACT filesystem operation id; successful replay cannot execute the
-write twice. `started` is followed by `succeeded` or `failed`. A disk-content
-conflict blocks the mutation and emits `failed`.
+emits `cancelled`. Both routes emit `started` followed by exactly one of
+`succeeded` or `failed`, with `details.mode` naming the route (`session` or
+`workspace`). The workspace route carries no session identity. A refusal or a
+disk-content conflict blocks the mutation, keeps the draft and emits `failed`.
+An `uncertain` save ends the edit with a warning. It emits `succeeded` with
+`details.status: "durability-unknown"`, and nothing retries it.
+
+UI work binds to one live selection and one edit attempt:
+
+- Edit binds only the file of the live selection. While another selection is
+  loading, Edit is unavailable, and the previous file is never bound.
+- Reads publish their file, preview cache, selected-path record and inline
+  error only into the selection (visit) that asked for them. A read that
+  returns after the user moved on changes nothing.
+- A save's owner is its visit, pane visit id and session. In both the
+  session and the workspace route, its follow-up reads, cache writes and
+  toasts happen only while that owner is current. A follow-up read uses the
+  owner's visit id, never a later one. The save itself still completes as its
+  own action: its result and fact.
+- Every selection transition moves the visit: opening or selecting a file, a
+  new blank tab, closing the shown tab, a session rebind and unmounting.
+- A close that awaits the file manager touches nothing after the await if the
+  pane rebound or unmounted meanwhile: not the tabs, cache, selection or
+  visit. In the same pane it replaces the selection only if no other
+  selection happened during the await. If the user explicitly reopened the
+  same path during the await, the newer open owns its tab, cache and
+  selection, and the old close leaves them. Merely selecting another file
+  does not protect it, so an ordinary close goes on.
+- Context sync and remove failures toast only while the same pane is mounted
+  and bound to the same session.
+- A draft, its grant and its writer belong to the pane visit (pane mount and
+  bound session) they were made in. Under another pane visit, for example the
+  same path reopened after a session rebind, the binding is retired. Its
+  unsaved text stays recoverable pane-locally, whatever the pane shows now
+  (no file, another path, a truncated or unreadable preview). It appears with
+  its original file name and Copy and Discard, but no editor and no Save. It
+  is never dispatched, and the explorer refuses a retired binding before any
+  port call.
+- A retired draft sits beside new work and does not block it. A new Edit
+  (of any file, the same path included) moves the retired text to the
+  pane's kept list, never losing it, and ends its attempt `cancelled`. The
+  text stays until the user discards it.
+- An earlier owner's actionable choices (an `Edit on disk` offer, an open
+  error) are retired on owner change; the new owner's Edit selects its own
+  writer. Its recoverable text is kept; its choices are not.
+- The same owner (for example a version view and back to Current) keeps
+  editing as before.
+- Every begin, discard, completed save and unmount moves the edit
+  generation, and every new selection moves the visit. A late open,
+  refusal, error, success or writer-choice result from an older generation or
+  visit is dropped. A write already dispatched still finishes, but only as its
+  own action: its facts complete, and nothing of it reaches the UI.
+- From Save file until the save settles, the edit is locked: the editor is
+  read-only, and typing, Discard, a new Edit and a version-view toggle cannot
+  change or cancel it.
+- While a historical version is shown, the edit is suspended, not
+  discarded. A refused or failed save keeps its draft and its message for
+  Current.
+
+A session draft that needs a workspace save keeps its draft. It moves only on
+the user's explicit `Save on disk instead`, which reopens the named file
+through `workspace.begin_file_edit`. The file's exact text (its BOM compared
+apart) must still equal the draft's baseline. The choice starts a new attempt
+and asks for a new confirmation. While that choice is opening, no save can be
+confirmed (`Save file` and `Save on disk instead` are disabled, and a
+confirmation dispatches nothing). One writer choice or one save is in flight
+at a time.

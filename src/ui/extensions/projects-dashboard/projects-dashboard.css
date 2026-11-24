@@ -441,10 +441,12 @@
     margin-top: var(--lens-space-3);
   }
 
-  /* The Action Board tab: one bounded box, so the board scrolls inside it
-     (its own scroller, as on the surface) and the page scrolls only around. */
+  /* The Action Board tab: the board has no scroller of its own here and
+     grows to its content, so the page scrolls. A floor only, never a fixed
+     height: a fixed box let a long board overflow it and the Nerve center
+     footer, laid out at the box's bottom edge, landed on the task rows. */
   .lens-projects-board-tab {
-    height: clamp(28rem, calc(100vh - 16rem), 72rem);
+    min-height: clamp(28rem, calc(100vh - 16rem), 72rem);
     margin-top: var(--lens-space-3);
   }
 

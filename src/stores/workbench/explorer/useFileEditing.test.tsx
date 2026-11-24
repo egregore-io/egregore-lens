@@ -268,6 +268,26 @@ describe("useFileEditing", () => {
     expect(result.current.draft).toBe("const value = 4;");
   });
 
+  it("shows the door's own failure sentence without a second prefix", async () => {
+    const saveFile = vi.fn(async (_binding: FileEditBinding): Promise<WorkspaceFileReadResult> => {
+      throw new Error(
+        "Could not save value.ts: File too large. value.ts on disk is unchanged. Your text is still here.",
+      );
+    });
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), saveFile }),
+    );
+    await begin(result);
+    act(() => result.current.setDraft("const value = 11;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+    await waitFor(() =>
+      expect(result.current.error).toBe(
+        "Could not save value.ts: File too large. value.ts on disk is unchanged. Your text is still here.",
+      ),
+    );
+  });
+
   it("strips the bridge and wire prefixes from any other save failure", async () => {
     const saveFile = vi.fn(async () => {
       throw new Error(

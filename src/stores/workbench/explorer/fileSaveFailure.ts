@@ -27,6 +27,8 @@ function plainReason(error: unknown): string {
 export function fileSaveFailureMessage(error: unknown): string {
   if (NO_LIVE_AGENT.test(rawMessage(error))) return FILE_SAVE_AGENT_NOT_RUNNING;
   const reason = plainReason(error);
+  // The workspace door already words its failures as a full sentence.
+  if (reason.startsWith("Could not save")) return reason;
   return reason ? `${FILE_SAVE_FAILED} ${reason}` : FILE_SAVE_FAILED;
 }
 

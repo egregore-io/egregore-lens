@@ -701,6 +701,29 @@ this window.", "No agent is linked to this project yet."
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
   needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
   and to the exact list in `commentsBoundary.test.ts`.
+- Decision note sender: `useDecisionNoteSender({decisionId, decisionRef,
+  projectId, delivery})` (`useDecisionNoteSender.ts`, exported from
+  `@/ui/features/comments` with `DecisionNoteSender`,
+  `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
+  recipientLabel, send(text)}` for a host with its own note box ("Send to
+  <agent>"). It is the panel's first comment and Send, through the same
+  shared paths: `defaultRecipients` (the default rule above, on the
+  decision's most recent open thread, else as for a new thread) and
+  `runDelivery` (explicit recipient, frozen admission, provider send with
+  key `lens-comment:<snapshot>`, receipt), which the panel's own send calls.
+  `ready` is false until the discussion and the delivery's defaults are
+  read (a failed read stays not ready, never "nobody"); `recipientLabel` is
+  the default's name, null for nobody. `send` captures the decision, shown
+  project and recipient at call time, re-reads the discussion, and refuses
+  with nothing written when not ready, when the default is no longer the one
+  shown, or when the open is refused (another project's or a gone decision,
+  re-checked in the open's transaction); else it reuses the most recent open
+  thread or opens one, appends the note and sends it. Results: `{ok: true,
+  threadRef}` only for a recorded `accepted_by_bus` (or an earlier accepted
+  admission); `{ok: false, saved: true, message}` for a saved note not sent
+  (the provider's reason, or no recipient: "Saved as TH-n#m. Not sent to an
+  agent…"); `{ok: false, saved: false, message}` when nothing was saved
+  (`useDecisionNoteSender.test.tsx`).
 - Decision comments in the Nexus chat: a `message-thread` envelope of type
   `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
   glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no

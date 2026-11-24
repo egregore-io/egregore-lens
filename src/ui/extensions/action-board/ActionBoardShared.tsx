@@ -3,6 +3,8 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
 import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
+import type { BuiltInActionStatus } from "@/runtime/types/projects";
+import { columnOf, columnsFor, itemKind, useActionColumnsRevision, type ActionColumnKind } from "./actionBoardColumns";
 
 type FieldProps = {
   children: ReactNode;
@@ -96,25 +98,45 @@ export function CopyAlias({
 }
 
 /** The column header supplies the visible label for a card's status. */
-export function ActionStatusChip({ status, cardTitle, disabled, onChange }: {
+/** The stage a dot paints: the built-in id, or the stage of the column's kind. */
+export function statusStage(status: ActionStatus, scope = ""): string {
+  if (status in STATUS_LABEL) return status;
+  return KIND_STAGE[itemKind({ status, egregoreProjectId: scope })];
+}
+
+const KIND_STAGE: Record<ActionColumnKind, string> = {
+  not_started: "todo",
+  active: "in_progress",
+  waiting: "blocked",
+  review: "in_review",
+  done: "done",
+  dropped: "cancelled",
+};
+
+/** The status menu offers the ticket's own board's columns (its scope's), in board order. */
+export function ActionStatusChip({ status, scope = "", cardTitle, disabled, onChange }: {
   status: ActionStatus;
+  /** The ticket's project id ("" for none): whose columns to offer. */
+  scope?: string;
   cardTitle?: string;
   disabled?: boolean;
   onChange: (status: ActionStatus) => void;
 }) {
-  const label = statusLabel(status);
+  useActionColumnsRevision();
+  const label = statusLabel(status, { egregoreProjectId: scope });
   const name = cardTitle ? `Change status of ${cardTitle}: ${label}` : `Change status: ${label}`;
+  const column = columnOf({ status, egregoreProjectId: scope });
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
-          <span className="lens-project-action-dot" data-stage={status} aria-hidden="true" />
+          <span className="lens-project-action-dot" data-stage={statusStage(status, scope)} data-colour={column?.colour || undefined} aria-hidden="true" />
           {!cardTitle && label}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((next) => (
-          <DropdownMenuItem key={next} onSelect={() => onChange(next)}>{statusLabel(next)}</DropdownMenuItem>
+        {columnsFor(scope).columns.map((next) => (
+          <DropdownMenuItem key={next.id} onSelect={() => onChange(next.id)}>{next.name}</DropdownMenuItem>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -123,21 +145,24 @@ export function ActionStatusChip({ status, cardTitle, disabled, onChange }: {
 
 export function statusTone(
   status: ActionStatus,
+  scope = "",
 ): "default" | "amber" | "blue" | "green" {
-  if (status === "in_progress") return "blue";
-  if (status === "in_review" || status === "blocked") return "amber";
-  if (status === "done") return "green";
+  const kind = itemKind({ status, egregoreProjectId: scope });
+  if (kind === "active") return "blue";
+  if (kind === "review" || kind === "waiting") return "amber";
+  if (kind === "done") return "green";
   return "default";
 }
 
-export function statusDotClass(status: ActionStatus) {
+export function statusDotClass(status: ActionStatus, scope = "") {
+  const kind = itemKind({ status, egregoreProjectId: scope });
   return cn(
     "lens-board-status-dot",
-    status === "in_progress"
+    kind === "active"
       ? "lens-board-status-dot--doing"
-      : status === "in_review" || status === "blocked"
+      : kind === "review" || kind === "waiting"
         ? "lens-board-status-dot--review"
-        : status === "done"
+        : kind === "done"
           ? "lens-board-status-dot--done"
           : "lens-board-status-dot--todo",
   );
@@ -164,7 +189,7 @@ export function Pill({
 // Status is a progress ring (empty -> partial -> filled-with-check); priority
 // is a three-bar meter. Both are icon-coded so dense rows stay scannable.
 
-const STATUS_RING: Record<ActionStatus, { progress: number; tone: string }> = {
+const STATUS_RING: Record<BuiltInActionStatus, { progress: number; tone: string }> = {
   backlog: { progress: 0, tone: "var(--lens-text-faint)" },
   todo: { progress: 0, tone: "var(--lens-text-muted)" },
   in_progress: { progress: 0.45, tone: "var(--lens-warning)" },
@@ -174,7 +199,9 @@ const STATUS_RING: Record<ActionStatus, { progress: number; tone: string }> = {
   cancelled: { progress: 0, tone: "var(--lens-text-faint)" },
 };
 
-export function StatusRing({ status }: { status: ActionStatus }) {
+export function StatusRing({ status: id, scope = "" }: { status: ActionStatus; scope?: string }) {
+  // A custom column draws the ring of its kind's built-in stage.
+  const status = statusStage(id, scope) as keyof typeof STATUS_RING;
   const meta = STATUS_RING[status];
   const radius = 5;
   const circumference = 2 * Math.PI * radius;

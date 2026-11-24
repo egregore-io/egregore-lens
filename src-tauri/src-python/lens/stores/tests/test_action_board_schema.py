@@ -40,7 +40,8 @@ _DECISION_TRIGGERS = (
     "trg_action_decision_events_no_update",
     "trg_action_decision_events_no_delete",
 )
-_NEW_TABLES = ("action_tracks", "ref_counters", *_DECISION_TABLES)
+_COLUMN_TABLES = ("action_columns", "action_column_scopes")
+_NEW_TABLES = ("action_tracks", "ref_counters", *_COLUMN_TABLES, *_DECISION_TABLES)
 _NEW_INDEXES = (
     "idx_action_tracks_project_position",
     "idx_action_items_track",

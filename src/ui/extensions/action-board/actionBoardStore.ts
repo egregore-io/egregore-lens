@@ -17,6 +17,7 @@ import {
   createExtensionStorage,
   deleteActionItem,
   listActionItems,
+  refreshActionColumns,
   updateActionItem,
   useOpenExtensionSurface,
   type PersistedActionItem,
@@ -319,6 +320,8 @@ function onBackendActionItemsChanged() {
   if (itemSubscribers > 0) void refreshActionBoardItems();
   if (trackSubscribers > 0) void refreshActionBoardTracks();
   for (const owner of [...decisionOwners.keys()]) requestDecisionsRead(owner);
+  // Board columns (C37 "Columns") ride this one listener too.
+  refreshActionColumns();
 }
 
 function retainBackendChangeListener() {

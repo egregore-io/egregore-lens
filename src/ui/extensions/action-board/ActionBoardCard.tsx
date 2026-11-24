@@ -54,7 +54,7 @@ export function ActionCardFace({
         <span id={titleId} title={title} className="lens-board-kanban-card-title">{title}</span>
       </button>
       <div className="lens-board-kanban-card-top">
-        <ActionStatusChip status={item.status} cardTitle={title} onChange={onMove} />
+        <ActionStatusChip status={item.status} scope={item.egregoreProjectId} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </div>
       {item.description && <div className="lens-board-kanban-card-desc"><ReferenceText text={item.description} /></div>}

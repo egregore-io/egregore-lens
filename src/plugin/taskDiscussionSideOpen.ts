@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol/chatPaneBinding";
 import { findLeaf, findSurfaceRegion } from "@/ui/workbench/protocol/layoutReducer";
@@ -28,12 +28,19 @@ const ACTION_BOARD_TASK_SURFACE_ID = "action-board-task";
  */
 export function useOpenTaskTab(): (taskRef: string) => void {
   const layout = useLayoutPort();
-  return useCallback(
-    (taskRef: string) => {
-      openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
-    },
-    [layout],
-  );
+  return useCallback((taskRef: string) => openTaskTab(layout, taskRef), [layout]);
+}
+
+/** The same door where a surface may have no layout (a test, a detached view): null there. */
+export function useOpenTaskTabOptional(): ((taskRef: string) => void) | null {
+  const layout = useLayoutPortOptional();
+  const open = useCallback((taskRef: string) => { if (layout) openTaskTab(layout, taskRef); }, [layout]);
+  return layout ? open : null;
+}
+
+/** The same door without a hook (a reference opened from any surface that has the layout). */
+export function openTaskTab(layout: LayoutPort, taskRef: string): void {
+  openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
 }
 
 export function openTaskDiscussionSide(

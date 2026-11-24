@@ -1,15 +1,10 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
-import type { ActionTrack } from "@/runtime/types/projects";
+import type { ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
+import { columnOf, isDone, itemKind } from "./actionBoardColumns";
 
-export type ActionStatus =
-  | "backlog"
-  | "todo"
-  | "in_progress"
-  | "in_review"
-  | "done"
-  | "blocked"
-  | "cancelled";
+/** A column id of the ticket's scope (C37 "Columns"): a built-in or the user's own. */
+export type ActionStatus = BuiltInActionStatus | (string & {});
 export type ActionOwner = "unassigned" | "human" | "agent" | "mixed";
 export type ActionExecution = "manual" | "assist_in_chat" | "run_in_background";
 export type ActionPriority = "urgent" | "high" | "medium" | "low" | "none";
@@ -88,7 +83,7 @@ export interface ActionItem {
 
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
 
-export const STATUS_LABEL: Record<ActionStatus, string> = {
+export const STATUS_LABEL: Record<BuiltInActionStatus, string> = {
   backlog: "Backlog",
   todo: "Todo",
   in_progress: "In Progress",
@@ -98,8 +93,13 @@ export const STATUS_LABEL: Record<ActionStatus, string> = {
   cancelled: "Cancelled",
 };
 
-export function statusLabel(status: ActionStatus): string {
-  return STATUS_LABEL[status];
+/**
+ * A column's name: the ticket's own column when given the ticket (its scope's
+ * name for it), else the built-in label, else the id.
+ */
+export function statusLabel(status: ActionStatus, item?: { egregoreProjectId?: string | null }): string {
+  const column = columnOf({ status, egregoreProjectId: item?.egregoreProjectId ?? "" });
+  return column?.name ?? (STATUS_LABEL as Record<string, string>)[status] ?? status;
 }
 
 export const KANBAN_STATUSES: ActionStatus[] = [
@@ -256,20 +256,22 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
   };
 }
 
+const LEGACY_STATUS: Record<string, ActionStatus> = {
+  doing: "in_progress",
+  executing: "in_progress",
+  review: "in_review",
+  staged: "todo",
+};
+
+/**
+ * The status as served: the backend serves a column id of the ticket's scope
+ * (an unknown or legacy stored value already reads as one), so any id is
+ * kept. A legacy alias (older local rows, before they reach the store) reads
+ * as its column; a missing value reads as `todo`.
+ */
 export function normalizeActionStatus(value: unknown): ActionStatus {
-  const mapped =
-    value === "doing" || value === "executing"
-      ? "in_progress"
-      : value === "review"
-        ? "in_review"
-        : value === "staged"
-          ? "todo"
-          : value;
-  return normalizeEnum(
-    mapped,
-    ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"],
-    "todo",
-  );
+  const id = typeof value === "string" ? value.trim() : "";
+  return LEGACY_STATUS[id] ?? (id || "todo");
 }
 
 export function normalizeAssignee(value: unknown): ActionAssignee {
@@ -527,7 +529,7 @@ export function filterActionItems(
     // Loose tasks: no linked project, whatever a stored project name says.
     if (filter === "noproject" && item.egregoreProjectId) return false;
     if (filter === "staging" && item.owner !== "unassigned") return false;
-    if (filter === "review" && item.status !== "in_review") return false;
+    if (filter === "review" && itemKind(item) !== "review") return false;
     if (
       filter === "agent" &&
       item.owner !== "agent" &&
@@ -543,7 +545,7 @@ export function filterActionItems(
       return false;
     }
     if (filter === "linear" && item.source !== "linear") return false;
-    if (filter === "done" && item.status !== "done") return false;
+    if (filter === "done" && !isDone(item)) return false;
     if (!query) return true;
     return [
       item.title,
@@ -582,7 +584,7 @@ export function groupActionItems(items: ActionItem[]) {
   ];
 
   for (const item of items) {
-    if (item.status === "done") {
+    if (isDone(item)) {
       groups[5].items.push(item);
     } else if (item.dueDate && item.dueDate < today) {
       groups[0].items.push(item);
@@ -711,6 +713,47 @@ export function projectTracks(tracks: readonly ActionTrack[], projectId: string)
     .sort((a, b) => a.position - b.position || a.created_at - b.created_at);
 }
 
+// Stories and subtasks (C37): `parent_id`, one level. A subtask is a ticket
+// whose parent is a ticket on the board; one whose story is gone (a legacy
+// edge) is shown and counted as its own ticket.
+
+/** Each story's subtasks, keyed by the story's id. */
+export function subtasksByStory(all: readonly ActionItem[]): Map<string, ActionItem[]> {
+  const ids = new Set(all.map((item) => item.id));
+  const stories = new Map<string, ActionItem[]>();
+  for (const item of all) {
+    if (!item.parent_id || !ids.has(item.parent_id)) continue;
+    const list = stories.get(item.parent_id);
+    if (list) list.push(item);
+    else stories.set(item.parent_id, [item]);
+  }
+  return stories;
+}
+
+/**
+ * The tickets a board shows as cards and every total counts: stories and
+ * standalone tickets, never subtasks too. `all` is the whole board (a
+ * filtered view still hides a subtask whose story is on the board).
+ */
+export function countedItems(items: readonly ActionItem[], all: readonly ActionItem[] = items): ActionItem[] {
+  const ids = new Set(all.map((item) => item.id));
+  return items.filter((item) => !item.parent_id || !ids.has(item.parent_id));
+}
+
+/** Derived display progress: done out of not-dropped subtasks; null without subtasks. */
+export function storyProgress(subtasks: readonly ActionItem[]): { done: number; total: number; allDropped: boolean } | null {
+  if (!subtasks.length) return null;
+  let done = 0;
+  let total = 0;
+  for (const item of subtasks) {
+    const kind = itemKind(item);
+    if (kind === "dropped") continue;
+    total += 1;
+    if (kind === "done") done += 1;
+  }
+  return { done, total, allDropped: total === 0 };
+}
+
 /** Done over the track's tasks; cancelled tasks count in neither. */
 export function trackProgress(
   items: readonly ActionItem[],
@@ -719,9 +762,9 @@ export function trackProgress(
   let done = 0;
   let total = 0;
   for (const item of items) {
-    if (item.trackId !== trackId || item.status === "cancelled") continue;
+    if (item.trackId !== trackId || itemKind(item) === "dropped") continue;
     total += 1;
-    if (item.status === "done") done += 1;
+    if (isDone(item)) done += 1;
   }
   return { done, total };
 }

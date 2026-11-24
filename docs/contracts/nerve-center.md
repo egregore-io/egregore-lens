@@ -526,7 +526,9 @@ and entry come from ONE confirmed receipt of this page (its last save
 receipt or baseline line; for a page absent from the baseline, the
 enrollment receipt), so plain git shows that entry at that tip and the
 traversal never starts past an unaccounted same-page commit
-(`source="ledger"`); with no such receipt, `source="none"`.
+(`source="ledger"`); with no such receipt, `source="none"`. The ledger is
+parsed once; a save receipt is confirmed when its repository and ref are
+this one's and its sequence is no longer queued.
 
 A save's **order is proved** only when both hold, on every attempt:
 
@@ -742,10 +744,29 @@ replays a `partial` or `unknown` capture.
   ref lock reported by git is `pending`, busy, evidence removed. Anything
   else, the runner's own errors included, is a lost reply: Lens reads the
   branch once (step 5).
-- **The repository.** Every attempt checks that `<home>/.git` still names
-  the folder it opened, and a base binds the repository identity, so a
-  repository replaced by a copy at the same path is `pending` (order
-  unproved, or "the repository at .git was replaced").
+- **The repository.** Every attempt checks that the home's path and its
+  `.git` still name the folders it opened, and a base binds the repository
+  identity, so a repository replaced by a copy at the same path is
+  `pending` (order unproved, or "the project folder or its .git was
+  replaced").
+- **Descriptors, not names.** Every git call the doors make while they
+  hold folders open (the writer's home and `.git`; set-up and enrollment's
+  temporary sibling) runs on those descriptors through `/proc/self/fd`
+  (Linux, like `renameat2`), and so does each private index: a folder
+  renamed or replaced meanwhile is never the one written, and the ref, the
+  index and the receipt always land in the same repository. A runner's
+  home only names the folder the caller meant. Renames and removals by
+  name inside a held folder (publishing or removing `index.lock`, the
+  stage's last `rmdir`) follow an identity check and are not conditional
+  at the instant they run.
+- **Decided under the exclusion.** Every attempt reads its entry again
+  under the publication exclusion, and `capture_pending` lists the queue
+  only under it, so no snapshot taken before decides anything: an entry
+  closed meanwhile answers with its confirmed receipt (never a second
+  publication), a held one stays held, a changed one is left as it is.
+- **What a partial says.** The commit, and that its close is not
+  confirmed; what git's index holds only when it was read and matches the
+  evidence's new entry (deletion included) or old entry.
 - **The real index.** The page's row in the published index is made from
   its object id and carries no stat data; git re-reads the page on its
   next status. No other row changes.

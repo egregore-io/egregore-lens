@@ -1100,14 +1100,17 @@ def test_a_home_replaced_by_a_copy_never_receives_the_publication(
         assert (fx.branch_tip(parked), save_lines(parked), fx.branch_tip(home)) == (baseline, [], baseline)
         return
     original = nh._append_ledger
+    copied: dict[str, Any] = {}
 
     def late(*args: Any, **kwargs: Any) -> Any:
-        replace()
+        replace()  # after the ref moved: the copy holds that state, and nothing of Lens's reaches it after
+        copied.update(tip=fx.branch_tip(home), snapshot=fx.tree_snapshot(home / fx.GIT_DIR))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(nh, "_append_ledger", late)
     outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-home", runner)
-    assert fx.branch_tip(home) == baseline and save_lines(home) == [], "the copy's ref never moves"
+    assert fx.branch_tip(home) == copied["tip"] and save_lines(home) == [], "the copy is never written"
+    assert fx.tree_snapshot(home / fx.GIT_DIR) == copied["snapshot"]
     [line] = save_lines(parked)
     assert line["commit"] == fx.branch_tip(parked) == outcome.commit, "the receipt closes where the ref moved"
     assert fx.index_rows(parked, PAGE)[0][2] == fx.blob_id_at(parked, outcome.commit, PAGE)

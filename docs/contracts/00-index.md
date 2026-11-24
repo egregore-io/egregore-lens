@@ -170,6 +170,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 writer pin, after Bob's hold at 04a7ad03 (same branch,
+  not landed): every attempt re-reads its entry under the publication
+  exclusion and `capture_pending` lists the queue under it (a save closed
+  meanwhile returns its original receipt); every git call made while the
+  doors hold folders open runs on those descriptors (`/proc/self/fd`), set-up
+  and enrollment's stage included; the offline base parses the ledger once
+  and confirms receipts by stable fields; a partial report states the
+  commit and an unconfirmed close, and the index only when read and
+  matching. Section 5.5a says so, including the name-based renames that
+  remain after an identity check.
+
 - 2026-11-24 — C45 writer pin revised after Bob's hold at bab92b80 (same
   branch, not landed). Save base: the repository identity is the format id
   with the device, inode and real path of `.git`, re-validated on every

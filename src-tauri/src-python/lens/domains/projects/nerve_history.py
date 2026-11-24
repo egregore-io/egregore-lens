@@ -462,7 +462,8 @@ class GitRunner:
         raise _forbid(f"GIT_INDEX_FILE may name only a file under the git dir's lens/, not {path}")
 
     def _checked(
-        self, subcommand: str, args: tuple[object, ...], index_file: Path | str | None, git_dir: Path | str | None
+        self, subcommand: str, args: tuple[object, ...], index_file: Path | str | None, git_dir: Path | str | None,
+        pin: tuple[int, int] | None = None,
     ) -> tuple[list[str], Path | None]:
         if not isinstance(subcommand, str) or (subcommand not in _READS and subcommand not in _WRITES):
             raise _forbid(f"git {subcommand} is not on Lens's list")
@@ -489,16 +490,24 @@ class GitRunner:
             checked = _write_args(subcommand, words, kind, index)
         if self.git is None:
             raise GitFailed(subcommand, None, "git is not available")
+        git_dir_arg, work_tree_arg = str(directory), str(self.home)
+        if pin is not None:
+            # git reaches the very folders the caller holds open, not whatever their names point at now
+            work_tree_fd, git_dir_fd = pin
+            git_dir_arg, work_tree_arg = f"/proc/self/fd/{git_dir_fd}", f"/proc/self/fd/{work_tree_fd}"
+            if index is not None:
+                index = Path(git_dir_arg) / index.relative_to(directory)
         argv = [
-            self.git, f"--git-dir={directory}", f"--work-tree={self.home}", "--no-pager", "--no-optional-locks",
+            self.git, f"--git-dir={git_dir_arg}", f"--work-tree={work_tree_arg}", "--no-pager", "--no-optional-locks",
             *_CONFIG_ARGS, subcommand, *checked,
         ]
         return argv, index
 
     def argv(
-        self, subcommand: str, *args: object, index_file: Path | str | None = None, git_dir: Path | str | None = None
+        self, subcommand: str, *args: object, index_file: Path | str | None = None, git_dir: Path | str | None = None,
+        pin: tuple[int, int] | None = None,
     ) -> list[str]:
-        return self._checked(subcommand, args, index_file, git_dir)[0]
+        return self._checked(subcommand, args, index_file, git_dir, pin)[0]
 
     def env(
         self,
@@ -519,7 +528,9 @@ class GitRunner:
             "GIT_CEILING_DIRECTORIES": str(self.home.parent),
         }
         if index_file is not None:
-            env["GIT_INDEX_FILE"] = str(self._lens_index(index_file))
+            text = str(index_file)
+            pinned = re.match(r"^/proc/self/fd/\d+/lens/[^\0]+$", text) is not None
+            env["GIT_INDEX_FILE"] = text if pinned else str(self._lens_index(index_file))
         if author is not None:
             env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"] = _identity(author)
             if author_time_ms is not None:
@@ -538,8 +549,13 @@ class GitRunner:
         git_dir: Path | str | None = None,
         author: tuple[str, str] | None = None,
         author_time_ms: int | None = None,
+        pin: tuple[int, int] | None = None,
     ) -> bytes:
-        argv, index = self._checked(subcommand, args, index_file, git_dir)
+        """`pin` = (work tree descriptor, git dir descriptor): git then runs on those open folders through
+        /proc/self/fd, so a folder renamed or replaced meanwhile is never the one written."""
+        if pin is not None and not (isinstance(pin, tuple) and len(pin) == 2 and all(isinstance(fd, int) for fd in pin)):
+            raise _forbid("a pin is the work tree's and the git dir's open descriptors")
+        argv, index = self._checked(subcommand, args, index_file, git_dir, pin)
         if input is not None and subcommand != "hash-object":
             raise _forbid("stdin stays closed except for hash-object --stdin")
         if subcommand == "hash-object" and not isinstance(input, bytes):
@@ -551,13 +567,14 @@ class GitRunner:
         try:
             completed = subprocess.run(
                 argv,
-                cwd=str(self.home),
+                cwd=str(self.home) if pin is None else f"/proc/self/fd/{pin[0]}",
                 input=input,
                 stdin=subprocess.DEVNULL if input is None else None,
                 capture_output=True,
                 env=env,
                 timeout=_CALL_TIMEOUT_S,
                 close_fds=True,
+                pass_fds=() if pin is None else tuple(pin),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -570,6 +587,24 @@ class GitRunner:
             detail = completed.stderr.decode("utf-8", "replace").strip()[-400:] or "no message"
             raise GitFailed(subcommand, completed.returncode, detail)
         return completed.stdout
+
+
+class _Pinned:
+    """A runner whose every call reaches the folders held open (work tree, git dir), never their names.
+
+    Wrapping happens outside any test or caller wrapper, so they still see
+    each git step by name; the real runner receives the pin.
+    """
+
+    def __init__(self, runner: "GitRunner", work_tree_fd: int, git_dir_fd: int) -> None:
+        self._runner = runner
+        self._pin = (work_tree_fd, git_dir_fd)
+
+    def run(self, subcommand: str, *args: object, **kwargs: object) -> bytes:
+        return self._runner.run(subcommand, *args, pin=self._pin, **kwargs)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._runner, name)
 
 
 class InspectionFailed(Exception):
@@ -1347,6 +1382,8 @@ class _Abort(Exception):
 
 
 def _runner_is_for(runner: object, home: Path) -> bool:
+    """The caller's runner was made for this home's path: a check of intent, never an identity.
+    Git itself runs on the descriptors the door holds (see _Pinned)."""
     runner_home = getattr(runner, "home", None)
     return runner_home is not None and os.path.abspath(runner_home) == str(home)
 
@@ -1843,10 +1880,11 @@ def _create(home: Path | str, runner: GitRunner, digest: str | None) -> tuple[st
         if isinstance(made, str):
             return made, None, []
         stage = made
+        pinned = _Pinned(runner, home_dir.fd, stage.fd)  # git reaches the held stage, never a name
         try:
             try:
-                baseline, repository_id = _build(home, home_dir.fd, stage, runner, found, reviewed, digest)
-                _before_publication(home, home_dir.fd, stage.name, stage, runner, digest, repository_id, baseline)
+                baseline, repository_id = _build(home, home_dir.fd, stage, pinned, found, reviewed, digest)
+                _before_publication(home, home_dir.fd, stage.name, stage, pinned, digest, repository_id, baseline)
                 _publish(home_dir.fd, stage.name)
             except _Abort as exc:
                 reason = exc.reason
@@ -1957,7 +1995,7 @@ R_MOVE_UNPROVED = (
 R_NOT_ENROLLED = "this project's history is not set up"
 R_FULL = (f"history could not be queued: the queue is full ({MAX_QUEUE_ENTRIES} entries or "
           f"{MAX_QUEUE_BYTES // (1024 * 1024)} MiB); the page stands")
-R_REPLACED_GIT = "the repository at .git was replaced; Lens works only on the one it opened"
+R_REPLACED_GIT = "the project folder or its .git was replaced; Lens works only on the one it opened"
 
 
 @dataclass(frozen=True)
@@ -2016,9 +2054,16 @@ class _Repo:
     identity: str = ""  # the id, the device and inode of .git, and its real path: what a base binds
 
     def git_still_named(self) -> bool:
-        """<home>/.git still names the folder this run opened (an identical copy is another folder)."""
+        """The home's path still names the home this run opened, and its .git the git dir it opened (an
+        identical copy is another folder). Writes never rely on this: git runs on the held descriptors."""
         st = _lstat_at(self.home_fd, GIT_DIR, ".git")
-        return st is not None and stat.S_ISDIR(st.st_mode) and _identity_of(st) == _identity_of(os.fstat(self.git_fd))
+        if st is None or not stat.S_ISDIR(st.st_mode) or _identity_of(st) != _identity_of(os.fstat(self.git_fd)):
+            return False
+        try:
+            named = os.stat(self.home, follow_symlinks=False)
+        except OSError:
+            return False
+        return stat.S_ISDIR(named.st_mode) and _identity_of(named) == _identity_of(os.fstat(self.home_fd))
 
     def close(self) -> None:
         for fd in (self.lens_fd, self.git_fd, self.home_fd):
@@ -2632,8 +2677,8 @@ def _build_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre) -> 
     """5.4.1: the commit, built in a private index under tmp/; the real index is not touched."""
     tmp_fd = _subdir(repo.lens_fd, "tmp", create=True)
     assert tmp_fd is not None
-    os.close(tmp_fd)
-    index = repo.home / GIT_DIR / "lens" / "tmp" / f"{entry.name}-{secrets.token_hex(6)}.index"
+    index_name = f"{entry.name}-{secrets.token_hex(6)}.index"
+    index = repo.home / GIT_DIR / "lens" / "tmp" / index_name  # named for the runner; reached through the pin
     try:
         blob = None
         if entry.data is not None:
@@ -2661,9 +2706,10 @@ def _build_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre) -> 
     finally:
         for suffix in ("", ".lock"):
             try:
-                os.unlink(f"{index}{suffix}")
+                os.unlink(f"{index_name}{suffix}", dir_fd=tmp_fd)
             except FileNotFoundError:
                 pass
+        os.close(tmp_fd)
 
 
 class _Lock:
@@ -2784,14 +2830,20 @@ def _report_evidence(repo: _Repo, entry: _Entry, runner: GitRunner, evidence: di
         runner.run("merge-base", "--is-ancestor", commit, BRANCH_REF)
     except GitFailed:
         return _outcome("unknown", f"{R_MOVE_UNPROVED}; the commit {commit} is not reachable from main")
+    unconfirmed = f"committed as {commit}; its close is not confirmed"
     try:
         rows = _index_rows(runner, entry.path)
-    except GitFailed:
-        rows = []
-    published = evidence.get("new_entry") and [(m, o) for m, o, s in rows if s == "0"] == [tuple(evidence["new_entry"])]
-    if published:
-        return _outcome("partial", f"committed as {commit}; Lens has not closed its record of it", commit)
-    return _outcome("partial", f"committed as {commit}; git's index still holds the earlier version of this page", commit)
+    except (GitFailed, OSError):
+        return _outcome("partial", unconfirmed, commit)  # the index state is not known
+    if any(stage_number != "0" for _m, _o, stage_number in rows):
+        return _outcome("partial", unconfirmed, commit)
+    stage0 = [(mode, oid) for mode, oid, _stage in rows]
+    new, old = evidence.get("new_entry"), evidence.get("old_entry")
+    if stage0 == ([tuple(new)] if new else []):
+        return _outcome("partial", f"{unconfirmed}; git's index holds this version", commit)
+    if stage0 == ([tuple(old)] if old else []):
+        return _outcome("partial", f"{unconfirmed}; git's index still holds the earlier version of this page", commit)
+    return _outcome("partial", unconfirmed, commit)
 
 
 def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, built: _Built,
@@ -2857,8 +2909,34 @@ def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, b
         lock.close()
 
 
+def _live(repo: _Repo, entry: _Entry) -> _Entry | CaptureOutcome:
+    """The entry as it is now, read again under the publication exclusion; or what became of it.
+
+    A snapshot taken before the exclusion decides nothing: if the entry was
+    closed meanwhile its confirmed receipt is the answer (never a second
+    publication); if it was held, it stays held; if it changed, Lens leaves it.
+    """
+    for live in _read_entries(repo, "queue"):
+        if live.seq == entry.seq:
+            if (live.action_id, live.path, live.sha256) != (entry.action_id, entry.path, entry.sha256):
+                return _outcome("pending", "this save's queue entry changed; Lens leaves it as it is")
+            return live
+    for line in _save_lines(repo):
+        if (line.get("action_id"), line.get("seq"), line.get("path"), line.get("sha256")) == (
+            entry.action_id, entry.seq, entry.path, entry.sha256,
+        ):
+            return _outcome("recorded", commit=str(line.get("commit")))
+    if any(held.seq == entry.seq for held in _read_entries(repo, "held")):
+        return _outcome("held", "this save is held and is never published by Lens")
+    return _outcome("pending", "this save is no longer queued and has no confirmed receipt")
+
+
 def _attempt(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
     """One capture attempt of a queued entry, under the publication exclusion the caller holds."""
+    live = _live(repo, entry)
+    if isinstance(live, CaptureOutcome):
+        return live
+    entry = live
     evidence = _evidence(repo, entry)
     if evidence is not None:
         return _report_evidence(repo, entry, runner, evidence)
@@ -2918,6 +2996,7 @@ def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase
         ]
         checkout, eligible, why = _checkout_state(repo)
         if runner.available and _runner_is_for(runner, home):
+            runner = _Pinned(runner, repo.home_fd, repo.git_fd)  # type: ignore[assignment]
             try:
                 tip = _branch_tip(runner)
                 found = _tip_entry(runner, tip, rel_path) if _string_reason(rel_path) is None else None
@@ -2925,11 +3004,14 @@ def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase
                 return SaveBase(repo.identity, checkout, eligible, tip, entry, queued, "git", why)
             except (GitFailed, ForbiddenGitCommand):
                 pass  # fall back to Lens's own receipts
-        confirmed_saves = {id(line) for line in _save_lines(repo)}
+        # ONE parse, and confirmation by stable fields: a save receipt is confirmed when its repository
+        # and ref are this one's and its sequence is no longer queued.
+        still_queued = set(_seqs_in(repo, "queue", _ENTRY_NAME))
         receipts = [
             line for line in _ledger_lines(repo)
             if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)
-            and (line.get("kind") != "save" or id(line) in confirmed_saves or _confirmed(repo, line))
+            and (line.get("kind") != "save" or (line.get("ref") == BRANCH_REF and isinstance(line.get("seq"), int)
+                                               and line.get("seq") not in still_queued))
         ]
         page = [line for line in receipts if line.get("kind") in ("save", "baseline_page") and line.get("path") == rel_path]
         if page:
@@ -2944,10 +3026,6 @@ def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase
         return SaveBase(None, None, False, None, None, [], "none", f"could not inspect the repository: {exc}")
     finally:
         repo.close()
-
-
-def _confirmed(repo: _Repo, line: dict[str, object]) -> bool:
-    return line.get("seq") not in set(_seqs_in(repo, "queue", _ENTRY_NAME))
 
 
 def capture_save(
@@ -2982,6 +3060,7 @@ def capture_save(
         repo = _open_repo(home)
         if repo is None:
             return _outcome("not_enrolled", R_NOT_ENROLLED)
+        runner = _Pinned(runner, repo.home_fd, repo.git_fd)  # type: ignore[assignment]
         try:
             reason = _path_reason(repo, rel_path, content)
             if reason:
@@ -3067,19 +3146,19 @@ def capture_pending(home: Path | str, *, runner: GitRunner) -> list[CaptureOutco
     if repo is None:
         return []
     try:
-        entries = _read_entries(repo, "queue")
-        if not entries:
+        if not _seqs_in(repo, "queue", _ENTRY_NAME):
             return []
         if not _runner_is_for(runner, home):
-            return [_outcome("pending", R_RUNNER) for _entry in entries]
+            return [_outcome("pending", R_RUNNER) for _seq in _seqs_in(repo, "queue", _ENTRY_NAME)]
         held = _exclusion(repo)
         if held is None:
-            return [_outcome("pending", R_PUBLISHING) for _entry in entries]
+            return [_outcome("pending", R_PUBLISHING) for _seq in _seqs_in(repo, "queue", _ENTRY_NAME)]
+        pinned = _Pinned(runner, repo.home_fd, repo.git_fd)
         try:
             outcomes = []
-            for entry in entries:
+            for entry in _read_entries(repo, "queue"):  # listed under the exclusion
                 try:
-                    outcomes.append(_attempt(repo, entry, runner))
+                    outcomes.append(_attempt(repo, entry, pinned))
                 except Exception as exc:  # every Exception is an outcome
                     outcomes.append(_outcome("failed", f"capture failed: {getattr(exc, 'strerror', None) or exc}"))
             return outcomes

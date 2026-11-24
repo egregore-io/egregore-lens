@@ -58,6 +58,19 @@ afterEach(async () => {
 });
 
 describe("file comment panel", () => {
+  it("review: the header range and the whole table have independent drafts", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const base = focusOn({start:3,end:7,kind:"table"});
+    const panel=(end:number)=><FileCommentPanel focus={{...base,placement:{...base.placement,endLine:end,anchor:"table through "+end}}}
+      marks={[]} port={port} onClose={()=>{}} onFocus={()=>{}}/>;
+    const pane=render(panel(5));
+    const composer=()=>screen.findByRole("textbox",{name:"Start a comment thread"}) as Promise<HTMLTextAreaElement>;
+    fireEvent.change(await composer(),{target:{value:"For 3–5 only"}});
+    pane.rerender(panel(7));
+    expect((await composer()).value).toBe("");
+    pane.rerender(panel(5));
+    expect((await composer()).value).toBe("For 3–5 only");
+  });
   it("shows only the section's threads and places a new one on its lines", async () => {
     await fileThread(3, 3, "About the paragraph");
     await fileThread(6, 6, "About the table");

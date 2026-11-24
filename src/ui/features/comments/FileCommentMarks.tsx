@@ -3,6 +3,24 @@
 // section under the pointer, and the active section's faint highlight. Marks
 // are absolutely placed in the reader's right gutter, so they never move the
 // document. Clicking one asks the host to open the thread beside the file.
+//
+// Each row of a Markdown table (header and body rows) is a section of its
+// own, inside its block, and so is a table inside a quote or a list (over its
+// own source lines, also when they are all of the container's): their marks
+// sit beside the row, a table's at its bottom edge (its header row has its
+// own), and no mark covers another. Selecting across rows of one table, or
+// Shift on another row's mark (Shift+Enter from the keyboard), comments on
+// those rows' lines; from a header row down the comment shows on its table.
+//
+// What a person picks gets an identity of its own (a choice): exact rows of
+// one table, a whole section, or words in a block, with the text that proves
+// it. Drafts and recipient choices are kept by that identity, never by line
+// numbers. When the document changes, a choice is carried only by proof: the
+// unchanged lines around the edit put its exact text, in the same kind of
+// rendered section, somewhere, or that text is found in exactly one such
+// section. Otherwise it stays as chosen, unproved, and the panel asks the
+// person to choose again. Rows are placed exactly (the code view's rule): the
+// anchor is the rows' full saved text or nothing.
 import "./file-comments.css";
 import {
   useCallback,
@@ -17,33 +35,64 @@ import {
   type ReactNode,
 } from "react";
 import { CircleCheck, MessageCircle, MessageSquarePlus, PencilLine, TriangleAlert } from "lucide-react";
+import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
+import { exactLinesPlacement } from "./codeLineComments";
+import { keepChoice, lineMap, newChoiceStore, type Choice, type ChoiceStore, type Span } from "./fileCommentChoices";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
   SOURCE_BLOCK_SELECTOR,
   SOURCE_END_ATTRIBUTE,
+  SOURCE_ROW_ATTRIBUTE,
+  SOURCE_ROW_SELECTOR,
   SOURCE_START_ATTRIBUTE,
+  SOURCE_TABLE_END_ATTRIBUTE,
+  SOURCE_TABLE_START_ATTRIBUTE,
   blockForLine,
   blockKey,
-  blockName,
   blockPlacement,
   lineLabel,
   readSourceBlock,
+  readSourceRow,
+  sectionName,
   selectionPlacement,
   sourceLines,
+  threadHome,
   type FileCommentFocus,
   type SourceBlock,
 } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
-/** A rendered section with where it sits in the document. */
-type MeasuredBlock = SourceBlock & { key: string; top: number; height: number };
+/**
+ * A rendered section with where it sits in the document. A table row, and a
+ * table inside a quote or a list, also name their section's key (`parent`);
+ * rows, and a table section, name their table by its source lines (`table`).
+ */
+type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; parent?: string };
 
-/** Selected words inside one section, and where the selection ends. */
-type PendingSelection = { block: SourceBlock; text: string; top: number; left: number };
+type PlaceFocus = Extract<FileCommentFocus, { kind: "place" }>;
+
+/**
+ * Selected words inside one section (a block, or one table row), or a
+ * selection across rows of one table (`rows`, their first and last lines),
+ * and where the selection ends.
+ */
+type PendingSelection = {
+  block: SourceBlock;
+  text: string;
+  top: number;
+  left: number;
+  rows?: { first: number; last: number };
+};
+
+/** A margin control: its section, where it is drawn, and whether at its section's bottom edge. */
+type GutterItem = { section: MeasuredBlock; top: number; edge?: "end" };
 
 export const SAVED_HIGHLIGHT = "lens-file-comment";
 export const PENDING_HIGHLIGHT = "lens-file-comment-pending";
+
+/** Space kept between two margin controls. */
+const CONTROL_GAP = 2;
 
 function sourceElement(node: Node, content: Element): Element | null {
   const element = node instanceof Element ? node : node.parentElement;
@@ -51,12 +100,67 @@ function sourceElement(node: Node, content: Element): Element | null {
   return found && content.contains(found) ? found : null;
 }
 
+/** The table row `node` is in, inside `section`. */
+function rowElement(node: Node, section: Element): Element | null {
+  const element = node instanceof Element ? node : node.parentElement;
+  const found = element?.closest(SOURCE_ROW_SELECTOR) ?? null;
+  return found && section.contains(found) ? found : null;
+}
+
+/** A rendered table's own source lines, when it carries them. */
+function readTableSpan(table: Element | null): Span | null {
+  if (!table) return null;
+  const start = Number(table.getAttribute(SOURCE_TABLE_START_ATTRIBUTE));
+  const end = Number(table.getAttribute(SOURCE_TABLE_END_ATTRIBUTE));
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 1 && end >= start ? { start, end } : null;
+}
+
+/** The section's source lines only, as the panel is opened on them. */
+function spanOf(section: SourceBlock): SourceBlock {
+  const span: SourceBlock = { start: section.start, end: section.end, kind: section.kind };
+  if (section.row) span.row = section.row;
+  if (section.inner) span.inner = true;
+  return span;
+}
+
+/** A rendered section as the panel groups threads by it: also its table's source lines. */
+function entryOf(section: SourceBlock): SourceBlock {
+  const span = spanOf(section);
+  if (section.table) span.table = { start: section.table.start, end: section.table.end };
+  return span;
+}
+
+type Shape = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
+
+function sameSection(a: Shape, b: Shape): boolean {
+  return a.start === b.start && a.end === b.end && Boolean(a.row) === Boolean(b.row) && Boolean(a.inner) === Boolean(b.inner);
+}
+
+function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
+  return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
+    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+}
+
+/** The rendered element of a section (a row, or rows and tables inside a block, by their first row). */
+function sectionSelector(section: Shape): string {
+  return section.row || section.inner
+    ? `[${SOURCE_ROW_ATTRIBUTE}="${section.start}"]`
+    : `[${SOURCE_START_ATTRIBUTE}="${section.start}"][${SOURCE_END_ATTRIBUTE}="${section.end}"]`;
+}
+
 function sameLayout(a: readonly MeasuredBlock[], b: readonly MeasuredBlock[]): boolean {
-  return a.length === b.length && a.every((block, index) => {
+  return a.length === b.length && a.every((entry, index) => {
     const other = b[index];
-    return block.key === other.key && block.kind === other.kind
-      && Math.abs(block.top - other.top) < 0.5 && Math.abs(block.height - other.height) < 0.5;
+    return entry.key === other.key && entry.kind === other.kind && entry.row === other.row && entry.inner === other.inner
+      && entry.parent === other.parent && entry.table?.start === other.table?.start && entry.table?.end === other.table?.end
+      && Math.abs(entry.top - other.top) < 0.5 && Math.abs(entry.height - other.height) < 0.5;
   });
+}
+
+/** Lines `start`..`end` exactly, or null when the document has no such lines. */
+function exactText(lines: readonly string[], start: number, end: number): string | null {
+  if (start < 1 || end < start || end > lines.length) return null;
+  return lines.slice(start - 1, end).join("\n");
 }
 
 export type FileCommentMarksProps = {
@@ -87,6 +191,10 @@ export function FileCommentMarks({
   const contentRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<readonly MeasuredBlock[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
+  const [hoveredRow, setHoveredRow] = useState<string | null>(null);
+  const [hoveredTable, setHoveredTable] = useState<string | null>(null);
+  // A margin control's drawn height (0 until one is drawn, and without layout).
+  const [controlHeight, setControlHeight] = useState(0);
   const lines = useMemo(() => sourceLines(contents), [contents]);
 
   const measure = useCallback(() => {
@@ -98,7 +206,48 @@ export function FileCommentMarks({
       const span = readSourceBlock(element);
       if (!span) continue;
       const rect = element.getBoundingClientRect();
-      next.push({ ...span, key: blockKey(span), top: rect.top - origin.top, height: rect.height });
+      const key = blockKey(span);
+      const own: MeasuredBlock = { ...span, key, top: rect.top - origin.top, height: rect.height };
+      next.push(own);
+      // Its tables' rows, each one line inside it, table by table.
+      const tables = new Map<Element | null, MeasuredBlock[]>();
+      const seen = new Set<number>();
+      for (const row of element.querySelectorAll(SOURCE_ROW_SELECTOR)) {
+        const line = readSourceRow(row);
+        if (line === null || line < span.start || line > span.end || seen.has(line)) continue;
+        seen.add(line);
+        const table = row.closest("table");
+        const rows = tables.get(table) ?? [];
+        if (!tables.has(table)) tables.set(table, rows);
+        const box = row.getBoundingClientRect();
+        rows.push({
+          start: line, end: line, kind: "table", row: row.closest("thead") ? "header" : "body",
+          key: `${key}/${line}`, top: box.top - origin.top, height: box.height, parent: key,
+        });
+      }
+      for (const [table, rows] of tables) {
+        const first = rows[0];
+        const last = rows[rows.length - 1];
+        // The table's own source lines (its delimiter too), else its rows'.
+        const read = readTableSpan(table);
+        const tableSpan = read && read.start <= first.start && read.end >= last.end && read.start >= span.start && read.end <= span.end
+          ? read
+          : { start: first.start, end: last.end };
+        for (const row of rows) row.table = tableSpan;
+        next.push(...rows);
+        if (span.kind === "table") {
+          // A table standing alone is that section itself.
+          own.table = tableSpan;
+          continue;
+        }
+        const box = table?.getBoundingClientRect();
+        const top = box && box.height > 0 ? box.top - origin.top : first.top;
+        const height = box && box.height > 0 ? box.height : last.top + last.height - first.top;
+        next.push({
+          start: tableSpan.start, end: tableSpan.end, kind: "table", inner: true, table: tableSpan,
+          key: `${key}/table${tableSpan.start}`, top, height, parent: key,
+        });
+      }
     }
     setLayout((previous) => (sameLayout(previous, next) ? previous : next));
   }, []);
@@ -115,82 +264,339 @@ export function FileCommentMarks({
     return () => observer.disconnect();
   }, [measure]);
 
-  // A comment belongs to the section its text is in now.
+  // Controls never overlap: the margin learns a control's height once one is drawn.
+  useLayoutEffect(() => {
+    const sample = contentRef.current?.querySelector(".lens-file-comments-gutter > button");
+    const height = sample ? sample.getBoundingClientRect().height : 0;
+    if (Math.abs(height - controlHeight) > 0.5) setControlHeight(height);
+  });
+
+  // A comment belongs to the section its text is in now (a table row when it
+  // starts on one, a table inside a quote for a range from its header row).
   const byBlock = useMemo(() => {
     const groups = new Map<string, FileCommentMark[]>();
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location || location.path !== path) continue;
-      const home = blockForLine(layout, location.startLine);
+      const home = threadHome(layout, location);
       if (!home) continue;
       groups.set(home.key, [...(groups.get(home.key) ?? []), mark]);
     }
     return groups;
   }, [layout, marks, path]);
 
-  const blocks = useMemo<SourceBlock[]>(
-    () => layout.map(({ start, end, kind }) => ({ start, end, kind })),
+  const blocks = useMemo<SourceBlock[]>(() => layout.map(entryOf), [layout]);
+
+  const rowAt = useCallback(
+    (line: number) => layout.find((entry) => entry.row && entry.start === line) ?? null,
     [layout],
   );
 
-  // After the text changed, keep the open panel on the same block: follow
-  // its thread, else the section with the same lines' text.
+  /** Rows `first`..`last` of one table, when both are rows of the same table. */
+  const rowsBetween = useCallback((first: number, last: number): MeasuredBlock[] | null => {
+    const from = rowAt(Math.min(first, last));
+    const to = rowAt(Math.max(first, last));
+    if (!from || !to || from.parent !== to.parent || from.table?.start !== to.table?.start) return null;
+    return layout.filter((entry) => entry.row && entry.parent === from.parent && entry.table?.start === from.table?.start
+      && entry.start >= from.start && entry.start <= to.start);
+  }, [layout, rowAt]);
+
+  /** A row's table as a section: the table inside a quote or a list, else the section it is. */
+  const tableOf = useCallback((row: MeasuredBlock): MeasuredBlock | null => (
+    layout.find((entry) => entry.inner && entry.parent === row.parent && entry.table?.start === row.table?.start)
+      ?? layout.find((entry) => entry.key === row.parent) ?? null
+  ), [layout]);
+
+  /** Where comments on these rows show: one row, the rows, or (from a header row) their table. */
+  const sectionForRows = useCallback((rows: readonly MeasuredBlock[]): SourceBlock | null => {
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (!first || !last) return null;
+    if (first === last) return spanOf(first);
+    if (first.row === "header") {
+      const table = tableOf(first);
+      return table ? spanOf(table) : null;
+    }
+    return { start: first.start, end: last.end, kind: "table", row: "body" };
+  }, [tableOf]);
+
+  // --- Choices: a placement's identity and its proof -----------------------
+
+  // This reader's picks for this visit of the file. Its host's focus carries
+  // them (above the view switch), so a margin mounted again takes them back
+  // from there; before any pick they are this margin's own.
+  const own = useRef<{ path: string; store: ChoiceStore } | null>(null);
+  const carried = focus?.kind === "place" && focus.path === path ? focus.choices : undefined;
+  if (!own.current || own.current.path !== path || (carried && own.current.store !== carried)) {
+    own.current = { path, store: carried ?? newChoiceStore() };
+  }
+  const store = own.current.store;
+
+  /** The section a whole-section choice is, now. */
+  const sectionAt = useCallback((choice: Pick<Choice, "stored" | "inner" | "start" | "end">) => layout.find((entry) => (
+    !entry.row && entry.start === choice.start && entry.end === choice.end
+      && (choice.inner ? entry.inner === true : !entry.inner && entry.kind === choice.stored)
+  )) ?? null, [layout]);
+
+  /**
+   * The rendered structure that makes these lines this kind of choice: a
+   * complete run of rows of one actual table (its source lines), the same
+   * kind of section, or a section of the stored kind holding the words.
+   */
+  const structureAt = useCallback((choice: Choice, start: number, end: number): { table?: Span } | null => {
+    if (choice.kind === "rows") {
+      const rows = rowsBetween(start, end);
+      const table = rows?.[0]?.table;
+      return rows && rows[0].start === start && rows[rows.length - 1].end === end && table ? { table } : null;
+    }
+    if (choice.kind === "section") return sectionAt({ ...choice, start, end }) ? {} : null;
+    const holder = layout.find((entry) => !entry.parent && entry.kind === choice.stored && entry.start <= start && entry.end >= end);
+    return holder ? {} : null;
+  }, [layout, rowsBetween, sectionAt]);
+
+  /**
+   * Carry every choice by proof only: the unchanged lines around an edit
+   * put its lines somewhere, and its full text is there. Anything less loses
+   * it for good (no search for its text, no guess between twins); a lost
+   * choice comes back only through a new pick. Its rendered structure is
+   * judged on a measured document: while that is missing (a fence around a
+   * table) it is not proved, and proved again once that same place is rows.
+   */
+  const prove = useCallback(() => {
+    const before = store.provedOn;
+    const map = before && before !== lines ? lineMap(before, lines) : null;
+    store.provedOn = lines;
+    for (const choice of store.choices.values()) {
+      if (choice.lost) continue;
+      let start = choice.start;
+      let end = choice.end;
+      if (map) {
+        const from = map(choice.start);
+        const to = map(choice.end);
+        if (from === null || to === null || to - from !== choice.end - choice.start) {
+          Object.assign(choice, { proved: false, lost: true });
+          continue;
+        }
+        start = from;
+        end = to;
+      }
+      if (exactText(lines, start, end) !== choice.evidence) {
+        Object.assign(choice, { proved: false, lost: true });
+        continue;
+      }
+      choice.start = start;
+      choice.end = end;
+      if (!layout.length) continue;
+      const structure = structureAt(choice, start, end);
+      choice.proved = structure !== null;
+      if (structure?.table) choice.table = structure.table;
+    }
+  }, [layout.length, lines, store, structureAt]);
+
+  /**
+   * The identity of what a person picks now (only ever called for a click
+   * or a selection): the same placement already held (same kind, lines,
+   * full text and words); else the one lost pick of that very text, brought
+   * back by this explicit pick (several: none); else a new one. Never two
+   * old picks for one place.
+   */
+  const pickChoice = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
+    const lost: Choice[] = [];
+    for (const choice of store.choices.values()) {
+      if (choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
+        || choice.evidence !== picked.evidence || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
+      if (choice.lost) {
+        lost.push(choice);
+        continue;
+      }
+      if (choice.start === picked.start && choice.end === picked.end) return Object.assign(choice, picked, { proved: true });
+    }
+    if (lost.length === 1) return Object.assign(lost[0], picked, { proved: true, lost: false });
+    return keepChoice(store, { ...picked, proved: true });
+  }, [store]);
+
+  /** The exact lines of rows: their full saved text, or no anchor when it cannot be stored whole. */
+  const rowsPlacement = useCallback(
+    (start: number, end: number) => exactLinesPlacement(lines, { start, end, kind: "table" }),
+    [lines],
+  );
+
+  /** The panel on a choice: where it shows now and what a new thread there is placed on. */
+  const focusFor = useCallback((choice: Choice, threadAlias?: string): PlaceFocus | null => {
+    const mark = { provedOn: contents, id: choice.id, proved: choice.proved };
+    if (choice.kind === "rows") {
+      const rows = rowsBetween(choice.start, choice.end);
+      const shown = rows && (choice.quote ? spanOf(rows[0]) : sectionForRows(rows));
+      if (!shown) return null;
+      const placement = { ...rowsPlacement(choice.start, choice.end), ...(choice.quote ? { quote: choice.quote } : {}) };
+      return {
+        kind: "place", path, block: shown, blocks, placement, exact: true, rendered: true, choice: mark, choices: store, threadAlias,
+      };
+    }
+    if (choice.kind === "section") {
+      const section = sectionAt(choice);
+      if (!section) return null;
+      return {
+        kind: "place", path, block: spanOf(section), blocks, placement: blockPlacement(lines, section),
+        choice: mark, choices: store, threadAlias,
+      };
+    }
+    const holder = blockForLine(layout.filter((entry) => !entry.parent), choice.start);
+    if (!holder) return null;
+    const placement: CommentFilePlacement = {
+      startLine: choice.start, endLine: choice.end, block: choice.stored, anchor: choice.anchor ?? choice.evidence,
+      ...(choice.quote ? { quote: choice.quote } : {}),
+    };
+    return { kind: "place", path, block: spanOf(holder), blocks, placement, choice: mark, choices: store, threadAlias };
+  }, [blocks, contents, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows, store]);
+
+  /** What a section's own mark or add mark stands for, on its lines now. */
+  const sectionPick = useCallback((section: MeasuredBlock): Omit<Choice, "id" | "proved" | "lost"> => {
+    const evidence = exactText(lines, section.start, section.end) ?? "";
+    return section.row
+      ? {
+        kind: "rows", stored: "table", start: section.start, end: section.end, evidence,
+        ...(section.table ? { table: section.table } : {}),
+      }
+      : {
+        kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
+        start: section.start, end: section.end, evidence,
+      };
+  }, [lines]);
+
+  /** The person picked a section (its mark, its add mark, highlighted words in it). */
+  const pickSection = useCallback((section: MeasuredBlock): Choice => pickChoice(sectionPick(section)), [pickChoice, sectionPick]);
+
+  /**
+   * The display followed a thread to a section the person did not pick (a
+   * thread asked for by another view): a pick already held there, or a new
+   * one with nothing in it. Never a lost pick brought back, so no draft is
+   * ever authorized by following.
+   */
+  const followSection = useCallback((section: MeasuredBlock): Choice => {
+    const wanted = sectionPick(section);
+    for (const choice of store.choices.values()) {
+      if (!choice.lost && choice.kind === wanted.kind && choice.stored === wanted.stored
+        && Boolean(choice.inner) === Boolean(wanted.inner) && choice.evidence === wanted.evidence && !choice.quote
+        && choice.start === wanted.start && choice.end === wanted.end) return choice;
+    }
+    return keepChoice(store, { ...wanted, proved: true });
+  }, [sectionPick, store]);
+
+  // After the text changed, keep the open panel on the same thing: the thread
+  // it was opened on, else its choice where proof carries it (else kept as
+  // chosen, unproved, for the panel to ask again). The code view's exact
+  // lines are left as they are: no view switch turns them into something
+  // else, and none grants a placement it could not prove.
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
+    prove();
     const current = focusRef.current;
-    if (!current || current.path !== path || !layout.length) return;
+    if (!current || current.path !== path) return;
+    const locate = (alias: string) => marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
     if (current.kind === "thread") {
-      // Another view (the change log) asked for a thread: open its block.
-      const location = marks.find((mark) => mark.thread.alias === current.threadAlias)?.thread.location;
-      const home = location ? blockForLine(layout, location.startLine) : null;
+      if (!layout.length) return;
+      // Another view (the change log) asked for a thread: open its section.
+      const location = locate(current.threadAlias);
+      const home = location ? threadHome(layout, location) : null;
+      const next = home ? focusFor(followSection(home), current.threadAlias) : null;
+      if (next) onFocus(next);
+      return;
+    }
+    if (current.kind !== "place" || !current.choice) return;
+    const sameBlocks = current.blocks.length === blocks.length
+      && current.blocks.every((entry, index) => sameSection(entry, blocks[index]));
+    const thread = current.threadAlias && layout.length ? locate(current.threadAlias) : null;
+    const { exact: _exact, rendered: _rendered, choice: _choice, ...rest } = current;
+    if (thread) {
+      // Opened on a thread: the display follows the thread by its alias. A
+      // new draft in that panel keeps the panel's own pick, held or not by
+      // that pick's own proof: following never picks, proves or revives.
+      const home = threadHome(layout, thread);
       if (!home) return;
-      const span = { start: home.start, end: home.end, kind: home.kind };
+      const own = store.choices.get(current.choice.id);
+      const target = own?.proved ? focusFor(own, current.threadAlias) : null;
+      const proved = target !== null;
+      const shown = spanOf(home);
+      const placement = target ? target.placement : current.placement;
+      if (sameBlocks && sameSection(shown, current.block) && current.choice.proved === proved
+        && samePlacement(placement, current.placement) && current.choice.provedOn === contents) return;
       onFocus({
-        kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias: current.threadAlias,
+        ...current, block: shown, blocks, placement,
+        choice: { provedOn: contents, id: current.choice.id, proved }, choices: store,
       });
       return;
     }
-    if (current.kind !== "place") return;
-    const sameSpan = layout.find((block) => block.start === current.block.start && block.end === current.block.end);
-    const sameBlocks = current.blocks.length === blocks.length
-      && current.blocks.every((block, index) => block.start === blocks[index].start && block.end === blocks[index].end);
-    if (sameSpan && sameBlocks) return;
-    const thread = current.threadAlias
-      ? marks.find((mark) => mark.thread.alias === current.threadAlias)?.thread.location
-      : null;
-    const home = thread
-      ? blockForLine(layout, thread.startLine)
-      : layout.find((block) => blockPlacement(lines, block).anchor === current.placement.anchor) ?? sameSpan;
-    if (!home) return;
-    const placement = current.placement.quote ? current.placement : blockPlacement(lines, home);
-    // A rendered block's placement, no longer the code view's exact lines.
-    const { exact: _exact, ...rest } = current;
-    onFocus({ ...rest, block: { start: home.start, end: home.end, kind: home.kind }, blocks, placement });
-  }, [blocks, layout, lines, marks, onFocus, path]);
+    const choice = store.choices.get(current.choice.id);
+    // Not measured yet: a held choice waits for its document.
+    if (choice && !choice.lost && !layout.length) return;
+    const next = choice?.proved ? focusFor(choice) : null;
+    if (next) {
+      if (sameBlocks && sameSection(next.block, current.block) && current.choice.proved
+        && samePlacement(next.placement, current.placement) && current.choice.provedOn === contents) return;
+      onFocus({ ...rest, ...next, ...(current.intent ? { intent: current.intent } : {}) });
+      return;
+    }
+    // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
+    if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
+    onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
+  }, [blocks, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
 
-  const open = (block: MeasuredBlock, threadAlias?: string) => {
-    const span = { start: block.start, end: block.end, kind: block.kind };
-    onFocus({ kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias });
+  /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
+  const open = (section: MeasuredBlock, threadAlias?: string) => {
+    const next = focusFor(pickSection(section), threadAlias);
+    if (next) onFocus(next);
+  };
+
+  /** Comment on rows `first`..`last` of one table: their exact lines, as one choice. */
+  const openRows = (first: number, last: number) => {
+    const rows = rowsBetween(first, last);
+    if (!rows?.length) return;
+    if (rows.length === 1) {
+      open(rows[0]);
+      return;
+    }
+    const start = rows[0].start;
+    const end = rows[rows.length - 1].end;
+    const picked = pickChoice({
+      kind: "rows", stored: "table", start, end, evidence: exactText(lines, start, end) ?? "",
+      ...(rows[0].table ? { table: rows[0].table } : {}),
+    });
+    const next = focusFor(picked);
+    if (next) onFocus(next);
+  };
+
+  /** A row's mark or add mark: Shift extends the rows being commented on to it. */
+  const chooseSection = (section: MeasuredBlock, shift: boolean, threadAlias?: string) => {
+    const placed = focus?.kind === "place" && focus.path === path && (!focus.exact || focus.rendered) ? focus.placement : null;
+    const from = shift && section.row && placed && rowsBetween(placed.startLine, placed.endLine) ? placed : null;
+    if (from && rowsBetween(from.startLine, section.start)) {
+      openRows(Math.min(from.startLine, section.start), Math.max(from.endLine, section.end));
+      return;
+    }
+    open(section, threadAlias);
   };
 
   // Highlighted words stay highlighted: every open, located comment with a
   // quote, plus the words of a highlight being written. Painted with the
   // Custom Highlight API, so the document's elements never change.
-  const highlighted = useRef<{ range: Range; block: MeasuredBlock; alias: string }[]>([]);
+  const highlighted = useRef<{ range: Range; section: MeasuredBlock; alias: string }[]>([]);
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
-    const elementFor = (block: SourceBlock) =>
-      content.querySelector(`[${SOURCE_START_ATTRIBUTE}="${block.start}"][${SOURCE_END_ATTRIBUTE}="${block.end}"]`);
-    const found: { range: Range; block: MeasuredBlock; alias: string }[] = [];
+    const elementFor = (section: Shape) => {
+      const found = content.querySelector(sectionSelector(section));
+      return section.inner ? found?.closest("table") ?? null : found;
+    };
+    const found: { range: Range; section: MeasuredBlock; alias: string }[] = [];
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location?.quote || location.path !== path || location.state === "drifted" || mark.thread.state !== "open") continue;
-      const home = blockForLine(layout, location.startLine);
+      const home = threadHome(layout, location);
       const element = home ? elementFor(home) : null;
       const range = element ? findTextRange(element, location.quote) : null;
-      if (home && range) found.push({ range, block: home, alias: mark.thread.alias });
+      if (home && range) found.push({ range, section: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
     const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
@@ -211,10 +617,11 @@ export function FileCommentMarks({
       shown.current = null;
       return;
     }
-    const key = `${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
+    const kind = focus.block.row ? "row:" : focus.block.inner ? "table:" : "";
+    const key = `${kind}${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
     if (key === shown.current) return;
     shown.current = key;
-    const selector = `[${SOURCE_START_ATTRIBUTE}="${focus.block.start}"][${SOURCE_END_ATTRIBUTE}="${focus.block.end}"]`;
+    const selector = sectionSelector(focus.block);
     const timer = window.setTimeout(() => {
       contentRef.current?.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
     }, 80);
@@ -239,13 +646,50 @@ export function FileCommentMarks({
       setSelection(null);
       return;
     }
-    // Where the selection ends (its section when a range cannot be measured).
-    const rect = typeof range.getBoundingClientRect === "function"
-      ? range.getBoundingClientRect()
-      : start.getBoundingClientRect();
+    // Inside a table: words in one row are that row's; across rows of one
+    // table, the rows themselves.
+    const firstRow = rowElement(range.startContainer, start);
+    const lastRow = rowElement(range.endContainer, start);
+    const first = firstRow ? readSourceRow(firstRow) : null;
+    const last = lastRow ? readSourceRow(lastRow) : null;
+    let target: SourceBlock = span;
+    let rows: PendingSelection["rows"];
+    if (firstRow && lastRow && first !== null && last !== null) {
+      if (firstRow === lastRow) {
+        target = { start: first, end: first, kind: "table", row: firstRow.closest("thead") ? "header" : "body" };
+      } else if (firstRow.closest("table") === lastRow.closest("table")) {
+        rows = { first: Math.min(first, last), last: Math.max(first, last) };
+      }
+    }
+    // Where the selection ends (not the whole range, which may run through
+    // cells scrolled out of sight), kept inside the document's width.
     const origin = content.getBoundingClientRect();
-    setSelection({ block: span, text, top: rect.top - origin.top, left: rect.right - origin.left });
+    const ending = (() => {
+      if (typeof range.cloneRange === "function") {
+        const caret = range.cloneRange();
+        caret.collapse(false);
+        const rects = typeof caret.getClientRects === "function" ? caret.getClientRects() : null;
+        const found = rects && rects.length ? rects[rects.length - 1] : null;
+        if (found && (found.top || found.left || found.height)) return found;
+      }
+      return typeof range.getBoundingClientRect === "function"
+        ? range.getBoundingClientRect()
+        : (lastRow ?? start).getBoundingClientRect();
+    })();
+    const width = content.clientWidth || origin.width;
+    const left = Math.min(Math.max(ending.right - origin.left, 0), width);
+    const top = Math.max(ending.top - origin.top, 0);
+    setSelection({ block: target, text, top, left, ...(rows ? { rows } : {}) });
   }, []);
+  // The button sits to the left of where the selection ends: never past the
+  // document's left edge either, once its drawn width is known.
+  const selectRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const width = selectRef.current?.offsetWidth ?? 0;
+    if (selection && width > 0 && selection.left < width) {
+      setSelection((current) => (current === selection ? { ...current, left: width } : current));
+    }
+  }, [selection]);
   useEffect(() => {
     const collapse = () => {
       const selected = window.getSelection();
@@ -256,10 +700,31 @@ export function FileCommentMarks({
   }, []);
   const commentOnSelection = () => {
     if (!selection) return;
-    onFocus({
-      kind: "place", path, block: selection.block, blocks,
-      placement: selectionPlacement(lines, selection.block, selection.text),
-    });
+    if (selection.rows) {
+      openRows(selection.rows.first, selection.rows.last);
+    } else if (selection.block.row) {
+      // Words in one row: the row's exact line, with the words.
+      const row = rowAt(selection.block.start);
+      const quoted = selectionPlacement(lines, selection.block, selection.text).quote;
+      const picked = pickChoice({
+        kind: "rows", stored: "table", start: selection.block.start, end: selection.block.end,
+        evidence: exactText(lines, selection.block.start, selection.block.end) ?? "",
+        ...(quoted ? { quote: quoted } : {}), ...(row?.table ? { table: row.table } : {}),
+      });
+      const next = focusFor(picked);
+      if (next) onFocus(next);
+    } else {
+      const placement = selectionPlacement(lines, selection.block, selection.text);
+      const picked = placement.quote
+        ? pickChoice({
+          kind: "words", stored: placement.block, start: placement.startLine, end: placement.endLine,
+          evidence: exactText(lines, placement.startLine, placement.endLine) ?? "", anchor: placement.anchor,
+          quote: placement.quote,
+        })
+        : null;
+      const next = picked ? focusFor(picked) : null;
+      onFocus(next ?? { kind: "place", path, block: selection.block, blocks, placement });
+    }
     window.getSelection()?.removeAllRanges();
     setSelection(null);
   };
@@ -278,26 +743,96 @@ export function FileCommentMarks({
         return false;
       }
     });
-    if (hit) open(hit.block, hit.alias);
+    if (hit) open(hit.section, hit.alias);
   };
+
+  // The margin, in reading order: each section, then its tables' rows, each
+  // table's own marks after its rows at its bottom edge (a quarter above it),
+  // any section whose first line is a row last, at its bottom edge too. A
+  // control that would overlap the one above it moves down just clear of it.
+  const items = useMemo<GutterItem[]>(() => {
+    const inside = new Map<string, MeasuredBlock[]>();
+    for (const entry of layout) {
+      if (entry.parent) inside.set(entry.parent, [...(inside.get(entry.parent) ?? []), entry]);
+    }
+    const edgeOf = (section: MeasuredBlock) => section.top + section.height - controlHeight / 4;
+    const out: GutterItem[] = [];
+    for (const entry of layout) {
+      if (entry.parent) continue;
+      const parts = inside.get(entry.key) ?? [];
+      const atEnd = parts.some((part) => part.row && part.start === entry.start);
+      if (!atEnd) out.push({ section: entry, top: entry.top });
+      for (const part of parts) {
+        out.push(part.inner ? { section: part, top: edgeOf(part), edge: "end" } : { section: part, top: part.top });
+      }
+      if (atEnd) out.push({ section: entry, top: edgeOf(entry), edge: "end" });
+    }
+    if (controlHeight > 0) {
+      let floor = -Infinity;
+      for (const item of [...out].sort((a, b) => a.top - b.top)) {
+        item.top = Math.max(item.top, floor);
+        floor = item.top + controlHeight + CONTROL_GAP;
+      }
+    }
+    return out;
+  }, [controlHeight, layout]);
 
   const track = (event: ReactPointerEvent<HTMLDivElement>) => {
     const content = contentRef.current;
     if (!content) return;
+    // On a margin control: keep what shows it.
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".lens-file-comments-gutter button")) return;
     const y = event.clientY - content.getBoundingClientRect().top;
-    const under = layout.find((block) => y >= block.top && y < block.top + Math.max(block.height, 1));
+    // A section reaches down to its own control at its bottom edge.
+    const reach = new Map(items.filter((item) => item.edge).map((item) => [item.section.key, item.top + controlHeight]));
+    const over = (section: MeasuredBlock) => y >= section.top
+      && y < Math.max(section.top + Math.max(section.height, 1), reach.get(section.key) ?? -Infinity);
+    const under = layout.find((entry) => !entry.parent && over(entry));
+    const row = under ? layout.find((entry) => entry.parent === under.key && entry.row && over(entry)) : undefined;
+    const table = under ? layout.find((entry) => entry.parent === under.key && entry.inner && over(entry)) : undefined;
     setHovered(under?.key ?? null);
+    setHoveredRow(row?.key ?? null);
+    setHoveredTable(table?.key ?? null);
   };
 
-  const active = focus?.kind === "place" && focus.path === path
-    ? layout.find((block) => block.start === focus.block.start && block.end === focus.block.end) ?? null
-    : null;
+  const placed = focus?.kind === "place" && focus.path === path ? focus : null;
+  // The section the panel is open on (its marks show as active).
+  const active = placed ? layout.find((entry) => sameSection(entry, placed.block)) ?? null : null;
+  // What is highlighted: the open thread's lines, else the lines being
+  // commented on, as rows when they are rows (not all of their table), else
+  // the section the panel is open on.
+  const wash = ((): { top: number; height: number } | null => {
+    if (!placed) return null;
+    const location = placed.threadAlias
+      ? marks.find((mark) => mark.thread.alias === placed.threadAlias)?.thread.location
+      : null;
+    const chosen = location && location.path === path ? location : placed.placement;
+    const first = chosen.block === "table" ? rowAt(chosen.startLine) : null;
+    if (first) {
+      const rows = layout.filter((entry) => entry.row && entry.parent === first.parent && entry.table?.start === first.table?.start
+        && entry.start >= first.start && entry.start <= chosen.endLine);
+      const table = tableOf(first);
+      const last = rows[rows.length - 1] ?? first;
+      if (table && chosen.startLine === table.start && chosen.endLine >= table.end) {
+        return { top: table.top, height: table.height };
+      }
+      return { top: first.top, height: last.top + last.height - first.top };
+    }
+    return active ? { top: active.top, height: active.height } : null;
+  })();
+
+  const selectedLabel = selection?.rows ? "Comment on the selected rows" : "Comment on the selected words";
 
   return (
     <div
       className={["lens-file-comments-scroll", scrollClassName].filter(Boolean).join(" ")}
       onPointerMove={track}
-      onPointerLeave={() => setHovered(null)}
+      onPointerLeave={() => {
+        setHovered(null);
+        setHoveredRow(null);
+        setHoveredTable(null);
+      }}
       onPointerUp={() => window.setTimeout(readSelection, 0)}
       onKeyUp={(event) => {
         if (event.shiftKey) readSelection();
@@ -308,12 +843,13 @@ export function FileCommentMarks({
         {children}
         {selection && !readOnly ? (
           <button
+            ref={selectRef}
             type="button"
             className="lens-file-comment-select"
             data-placement={selection.top > 40 ? "above" : "below"}
             style={{ top: selection.top, left: selection.left } as CSSProperties}
-            aria-label="Comment on the selected words"
-            title="Comment on the selected words"
+            aria-label={selectedLabel}
+            title={selectedLabel}
             // Keep the selection while the button is pressed.
             onPointerDown={(event) => event.preventDefault()}
             onMouseDown={(event) => event.preventDefault()}
@@ -326,41 +862,50 @@ export function FileCommentMarks({
             <span>Comment</span>
           </button>
         ) : null}
-        {active ? (
+        {wash ? (
           <div
             className="lens-file-comments-active"
             aria-hidden="true"
-            style={{ top: active.top, height: active.height } as CSSProperties}
+            style={{ top: wash.top, height: wash.height } as CSSProperties}
           />
         ) : null}
         <div className="lens-file-comments-gutter" role="group" aria-label="Comments in the margin">
-          {layout.map((block) => {
-            const threads = byBlock.get(block.key);
-            const style = { top: block.top } as CSSProperties;
+          {items.map(({ section, top, edge }) => {
+            const threads = byBlock.get(section.key);
+            const style = { top } as CSSProperties;
+            // Shift-click on a row would also extend the document's text selection.
+            const keepSelection = (event: ReactMouseEvent) => {
+              if (event.shiftKey && section.row) event.preventDefault();
+            };
             if (threads?.length) {
               return (
                 <BlockMark
-                  key={block.key}
-                  block={block}
+                  key={section.key}
+                  section={section}
                   threads={threads}
-                  active={active?.key === block.key}
+                  active={active?.key === section.key}
+                  edge={edge}
                   style={style}
-                  onOpen={() => open(block, firstOpen(threads))}
+                  onMouseDown={keepSelection}
+                  onOpen={(shift) => chooseSection(section, shift, firstOpen(threads))}
                 />
               );
             }
             if (readOnly) return null;
-            const label = `Comment on this ${blockName(block.kind)} (${lineLabel(block.start, block.end)})`;
+            const label = `Comment on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`;
+            const hover = section.row ? hoveredRow : section.inner ? hoveredTable : hovered;
             return (
               <button
-                key={block.key}
+                key={section.key}
                 type="button"
                 className="lens-file-comment-add"
-                data-visible={hovered === block.key || active?.key === block.key ? "true" : "false"}
+                data-visible={hover === section.key || active?.key === section.key ? "true" : "false"}
+                data-edge={edge}
                 style={style}
                 aria-label={label}
                 title={label}
-                onClick={() => open(block)}
+                onMouseDown={keepSelection}
+                onClick={(event) => chooseSection(section, event.shiftKey)}
               >
                 <MessageSquarePlus aria-hidden="true" />
               </button>
@@ -377,17 +922,23 @@ function firstOpen(threads: readonly FileCommentMark[]): string | undefined {
 }
 
 function BlockMark({
-  block,
+  section,
   threads,
   active,
+  edge,
   style,
+  onMouseDown,
   onOpen,
 }: {
-  block: MeasuredBlock;
+  section: MeasuredBlock;
   threads: readonly FileCommentMark[];
   active: boolean;
+  /** Drawn at the section's bottom edge (a table: its first line is a row with marks of its own). */
+  edge?: "end";
   style: CSSProperties;
-  onOpen: () => void;
+  onMouseDown: (event: ReactMouseEvent) => void;
+  /** `shift`: Shift was held (a click, or Enter or Space from the keyboard). */
+  onOpen: (shift: boolean) => void;
 }) {
   const openThreads = threads.filter((mark) => mark.thread.state === "open");
   const shown = openThreads.length ? openThreads : threads;
@@ -401,7 +952,7 @@ function BlockMark({
   const fromAgent = latest?.author.kind === "agent" || latest?.author.kind === "reply_door";
   const count = shown.length;
   const label = [
-    `${count} ${count === 1 ? "comment" : "comments"} on this ${blockName(block.kind)} (${lineLabel(block.start, block.end)})`,
+    `${count} ${count === 1 ? "comment" : "comments"} on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`,
   ];
   if (!openThreads.length) label.push("resolved");
   if (drift === "drifted") label.push("its text changed or is gone");
@@ -421,7 +972,9 @@ function BlockMark({
       style={style}
       aria-label={label.join(", ")}
       title={latest ? `${latest.author.label || "Agent"}: ${latest.body}` : label.join(", ")}
-      onClick={onOpen}
+      data-edge={edge}
+      onMouseDown={onMouseDown}
+      onClick={(event) => onOpen(event.shiftKey)}
     >
       {fromAgent && latest && !drift ? <CommentAuthorAvatar author={latest.author} /> : <Icon aria-hidden="true" />}
       <span className="lens-file-comment-count">{count}</span>

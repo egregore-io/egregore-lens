@@ -279,6 +279,53 @@ def test_a_rewrite_that_keeps_most_words_is_found_and_linked_as_edited(doc):
     assert (anchor.start_line, anchor.state, anchor.change_ref) == (3, "edited", change.ref)
 
 
+ROWS_DOC = """# Release plan
+
+| Step | Owner |
+| ---- | ----- |
+| Build the installer | Ada Lovelace |
+| Run the smoke tests | Grace Hopper |
+| Publish release notes | Linus Torvalds |
+"""
+BUILD_ROW = "| Build the installer | Ada Lovelace |"
+SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
+NOTES_ROW = "| Publish release notes | Linus Torvalds |"
+
+
+def test_a_table_row_comment_is_a_file_comment_on_its_line_and_follows_its_row(doc):
+    """A Markdown table row is one source line, so the reader's row comment
+    is the ordinary ``file`` subject on that line (block ``table``, the row's
+    source as anchor): the existing anchors move it with its row, mark it
+    edited with its row and drifted when the row is gone; the whole-table
+    comment beside it is relocated as before."""
+    write(doc, ROWS_DOC, 4_000_000_000)
+    build = open_file_thread(file_subject(doc, 5, 5, BUILD_ROW, "table"))
+    smoke = open_file_thread(file_subject(doc, 6, 6, SMOKE_ROW, "table"))
+    notes = open_file_thread(file_subject(doc, 7, 7, NOTES_ROW, "table"))
+    header = open_file_thread(file_subject(doc, 3, 3, "| Step | Owner |", "table"))
+    assert observe(doc).changed is False
+
+    # A row added above the first body row, one row's text edited, the last row deleted.
+    changed = (ROWS_DOC.replace(BUILD_ROW, "| Plan the release | Margaret Hamilton |\n" + BUILD_ROW)
+               .replace("Grace Hopper", "Grace B. Hopper")
+               .replace(NOTES_ROW + "\n", ""))
+    write(doc, changed, 5_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+
+    moved = anchor_of(doc, build.id)
+    assert (moved.start_line, moved.end_line, moved.state, moved.change_ref) == (6, 6, "placed", None)
+    edited = anchor_of(doc, smoke.id)
+    assert (edited.start_line, edited.end_line, edited.state, edited.change_ref) == (7, 7, "edited", change.ref)
+    gone = anchor_of(doc, notes.id)
+    assert (gone.state, gone.change_ref) == ("drifted", change.ref)
+    assert (anchor_of(doc, header.id).start_line, anchor_of(doc, header.id).state) == (3, "placed")
+    # Never dropped, and the captured placement is unchanged: one line, block table, the row's text.
+    (kept,) = [t for t in list_file_threads(doc) if t.id == notes.id]
+    assert (kept.subject["startLine"], kept.subject["endLine"], kept.subject["block"], kept.subject["anchor"]) == (
+        7, 7, "table", NOTES_ROW)
+
+
 def test_file_comment_envelope_names_the_file_lines_and_quote(doc, store):
     from lens.domains.comments.delivery import _parse_reply, comment_entry_admit_impl
     from lens.schemas import CommentEntryAdmitArgs

@@ -216,5 +216,6 @@ export function syncedCodeLineFocus({
     && next.placement.anchor === focus.placement.anchor
     && next.blocks.length === focus.blocks.length
     && next.blocks.every((block, index) => block.start === focus.blocks[index]!.start && block.end === focus.blocks[index]!.end);
-  return same ? null : next;
+  // The reader's picks of this visit go along (the rendered view takes them back).
+  return same ? null : focus.choices ? { ...next, choices: focus.choices } : next;
 }

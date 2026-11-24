@@ -34,7 +34,7 @@ type OutlineContext = {
   projectColors: ReadonlyMap<string, string | null>;
   selectedId: string | null;
   onToggle: (key: string) => void;
-  onMove: (id: string, status: ActionStatus | null, intent: BoardIntent) => void;
+  onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void;
   onSelect: (id: string) => void;
 };
 
@@ -128,9 +128,11 @@ export function ActionBoardProjectsView({
   // here (only while the row's intent is current), never swallowed.
   const [moveError, setMoveError] = useState<string | null>(null);
   const move = useCallback(
-    (id: string, status: ActionStatus | null, intent: BoardIntent) => {
+    (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => {
       setMoveError(null);
-      const pending = status === null
+      const pending = status instanceof BoardGestureRefused
+        ? Promise.reject(status)
+        : status === null
         ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
         : Promise.resolve(onMove(id, status, intent));
       reportBoardGesture(intent, pending, setMoveError, backendRefusalText);

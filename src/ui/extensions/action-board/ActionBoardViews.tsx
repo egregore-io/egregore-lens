@@ -104,15 +104,40 @@ function boardAttempt(setError: (message: string | null) => void) {
   };
 }
 
+/**
+ * Where a row's SEMANTIC gesture goes, resolved at the click (the dispatch)
+ * from the board's columns as they are NOW, never from the render (board
+ * successor 6, Bob 2026-11-24): Mark done goes to the done-kind column, Reopen
+ * to the fallback column, each as it is now. A gesture whose meaning changed
+ * since the row was drawn (its column became done-kind, or stopped being so)
+ * is refused with its reason. `null`: no done-kind column (refused).
+ * Explicit destinations (a drag, a status menu) are the person's own choice
+ * of column and are not resolved here.
+ */
+export function semanticDestination(item: ActionItem, shownDone: boolean): ActionStatus | null | BoardGestureRefused {
+  const scope = item.egregoreProjectId || "";
+  if (isDone(item) !== shownDone) {
+    return new BoardGestureRefused(
+      shownDone
+        ? "This task is no longer in a done column of its board: nothing was changed."
+        : "This task is already in a done column of its board: nothing was changed.",
+      false,
+    );
+  }
+  return shownDone ? columnsFor(scope).fallback_id : doneColumnOf(scope);
+}
+
 /** A move a row offers, or why there is none ("done" is the scope's done kind; none: refused). */
 function moveOrRefuse(
   attempt: ReturnType<typeof boardAttempt>,
   onMove: (id: string, status: ActionStatus, intent: BoardIntent) => void | Promise<void>,
 ) {
-  return (id: string, status: ActionStatus | null, intent: BoardIntent) =>
-    attempt(intent, status === null
-      ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
-      : onMove(id, status, intent));
+  return (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) =>
+    attempt(intent, status instanceof BoardGestureRefused
+      ? Promise.reject(status)
+      : status === null
+        ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
+        : onMove(id, status, intent));
 }
 
 // Linear-style triage list: grouped by STATUS (workflow position), one line
@@ -230,7 +255,7 @@ export function TriageRow({
   compact?: boolean;
   item: ActionItem;
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
-  onMove: (id: string, status: ActionStatus | null, intent: BoardIntent) => void | Promise<void>;
+  onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
   projectColor: string | null;
   selected: boolean;
@@ -241,10 +266,10 @@ export function TriageRow({
   useActionColumnsRevision();
   // The intent of the row as DISPLAYED (its visit, scope and ticket).
   const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
-  // Its own board's columns: done is the board's done-KIND column (never the
-  // literal "done"; none: refused); reopening goes to where new tickets start.
+  // Its own board's columns, for the hover words only: where Reopen goes as
+  // drawn. The click resolves its destination again from the columns as
+  // they are then (semanticDestination), never from this render.
   const reopenTo = columnsFor(item.egregoreProjectId || "").fallback_id;
-  const doneTo = doneColumnOf(item.egregoreProjectId || "");
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
@@ -264,7 +289,7 @@ export function TriageRow({
         aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
-          void onMove(item.id, done ? reopenTo : doneTo, intent);
+          void onMove(item.id, semanticDestination(item, done), intent);
         }}
       >
         <StatusRing status={item.status} scope={item.egregoreProjectId} />

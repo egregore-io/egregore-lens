@@ -395,6 +395,23 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    Never a silent default. Send's accessible name ends "to <label>" when it
    will send. No targets: no picker, and the reason as a quiet line under
    the composer.
+   Several recipients (explicit only): the compact presentation's Change
+   recipient control shows who the comment goes to (avatars, the first name,
+   +N) and opens the same picker as a checklist of the project's linked
+   agents, the project manager first and marked; none ticked is Save only.
+   Choosing several is the only way to send to several: the default above is
+   unchanged. The whole audience is visible before sending (control, Send's
+   accessible name "to a and b"). If an explicitly chosen agent stops being a
+   target, the draft keeps its text and waits for a new choice: never the
+   default instead, never the rest of the choice. A choice belongs to its
+   draft and is cleared when that draft is saved (not when the save fails).
+   Several recipients are admitted in ONE `comments.entry_admit` (frozen),
+   then sent one by one in admission order; each recipient's outcome is its
+   own record (sent, refused, unknown) with its own Retry, which re-admits
+   the same frozen set (the store replays it) and sends to that recipient
+   only, with its original message and key. A refused store stops every
+   further dispatch. An admission that did not complete is said once, and
+   its Retry names and asks for the whole choice.
 3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
    SAME owner sends it (an operation chained like open plus first comment;
    the save's result does not wait for the send). A saved, unsent comment

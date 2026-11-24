@@ -327,6 +327,78 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
   }
   const checkbox = (group: HTMLElement, name: string) => within(group).getByRole("checkbox", { name }) as HTMLInputElement;
 
+  it("scratch: retries second recipient using the frozen complete admission", async () => {
+    const host = delivery({ targets:[TRISHA, BOB], projectManagerLinkId: TRISHA.linkId,
+      send: async(target) => target === BOB ? {status:"refused", reason:"fixture offline"} : {status:"accepted", providerId:"fake", messageId:"m1"} });
+    render(<Bridge>{compact(host)}</Bridge>);
+    const group = await openPicker();
+    fireEvent.click(checkbox(group, "bob"));
+    fireEvent.keyDown(group, {key:"Escape"});
+    await startThread("fixture", "Send to trisha and bob");
+    fireEvent.click(await screen.findByRole("button", {name:"Send TH-1#1 to bob again"}));
+    await waitFor(() => expect(wire("comments.entry_admit")).toHaveLength(2));
+    expect(wire("comments.entry_admit").map(x => (x.recipients as unknown[]).length)).toEqual([2,2]);
+  });
+
+  it("scratch: unlinking the explicitly picked target does not substitute the manager", async () => {
+    const host = delivery({ targets:[TRISHA, BOB], projectManagerLinkId: TRISHA.linkId });
+    const {rerender} = render(compact(host));
+    const group = await openPicker();
+    fireEvent.click(checkbox(group, "trisha"));
+    fireEvent.click(checkbox(group, "bob"));
+    fireEvent.keyDown(group, {key:"Escape"});
+    expect(await screen.findByRole("button", {name:"Send to bob"})).toBeTruthy();
+    const draft = screen.getByRole("textbox", {name:"Start a comment thread"});
+    fireEvent.change(draft, {target:{value:"fixture for bob"}});
+    rerender(compact({...host, targets:[TRISHA]}));
+    fireEvent.keyDown(draft, {key:"Enter",ctrlKey:true});
+    await flush(); await flush();
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual([]);
+  });
+
+  it("scratch: stops further recipients after a store refusal", async () => {
+    const host = delivery({targets:[TRISHA, BOB], projectManagerLinkId:TRISHA.linkId, send:async () => {
+      backend.comments.refuse("unknown comment schema"); return {status:"accepted",providerId:"fake",messageId:"m1"};
+    }});
+    render(<Bridge>{compact(host)}</Bridge>);
+    const group=await openPicker();
+    fireEvent.click(checkbox(group,"bob"));
+    fireEvent.keyDown(group,{key:"Escape"});
+    await startThread("fixture","Send to trisha and bob");
+    await waitFor(() => expect(wire("comments.receipt_record").length).toBeGreaterThan(0));
+    await flush(); await flush();
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["trisha"]);
+  });
+
+  it("scratch: a fresh thread does not inherit the previous draft override", async () => {
+    const host=delivery({targets:[TRISHA, BOB],projectManagerLinkId:TRISHA.linkId});
+    render(compact(host));
+    const group=await openPicker();
+    fireEvent.click(checkbox(group,"trisha")); fireEvent.click(checkbox(group,"bob"));
+    fireEvent.keyDown(group,{key:"Escape"});
+    await startThread("comment for bob","Send to bob");
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole("button",{name:"New comment thread"}));
+    expect(screen.getByRole("button",{name:/^Change recipient/}).getAttribute("aria-label")).toEqual("Change recipient: trisha");
+  });
+
+  it("scratch: full picker shows every recipient used for reply", async () => {
+    const thread=await openCommentThread({kind:"task", v:1,taskId:"a1"});
+    for (const target of [TRISHA,BOB]) {
+      await addCommentRecipient(thread.id,{project_id:"p1", kind:target.recipient.kind, source:target.recipient.source,target_id:target.recipient.targetId});
+    }
+    const host=delivery({targets:[TRISHA,BOB],projectManagerLinkId:TRISHA.linkId});
+    render(<CommentThreads subject={subject} delivery={host}/>);
+    const draft=await screen.findByRole("textbox",{name:"Comment on TH-1"});
+    fireEvent.change(draft,{target:{value:"fixture for selected"}});
+    // Two prior recipients: the C40 default is the project manager, and what the selector shows is what is sent.
+    expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send to" })).value).toBe(TRISHA.linkId);
+    await screen.findByRole("button", { name: /to trisha$/ });
+    fireEvent.keyDown(draft,{key:"Enter",ctrlKey:true});
+    await flush(); await flush();
+    expect(host.send.mock.calls.map(([target]) => target.label)).toEqual(["trisha"]);
+  });
+
   it("shows who it goes to (the project manager by default), listed first and marked", async () => {
     const host = delivery({ targets: [BOB, RAY, TRISHA], projectManagerLinkId: TRISHA.linkId });
     render(compact(host));

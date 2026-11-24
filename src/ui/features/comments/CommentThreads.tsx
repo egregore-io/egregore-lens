@@ -102,6 +102,9 @@ export type CommentThreadsProps = {
 // undefined while initial reads are pending, [] for Save only.
 type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 
+/** An explicitly chosen agent is no longer linked: the draft waits for a new choice. */
+const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
+
 /** "trisha", "trisha and ray", "trisha, ray and bob". */
 function namesOf(targets: readonly CommentDeliveryTarget[]): string {
   const names = targets.map((target) => target.label);
@@ -236,15 +239,25 @@ function CommentThreadsPanel({
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
-  // Who a draft goes to: the person's explicit choice (one or several, or
-  // none for Save only); else, on a thread, its current recipients when they
-  // are distinct linked agents; else the project manager, then the assignee;
-  // else Save only. Undefined while the defaults are still being read.
+  // Who a draft goes to (C40): the person's explicit choice (one, several, or
+  // none for Save only); else the thread's ONE current recipient; else the
+  // project manager, then the assignee; else Save only. Sending to several
+  // is only ever an explicit choice. Undefined while the defaults are being
+  // read, or while an explicit choice names an agent that is no longer
+  // linked (`staleChoice`): the draft waits for a new choice, never a
+  // substitute and never a subset.
+  const staleChoice = (key: string): boolean => {
+    const choice = choices[key];
+    return Boolean(choice?.length && !delivery?.loading
+      && choice.some((linkId) => !targets.some((target) => target.linkId === linkId)));
+  };
   const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
     const choice = choices[key];
-    if (choice && choice.length === 0) return [];
-    const picked = choice ? targets.filter((target) => choice.includes(target.linkId)) : [];
-    if (picked.length) return picked;
+    if (choice) {
+      if (choice.length === 0) return [];
+      const picked = targets.filter((target) => choice.includes(target.linkId));
+      return picked.length === choice.length ? picked : undefined;
+    }
     if (deliveryOn && (delivery.loading || (targets.length > 0 && entry?.recipientsLoaded === false))) {
       return undefined;
     }
@@ -252,12 +265,15 @@ function CommentThreadsPanel({
       const current = targets.filter((target) =>
         entry.recipients.some((recipient) => sameRecipient(target.recipient, recipient)),
       );
-      // The same agent linked twice (two gateways) is ambiguous: not guessed.
-      const distinct = new Set(current.map((target) => target.recipient.targetId)).size === current.length;
-      if (current.length && distinct) return current;
+      if (current.length === 1) return current;
     }
     const fallback = projectManager ?? assignee;
     return fallback ? [fallback] : [];
+  };
+  /** The checklist's ticks: the choice's agents still linked (a stale choice stays editable). */
+  const pickerValueFor = (key: string, chosen: ComposerTarget): readonly string[] | undefined => {
+    if (staleChoice(key)) return (choices[key] ?? []).filter((linkId) => targets.some((target) => target.linkId === linkId));
+    return chosen?.map((target) => target.linkId);
   };
   const picker = (key: string, chosen: ComposerTarget) => {
     if (!deliveryOn || (!targets.length && !delivery.loading)) return null;
@@ -291,7 +307,7 @@ function CommentThreadsPanel({
           <CommentTargetChecklist
             targets={targets}
             projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
-            value={chosen?.map((target) => target.linkId)}
+            value={pickerValueFor(key, chosen)}
             onChange={choose}
           />
         </PopoverContent>
@@ -346,6 +362,8 @@ function CommentThreadsPanel({
     );
     sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
+    // The choice belonged to that draft: the next one starts from the default again.
+    if (result.ok) setChoices((current) => (key in current ? withoutKey(current, key) : current));
     if (result.ok) acknowledge(key, result.entry, chosen.length > 0);
   };
 
@@ -363,6 +381,7 @@ function CommentThreadsPanel({
     if (result.ok) {
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
+      setChoices((current) => (newKey in current ? withoutKey(current, newKey) : current));
       acknowledge(threadKey, result.entry, newTarget.length > 0);
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
@@ -462,7 +481,7 @@ function CommentThreadsPanel({
           }}
           onSend={() => void sendTo(thread, target)}
           target={picker(key, target)}
-          note={deliveryNote}
+          note={staleChoice(key) ? CHOOSE_AGAIN : deliveryNote}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
@@ -566,7 +585,7 @@ function CommentThreadsPanel({
             }}
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
-            note={newThreadBlocked || deliveryNote}
+            note={newThreadBlocked || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))

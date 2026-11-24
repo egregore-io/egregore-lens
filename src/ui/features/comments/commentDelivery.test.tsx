@@ -337,7 +337,7 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     await startThread("fixture", "Send to trisha and bob");
     fireEvent.click(await screen.findByRole("button", {name:"Send TH-1#1 to bob again"}));
     await waitFor(() => expect(wire("comments.entry_admit")).toHaveLength(2));
-    expect(wire("comments.entry_admit").map(x => x.recipients.length)).toEqual([2,2]);
+    expect(wire("comments.entry_admit").map(x => (x.recipients as unknown[]).length)).toEqual([2,2]);
   });
 
   it("scratch: unlinking the explicitly picked target does not substitute the manager", async () => {

@@ -648,7 +648,12 @@ export function CommentDeliveryNote({
   }
   const retryButton = (request: CommentDeliveryRequest) => {
     if (!controls?.canAct) return false;
-    const name = `Send ${entry.alias} to ${request.kind === "target" ? request.target.label : request.displayLabel} again`;
+    const who = request.kind === "target"
+      ? request.target.label
+      : request.kind === "several"
+        ? request.targets.map((target) => target.label).join(", ")
+        : request.displayLabel;
+    const name = `Send ${entry.alias} to ${who} again`;
     return (
       <Button
         variant="ghost"

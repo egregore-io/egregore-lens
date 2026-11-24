@@ -88,7 +88,7 @@ import {
 } from "./projectDashboardTabs";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
-import { renderDecisionDiscuss } from "./DecisionDiscussSlot";
+import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { decisionsTabCount } from "./projectDecisions";
 import {
   useProjectOpenDecisions,
@@ -685,7 +685,11 @@ export function ProjectsDashboardSurface({
               <ProjectCommentThreads key={scope.projectId} rows={commentRows} unavailable={commentsUnavailable} onOpen={openActionBoardTab} />
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
-                <ProjectNeedsYouPanel decisions={openDecisions} discuss={renderDecisionDiscuss} />
+                <ProjectNeedsYouPanel
+                  decisions={openDecisions}
+                  discuss={renderDecisionDiscuss}
+                  useNoteSender={useDecisionCardSender}
+                />
               </div>
             ) : (
               <ProjectMetrics sessionCount={projectSessions?.length ?? null} />

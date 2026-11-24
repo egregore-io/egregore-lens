@@ -94,7 +94,7 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
   const original = await importOriginal<typeof import("@/ui/extensions/host")>();
-  const { CommentThreads, DecisionDiscussion, TaskDiscussionMark, TaskDiscussionSummaries } = original;
+  const { CommentThreads, DecisionDiscussion, TaskDiscussionMark, TaskDiscussionSummaries, useDecisionNoteSender } = original;
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -147,6 +147,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     DecisionDiscussion,
     TaskDiscussionMark,
     TaskDiscussionSummaries,
+    useDecisionNoteSender,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
       readJson: (_key: string, fallback: unknown) =>

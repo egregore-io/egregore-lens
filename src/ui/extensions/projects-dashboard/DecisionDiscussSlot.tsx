@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
-import { DecisionDiscussion, useProjectCommentDelivery } from "@/ui/extensions/host";
-import type { AdmittedDecision } from "./projectDecisions";
+import { useMemo, type ReactNode } from "react";
+import { DecisionDiscussion, useDecisionNoteSender, useProjectCommentDelivery } from "@/ui/extensions/host";
+import type { AdmittedDecision, UseDecisionNoteSender } from "./projectDecisions";
 
 /**
  * Discuss on one decision card: the core comment threads for the decision
@@ -23,3 +23,30 @@ function DecisionDiscussSlot({ decision }: { decision: AdmittedDecision }) {
 export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
   return <DecisionDiscussSlot decision={decision} />;
 }
+
+/**
+ * Where a decision card's notes and recorded answers go: the decision's own
+ * comment thread, delivered to its default recipient with the same admission
+ * and receipt rules as the Discuss panel. Until the thread and the delivery
+ * defaults have been read there is nobody to name, and a send writes nothing.
+ */
+export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
+  const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
+  const sender = useDecisionNoteSender({
+    decisionId: decision.id,
+    decisionRef: decision.ref,
+    projectId: decision.projectId,
+    delivery,
+  });
+  const { ready, recipientLabel, send } = sender;
+  return useMemo(
+    () => ({
+      recipientLabel: ready ? recipientLabel : null,
+      send: async (text: string) => {
+        const result = await send(text);
+        return result.ok ? { ok: true as const, threadRef: `${decision.ref}/${result.threadRef}` } : result;
+      },
+    }),
+    [decision.ref, ready, recipientLabel, send],
+  );
+};

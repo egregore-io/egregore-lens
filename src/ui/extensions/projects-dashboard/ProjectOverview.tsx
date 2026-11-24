@@ -41,7 +41,7 @@ import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
-import { renderDecisionDiscuss } from "./DecisionDiscussSlot";
+import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
@@ -538,7 +538,12 @@ function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecision
         adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         controls={control}
       >
-        <NeedsYouBody decisions={decisions} baseId={baseId} discuss={renderDecisionDiscuss} />
+        <NeedsYouBody
+          decisions={decisions}
+          baseId={baseId}
+          discuss={renderDecisionDiscuss}
+          useNoteSender={useDecisionCardSender}
+        />
       </OverviewWidgetFrame>
     </TooltipProvider>
   );

@@ -1,4 +1,5 @@
 import {
+  currentActionItemsVisit,
   getActiveProfile,
   getMessages,
   newSession,
@@ -55,7 +56,15 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
-  const profileId = await ensureActionBoardAssistantProfile();
+  // Fenced to the visit it started on (Bob 2026-11-24): after every await,
+  // nothing more (a profile write, a session, a message) is sent once Lens
+  // switched runtime. This is a fence, not end-to-end plan isolation.
+  const visit = currentActionItemsVisit();
+  const onVisit = () => {
+    if (currentActionItemsVisit() !== visit) throw new Error("Lens switched runtime during the capture; nothing more was sent.");
+  };
+  const profileId = await ensureActionBoardAssistantProfile(onVisit);
+  onVisit();
   const prompt = buildActionBoardAssistantPrompt({ filter, projects, text });
   let started: { task_id: string; session_id: string };
   try {
@@ -72,6 +81,7 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
+  onVisit();
   const completed = await waitForActionBoardAssistantResult(
     started.task_id,
     started.session_id,
@@ -173,8 +183,9 @@ async function sendActionBoardAssistantMessage(
   }
 }
 
-async function ensureActionBoardAssistantProfile() {
+async function ensureActionBoardAssistantProfile(onVisit: () => void = () => undefined) {
   const active = await getActiveProfile();
+  onVisit();
   const provider = active.bundle.provider;
   if (!provider) {
     throw new Error(

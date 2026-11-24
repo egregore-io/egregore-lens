@@ -117,6 +117,66 @@ describe("useFileEditing", () => {
     unsubscribe();
   });
 
+  it("says in a plain sentence that the chat's agent is not running and keeps the draft", async () => {
+    // The exact failure the owner hit: the Files pane is bound to a session
+    // whose file_manager state loads, but the session has no live agent.
+    const saveFile = vi.fn(async () => {
+      throw new Error(
+        "Error invoking remote method 'lens:invoke': Error: scaffolds.invoke_scaffold: no live agent for session '430733e419734156abab6d0e17c5e0b0'; send a message first",
+      );
+    });
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file,
+        saveFile,
+        sessionId: "430733e419734156abab6d0e17c5e0b0",
+      }),
+    );
+
+    act(() => result.current.begin());
+    act(() => result.current.setDraft("const value = 4;"));
+    act(() => result.current.requestSave());
+    await act(async () => {
+      await result.current.confirmSave();
+    });
+
+    await waitFor(() =>
+      expect(result.current.error).toBe(
+        "Could not save: this chat's agent is not running, so the edit was not written. Your text is still here.",
+      ),
+    );
+    expect(result.current.error).not.toMatch(/lens:invoke|invoke_scaffold|430733e4/);
+    expect(result.current.editing).toBe(true);
+    expect(result.current.dirty).toBe(true);
+    expect(result.current.draft).toBe("const value = 4;");
+  });
+
+  it("strips the bridge and wire prefixes from any other save failure", async () => {
+    const saveFile = vi.fn(async () => {
+      throw new Error(
+        "Error invoking remote method 'lens:invoke': Error: scaffolds.invoke_scaffold: File changed on disk since editing began",
+      );
+    });
+    const { result } = renderHook(() =>
+      useFileEditing({ canEdit: true, file, saveFile, sessionId: "session-1" }),
+    );
+
+    act(() => result.current.begin());
+    act(() => result.current.setDraft("const value = 5;"));
+    act(() => result.current.requestSave());
+    await act(async () => {
+      await result.current.confirmSave();
+    });
+
+    await waitFor(() =>
+      expect(result.current.error).toBe(
+        "Could not save file edit. File changed on disk since editing began",
+      ),
+    );
+    expect(result.current.draft).toBe("const value = 5;");
+  });
+
   it("keeps an unsaved draft when another file is selected and restores it on return", () => {
     const otherFile = { ...file, path: "/repo/other.ts", contents: "other" };
     const saveFile = vi.fn();

@@ -176,6 +176,7 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,
     listTaskSummaries: domain.listCommentTaskSummaries,
+    listDecisionSummaries: domain.listCommentDecisionSummaries,
     listEntries: domain.listCommentEntries,
     openThread: domain.openCommentThread,
     append: domain.appendComment,
@@ -561,6 +562,7 @@ export function createFakeActionItemsBackend() {
   const comments = createFakeCommentsStore({
     emitFrame,
     tasks: table,
+    decisions,
     now: () => {
       state.clock += 1000;
       return state.clock;

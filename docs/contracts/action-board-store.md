@@ -259,8 +259,9 @@ nothing enumerates other projects' columns for them.
     held or released at once (columns accept dragenter as well as
     dragover, and a dragleave whose pointer is still inside the column is
     a move within it);
-  - a strip being renamed opens in place the same way (the page's spare
-    width), so its field never lies over the next column;
+  - a strip being renamed, or showing its delete or change-kind panel,
+    opens in place the same way (the page's spare width), so its field
+    and panels fit it, never over the next column;
   - once a dropped card is in its column, that column's page is scrolled
     into view if the column is out of it (a filled column can fall to the
     next page at a narrow width).

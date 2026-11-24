@@ -172,7 +172,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 - 2026-11-24 — C37 board follow-up (live check of e13366d8).
   - **Only Done column.** Deleting it or changing its kind asks first (Mark
     done becomes unavailable); no replacement is chosen.
-  - **Rename.** A strip being renamed opens in place.
+  - **Opened strip.** A strip being renamed, or showing its delete or
+    change-kind panel, opens in place and fits it.
   - **Narrow drop.** The column a card was dropped into stays in view
     (Chromium check at 480 px).
   - **Send label.** The comment composer row wraps; Send keeps one line.

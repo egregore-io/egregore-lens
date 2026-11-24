@@ -56,6 +56,8 @@ async function harness(options: {
   gateway?: () => string;
   project?: () => string;
   membersRefused?: () => boolean;
+  holdThreads?: () => void | Promise<void>;
+  readMembers?: (args?: Record<string,unknown>) => Promise<unknown>;
   /** Runs before a channel's history is answered (to hold or refuse a read). */
   historyGate?: (name: string, gateway: string, expected: string | undefined) => Promise<void> | void;
 } = {}) {
@@ -78,13 +80,30 @@ async function harness(options: {
       case "members":
         if (options.membersRefused?.()) throw Error("roster unavailable");
         setTimeout(rosterServed, 0);
+        if(options.readMembers) return options.readMembers(args);
         return {
           members: [
-            { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", presence: "online" },
-            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", presence: "online" },
+            { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", kind: "agent", presence: "online" },
+            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", kind: "agent", presence: "online" },
           ],
         };
+      case "channel_roster": {
+        // The bound roster door reads the same members endpoint, only from
+        // the expected Gateway (the backend's captured client refuses any other).
+        if (options.membersRefused?.()) throw Error("roster unavailable");
+        if (options.readMembers) return options.readMembers(args);
+        if (args?.expectedGatewayUrl !== (options.gateway?.() ?? "http://gateway")) {
+          throw new Error("roster gateway no longer matches the captured gateway");
+        }
+        return {
+          members: [
+            { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", kind: "agent", presence: "online" },
+            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", kind: "agent", presence: "online" },
+          ],
+        };
+      }
       case "threads":
+        await options.holdThreads?.();
         return {
           threads: Object.keys(threads).map((name) => ({ name, members: ["Earl Tan", "trisha", "faye"], lastAt: AT })),
         };
@@ -197,6 +216,47 @@ describe("answering an agent's list item by item", () => {
     fireEvent.click(sendButton());
     expect(sent(invoke, "post")).toEqual([]);
     expect(answers()).toEqual([]);
+  });
+  it("successor: a held old refresh must not stamp the previous authority's members into a new epoch", async () => {
+    const refresh = vi.spyOn(NexusStore.prototype,"refresh");
+    refresh.mockClear();
+    const gate=deferred(), started=deferred();
+    let hold=false;
+    const {Surface,invoke}=await harness({holdThreads:()=>{if(hold) {started.resolve();return gate.promise;}}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    await itemButtons(await rowWith("Three options for the build:"));
+    const store=refresh.mock.contexts[0] as NexusStore;
+    hold=true;
+    const before=store.getSnapshot().sourceEpoch;
+    const pending=store.refresh(); await started.promise;
+    const priorMemberCalls=invoke.mock.calls.filter(([verb])=>verb==="members").length;
+    await act(async()=>{store.noteAuthorityChange();});
+    expect(store.getSnapshot().sourceEpoch).toBe(before!+1);
+    expect(store.getSnapshot().rosterEpoch).toBe(null);
+    await act(async()=>{gate.resolve();await pending;});
+    await waitFor(()=>expect(store.getSnapshot().loading).toBe(false));
+    expect(invoke.mock.calls.filter(([verb])=>verb==="members")).toHaveLength(priorMemberCalls);
+    const proof = store.getSnapshot().rosterEpoch;
+    if(proof!==null) { const row=await rowWith("Three options for the build:"); await itemButtons(row); }
+    expect(proof).toBe(null);
+  });
+  it("successor: same URL but new operator project already returned by status cannot send A1 while threads/members pending", async () => {
+    const refresh=vi.spyOn(NexusStore.prototype,"refresh");refresh.mockClear();
+    const gate=deferred(), started=deferred();
+    let project="first", hold=false;
+    const posts:{project:string;message:unknown}[]=[];
+    const {Surface}=await harness({project:()=>project, holdThreads:()=>{if(hold){started.resolve();return gate.promise;}},
+        post:async args=>{posts.push({project,message:args.message});return {ok:true}}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const [first]=await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);fireEvent.change(answerFor("1. Ship the fix now"),{target:{value:"first only"}});
+    const store=refresh.mock.contexts[0] as NexusStore;
+    hold=true;project="second";
+    const pending=store.refresh();await started.promise;
+    // Starting the threads read means status already returned "second".
+    fireEvent.click(sendButton());
+    await act(async()=>{gate.resolve();await pending;});
+    expect(posts).toHaveLength(0);
   });
   it("scratch: raw HTML in a GFM table belonging to an item invalidates that item's source", async () => {
     const {Surface} = await harness({threads:{Nexus:[entry("a","trisha",AT,
@@ -873,5 +933,24 @@ describe("answering an agent's list item by item", () => {
       expectedGatewayUrl: "http://A",
       message: `${HEADER}\n> 1. Ship the fix now\n\nfresh answer`,
     });
+  });
+
+  it("successor: a successful ambient B roster cannot qualify A's human history",async()=>{
+    let gateway="http://A";
+    const readStarted=deferred(), allowResolve=deferred(), captured=deferred(), deliver=deferred();
+    const {Surface,invoke}=await harness({gateway:()=>gateway,readMembers:async args=>{
+      readStarted.resolve();await allowResolve.promise;
+      const rosterSource=gateway;captured.resolve();await deliver.promise;
+      if(args?.expectedGatewayUrl && args.expectedGatewayUrl!==rosterSource) throw Error("wrong roster source");
+      return {members:[{name:"trisha",agentId:"a_trisha",sessionId:"s_trisha",agent:rosterSource==="http://A"?"human":"claude",kind:rosterSource==="http://A"?"human":"agent",presence:"online"}]};
+    }});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    await readStarted.promise;
+    gateway="http://B";allowResolve.resolve();await captured.promise;
+    gateway="http://A";await act(async()=>{deliver.resolve();});
+    const row=await rowWith("Three options for the build:");
+    await waitFor(()=>expect(invoke.mock.calls.some(([verb,args])=>verb==="thread_history"&&args?.expectedGatewayUrl==="http://A")).toBe(true));
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
+    expect(within(row).queryAllByRole("button",{name:/^Reply to item/})).toHaveLength(0);
   });
 });

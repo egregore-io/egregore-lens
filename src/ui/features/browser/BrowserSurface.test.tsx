@@ -555,6 +555,72 @@ describe("BrowserSurface", () => {
     },
   );
 
+  it("a followed redirect into another scope keeps the guest and its history, both ways; Back acts on it", async () => {
+    const tab = browserTabFromSource("http://127.0.0.1:18431/start");
+    expect(tab.contentType).toBe("live");
+    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
+    const webview = await screen.findByTestId("browser-webview") as HTMLElement & {
+      getTitle: () => string; getURL: () => string; goBack: () => void;
+    };
+    webview.goBack = vi.fn();
+    const follow = async (url: string) => {
+      webview.getURL = () => url;
+      webview.getTitle = () => "";
+      fireEvent(webview, new Event("did-navigate"));
+      view.rerender(<BrowserSurface contract={view.contract} />);
+      await act(async () => {});
+    };
+    await follow("http://board.localhost:18431/dest");
+    await follow("http://127.0.0.1:18431/start");
+    await follow("http://board.localhost:18431/dest");
+    expect(screen.getByTestId("browser-webview")).toBe(webview);
+    expect(webview.getAttribute("src")).toBe("http://127.0.0.1:18431/start");
+    // One binding, with the opening page's scope, never the destination's.
+    expect(window.lensElectron!.browserResolveGuest).toHaveBeenCalledTimes(1);
+    expect(window.lensElectron!.browserDisposeGuest).not.toHaveBeenCalled();
+    expect((window.lensElectron!.browserResolveGuest as ReturnType<typeof vi.fn>).mock.calls[0]![0].binding.guest).toMatchObject({
+      source: { url: "http://127.0.0.1:18431/start" }, allowlistScope: "browser:live",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    expect(webview.goBack).toHaveBeenCalledTimes(1);
+
+    // Reopening (a remount) opens the destination directly, in its own scope.
+    view.unmount();
+    render(<BrowserSurface contract={view.contract} />);
+    await screen.findByTestId("browser-webview");
+    expect((window.lensElectron!.browserResolveGuest as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].binding.guest).toMatchObject({
+      source: { url: "http://board.localhost:18431/dest" }, allowlistScope: "browser:url",
+    });
+  });
+
+  it("a typed same-site address owns its load: an aborted one is quiet, a failure keeps its reason and retries that address", async () => {
+    const tab = browserTabFromSource("https://example.com/");
+    const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
+    const webview = await screen.findByTestId("browser-webview") as HTMLElement & { loadURL: (url: string) => Promise<void> };
+    const rejection = (code: string, errno: number, url: string) =>
+      Object.assign(new Error(`${code} (${errno}) loading '${url}'`), { code, errno, url });
+    const type = (value: string) => {
+      const input = screen.getByRole("textbox", { name: "Web URL" });
+      fireEvent.change(input, { target: { value } });
+      fireEvent.submit(input.closest("form")!);
+      view.rerender(<BrowserSurface contract={view.contract} />);
+    };
+
+    webview.loadURL = vi.fn(() => Promise.reject(rejection("ERR_ABORTED", -3, "https://example.com/next")));
+    type("https://example.com/next");
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    webview.loadURL = vi.fn(() => Promise.reject(rejection("ERR_EMPTY_RESPONSE", -324, "https://example.com/fail")));
+    type("https://example.com/fail");
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toContain("ERR_EMPTY_RESPONSE");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => {});
+    expect(webview.loadURL).toHaveBeenLastCalledWith("https://example.com/fail");
+    expect(webview.loadURL).toHaveBeenCalledTimes(2);
+  });
+
   it("typing an address on the same site navigates the open webview; another site gets its own", async () => {
     const tab = browserTabFromSource("https://example.com/");
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
@@ -632,7 +698,9 @@ describe("BrowserSurface", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("ERR_CONNECTION_REFUSED");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(webview.reload).toHaveBeenCalledTimes(1);
+    // Retry loads the address that failed (not the last page that committed).
+    expect(webview.loadURL).toHaveBeenCalledWith("https://erp.localhost/");
+    expect(webview.reload).not.toHaveBeenCalled();
 
     // A new load starting clears it.
     act(() => {
@@ -645,7 +713,7 @@ describe("BrowserSurface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open over http" }));
     view.rerender(<BrowserSurface contract={view.contract} />);
     await waitFor(() => expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("http://erp.localhost/"));
-    expect(webview.loadURL).not.toHaveBeenCalled();
+    expect(webview.loadURL).toHaveBeenCalledTimes(1);
     expect(readBrowserSurfaceState(view.contract.instanceState).tabs.map(tabUrl)).toEqual(["http://erp.localhost/"]);
   });
 

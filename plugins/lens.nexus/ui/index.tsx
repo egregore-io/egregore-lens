@@ -247,9 +247,20 @@ const plugin: LensPlugin = {
       (target) => Boolean(target.agentName),
       function NexusAgentBriefLane({ target }) {
         if (!target.agentName) return null;
+        const member = ui.memberForAgent(target.agentName);
+        const authority =
+          member?.agentId && member.sessionId
+            ? { agentId: member.agentId, sessionId: member.sessionId }
+            : undefined;
+        const gatewayUrl = ui.store.getSnapshot().status?.gatewayUrl ?? undefined;
         return (
           <div className="nx-side" data-testid="nexus-agent-brief-surface">
-            <AgentBrief ui={ui} name={target.agentName} />
+            <AgentBrief
+              ui={ui}
+              name={target.agentName}
+              authority={authority}
+              gatewayUrl={gatewayUrl}
+            />
           </div>
         );
       },

@@ -513,6 +513,9 @@
   .lens-meter[data-warn="true"] > span {
     background: var(--lens-warning);
   }
+  .lens-meter[data-danger="true"] > span {
+    background: var(--lens-danger);
+  }
 
   /* --- Disclosure (base fold) --------------------------------------------- */
   .lens-disclosure > summary {

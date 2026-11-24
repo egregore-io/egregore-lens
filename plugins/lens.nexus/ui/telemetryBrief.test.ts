@@ -29,7 +29,7 @@ describe("telemetry brief projection", () => {
     expect(rows[0]?.meter).toEqual({ value: 25, max: 100, label: "Used context · native" });
     expect(rows[1]?.summary).toBe("120 tokens · session cumulative");
     expect(rows[2]?.summary).toContain("10.5% used");
-    expect(rows[2]?.meter).toEqual({ value: 10.5, max: 100, label: "Used allowance · day" });
+    expect(rows[2]?.meter).toEqual({ value: 10.5, max: 100, label: "Used allowance · five-hour" });
     expect(rows[2]?.details).toContainEqual({ label: "Account", value: "non-secret/account" });
     expect(rows[0]?.details).toContainEqual({ label: "Used", value: "250 tokens · estimated · native/context-estimator" });
   });

@@ -7,11 +7,17 @@
 // navigable.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusUi } from "../runtime";
+import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { harnessKind, isLivePresence, visibleMembers } from "../model";
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { AgentBrief } from "../agentBrief";
+
+type BriefTarget = {
+  name: string;
+  authority?: NexusSessionLaneAuthority;
+  gatewayUrl?: string;
+};
 
 export function makeNexusPane(ui: NexusUi) {
   return function NexusPane() {
@@ -21,7 +27,7 @@ export function makeNexusPane(ui: NexusUi) {
       () => ui.activeLane(),
       () => ui.activeLane(),
     );
-    const [brief, setBrief] = useState<string | null>(null);
+    const [brief, setBrief] = useState<BriefTarget | null>(null);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
@@ -36,7 +42,9 @@ export function makeNexusPane(ui: NexusUi) {
         <div className="nx-side" data-testid="nexus-pane">
           <AgentBrief
             ui={ui}
-            name={brief}
+            name={brief.name}
+            authority={brief.authority}
+            gatewayUrl={brief.gatewayUrl}
             backLabel="Members"
             onBack={() => setBrief(null)}
           />
@@ -98,6 +106,15 @@ export function makeNexusPane(ui: NexusUi) {
             );
             // TI-2: operator rows are NOT navigable; agent rows drill into
             // the brief IN PLACE (TI-3).
+            const openMemberBrief = () =>
+              setBrief({
+                name: member.name,
+                authority:
+                  member.agentId && member.sessionId
+                    ? { agentId: member.agentId, sessionId: member.sessionId }
+                    : undefined,
+                gatewayUrl: snapshot.status?.gatewayUrl ?? undefined,
+              });
             return isOperator ? (
               <div
                 key={member.agentId ?? member.sessionId}
@@ -111,9 +128,9 @@ export function makeNexusPane(ui: NexusUi) {
                 className="nx-member nx-member-link"
                 role="button"
                 tabIndex={0}
-                onClick={() => setBrief(member.name)}
+                onClick={openMemberBrief}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") setBrief(member.name);
+                  if (event.key === "Enter") openMemberBrief();
                 }}
               >
                 {row}

@@ -75,12 +75,16 @@ export type SessionBriefContract = {
     /** When the latest reply landed — the tray head's "40s ago" stamp. */
     latestAt?: number;
     latest: readonly SessionBriefArtifact[];
+    latestEmpty?: string;
+    earlierEmpty?: string;
     history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
     search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
   };
   tasks: {
     subagents: readonly SessionBriefTaskRow[];
     background: readonly SessionBriefTaskRow[];
+    /** True when the lane has no task feed, so empty renders as "Not reported.". */
+    unreported?: boolean;
   };
   members?: {
     rows: readonly SessionBriefMemberRow[];

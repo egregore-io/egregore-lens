@@ -3,6 +3,8 @@ import {
   countedActionItems,
   dispatchBoardGesture,
   doneColumnOf,
+  NO_DONE_COLUMN,
+  reportBoardGesture,
   isOpen,
   isDone,
   itemKind,
@@ -28,6 +30,9 @@ import type {
 } from "@/ui/extensions/host";
 import { actionDisplayTitle, statusLabel } from "./actionBoardModel";
 import { updateActionBoardItem, writeSelectedActionId } from "./actionBoardStore";
+
+/** A refusal in words: the store's own message. */
+const refusalWords = (error: unknown) => (error instanceof Error && error.message ? error.message : "The Action Board refused this.");
 
 const MAX_VISIBLE_ACTIONS = 8;
 
@@ -59,16 +64,27 @@ function ActionsWidget({
   // against the ticket's loaded board BEFORE anything happens; with no
   // done-kind column the check refuses (the row stays as it was). The write
   // goes through the one dispatch (board feature successor, Bob 2026-11-24).
+  // Why the last check was refused (no done-kind column, or the store's
+  // refusal), said in the widget, only while that check's intent is current.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const completeAction = (item: PersistedActionItem, intent: BoardIntent) => {
+    setRefusal(null);
     const doneTo = doneColumnOf(itemScope(item));
-    if (!doneTo) return;
+    if (!doneTo) {
+      setRefusal(NO_DONE_COLUMN);
+      return;
+    }
     const restore = () => setCompletedIds((current) => {
       const next = new Set(current);
       next.delete(item.id);
       return next;
     });
     setCompletedIds((current) => new Set(current).add(item.id));
-    dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo })).catch(restore);
+    // The store binds the write to the visit it is sent on (inside the
+    // dispatch: the check's own visit), so an A1 reply never caches into A2.
+    const pending = dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo }));
+    pending.catch(restore);
+    reportBoardGesture(intent, pending, setRefusal, refusalWords);
   };
   const openExtensionSurface = useOpenExtensionSurface();
   const navigation = useNavigation();
@@ -107,6 +123,7 @@ function ActionsWidget({
   );
   return (
     <TaskDiscussionSummaries tasks={open}>
+      {refusal ? <p className="lens-board-columns-error" role="alert">{refusal}</p> : null}
       <div className="lens-projects-list">
         {scope.kind === "project" ? open.map(actionRow) : groupActionsByProject(open, projects).map((group) => (
           <div key={group.id} className="lens-projects-action-group">
@@ -215,7 +232,8 @@ function groupActionsByProject(
 
 function stageTone(status: PersistedActionItem["status"], item: PersistedActionItem) {
   if (isDone(item)) return "plain";
-  if (item.metadata?.waiting_on === "user" || status === "blocked") return "waiting";
+  // Waiting is a KIND (C37): the waiting column of its board, never the literal id "blocked".
+  if (item.metadata?.waiting_on === "user" || itemKind({ status, egregoreProjectId: item.egregoreProjectId }) === "waiting") return "waiting";
   return itemKind(item) === "active" ? "active" : "plain";
 }
 

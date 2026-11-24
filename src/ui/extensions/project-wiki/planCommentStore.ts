@@ -1,7 +1,14 @@
 // Plan-comment counts (shown in the Documents index) and the Action Board
 // item that asks for replies, shared by the index and the document tabs.
 import {
+  actionColumnsFor,
+  actionColumnsState,
+  actionItemKind,
+  createActionItem,
   createExtensionStorage,
+  doneColumnOf,
+  listActionItems,
+  updateActionItem,
   type PersistedActionItem,
   type ProjectDoc,
 } from "@/ui/extensions/host";
@@ -37,10 +44,13 @@ export function buildPlanCommentActionItem({
   doc,
   openCount,
   projectId,
+  status,
 }: {
   doc: ProjectDoc;
   openCount: number;
   projectId: string;
+  /** Its board's fallback column, resolved from the loaded columns (never the literal "todo"). */
+  status: string;
 }): PersistedActionItem {
   const now = Date.now();
   const id = planCommentActionId(projectId, doc.slug);
@@ -48,7 +58,7 @@ export function buildPlanCommentActionItem({
     id,
     title: planCommentActionTitle(openCount),
     description: `${doc.title} has ${openCount} open plan comment${openCount === 1 ? "" : "s"}.`,
-    status: "todo",
+    status,
     owner: doc.owner || "user",
     executionMode: "manual",
     priority: "medium",
@@ -103,4 +113,77 @@ export function formatDocDate(value: number) {
 export function errorMessage(error: unknown, fallback: string) {
   if (error instanceof Error && error.message) return error.message;
   return fallback;
+}
+
+/** What one plan-comment sync did. */
+export type PlanCommentSyncResult =
+  | "created"
+  | "reopened"
+  | "updated"
+  | "closed"
+  | "skipped"
+  /** The board's columns are not read, or it has no column of the needed kind: nothing written. */
+  | "unavailable"
+  /** The project or visit it started on is gone: nothing written. */
+  | "stopped";
+
+/**
+ * Keep a plan's "reply to N plan comments" ticket on its project's board
+ * (board successor 2, Bob 2026-11-24): completion by column KIND for writers.
+ * - Open comments, no ticket: created in the board's fallback column.
+ * - Open comments, a ticket in a done-kind column: reopened into the fallback
+ *   column. Any other column: its text is refreshed, its column kept.
+ * - No open comment, a ticket not in a done-kind column: closed into the
+ *   board's done-kind column. Already done-kind: skipped.
+ * - The board's columns not read, or no column of the needed kind: nothing
+ *   is written (no literal "todo" or "done" as a substitute).
+ * - `live` is the project and visit it started on: checked after the read
+ *   and before each write; once it is false nothing is written.
+ */
+export async function syncPlanCommentActionItem({
+  doc,
+  openCount,
+  projectId,
+  live,
+}: {
+  doc: ProjectDoc;
+  openCount: number;
+  projectId: string;
+  live: () => boolean;
+}): Promise<PlanCommentSyncResult> {
+  if (actionColumnsState(projectId) !== "loaded") return "unavailable";
+  const actionId = planCommentActionId(projectId, doc.slug);
+  const { items } = await listActionItems();
+  if (!live()) return "stopped";
+  // The board as it is NOW (after the await): its fallback and done-kind columns.
+  if (actionColumnsState(projectId) !== "loaded") return "unavailable";
+  const fallback = actionColumnsFor(projectId).fallback_id;
+  const existing = items.find((item) => item.id === actionId);
+  const done = existing ? actionItemKind(existing) === "done" : false;
+  if (openCount > 0) {
+    const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });
+    if (!existing) {
+      await createActionItem(next);
+      return "created";
+    }
+    await updateActionItem(actionId, {
+      title: next.title,
+      description: next.description,
+      ...(done ? { status: fallback, completedAt: null } : {}),
+      linkedFile: next.linkedFile,
+      metadata: next.metadata,
+      updatedAt: Date.now(),
+    });
+    return done ? "reopened" : "updated";
+  }
+  if (!existing || done) return "skipped";
+  const doneTo = doneColumnOf(projectId);
+  if (!doneTo) return "unavailable";
+  await updateActionItem(actionId, {
+    status: doneTo,
+    completedAt: Date.now(),
+    metadata: { ...existing.metadata, open_comments: 0 },
+    updatedAt: Date.now(),
+  });
+  return "closed";
 }

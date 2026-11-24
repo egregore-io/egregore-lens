@@ -56,6 +56,7 @@ import {
   useNavigation,
   useOpenExtensionSurface,
   actionItemKind,
+  actionColumnOf,
   countedActionItems,
   isActionItemOpen,
 } from "@/ui/extensions/host";
@@ -729,7 +730,8 @@ function HomeCommandCenter({
     .filter(
       (item) =>
         // A subtask needs you only through the explicit human-wait signal.
-        (counted.has(item) && item.status === "blocked") ||
+        // Waiting is a KIND (C37), never the literal id "blocked".
+        (counted.has(item) && actionItemKind(item) === "waiting") ||
         `${item.metadata?.waiting_on ?? ""}` === "user" ||
         (counted.has(item) && !item.assignee?.id),
     )
@@ -761,8 +763,8 @@ function HomeCommandCenter({
           <div className="lens-projects-home-rows">
             {attention.map((item) => (
               <div key={item.id}>
-                <span data-tone={item.status === "blocked" ? "warning" : "muted"}>
-                  {item.status === "blocked" ? "Blocked" : "Unassigned"}
+                <span data-tone={actionItemKind(item) === "waiting" ? "warning" : "muted"}>
+                  {actionItemKind(item) === "waiting" ? actionColumnOf(item)?.name ?? "Waiting" : "Unassigned"}
                 </span>
                 <strong>{item.title || item.description || "Untitled action"}</strong>
                 <small>{item.project || "No project"}</small>

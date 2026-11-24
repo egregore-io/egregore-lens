@@ -32,6 +32,7 @@ import {
   dispatchBoardGesture,
   doneColumnOf,
   useActionColumnScopes,
+  useActionColumnsRevision,
   type BoardIntent,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
@@ -186,12 +187,16 @@ export function ProjectCodingPanelsSurface({
     () => (codeComments?.comments ?? []).filter((comment) => !comment.resolved),
     [codeComments?.comments],
   );
+  // Every ticket's board is read BEFORE the open filter (a ticket whose column
+  // turns out open is never hidden for good), and the filter runs again when
+  // a column's kind arrives: whether a ticket is open is its column's KIND.
+  useActionColumnScopes(actionItems.map((item) => item.egregoreProjectId || projectId || ""));
+  const columnsRevision = useActionColumnsRevision();
   const sessionActionItems = useMemo(
     () => codingSessionActionItems(actionItems, sessionId, projectId),
-    [actionItems, projectId, sessionId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a column kind arriving refilters
+    [actionItems, projectId, sessionId, columnsRevision],
   );
-  // Every scope shown is read: completing goes to each board's done-KIND column.
-  useActionColumnScopes(sessionActionItems.map((item) => item.egregoreProjectId || ""));
   // The task list as DISPLAYED: a checkbox carries this visit, its scope and its ticket.
   const shownVisit = captureBoardIntent("", "").visit;
   const extensionRegistryRevision = useSyncExternalStore(
@@ -503,7 +508,9 @@ export function ProjectCodingPanelsSurface({
     sessionId,
   ]);
 
-  const addCompletedTaskToScaffold = useCallback(
+  // The task_list mirror, step by step, so a partial mirror can be said as
+  // it is: the entry is added (its id kept), then marked completed.
+  const addScaffoldTask = useCallback(
     async (subject: string, description = ""): Promise<string> => {
       const result = await invokeScaffold("task_list", "add", {
         activeForm: subject,
@@ -515,6 +522,12 @@ export function ProjectCodingPanelsSurface({
       }
       const taskId = codingScaffoldTaskIdFromResult(result);
       if (!taskId) throw new Error("task_list did not return the created task id.");
+      return taskId;
+    },
+    [invokeScaffold],
+  );
+  const completeScaffoldTask = useCallback(
+    async (taskId: string): Promise<void> => {
       const update = await invokeScaffold("task_list", "update_status", {
         id: taskId,
         status: "completed",
@@ -522,7 +535,6 @@ export function ProjectCodingPanelsSurface({
       if (codingScaffoldResultFailed(update)) {
         throw new Error(scaffoldResultMessage(update, "Could not complete scaffold task."));
       }
-      return taskId;
     },
     [invokeScaffold],
   );
@@ -530,11 +542,17 @@ export function ProjectCodingPanelsSurface({
   // Completing a ticket here carries the row's displayed intent. "Done" is
   // the ticket's board's done-KIND column, resolved from its loaded columns
   // BEFORE any side effect (the task_list mirror included); with none, or once
-  // Lens moved on, nothing happens. The write goes through the one dispatch.
+  // Lens moved on, nothing happens. After EVERY await (the mirror's add, its
+  // completion, the board write) the owner and the done kind are checked
+  // again: Lens moved on, or the column re-kinded meanwhile, is no
+  // completion, and nothing further runs (no board write, no rollback and no
+  // report on another visit). A partial mirror is rolled back and said as it
+  // is. The board write goes through the one dispatch.
   const completeActionTask = useCallback(
     async (item: PersistedActionItem, intent: BoardIntent) => {
       if (taskBusy) return;
-      const doneTo = doneColumnOf(item.egregoreProjectId || "");
+      const scope = item.egregoreProjectId || "";
+      const doneTo = doneColumnOf(scope);
       if (!doneTo) {
         setTaskError(NO_DONE_COLUMN);
         return;
@@ -542,12 +560,19 @@ export function ProjectCodingPanelsSurface({
       if (!boardIntentCurrent(intent)) return;
       setTaskBusy(item.id);
       setTaskError("");
-      let mirroredTaskId = "";
+      /** The owner is the same and `doneTo` is still the board's done-kind column. */
+      const holds = () => boardIntentCurrent(intent) && doneColumnOf(scope) === doneTo;
+      const REKINDED = `${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`;
+      let mirrored = "";
+      let mirrorCompleted = false;
       try {
-        mirroredTaskId = await addCompletedTaskToScaffold(
-          item.title,
-          item.acceptance_criteria || item.description,
-        );
+        mirrored = await addScaffoldTask(item.title, item.acceptance_criteria || item.description);
+        if (!boardIntentCurrent(intent)) return;
+        if (!holds()) throw new Error(REKINDED);
+        await completeScaffoldTask(mirrored);
+        mirrorCompleted = true;
+        if (!boardIntentCurrent(intent)) return;
+        if (!holds()) throw new Error(REKINDED);
         await dispatchBoardGesture(intent, () => updateActionItem(item.id, {
           status: doneTo,
           completedAt: Date.now(),
@@ -557,24 +582,28 @@ export function ProjectCodingPanelsSurface({
             completed_from: "project-coding",
             completed_session_id: sessionId,
           },
-        }));
+        }), { writable: () => (doneColumnOf(scope) === doneTo ? null : REKINDED) });
+        if (!boardIntentCurrent(intent)) return;
         setTaskRefreshToken((current) => current + 1);
       } catch (error) {
-        if (mirroredTaskId) {
+        // Another visit: nothing more here (no rollback, no report).
+        if (!boardIntentCurrent(intent)) return;
+        let mirror = "";
+        if (mirrored) {
           try {
-            await invokeScaffold("task_list", "remove", {
-              id: mirroredTaskId,
-            });
+            await invokeScaffold("task_list", "remove", { id: mirrored });
+            mirror = ` Its task_list entry ${mirrored} was removed again.`;
           } catch {
-            // Best-effort rollback; task_list remains the source of truth.
+            mirror = ` Its task_list entry ${mirrored} could not be removed and stays ${mirrorCompleted ? "completed" : "pending"}.`;
           }
+          if (!boardIntentCurrent(intent)) return;
         }
-        setTaskError(errorMessage(error, "Could not complete action item."));
+        setTaskError(`${errorMessage(error, "Could not complete action item.")}${mirror}`);
       } finally {
         setTaskBusy("");
       }
     },
-    [addCompletedTaskToScaffold, invokeScaffold, sessionId, taskBusy],
+    [addScaffoldTask, completeScaffoldTask, invokeScaffold, sessionId, taskBusy],
   );
 
   const toggleScaffoldTask = useCallback(

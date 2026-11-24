@@ -206,12 +206,20 @@ nothing enumerates other projects' columns for them.
   movedTaskCount?, rewrittenTaskCount?}` (C38: every listener re-reads).
 
 **Renderer.**
-- **One core cache, keyed by source instance and scope** (`src/stores/actionColumns`),
+- **One core cache, keyed by visit and scope** (`src/stores/actionColumns`),
   exposed through the host (`useActionColumns`, `useActionColumnScopes`,
   `actionItemKind`, `knownActionItemKind`, `actionColumnsState`, ...), so
   the Action Board and the Projects dashboard read the same columns.
-  - Only the current runtime's entries show: a replaced runtime's late answer
-    lands in its own entry.
+  - A visit is one runtime installation (`lensRuntimeVisit()`, a new one on
+    every `installLensRuntime`, the same runtime installed again included:
+    A to B to A is three visits; board split (a), Bob 2026-11-24).
+  - Only the current visit's entries show. A retired visit's late answer,
+    read or write, publishes nothing and starts nothing (no deferred re-read,
+    no further write); a write from a retired visit is not sent.
+  - A column's menu, rename field, delete confirmation and add form belong
+    to the visit they were opened on: after a switch they are closed, never
+    carried to the next runtime even with the same project and column ids,
+    and only a fresh one acts there.
   - Each scope is `loaded`, `pending` (the built-ins stand in provisionally)
     or `unavailable` (the read failed: nothing stands in as authoritative).
   - A ticket whose column is unknown (not read, or unreadable) is shown
@@ -317,7 +325,18 @@ the same verbs):
   the board. The Overview's Action Board panel shows the project's own
   columns and its stories and standalone tickets only.
 - **Add subtask** is on any top-level card. It creates the subtask in the
-  story's project, in the board's start column.
+  story's project, in the column the store starts new tickets in (no status
+  is sent). It is sent at once through the create door of the visit the
+  person acted on, never queued for whichever runtime is current later; it
+  shows once the store accepted it, and a refusal leaves no row and is shown
+  on the board (board split (a), Bob 2026-11-24).
+- **Moving a ticket to another column** (drag, Mark done, Reopen) is a status
+  write through the update door of the visit the person acted on: the ticket
+  moves once the store accepted it; a refusal (a column the board no longer
+  has) leaves it where it was and is shown on the board. The assistant's
+  capture (its plan with this board's columns, its batch and its retry
+  remainder) belongs to its visit end to end: a plan answering after a
+  switch creates nothing, and a remainder is retried only on the same visit.
 - **Counting** goes through `countedActionItems` (core, via the host): the
   rail, the Overview widget and stats, and the dashboard's open and working
   counts. The dashboard's Needs-you takes a subtask only for

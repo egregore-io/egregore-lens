@@ -169,6 +169,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board feature pin (split (a)): user columns and stories
+  on b2dfeeb7. The feature paths belong to their visit (one runtime
+  installation; A to B to A is a new one): the column cache, its writes and
+  its menus, forms and delete confirmation; Add subtask and column moves
+  through the visit's own doors, with no phantom on a refusal; the
+  assistant's plan, batch and retry remainder. The general board ownership
+  rework is a separate hardening story, not in this pin.
+
 - 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
   project's own Nerve Center folder belongs to that project whatever project
   is active; a legacy file thread with no project takes the file's owner,

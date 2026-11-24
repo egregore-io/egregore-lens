@@ -463,14 +463,14 @@ class GitRunner:
 
     def _checked(
         self, subcommand: str, args: tuple[object, ...], index_file: Path | str | None, git_dir: Path | str | None,
-        pin: tuple[int, int] | None = None,
+        pin: tuple[int, int] | None = None, index_dir_fd: int | None = None,
     ) -> tuple[list[str], Path | None]:
         if not isinstance(subcommand, str) or (subcommand not in _READS and subcommand not in _WRITES):
             raise _forbid(f"git {subcommand} is not on Lens's list")
         directory, kind = self._git_dir(git_dir)
         index: Path | None = None
         if index_file is not None:
-            if subcommand not in _INDEX_SUBCOMMANDS:
+            if subcommand not in _INDEX_SUBCOMMANDS and subcommand != "ls-files":
                 raise _forbid(f"git {subcommand} never runs on a Lens index file")
             index = self._lens_index(index_file)
             if directory not in index.parents:
@@ -497,6 +497,10 @@ class GitRunner:
             git_dir_arg, work_tree_arg = f"/proc/self/fd/{git_dir_fd}", f"/proc/self/fd/{work_tree_fd}"
             if index is not None:
                 index = Path(git_dir_arg) / index.relative_to(directory)
+                if index_dir_fd is not None:  # the index's own folder, held open by the caller
+                    index = Path(f"/proc/self/fd/{index_dir_fd}") / index.name
+        elif index_dir_fd is not None:
+            raise _forbid("an index folder descriptor is used only with a pin")
         argv = [
             self.git, f"--git-dir={git_dir_arg}", f"--work-tree={work_tree_arg}", "--no-pager", "--no-optional-locks",
             *_CONFIG_ARGS, subcommand, *checked,
@@ -505,9 +509,9 @@ class GitRunner:
 
     def argv(
         self, subcommand: str, *args: object, index_file: Path | str | None = None, git_dir: Path | str | None = None,
-        pin: tuple[int, int] | None = None,
+        pin: tuple[int, int] | None = None, index_dir_fd: int | None = None,
     ) -> list[str]:
-        return self._checked(subcommand, args, index_file, git_dir, pin)[0]
+        return self._checked(subcommand, args, index_file, git_dir, pin, index_dir_fd)[0]
 
     def env(
         self,
@@ -528,9 +532,7 @@ class GitRunner:
             "GIT_CEILING_DIRECTORIES": str(self.home.parent),
         }
         if index_file is not None:
-            text = str(index_file)
-            pinned = re.match(r"^/proc/self/fd/\d+/lens/[^\0]+$", text) is not None
-            env["GIT_INDEX_FILE"] = text if pinned else str(self._lens_index(index_file))
+            env["GIT_INDEX_FILE"] = str(self._lens_index(index_file))
         if author is not None:
             env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"] = _identity(author)
             if author_time_ms is not None:
@@ -550,20 +552,26 @@ class GitRunner:
         author: tuple[str, str] | None = None,
         author_time_ms: int | None = None,
         pin: tuple[int, int] | None = None,
+        index_dir_fd: int | None = None,
     ) -> bytes:
         """`pin` = (work tree descriptor, git dir descriptor): git then runs on those open folders through
-        /proc/self/fd, so a folder renamed or replaced meanwhile is never the one written."""
+        /proc/self/fd, so a folder renamed or replaced meanwhile is never the one written. `index_dir_fd`
+        is the private index's own folder, held open, so git and Lens reach the same file."""
         if pin is not None and not (isinstance(pin, tuple) and len(pin) == 2 and all(isinstance(fd, int) for fd in pin)):
             raise _forbid("a pin is the work tree's and the git dir's open descriptors")
-        argv, index = self._checked(subcommand, args, index_file, git_dir, pin)
+        if index_dir_fd is not None and not isinstance(index_dir_fd, int):
+            raise _forbid("an index folder is an open descriptor")
+        argv, index = self._checked(subcommand, args, index_file, git_dir, pin, index_dir_fd)
         if input is not None and subcommand != "hash-object":
             raise _forbid("stdin stays closed except for hash-object --stdin")
         if subcommand == "hash-object" and not isinstance(input, bytes):
             raise _forbid("git hash-object reads only the bytes Lens hands it")
         if (subcommand == "commit-tree") != (author is not None):
             raise _forbid("commit-tree, and only commit-tree, takes an explicit author")
-        env = self.env(index, author=author, author_time_ms=author_time_ms,
+        env = self.env(None, author=author, author_time_ms=author_time_ms,
                        committer=subcommand in ("commit-tree", "update-ref"))
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)  # validated in _checked; reached through the pin when given
         try:
             completed = subprocess.run(
                 argv,
@@ -574,7 +582,7 @@ class GitRunner:
                 env=env,
                 timeout=_CALL_TIMEOUT_S,
                 close_fds=True,
-                pass_fds=() if pin is None else tuple(pin),
+                pass_fds=() if pin is None else (*pin, *(() if index_dir_fd is None else (index_dir_fd,))),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -1607,7 +1615,7 @@ def _baseline(
 ) -> _Baseline:
     """One root commit of exactly the approved pages, an index holding exactly those entries, one receipt."""
     index = sibling / "lens" / _BUILD_INDEX
-    runner.run("read-tree", "--empty", index_file=index, git_dir=sibling)
+    runner.run("read-tree", "--empty", index_file=index, git_dir=sibling, index_dir_fd=lens_fd)
     rows: list[tuple[str, str, str, str]] = []
     for rel, size, sha256, mode in pages:
         data = _approved_bytes(home_fd, rel, size, sha256, mode)
@@ -1619,11 +1627,11 @@ def _baseline(
         entries = [f"{mode},{oid},{rel}" for rel, mode, oid, _sha in rows]
         for chunk in _chunks(entries):
             runner.run("update-index", "--add", *[word for entry in chunk for word in ("--cacheinfo", entry)],
-                       index_file=index, git_dir=sibling)
+                       index_file=index, git_dir=sibling, index_dir_fd=lens_fd)
         # Entries made by object id carry no stat data, so plumbing would call every page modified.
         # The refresh reads the pages and records stat data only where the bytes match the entry.
-        runner.run("update-index", "-q", "--refresh", index_file=index, git_dir=sibling)
-    tree = _oid("write-tree", runner.run("write-tree", index_file=index, git_dir=sibling))
+        runner.run("update-index", "-q", "--refresh", index_file=index, git_dir=sibling, index_dir_fd=lens_fd)
+    tree = _oid("write-tree", runner.run("write-tree", index_file=index, git_dir=sibling, index_dir_fd=lens_fd))
     recorded_at = int(time.time() * 1000)
     # Bounded whatever the number of pages; the page details are in the receipt.
     message = f"Baseline at enrollment\n\nLens-Source: baseline\nLens-Writer: unknown\nLens-Pages: {len(rows)}"
@@ -2151,14 +2159,32 @@ def _ledger_lines(repo: _Repo) -> list[dict[str, object]]:
     return lines
 
 
+def _receipts(repo: _Repo) -> list[dict[str, object]]:
+    """THE confirmation rule, for every consumer of receipts (save_base, the order proof, admission, the
+    result of a key). The whole lines of this repository are parsed FIRST; then each save line is tested
+    by its own sequence: confirmed only if that sequence is no longer queued, which happens only after
+    its whole line was written and synced. A line read before its entry left proves nothing, so a
+    publisher that writes a line between two reads can never make it count. Baseline and enrollment
+    lines were written inside the private build before publication: they are final."""
+    lines = [
+        line for line in _ledger_lines(repo)
+        if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)
+    ]
+    still_queued = set(_seqs_in(repo, "queue", _ENTRY_NAME))  # read after the lines, never before
+    return [
+        line for line in lines
+        if line.get("kind") != "save"
+        or (line.get("ref") == BRANCH_REF and isinstance(line.get("seq"), int) and line.get("seq") not in still_queued)
+    ]
+
+
 def _save_lines(repo: _Repo, *, confirmed: bool = True) -> list[dict[str, object]]:
-    """Save receipts of this repository. Confirmed: its queue entry is gone, which happens only after
-    the whole line was written and synced. A readable line whose entry is still queued proves nothing."""
-    pending = set(_seqs_in(repo, "queue", _ENTRY_NAME)) if confirmed else set()
+    """Confirmed save receipts (by _receipts); unconfirmed ones only to keep sequences unique."""
+    if confirmed:
+        return [line for line in _receipts(repo) if line.get("kind") == "save"]
     return [
         line for line in _ledger_lines(repo)
-        if line.get("kind") == "save" and line.get("repository") == repo.repository and line.get("ref") == BRANCH_REF
-        and line.get("seq") not in pending
+        if line.get("kind") == "save" and line.get("repository") == repo.repository
     ]
 
 
@@ -2685,13 +2711,13 @@ def _build_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre) -> 
             blob = _oid("hash-object", runner.run("hash-object", "-w", "--no-filters", "--stdin", input=entry.data))
             if blob != _blob_id(entry.data, len(blob)):
                 raise GitFailed("hash-object", 0, "git stored other bytes than the save's")
-        runner.run("read-tree", pre.tip if pre.tip else "--empty", index_file=index)
+        runner.run("read-tree", pre.tip if pre.tip else "--empty", index_file=index, index_dir_fd=tmp_fd)
         mode = pre.tip_entry[0] if pre.tip_entry else "100644"
         if blob is None:
-            runner.run("update-index", "--force-remove", entry.path, index_file=index)
+            runner.run("update-index", "--force-remove", entry.path, index_file=index, index_dir_fd=tmp_fd)
         else:
-            runner.run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{entry.path}", index_file=index)
-        tree = _oid("write-tree", runner.run("write-tree", index_file=index))
+            runner.run("update-index", "--add", "--cacheinfo", f"{mode},{blob},{entry.path}", index_file=index, index_dir_fd=tmp_fd)
+        tree = _oid("write-tree", runner.run("write-tree", index_file=index, index_dir_fd=tmp_fd))
         label = _writer_author(entry.writer)[0]
         message = (
             f"{'Delete' if blob is None else 'Update'} {entry.path}\n\nLens-Source: save\nLens-Writer: {label}\n"
@@ -2758,16 +2784,27 @@ def _prepare(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, built: _B
         if real is not None and len(real) > _MAX_INDEX_BYTES:
             raise OSError(errno.EFBIG, "git's index is too large for Lens to copy")
         if real is None:
-            runner.run("read-tree", "--empty", index_file=copy)
+            runner.run("read-tree", "--empty", index_file=copy, index_dir_fd=ops_fd)
         else:
             _write_durable(ops_fd, f"{entry.name}.index", real)
         if built.blob is None:
-            runner.run("update-index", "--force-remove", entry.path, index_file=copy)
+            runner.run("update-index", "--force-remove", entry.path, index_file=copy, index_dir_fd=ops_fd)
         else:
-            runner.run("update-index", "--add", "--cacheinfo", f"{built.mode},{built.blob},{entry.path}", index_file=copy)
+            runner.run("update-index", "--add", "--cacheinfo", f"{built.mode},{built.blob},{entry.path}",
+                       index_file=copy, index_dir_fd=ops_fd)
         prepared = _read_at(ops_fd, f"{entry.name}.index", None, _MAX_INDEX_BYTES, "the prepared index")
         if prepared is None:
             raise OSError(errno.ENOENT, "the prepared index is missing")
+        rows = [
+            (meta.split(" ") + ["", "", ""])[:3]
+            for meta, name in _split_records(runner.run("ls-files", "-s", "-z", "--", entry.path, index_file=copy,
+                                                        index_dir_fd=ops_fd))
+            if name == entry.path
+        ]
+        want = [] if built.blob is None else [[built.mode, built.blob, "0"]]
+        again = _read_at(ops_fd, f"{entry.name}.index", None, _MAX_INDEX_BYTES, "the prepared index")
+        if rows != want or again != prepared:
+            raise OSError(errno.EIO, "the prepared index does not hold the page's new row; nothing was published")
         os.lseek(lock.fd, 0, os.SEEK_SET)
         os.ftruncate(lock.fd, 0)
         view = memoryview(prepared)
@@ -2909,31 +2946,64 @@ def _publish_capture(repo: _Repo, entry: _Entry, runner: GitRunner, pre: _Pre, b
         lock.close()
 
 
-def _live(repo: _Repo, entry: _Entry) -> _Entry | CaptureOutcome:
-    """The entry as it is now, read again under the publication exclusion; or what became of it.
+@dataclass(frozen=True)
+class _Key:
+    """What names one save: immutable from its admission on."""
 
-    A snapshot taken before the exclusion decides nothing: if the entry was
-    closed meanwhile its confirmed receipt is the answer (never a second
-    publication); if it was held, it stays held; if it changed, Lens leaves it.
+    action_id: str
+    seq: int
+    path: str
+    sha256: str
+
+
+def _key(source: "_Entry | dict[str, object]", seq: int | None = None) -> _Key:
+    if isinstance(source, _Entry):
+        return _Key(source.action_id, source.seq, source.path, source.sha256)
+    return _Key(str(source.get("action_id")), int(seq if seq is not None else source.get("seq")),  # type: ignore[arg-type]
+                str(source.get("path")), str(source.get("sha256")))
+
+
+def _receipt_result(runner: GitRunner, line: dict[str, object]) -> CaptureOutcome:
+    """Section 5.2 step 2: a confirmed receipt counts only while its commit is reachable from main."""
+    commit = str(line.get("commit"))
+    if not runner.available:
+        return _outcome("pending", f"{R_NO_GIT}; the receipt of this save cannot be checked")
+    try:
+        runner.run("merge-base", "--is-ancestor", commit, BRANCH_REF)
+    except GitFailed as exc:
+        if exc.returncode == 1:
+            return _outcome("unknown", f"this save was recorded as {commit}, which is no longer on main")
+        return _outcome("unknown", f"this save was recorded as {commit}; whether it is on main cannot be checked")
+    return _outcome("recorded", commit=commit)
+
+
+def _result(repo: _Repo, runner: GitRunner, key: _Key) -> "_Entry | CaptureOutcome":
+    """THE rule turning a save's key into what it amounts to now: its live queue entry (to attempt),
+    else its confirmed receipt (through _receipt_result), else held, else gone.
+
+    Every entry point uses it: capture_save after admission and for a receipt found at admission,
+    capture_pending for each queued key, and the attempt itself. It runs under the publication
+    exclusion, or, for a key named by a confirmed receipt, on immutable lines only.
     """
     for live in _read_entries(repo, "queue"):
-        if live.seq == entry.seq:
-            if (live.action_id, live.path, live.sha256) != (entry.action_id, entry.path, entry.sha256):
+        if live.seq == key.seq:
+            if _key(live) != key:
                 return _outcome("pending", "this save's queue entry changed; Lens leaves it as it is")
             return live
-    for line in _save_lines(repo):
-        if (line.get("action_id"), line.get("seq"), line.get("path"), line.get("sha256")) == (
-            entry.action_id, entry.seq, entry.path, entry.sha256,
-        ):
-            return _outcome("recorded", commit=str(line.get("commit")))
-    if any(held.seq == entry.seq for held in _read_entries(repo, "held")):
+    for line in _receipts(repo):
+        if line.get("kind") == "save" and line.get("seq") == key.seq:
+            if _key(line) != key:
+                return _outcome("pending", "the receipt for this save's sequence names another save")
+            return _receipt_result(runner, line)
+    if any(seq == key.seq for seq, _row, _size in _read_headers(repo, "held")):
         return _outcome("held", "this save is held and is never published by Lens")
     return _outcome("pending", "this save is no longer queued and has no confirmed receipt")
 
 
-def _attempt(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
-    """One capture attempt of a queued entry, under the publication exclusion the caller holds."""
-    live = _live(repo, entry)
+def _attempt(repo: _Repo, key: _Key, runner: GitRunner) -> CaptureOutcome:
+    """Settle one save under the publication exclusion the caller holds: its result by _result, and an
+    attempt only when that is its live queue entry."""
+    live = _result(repo, runner, key)
     if isinstance(live, CaptureOutcome):
         return live
     entry = live
@@ -3004,15 +3074,7 @@ def save_base(home: Path | str, rel_path: str, *, runner: GitRunner) -> SaveBase
                 return SaveBase(repo.identity, checkout, eligible, tip, entry, queued, "git", why)
             except (GitFailed, ForbiddenGitCommand):
                 pass  # fall back to Lens's own receipts
-        # ONE parse, and confirmation by stable fields: a save receipt is confirmed when its repository
-        # and ref are this one's and its sequence is no longer queued.
-        still_queued = set(_seqs_in(repo, "queue", _ENTRY_NAME))
-        receipts = [
-            line for line in _ledger_lines(repo)
-            if line.get("repository") == repo.repository and isinstance(line.get("commit"), str)
-            and (line.get("kind") != "save" or (line.get("ref") == BRANCH_REF and isinstance(line.get("seq"), int)
-                                               and line.get("seq") not in still_queued))
-        ]
+        receipts = _receipts(repo)  # the one confirmation rule: lines first, then their sequences
         page = [line for line in receipts if line.get("kind") in ("save", "baseline_page") and line.get("path") == rel_path]
         if page:
             last = page[-1]
@@ -3085,15 +3147,9 @@ def capture_save(
                 return _outcome("not_queued", f"history could not be queued: {exc.strerror or exc}")
             if kind == "refused":
                 return _outcome("not_queued", str(found))
-            if kind == "receipt":
-                line = found
-                if not runner.available:
-                    return _outcome("pending", f"{R_NO_GIT}; the receipt of this save cannot be checked")
-                try:
-                    runner.run("merge-base", "--is-ancestor", str(line.get("commit")), BRANCH_REF)
-                except GitFailed:
-                    return _outcome("unknown", f"this save was recorded as {line.get('commit')}, which is no longer on main")
-                return _outcome("recorded", commit=str(line.get("commit")))
+            if kind == "receipt":  # a confirmed receipt: immutable lines, the same rule
+                outcome = _result(repo, runner, _key(found))
+                return outcome if isinstance(outcome, CaptureOutcome) else _outcome("pending", "this save is queued")
             visible = True
             if kind == "existing":
                 seq, folder = found
@@ -3104,10 +3160,8 @@ def capture_save(
             if folder == "held":
                 why = held_reason or "this save is held and is never published by Lens"
                 return _outcome("held", why if not unsynced else f"{why}; the held entry could not be synced ({unsynced})")
-            entry = next((e for e in _read_entries(repo, "queue") if e.seq == seq), None)
-            if entry is None:
-                return _outcome("pending", "this save is queued; capture_pending retries it")
-            outcome = _attempt_with_exclusion(repo, entry, runner)
+            key = _Key(action_id, seq, rel_path, sha256)  # admitted: resolved only under the exclusion
+            outcome = _attempt_with_exclusion(repo, key, runner)
             if unsynced and outcome.state != "recorded":
                 note = (f"queued, but the queue could not be synced ({unsynced}): the entry is visible and "
                         "capture_pending retries it, though it may not survive a power loss")
@@ -3122,12 +3176,12 @@ def capture_save(
         return _outcome("not_queued", f"capture failed: {detail}")
 
 
-def _attempt_with_exclusion(repo: _Repo, entry: _Entry, runner: GitRunner) -> CaptureOutcome:
+def _attempt_with_exclusion(repo: _Repo, key: _Key, runner: GitRunner) -> CaptureOutcome:
     held = _exclusion(repo)
     if held is None:
         return _outcome("pending", R_PUBLISHING)
     try:
-        return _attempt(repo, entry, runner)
+        return _attempt(repo, key, runner)
     finally:
         os.close(held)
 
@@ -3156,9 +3210,9 @@ def capture_pending(home: Path | str, *, runner: GitRunner) -> list[CaptureOutco
         pinned = _Pinned(runner, repo.home_fd, repo.git_fd)
         try:
             outcomes = []
-            for entry in _read_entries(repo, "queue"):  # listed under the exclusion
+            for seq, header, _size in _read_headers(repo, "queue"):  # listed under the exclusion
                 try:
-                    outcomes.append(_attempt(repo, entry, pinned))
+                    outcomes.append(_attempt(repo, _key(header, seq), pinned))
                 except Exception as exc:  # every Exception is an outcome
                     outcomes.append(_outcome("failed", f"capture failed: {getattr(exc, 'strerror', None) or exc}"))
             return outcomes

@@ -170,6 +170,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 writer pin, after Bob's hold at a6166f33 (same branch,
+  not landed): one confirmation rule for every consumer of receipts (lines
+  read first, then their exact sequences) and one result rule for every
+  entry point (live entry under the exclusion, else a confirmed receipt
+  counted only while reachable from `main`, else held, else gone);
+  `capture_save` resolves an admitted key only under the exclusion. The
+  private index is changed and read through the same held folder and its
+  row verified before the ref moves. I3, section 5 and section 16 now say
+  the name-based rename and removal of a held lock and the stage's last
+  `rmdir` hold under git's cooperative lock model only; nothing promises
+  atomic identity-conditional clean-up or authorises live use.
+
 - 2026-11-24 — C45 writer pin, after Bob's hold at 04a7ad03 (same branch,
   not landed): every attempt re-reads its entry under the publication
   exclusion and `capture_pending` lists the queue under it (a save closed

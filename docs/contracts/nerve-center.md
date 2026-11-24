@@ -497,7 +497,10 @@ source `baseline`.
   name after one more check, and that last `rmdir` is not conditional on
   identity at the instant it runs, so an unrelated rename that puts
   another empty folder under the name between the check and the `rmdir`
-  loses that empty folder. A process that dies leaves the sibling.
+  loses that empty folder. This is accepted only under the cooperative
+  model of I3 (Lens never acts on a replacement it detects); it is not
+  atomic identity-conditional clean-up. A process that dies leaves the
+  sibling.
 
 **Failure model.** Before step 4 nothing is published: a process that dies
 leaves only the sibling, which is no one's repository. The inventory then
@@ -651,7 +654,8 @@ page has a change staged in git", index and `HEAD` untouched.
 6. **Publish the index**: if the file at `.git/index.lock` is still the one
    Lens holds open (same device and inode), rename it over `.git/index` and
    sync the folder; otherwise Lens touches nothing and the capture is
-   `unknown` ("git's lock was replaced during capture").
+   `unknown` ("git's lock was replaced during capture"). The check and the
+   rename by name hold under git's cooperative lock model only (I3).
 7. **Close**: re-read `HEAD`; if it no longer names `refs/heads/main`,
    `unknown`, "HEAD changed during capture; check git status" (plumbing
    that rewrites `HEAD` without the index lock is not excluded). Otherwise
@@ -674,7 +678,8 @@ protects `main` itself.
 ### 5.5 Interrupted captures: reported, finished only on request
 
 If a process dies after step 2, its `index.lock` stays where it is. Lens
-never removes or publishes it, even when its bytes equal a prepared index:
+never removes or publishes it, even when its bytes equal a prepared index
+(under git's cooperative lock model, I3):
 a paused publisher that is still alive holds the publication exclusion, and
 a dead one cannot prove the lock is abandoned rather than reused. What the
 next capture, the state report and the history view show:
@@ -758,12 +763,30 @@ replays a `partial` or `unknown` capture.
   home only names the folder the caller meant. Renames and removals by
   name inside a held folder (publishing or removing `index.lock`, the
   stage's last `rmdir`) follow an identity check and are not conditional
-  at the instant they run.
+  at the instant they run: they are accepted only under git's cooperative
+  lock model (I3), never as atomic identity-conditional clean-up.
 - **Decided under the exclusion.** Every attempt reads its entry again
   under the publication exclusion, and `capture_pending` lists the queue
   only under it, so no snapshot taken before decides anything: an entry
   closed meanwhile answers with its confirmed receipt (never a second
   publication), a held one stays held, a changed one is left as it is.
+- **One rule for receipts, one for results.** Every consumer of receipts
+  (admission, the order proof, the result of a save, `save_base`) uses the
+  same confirmation: the ledger's whole lines are read first, then each
+  save line is tested by its own sequence, confirmed only once that
+  sequence is no longer queued; a line written between two reads never
+  counts. Every entry point turns a save's key into its result by the same
+  rule: its live queue entry (attempted only under the publication
+  exclusion), else its confirmed receipt counted only while its commit is
+  reachable from `main` (5.2 step 2: otherwise `unknown`, or `pending`
+  without git), else held, else gone. `capture_save` resolves an admitted
+  key only under the exclusion; a receipt found at admission is resolved
+  on immutable lines by the same rule.
+- **The private index.** git changes the prepared copy, and Lens reads it
+  back, through the same held descriptor of its folder (`ops/`; the build
+  index's `tmp/`, the baseline's `lens/`), and before the ref moves Lens
+  verifies that the copy holds exactly the page's new row (or no row for a
+  deletion) and that the bytes it puts in the lock are those it verified.
 - **What a partial says.** The commit, and that its close is not
   confirmed; what git's index holds only when it was read and matches the
   evidence's new entry (deletion included) or old entry.
@@ -982,7 +1005,12 @@ and adds section 9's for the home's own `.git` only.
 - **I2** Reads write nothing, take no lock and never retry, recover or
   publish.
 - **I3** Lens never removes, renames or publishes a lock it did not create
-  and hold open in the same run.
+  and hold open in the same run, under git's cooperative lock model: it
+  checks the lock by device and inode before renaming or removing it by
+  name, never acts on a replacement it detects and never recovers a stale
+  lock, but that rename or removal is not atomic against a concurrent
+  rename of the name. No promise here is of atomic identity-conditional
+  clean-up, and none authorises live use.
 - **I4** Set-up creates a plain repository with no commit and no index, only
   in the creation action.
 - **I5** Enrollment: a folder with no `.git` only; a confirmed action
@@ -1133,7 +1161,8 @@ px on a disposable project, never Earl's real folder).
 
 A history that records more than documents, adopts or changes someone
 else's repository, repairs or creates things when someone only looks,
-removes or publishes another process's lock, finishes another process's
+removes or publishes another process's lock (under git's cooperative lock
+model, I3), finishes another process's
 work, commits a person's staged work or leaves a reversion staged without
 saying so, records an older save over a newer version, takes a copied
 trailer as proof, records another branch's tree as an edit, reports "saved"

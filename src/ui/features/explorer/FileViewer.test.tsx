@@ -573,6 +573,62 @@ describe("FileViewer edit writer and save lock", () => {
 });
 
 describe("FileViewer stale draft from another pane owner", () => {
+  async function startDraft(){
+    const file=fileResult("/repo/from-owner-A.ts");
+    const props={...baseProps,file,canEditFile:true,activePath:file.path,openPaths:[file.path],fileEditOwner:"owner-A",fileVisit:1,
+      onOpenFileEdit:vi.fn(async()=>({writer:"workspace" as const,path:file.path,grantId:"grant-A",baseContents:file.contents,owner:"owner-A"})),onSaveFile:vi.fn(async()=>file)};
+    const pane=render(<FileViewer {...props}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    await waitFor(()=>expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor=EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(()=>editor.dispatch({changes:{from:0,to:file.contents.length,insert:"text that exists only in the draft"},userEvent:"input"}));
+    return {pane,props};
+  }
+  // Bob's sequence; assertions marked INVERTED replace his broken-outcome ones. One
+  // SEQUENCE CHANGE: the old owner's "Edit on disk" no longer exists to click, so
+  // the new owner presses "Edit file" instead.
+  it("an old owner's unknown-native offer is retired; the new chat's Edit selects its own writer",async()=>{
+    const file=fileResult("/repo/service.ts");
+    const oldOpen=vi.fn(async()=>{throw Object.assign(new Error("unknown native"),{code:"native_unknown"})});
+    const newOpen=vi.fn(async()=>({writer:"session" as const,sessionId:"S2",owner:"visit-S2",path:file.path,baseContents:file.contents}));
+    const disk=vi.fn(async()=>({writer:"workspace" as const,owner:"visit-S2",path:file.path,baseContents:file.contents,grantId:"g2"}));
+    const props={...baseProps,file,activePath:file.path,openPaths:[file.path],canEditFile:true,onSaveFile:vi.fn(async()=>file),onOpenWorkspaceFileEdit:disk};
+    const pane=render(<FileViewer {...props} fileEditOwner="visit-S1" fileVisit={1} onOpenFileEdit={oldOpen}/>);
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));await screen.findByRole("button",{name:"Edit on disk"});
+    pane.rerender(<FileViewer {...props} file={null} activePath={null} openPaths={[]} fileEditOwner="visit-S2" fileVisit={2} onOpenFileEdit={newOpen}/>);
+    pane.rerender(<FileViewer {...props} fileEditOwner="visit-S2" fileVisit={3} onOpenFileEdit={newOpen}/>);
+    // INVERTED: the S1 offer was clickable here.
+    expect(screen.queryByRole("button",{name:"Edit on disk"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Edit file"}));
+    // INVERTED: was "On disk" with the disk opener called once and S2's opener never.
+    await waitFor(()=>expect(screen.getByText("Through chat")).toBeTruthy());
+    expect(disk).not.toHaveBeenCalled();expect(newOpen).toHaveBeenCalledTimes(1);
+  });
+  // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("an earlier owner's draft stays recoverable with no file or another file open, and does not block editing",async()=>{
+    const {pane,props}=await startDraft();const other=fileResult("/repo/current-owner-B.ts");
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={null} openPaths={[]} activePath={null}/>);
+    // INVERTED: was no Copy control with no file open.
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    expect(screen.getByText(/from-owner-A\.ts/)).toBeTruthy();
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={3} file={other} openPaths={[other.path]} activePath={other.path}/>);
+    // INVERTED: Edit was disabled; Copy and Discard were absent.
+    expect((screen.getByRole("button",{name:"Edit file"}) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();expect(screen.getByRole("button",{name:"Discard kept text"})).toBeTruthy();
+    expect(props.onSaveFile).not.toHaveBeenCalled();
+  });
+  // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("a truncated same-path preview under the new owner keeps the preserved draft recoverable",async()=>{
+    const {pane,props}=await startDraft();const changed={...props.file,truncated:true,contents:"new snapshot"};
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={2} file={changed}/>);
+    // INVERTED: was no Copy control (the draft had been reset).
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    pane.rerender(<FileViewer {...props} fileEditOwner="owner-B" fileVisit={3}/>);
+    // INVERTED: was no Copy control after returning to the complete text.
+    expect(screen.getByRole("button",{name:"Copy kept text"})).toBeTruthy();
+    expect((screen.getByRole("button",{name:"Edit file"}) as HTMLButtonElement).disabled).toBe(false);
+    expect(props.onSaveFile).not.toHaveBeenCalled();
+  });
   beforeAll(() => {
     Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   });

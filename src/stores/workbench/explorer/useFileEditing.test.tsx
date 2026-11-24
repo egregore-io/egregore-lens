@@ -586,6 +586,56 @@ describe("useFileEditing", () => {
     expect(view.result.current.staleDraft).toBe(false);
   });
 
+  it("a new Edit beside a retired draft keeps the retired text until the user discards it", async () => {
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+    const other = { ...file, path: "/repo/other.ts", contents: "other" };
+    const openEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
+      ...workspaceBinding(target),
+      owner: target.path === file.path ? "pane-1" : "pane-2",
+    }));
+    const view = renderHook(
+      ({ owner, target }) => useFileEditing({ canEdit: true, file: target, openEdit, saveFile: vi.fn(), owner }),
+      { initialProps: { owner: "pane-1", target: file } },
+    );
+    await begin(view.result);
+    act(() => view.result.current.setDraft("retired text"));
+    view.rerender({ owner: "pane-2", target: other });
+    expect(view.result.current.hasPendingEdit).toBe(false);
+    expect(view.result.current.retiredDrafts.map((kept) => [kept.path, kept.text])).toEqual([
+      [file.path, "retired text"],
+    ]);
+    await begin(view.result);
+    expect(view.result.current.editing).toBe(true);
+    expect(view.result.current.retiredDrafts.map((kept) => kept.text)).toEqual(["retired text"]);
+    act(() => view.result.current.discardRetired(view.result.current.retiredDrafts[0]!.id));
+    expect(view.result.current.retiredDrafts).toEqual([]);
+    const retiredIntent = facts[0]!.action_id;
+    expect(facts.filter((fact) => fact.action_id === retiredIntent).map((fact) => fact.phase)).toEqual([
+      "intent",
+      "cancelled",
+    ]);
+    unsubscribe();
+  });
+
+  it("an open error and a disk offer from an earlier owner are retired", async () => {
+    const unknown = Object.assign(new Error("Lens could not confirm"), { code: "native_unknown" });
+    const view = renderHook(
+      ({ owner }) =>
+        useFileEditing({
+          canEdit: true, file, owner, saveFile: vi.fn(),
+          openEdit: vi.fn(async () => { throw unknown; }),
+          openWorkspaceEdit: openAsWorkspace(),
+        }),
+      { initialProps: { owner: "pane-1" } },
+    );
+    await begin(view.result);
+    expect(view.result.current.diskChoice).not.toBeNull();
+    view.rerender({ owner: "pane-2" });
+    expect(view.result.current.diskChoice).toBeNull();
+    expect(view.result.current.openError).toBeNull();
+  });
+
   it("keeps an unsaved draft when another file is selected and restores it on return", async () => {
     const otherFile = { ...file, path: "/repo/other.ts", contents: "other" };
     const saveFile = vi.fn();

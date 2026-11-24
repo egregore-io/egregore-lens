@@ -137,6 +137,22 @@ function createFilesStateHarness(surfaceId: string): {
 }
 
 describe("useExplorerSurfaceState", () => {
+  it("same pane close completion preserves a newly re-opened tab",async()=>{
+    mockReadFile.mockImplementation(async(p:string)=>fileResult(p));
+    const a="/repo/A.md";
+    mockScaffoldState.files={[a]:{attrs:{path:a},aux:{source:"first",total_lines:1,tokens:1}}};
+    const view=switchedPane();
+    await show(()=>view.result.current,a);
+    let done!:()=>void;mockFileManagerInvoke.mockImplementationOnce(()=>new Promise<void>(r=>{done=r;}));
+    let pending!:Promise<void>;act(()=>{pending=view.result.current.closeOpenFile(a);});
+    await show(()=>view.result.current,"/repo/B.md");
+    await act(async()=>{await view.result.current.openFile({path:a,name:"A.md",is_dir:false});});
+    expect(view.result.current.activePath).toBe(a);
+    mockScaffoldState.files={};
+    await act(async()=>{done();await pending;});
+    expect(view.result.current.activePath).toBe(a);
+    expect(view.result.current.openPaths).toContain(a);
+  });
   it("does not bind a different canonical file after a background admission read",async()=>{
     const selected="/repo/current/notes.md";
     mockScaffoldMode.cold=true;
@@ -1030,9 +1046,12 @@ describe("useExplorerSurfaceState", () => {
     let pending!: Promise<void>;
     act(() => { pending = result.current.closeOpenFile("/repo/A.md"); });
     await show(() => result.current, "/repo/B.md");
+    mockScaffoldState.files = {}; // the file_manager close takes A out of the context set
     await act(async () => { done(); await pending; });
     expect(result.current.activePath).toBe("/repo/B.md");
     expect(result.current.activeFile?.path).toBe("/repo/B.md");
+    // An ordinary close: A was merely deselected, not reopened, so its tab goes.
+    expect(result.current.openPaths).not.toContain("/repo/A.md");
   });
 
   it("a native save whose pane visit ends between its read and its write never sends the write", async () => {

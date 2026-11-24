@@ -158,6 +158,12 @@ export function ComposerInput({
   });
   const hasAttachments = attachments.length > 0;
   const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
+  // What this composer's owner holds for it beyond the draft (answers to list
+  // items waiting in the chat bar): Send may go with an empty box. Never for
+  // a custom submit, which the owner's contract does not carry; asked again
+  // when Send is pressed.
+  const hasPendingContent =
+    !onSubmit && contract.core.composer.hasPendingContent?.() === true;
   // House submit callbacks own their readiness independently of the chat lane.
   const submissionUnavailable =
     disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
@@ -255,15 +261,22 @@ export function ComposerInput({
       (attachment) => attachment.id,
     );
     if (!text && attachmentsToSend.length === 0) {
-      if (
-        !onSubmit &&
-        contract.addOns.queue.available &&
-        contract.addOns.queue.authority !== "runtime" &&
-        contract.addOns.queue.sendQueuedMessages
-      ) {
-        await contract.addOns.queue.sendQueuedMessages();
+      const pendingNow =
+        !onSubmit && contract.core.composer.hasPendingContent?.() === true;
+      if (!pendingNow) {
+        // Drawn with waiting content that has gone since: send nothing and
+        // flush no queue.
+        if (hasPendingContent) return;
+        if (
+          !onSubmit &&
+          contract.addOns.queue.available &&
+          contract.addOns.queue.authority !== "runtime" &&
+          contract.addOns.queue.sendQueuedMessages
+        ) {
+          await contract.addOns.queue.sendQueuedMessages();
+        }
+        return;
       }
-      return;
     }
 
     submitInFlightRef.current = true;
@@ -368,7 +381,10 @@ export function ComposerInput({
         : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
-    submissionUnavailable || submitting || stopping || !hasDraftContent;
+    submissionUnavailable ||
+    submitting ||
+    stopping ||
+    !(hasDraftContent || hasPendingContent);
 
   const attachMenu = (
     <AttachmentMenu

@@ -481,6 +481,90 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
   });
 });
 
+describe("CommentThreads: an explicit recipient choice is never replaced", () => {
+  const compactWith = (host: CommentDelivery, port?: ReturnType<typeof createRuntimeCommentsPort>) => (
+    <CommentThreads subject={subject} delivery={host} presentation="discussion" marks {...(port ? { port } : {})} />
+  );
+  async function choose(names: { untick?: string[]; tick?: string[] }) {
+    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+    const group = await screen.findByRole("group", { name: "Send to" });
+    for (const name of names.untick ?? []) fireEvent.click(within(group).getByRole("checkbox", { name }));
+    for (const name of names.tick ?? []) fireEvent.click(within(group).getByRole("checkbox", { name }));
+    fireEvent.keyDown(group, { key: "Escape" });
+  }
+
+  it("a first comment that failed after its thread opened keeps its explicit recipient for the retry", async () => {
+    const runtime = domainCommentsRuntime();
+    let failOnce = true;
+    const port = createRuntimeCommentsPort({
+      ...runtime,
+      async append(...args: Parameters<typeof runtime.append>) {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("disk full");
+        }
+        return runtime.append(...args);
+      },
+    });
+    const host = delivery({ targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId });
+    render(compactWith(host, port));
+    await choose({ untick: ["trisha"], tick: ["bob"] });
+    await startThread("For Bob only", "Send to bob");
+    // The thread exists; its first comment did not save and its text moved to it.
+    const reply = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    expect((reply as HTMLTextAreaElement).value).toBe("For Bob only");
+    expect(screen.getByRole("button", { name: /^Change recipient/ }).getAttribute("aria-label")).toBe("Change recipient: bob");
+    fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(host.send.mock.calls[0][0]).toEqual(BOB);
+  });
+
+  it("an explicit Save only also carries over to the retry (nothing is sent)", async () => {
+    const runtime = domainCommentsRuntime();
+    let failOnce = true;
+    const port = createRuntimeCommentsPort({
+      ...runtime,
+      async append(...args: Parameters<typeof runtime.append>) {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("disk full");
+        }
+        return runtime.append(...args);
+      },
+    });
+    const host = delivery({ targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId });
+    render(compactWith(host, port));
+    await choose({ untick: ["trisha"] });
+    await startThread("A note", "Save comment");
+    const reply = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
+    await flush();
+    await flush();
+    expect(wire("comments.entry_append").length).toBeGreaterThan(0);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("when the only chosen agent is unlinked, the control stays and offers an explicit Save only", async () => {
+    const host = delivery({ targets: [BOB], projectManagerLinkId: null });
+    const { rerender } = render(compactWith(host));
+    await choose({ tick: ["bob"] });
+    const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(draft, { target: { value: "Was for bob" } });
+    rerender(compactWith({ ...host, targets: [] }));
+    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
+    await flush();
+    expect(wire("comments.thread_open")).toEqual([]);
+    // Still choosable: Save only, explicitly, without sending.
+    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save only" }));
+    expect(host.send).not.toHaveBeenCalled();
+    expect(wire("comments.thread_open")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(1));
+    expect(host.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("CommentThreads: sending to an agent", () => {
   it("shows sending, then the receipt; the agent gets the exact message with a stable key", async () => {
     let answer: (outcome: CommentDeliveryOutcome) => void = () => undefined;

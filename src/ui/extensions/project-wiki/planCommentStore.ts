@@ -126,8 +126,13 @@ export type PlanCommentSyncResult =
   | "unavailable"
   /** The project or visit it started on is gone: nothing written. */
   | "stopped"
-  /** The ticket now belongs to another project: nothing written. */
+  /** The ticket now belongs to another project, or is gone: nothing written. */
   | "moved";
+
+/** The store's refusal of a write whose ticket is not in the expected project (action_items.py). */
+const PROJECT_MISMATCH = /(^|[\s:'])action_item_project_mismatch:/;
+const refusalWords = (error: unknown): string =>
+  error instanceof Error && error.message ? error.message : String(error || "");
 
 /**
  * Keep a plan's "reply to N plan comments" ticket on its project's board
@@ -141,6 +146,12 @@ export type PlanCommentSyncResult =
  *   is written (no literal "todo" or "done" as a substitute).
  * - `live` is the project and visit it started on: checked after the read
  *   and before each write; once it is false nothing is written.
+ * - Every update asserts the project it is made for (board successor 4):
+ *   the STORE checks it inside its write transaction and refuses a ticket
+ *   that moved (or was moved in) with `action_item_project_mismatch`, which
+ *   reads as "moved". A fresh read right before the update skips a write
+ *   already known to be refused; it does not close the interval itself,
+ *   the store's check does.
  */
 export async function syncPlanCommentActionItem({
   doc,
@@ -166,13 +177,28 @@ export async function syncPlanCommentActionItem({
   // board's columns and no text), even with identical column ids.
   if (existing && (existing.egregoreProjectId || "") !== projectId) return "moved";
   const done = existing ? actionItemKind(existing) === "done" : false;
+  // An update of THIS project's ticket: refused by the store, inside its
+  // transaction, if the ticket is no longer in this project.
+  const updateHere = async (patch: Partial<PersistedActionItem>): Promise<"written" | "moved" | "stopped"> => {
+    const { items: now } = await listActionItems();
+    if (!live()) return "stopped";
+    const current = now.find((item) => item.id === actionId);
+    if (!current || (current.egregoreProjectId || "") !== projectId) return "moved";
+    try {
+      await updateActionItem(actionId, patch, { expectedProjectId: projectId });
+    } catch (error) {
+      if (PROJECT_MISMATCH.test(refusalWords(error))) return "moved";
+      throw error;
+    }
+    return "written";
+  };
   if (openCount > 0) {
     const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });
     if (!existing) {
       await createActionItem(next);
       return "created";
     }
-    await updateActionItem(actionId, {
+    const wrote = await updateHere({
       title: next.title,
       description: next.description,
       ...(done ? { status: fallback, completedAt: null } : {}),
@@ -180,16 +206,17 @@ export async function syncPlanCommentActionItem({
       metadata: next.metadata,
       updatedAt: Date.now(),
     });
+    if (wrote !== "written") return wrote;
     return done ? "reopened" : "updated";
   }
   if (!existing || done) return "skipped";
   const doneTo = doneColumnOf(projectId);
   if (!doneTo) return "unavailable";
-  await updateActionItem(actionId, {
+  const wrote = await updateHere({
     status: doneTo,
     completedAt: Date.now(),
     metadata: { ...existing.metadata, open_comments: 0 },
     updatedAt: Date.now(),
   });
-  return "closed";
+  return wrote === "written" ? "closed" : wrote;
 }

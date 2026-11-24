@@ -1479,11 +1479,23 @@ export async function createActionItem(
   return invokeBackend<PersistedActionItem>("projects.action_item_create", { item });
 }
 
+/**
+ * `expectedProjectId` (optional, for project-scoped automations): the store
+ * refuses the update, with `action_item_project_mismatch`, unless the item is
+ * in exactly that project ("" for none), checked inside its write
+ * transaction. Omitted, the door is unchanged (the board's own two-argument
+ * writes).
+ */
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
+  options: { expectedProjectId?: string } = {},
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
+  return invokeBackend<PersistedActionItem>("projects.action_item_update", {
+    id,
+    patch,
+    ...(options.expectedProjectId !== undefined ? { expected_project_id: options.expectedProjectId } : {}),
+  });
 }
 
 /**

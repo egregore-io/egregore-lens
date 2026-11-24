@@ -42,6 +42,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+class ActionItemProjectMismatchError(RuntimeError):
+    """An update whose expected project is not the item's project now.
+
+    Raised inside the write transaction, before any mutation or event: the
+    item is not written. The message names neither project.
+    """
+
+    code = "action_item_project_mismatch"
+
+    def __init__(self, action_id: str) -> None:
+        super().__init__(
+            f"{self.code}: action item {action_id} is not in the expected project; nothing was written"
+        )
+
 _ACTION_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
 _ASSIGNEE_TYPES = {"user", "profile", "squad"}
 _ORIGIN_TYPES = {"user", "agent", "plan", "comment", "autopilot"}
@@ -593,6 +608,12 @@ async def action_item_update_impl(
         if row is None:
             raise RuntimeError(f"action item not found: {action_id}")
         previous = _stored_item(row)
+        # The caller's expected project, checked against the item AS STORED,
+        # in this transaction: a ticket moved since the caller read it gets no
+        # write meant for its old project.
+        expected = body.expected_project_id
+        if expected is not None and str(previous.get("egregoreProjectId") or "") != expected:
+            raise ActionItemProjectMismatchError(action_id)
         patch = dict(body.patch or {})
         patch.pop("statusRaw", None)
         patch["id"] = action_id

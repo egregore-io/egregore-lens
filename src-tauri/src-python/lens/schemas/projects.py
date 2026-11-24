@@ -458,8 +458,15 @@ class ActionItemCreateArgs(BaseModel):
 
 
 class ActionItemUpdateArgs(BaseModel):
+    """``expected_project_id``: an optional precondition for project-scoped
+    automations (the plan-comment sync). When given, the update is refused
+    (code ``action_item_project_mismatch``) unless the stored item's project
+    is exactly that id ("" meaning no project), checked inside the write
+    transaction before any mutation or event. Omitted: unchanged behaviour."""
+
     id: str
     patch: dict[str, Any] = {}
+    expected_project_id: str | None = None
 
 
 class ActionItemDeleteArgs(BaseModel):

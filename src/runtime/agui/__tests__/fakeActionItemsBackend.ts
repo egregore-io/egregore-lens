@@ -608,6 +608,10 @@ export function createFakeActionItemsBackend() {
         const id = String(args.id);
         const previous = table.get(id);
         if (!previous) throw new Error(`action item not found: ${id}`);
+        // The store's expected-project precondition (before any write or event).
+        if (typeof args.expected_project_id === "string" && (previous.egregoreProjectId ?? "") !== args.expected_project_id) {
+          throw new Error(`action_item_project_mismatch: action item ${id} is not in the expected project; nothing was written`);
+        }
         const patch = { ...(args.patch as Record<string, unknown>) };
         state.updateCalls.push({ id, patch: clone(patch) });
         state.clock += 1000;

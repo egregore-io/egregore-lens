@@ -1,4 +1,4 @@
-import { isDone, isDropped } from "./actionBoardColumns";
+import { countedActionItems, isDone, isDropped, useActionColumns, useActionColumnsRevision } from "./actionBoardColumns";
 import { BoardColumnsViewport, statusColumns } from "./BoardColumnsViewport";
 import {
   useCallback,
@@ -58,7 +58,8 @@ export function projectActionRows(
   actions: readonly ActionItem[],
   projectId: string,
 ): ActionItem[] {
-  return actions
+  // Stories and standalone tickets: a story's subtasks are not rows of their own.
+  return countedActionItems(actions.filter((item) => item.egregoreProjectId === projectId))
     .filter((item) => item.egregoreProjectId === projectId)
     .filter((item) => !isDropped(item))
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -243,7 +244,15 @@ export function ActionBoardProjectIntegrationView({
     );
   };
 
-  const columns = useMemo(() => statusColumns(rows), [rows]);
+  // The project's own columns (C37 "Columns").
+  useActionColumns(projectId);
+  const columnsRevision = useActionColumnsRevision();
+  // Dropped tickets are not rows here, so dropped columns are not shown either.
+  const columns = useMemo(
+    () => statusColumns(rows, projectId).filter((column) => column.column?.kind !== "dropped"),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, projectId, columnsRevision],
+  );
   const groups = columns.map(column => {
     const expanded = expandedGroup === column.status;
     const preview = column.items.slice(0, PREVIEW_LIMIT);
@@ -294,7 +303,7 @@ export function ActionBoardProjectIntegrationView({
             <div key={stage} role="group" aria-labelledby={stageLabelId(stage)} className="lens-project-action-group">
               <div className="lens-project-action-group-head">
                 <StageDot stage={stage} />
-                <span id={stageLabelId(stage)}>{statusLabel(stage)}</span>
+                <span id={stageLabelId(stage)}>{statusLabel(stage, { egregoreProjectId: projectId })}</span>
                 <span className="lens-project-action-count">{staged.length}</span>
               </div>
               {group.shown.map((row) => listRow(row, true))}
@@ -314,7 +323,7 @@ export function ActionBoardProjectIntegrationView({
             <>
               <header className="lens-project-action-column-head">
                 <StageDot stage={stage} />
-                <h4 id={stageLabelId(stage)}>{statusLabel(stage)}</h4>
+                <h4 id={stageLabelId(stage)}>{statusLabel(stage, { egregoreProjectId: projectId })}</h4>
                 <span className="lens-project-action-count">{staged.length}</span>
               </header>
               <div className="lens-project-action-column-cards">

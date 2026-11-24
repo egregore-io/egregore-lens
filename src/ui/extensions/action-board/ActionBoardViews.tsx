@@ -28,7 +28,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { TaskDiscussionMark, type ProjectMeta } from "@/ui/extensions/host";
+import { TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
@@ -271,6 +271,7 @@ export function KanbanBoard({
   scope = null,
   allItems,
   onCreateSubtask,
+  onOpenSubtask,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
@@ -283,6 +284,8 @@ export function KanbanBoard({
   allItems?: ActionItem[];
   /** Add a subtask under a top-level card. */
   onCreateSubtask?: (story: ActionItem, title: string) => void;
+  /** Open a subtask (it has no card of its own; default: `onOpenDetail`). */
+  onOpenSubtask?: (id: string) => void;
 }) {
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
@@ -291,6 +294,8 @@ export function KanbanBoard({
   const whole = allItems ?? items;
   const cards = countedItems(items, whole);
   const stories = subtasksByStory(whole);
+  // A subtask has no card: it opens in a task tab of its own (never replacing the board).
+  const openTask = useOpenTaskTabOptional();
   const drag = useActionCardDrag(cards, (item, status) => {
     const target = scope === null ? globalDropTarget(item, status) : status;
     if (!target) {
@@ -350,7 +355,12 @@ export function KanbanBoard({
                   <StorySubtasks
                     story={item}
                     subtasks={stories.get(item.id) ?? []}
-                    onOpen={onOpenDetail}
+                    onOpen={(id) => {
+                      const subtask = stories.get(item.id)?.find((entry) => entry.id === id);
+                      if (onOpenSubtask) onOpenSubtask(id);
+                      else if (subtask?.ref && openTask) openTask(subtask.ref);
+                      else onOpenDetail(id);
+                    }}
                     onCreate={onCreateSubtask ? (title) => onCreateSubtask(item, title) : undefined}
                   />
                   {inline?.openId === item.id && inline.content}

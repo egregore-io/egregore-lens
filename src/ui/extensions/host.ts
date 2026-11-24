@@ -85,6 +85,7 @@ export {
   itemKind as actionItemKind,
   useActionColumns,
   useActionColumnsRevision,
+  refreshActionColumns,
   __actionColumnsTest,
   type ActionColumn,
   type ActionColumnKind,
@@ -105,7 +106,7 @@ export {
 } from "@/ui/features/references/references";
 export { ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
 // Open a task (T-24) in a right-panel tab of its own.
-export { useOpenTaskTab } from "@/plugin/taskDiscussionSideOpen";
+export { useOpenTaskTab, useOpenTaskTabOptional } from "@/plugin/taskDiscussionSideOpen";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.

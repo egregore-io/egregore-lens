@@ -246,7 +246,9 @@ the same verbs):
   also under a filter; one whose story is gone shows as its own ticket.
 - **A story's card** carries a thin progress bar and `done/total` ("All
   dropped" when every subtask is dropped). The subtasks fold inside it: each
-  row has a stage dot and opens its own detail.
+  row has a stage dot and opens in a task tab of its own, never replacing
+  the board. The Overview's Action Board panel shows the project's own
+  columns and its stories and standalone tickets only.
 - **Add subtask** is on any top-level card. It creates the subtask in the
   story's project, in the board's start column.
 - **Counting** goes through `countedActionItems` (core, via the host): the

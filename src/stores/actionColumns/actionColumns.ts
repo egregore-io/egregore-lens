@@ -9,7 +9,6 @@
 // (the runtime is read there, as for tracks) and re-read on every Action
 // Board change event (C38: the payload is not interpreted).
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
   ActionColumn,
@@ -130,6 +129,20 @@ export type ActionColumnsAdmin = {
 
 const unavailable = () => Promise.reject(new Error("Columns are not available in this window."));
 
+// Scopes a mounted surface shows, with the runtime that reads them. They are
+// re-read on every Action Board change through the Action Board store's ONE
+// window listener (C38), never a listener of their own.
+const retained = new Map<string, { count: number; source: ColumnsSource }>();
+
+function read(scope: string, source: ColumnsSource) {
+  source.listColumns(scope).then(publish, () => undefined);
+}
+
+/** Re-read every shown scope's columns (called by the Action Board store on each change event). */
+export function refreshActionColumns(): void {
+  for (const [scope, entry] of retained) read(scope, entry.source);
+}
+
 /**
  * One scope's columns, kept current (read on mount and on every Action Board
  * change), and the administration verbs (the board's own door). A write
@@ -142,16 +155,15 @@ export function useActionColumns(scope: string, enabled = true): ActionColumnsRe
 
   useEffect(() => {
     if (!source) return;
-    let live = true;
-    const read = () => {
-      source.listColumns(scope).then((result) => { if (live) publish(result); }, () => undefined);
-    };
-    read();
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => { live = false; };
-    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, read);
+    const entry = retained.get(scope);
+    if (entry) entry.count += 1;
+    else retained.set(scope, { count: 1, source });
+    read(scope, source);
     return () => {
-      live = false;
-      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, read);
+      const current = retained.get(scope);
+      if (!current) return;
+      current.count -= 1;
+      if (current.count <= 0) retained.delete(scope);
     };
   }, [source, scope]);
 

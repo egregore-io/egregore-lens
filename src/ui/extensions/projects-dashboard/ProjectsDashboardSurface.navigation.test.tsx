@@ -120,6 +120,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     isActionItemOpen: original.isActionItemOpen,
     useActionColumns: original.useActionColumns,
     useActionColumnsRevision: original.useActionColumnsRevision,
+    refreshActionColumns: original.refreshActionColumns,
     ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
     ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
     ACTION_COLUMN_KINDS: original.ACTION_COLUMN_KINDS,

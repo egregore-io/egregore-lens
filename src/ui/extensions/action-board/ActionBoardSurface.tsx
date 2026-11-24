@@ -22,6 +22,7 @@ import {
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
+  countedItems,
   actionDisplayTitle,
   filterActionItems,
   filterTitle,
@@ -783,7 +784,7 @@ function ActionBoardControls({
       title={routeProject || filterTitle(filter)}
       titleAs={lockedProject ? "h2" : "h1"}
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
-      count={filteredItems.length}
+      count={countedItems(filteredItems, items).length}
       countClassName="lens-board-header-count"
     >
       <div className="lens-board-search-wrap u-relative">

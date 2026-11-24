@@ -140,6 +140,37 @@ describe("file comment panel", () => {
     expect(panel.textContent).not.toContain("On line five");
   });
 
+  it("each fresh action decides the composer: Comment, Cancel, Comment reopens it; Open closes it, keeping the draft", async () => {
+    const existing = await fileThread(2, 2, "Existing");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const create = (): Extract<FileCommentFocus, { kind: "place" }> => ({
+      kind: "place", path: PATH, exact: true, intent: "create",
+      block: { start: 2, end: 2, kind: "code" }, blocks: [{ start: 2, end: 2, kind: "code" }],
+      placement: { startLine: 2, endLine: 2, block: "code", anchor: "b" },
+    });
+    const open = (): Extract<FileCommentFocus, { kind: "place" }> => ({ ...create(), intent: "open", threadAlias: existing.ref });
+    const panel = (focus: Extract<FileCommentFocus, { kind: "place" }>) => (
+      <FileCommentPanel focus={focus} contents={"a\nb\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />
+    );
+    const newComposer = () => screen.queryByRole("textbox", { name: "First comment of a new comment thread" });
+    const { rerender } = render(panel(create()));
+    expect(await screen.findByRole("textbox", { name: "First comment of a new comment thread" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(newComposer()).toBeNull();
+    // Comment again on the same lines: a new action, so the composer opens again.
+    rerender(panel(create()));
+    expect(await screen.findByRole("textbox", { name: "First comment of a new comment thread" })).toBeTruthy();
+    fireEvent.change(newComposer()!, { target: { value: "half a thought" } });
+    // Open comments: the new-thread composer closes, so the next text goes to the existing thread.
+    rerender(panel(open()));
+    await waitFor(() => expect(newComposer()).toBeNull());
+    expect(await screen.findByRole("textbox", { name: `Comment on ${existing.ref}` })).toBeTruthy();
+    // Comment again: the draft is still there.
+    rerender(panel(create()));
+    expect(((await screen.findByRole("textbox", { name: "First comment of a new comment thread" })) as HTMLTextAreaElement).value)
+      .toBe("half a thought");
+  });
+
   it("Comment on lines that already have a thread opens a new composer at once", async () => {
     await fileThread(2, 2, "Existing");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());

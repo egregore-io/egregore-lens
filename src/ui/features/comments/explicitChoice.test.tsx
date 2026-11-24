@@ -209,6 +209,40 @@ describe("Bob's decisive sequence", () => {
 });
 
 describe("suggestions bind to the exact linked identity", () => {
+  it("scratch independent: a script namesake cannot inherit an offered chip across a relink", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bob", id: "bob" } });
+    const host = delivery();
+    const view = panel(host);
+    await reply("TH-1", "Draft");
+    const name = "Add bob to thread (suggested from reply name)";
+    await screen.findByRole("button", { name });
+    const replacement = agent("bob", "a_bob_2", "link-bob-2", { source: "http://127.0.0.1:4200" });
+    view.rerender(<Bridge><CommentThreads subject={subject} delivery={{ ...host, targets: [TRISHA, replacement] }} presentation="discussion" marks /></Bridge>);
+    const chip = screen.queryByRole("button", {name});
+    if (chip) { fireEvent.click(chip); await flush(); }
+    expect(await members(th.id)).toEqual(["a_trisha"]);
+  });
+  it("scratch independent: a held host preflight cannot send to a choice unlinked while waiting", async () => {
+    let release!: (v: null) => void;
+    const waiting = new Promise<null>((r) => { release = r });
+    const check = vi.fn(() => waiting);
+    const host = delivery({projectManagerLinkId: BOB.linkId});
+    const show = (delivery: CommentDelivery) => <Bridge><CommentThreads subject={subject} delivery={delivery} presentation="discussion" marks checkBeforeNew={check} /></Bridge>;
+    const view = render(show(host));
+    fireEvent.change(await screen.findByRole("textbox", {name:"Start a comment thread"}), {target:{value:"draft"}});
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("checkbox",{name:"bob"}));
+    fireEvent.click(within(list).getByRole("checkbox",{name:"bob"}));
+    closePopover();
+    fireEvent.click(await sendButton("Add bob to thread and send"));
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    view.rerender(show({...host, targets:[TRISHA]}));
+    await act(async () => release(null));
+    await flush(); await flush();
+    expect([host.send.mock.calls.length,wire("comments.recipient_add").length]).toEqual([0,0]);
+  });
   it("scratch: no newly rendered chip for a different source after relink", async () => {
     const th = await savedThread();
     await addCommentRecipient(th.id, identity(TRISHA));
@@ -366,6 +400,32 @@ describe("unknown is never none", () => {
 });
 
 describe("an operation never outlives its owner or refusal epoch", () => {
+  it("review: removal on a newly opened thread before its open reply is not adopted as first-send authority", async () => {
+    await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const open = port.openThread.bind(port);
+    let release!: () => void, opened = "";
+    const gate = new Promise<void>(r => { release = r; });
+    panel(host, { ...port, openThread: async (...args) => {
+      const v = await open(...args); opened = v.id; await gate; return v;
+    } });
+    await screen.findByRole("textbox", {name:"Comment on TH-1"});
+    fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
+    fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"saved with no recipient"}});
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(() => expect(opened).not.toBe(""));
+    await act(async () => {
+      const r = await addCommentRecipient(opened, identity(RAY));
+      await removeCommentRecipient(opened, r.id);
+      backend.comments.notify(opened, "recipient_removed");
+    });
+    await flush();
+    expect(await members(opened)).toEqual([]);
+    await act(async () => release()); await flush(); await flush();
+    expect(host.send).not.toHaveBeenCalled();
+    expect(await members(opened)).toEqual([]);
+  });
   function holdAfter(command: string) {
     const invoke = window.lensElectron!.invoke;
     let reached = false, release: () => void = () => {};
@@ -405,6 +465,25 @@ describe("an operation never outlives its owner or refusal epoch", () => {
     backend.comments.restore(); act(()=>backend.comments.notify(th.id,"recipient_removed"));
     await screen.findByRole("textbox",{name:"First comment of a new comment thread"});
     await act(async()=>release()); await flush(); await flush();
+    expect(host.send.mock.calls).toHaveLength(0);
+  });
+  it("scratch independent: refusal and recovery while checking a new thread do not resume its sender", async () => {
+    const th = await savedThread();
+    const host = delivery({projectManagerLinkId:RAY.linkId});
+    let release!: (v:null) => void;
+    const gate = new Promise<null>(r => release = r);
+    const check = vi.fn(() => gate);
+    render(<Bridge><CommentThreads subject={subject} delivery={host} presentation="discussion" marks checkBeforeNew={check} /></Bridge>);
+    await screen.findByRole("textbox", {name:"Comment on TH-1"});
+    fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
+    fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"not authorised after recovery"}});
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(check).toHaveBeenCalledOnce());
+    backend.comments.refuse("fixture refusal"); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await waitFor(()=>expect(screen.queryByRole("textbox",{name:"First comment of a new comment thread"})).toBeNull());
+    backend.comments.restore(); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await screen.findByRole("textbox",{name:"First comment of a new comment thread"});
+    await act(async()=>release(null)); await flush(); await flush();
     expect(host.send.mock.calls).toHaveLength(0);
   });
 
@@ -677,6 +756,99 @@ describe("ruling 2: Save only works in either view with no delivery host", () =>
 });
 
 describe("one authority from the original click", () => {
+  it("review-only failed registration retry does not add stale choice to a nonempty thread",async()=>{
+    const th=await savedThread();
+    const host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    let failed=false;
+    panel(host,{...port,addRecipient:async(...args)=>{if(!failed){failed=true;throw Error("registration failed")}return port.addRecipient(...args)}});
+    await reply("TH-1","reply for ray");
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await screen.findByRole("button",{name:"Send TH-1#2 to ray again"});
+    await act(async()=>{await addCommentRecipient(th.id,identity(BOB))});
+    await sendButton("Send to bob");
+    const stale=screen.queryByRole("button",{name:"Send TH-1#2 to ray again"});
+    if(stale) {fireEvent.click(stale);await flush();await flush();}
+    expect({members:await members(th.id),sends:host.send.mock.calls.length}).toEqual({members:["a_bob"],sends:0});
+  });
+  it("review-only new thread changed before open answers does not register default",async()=>{
+    await savedThread();
+    const host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    let release!:()=>void,opened="";
+    const gate=new Promise<void>(r=>release=r);
+    panel(host,{...port,openThread:async(...args)=>{const result=await port.openThread(...args);opened=result.id;await gate;return result}});
+    await screen.findByRole("textbox",{name:"Comment on TH-1"});
+    fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
+    fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"before membership"}});
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(opened).not.toBe(""));
+    await act(async()=>{await addCommentRecipient(opened,identity(BOB))});
+    await flush();
+    await act(async()=>release());await flush();await flush();
+    expect({members:await members(opened),sends:host.send.mock.calls.length}).toEqual({members:["a_bob"],sends:0});
+  });
+  it("review-only expired accepted provider answer is a per-recipient issue",async()=>{
+    const th=await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    await addCommentRecipient(th.id, identity(BOB));
+    const host=delivery();
+    let release!:()=>void;
+    const gate=new Promise<void>(r=>release=r);
+    host.send.mockImplementation(async()=>{await gate;return {status:"accepted",providerId:"lens.nexus",messageId:"known"}});
+    panel(host);
+    await reply("TH-1","accepted without receipt");
+    const list=await checklist();
+    fireEvent.click(within(list).getByRole("checkbox",{name:"trisha"}));
+    fireEvent.click(within(list).getByRole("checkbox",{name:"bob"}));
+    closePopover();
+    fireEvent.click(await sendButton("Send to trisha and bob"));
+    await waitFor(()=>expect(host.send).toHaveBeenCalledTimes(1));
+    backend.comments.refuse("fixture refusal");act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await waitFor(()=>expect(screen.queryByRole("textbox",{name:"Comment on TH-1"})).toBeNull());
+    backend.comments.restore();act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await screen.findByRole("textbox",{name:"Comment on TH-1"});
+    await act(async()=>release());await flush();await flush();
+    const records=await screen.findByRole("list",{name:"Delivery records for TH-1#2"});
+    const whole=screen.queryByRole("button",{name:"Send TH-1#2 to trisha, bob again"});
+    if(whole) {fireEvent.click(whole);await flush();await flush();}
+    expect({perRecipient:!!within(records).queryByText("Receipt unavailable"),wholeRetry:!!whole, sends:host.send.mock.calls.length}).toEqual({perRecipient:true,wholeRetry:false,sends:1});
+  });
+  it("review-only host preflight cannot restart a send after a refusal and recovery", async () => {
+    const th = await savedThread();
+    const host = delivery({projectManagerLinkId:RAY.linkId});
+    let release!:()=>void;
+    const gate=new Promise<void>(r=>release=r);
+    const check=vi.fn(async()=>{await gate;return null});
+    render(<Bridge><CommentThreads subject={subject} delivery={host} presentation="discussion" marks checkBeforeNew={check}/></Bridge>);
+    await screen.findByRole("textbox",{name:"Comment on TH-1"});
+    fireEvent.click(screen.getByRole("button",{name:"New comment thread"}));
+    fireEvent.change(await screen.findByRole("textbox",{name:"First comment of a new comment thread"}),{target:{value:"old click"}});
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(check).toHaveBeenCalledTimes(1));
+    backend.comments.refuse("fixture refusal"); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await waitFor(()=>expect(screen.queryByRole("textbox",{name:"First comment of a new comment thread"})).toBeNull());
+    backend.comments.restore(); act(()=>backend.comments.notify(th.id,"recipient_removed"));
+    await screen.findByRole("textbox",{name:"First comment of a new comment thread"});
+    await act(async()=>release()); await flush(); await flush();
+    expect({appends:wire("comments.entry_append").length,sends:host.send.mock.calls.length}).toEqual({appends:1,sends:0});
+  });
+  it("review-only external membership change while registering first target blocks admission", async()=>{
+    const th=await savedThread();
+    const host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const add=port.addRecipient.bind(port);
+    let release!:()=>void,reached=false;
+    const gate=new Promise<void>(r=>release=r);
+    panel(host,{...port,addRecipient:async(...args)=>{const result=await add(...args);reached=true;await gate;return result}});
+    await reply("TH-1","Changed before admission");
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(reached).toBe(true));
+    await act(async()=>{await addCommentRecipient(th.id,identity(BOB))});
+    await flush();
+    await act(async()=>release()); await flush(); await flush();
+    expect({admits:wire("comments.entry_admit").length,sends:host.send.mock.calls.length}).toEqual({admits:0,sends:0});
+  });
   function holdAfter(command: string) {
     const invoke = window.lensElectron!.invoke;
     let reached = false, release: () => void = () => {};

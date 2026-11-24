@@ -134,3 +134,15 @@ it("renaming an empty column opens it, so the field does not lie over the next c
   const field = screen.getByRole("textbox", { name: "Rename Todo" });
   expect(field.closest("section")!.getAttribute("data-collapsed")).toBe("false");
 });
+
+it("an empty column asking to delete or change its kind opens, so the panel is readable (review copy 2026-11-24)", async () => {
+  board([]);
+  await waitFor(() => expect(columnTitles()).toContain("Done"));
+  openMenu("Done");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete column" }));
+  expect(screen.getByRole("group", { name: "Delete Done" }).closest("section")!.getAttribute("data-collapsed")).toBe("false");
+  fireEvent.click(within(screen.getByRole("group", { name: "Delete Done" })).getByRole("button", { name: "Cancel" }));
+  openMenu("Done");
+  chooseKind("Done", "In progress");
+  expect(screen.getByRole("group", { name: "Change the kind of Done" }).closest("section")!.getAttribute("data-collapsed")).toBe("false");
+});

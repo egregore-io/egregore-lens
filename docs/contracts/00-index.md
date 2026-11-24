@@ -169,6 +169,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board follow-up (live check of e13366d8).
+  - **Only Done column.** Deleting it or changing its kind asks first (Mark
+    done becomes unavailable); no replacement is chosen.
+  - **Rename.** A strip being renamed opens in place.
+  - **Narrow drop.** The column a card was dropped into stays in view
+    (Chromium check at 480 px).
+  - **Send label.** The comment composer row wraps; Send keeps one line.
+
 - 2026-11-24 — C37 board successor 7 (live check). Both fixes are guarded by
   a Chromium check, tests/browser/board-columns.mjs, at 650 px and 1600 px.
   - **Empty-column drop.** A drop on an empty column lands even on a quick

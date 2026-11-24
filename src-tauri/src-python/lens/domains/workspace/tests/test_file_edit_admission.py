@@ -190,3 +190,39 @@ def test_begin_refuses_a_target_that_differs_from_what_files_showed(tmp_path):
     assert opened["editable"] is False
     assert "showed" in opened["reason"]
     assert (root / "a.md").read_text() == "root a"
+
+
+def test_an_unavailable_link_policy_refuses_a_linked_folder_save(tmp_path, monkeypatch):
+    import sqlite3
+
+    from lens.stores import scaffold_cache
+
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    notes = folder / "notes.md"
+    notes.write_bytes(b"text\n")
+    _link(folder)
+    _read(notes, "visit-a")
+    opened = _begin(notes, "visit-a")
+    assert opened["editable"] is True
+
+    def unavailable(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(scaffold_cache, "_connect_ui_cache_db", unavailable)
+    receipt = _run(
+        dispatch(
+            "workspace.save_file_edit",
+            {
+                "grant_id": opened["grant_id"],
+                "path": str(notes),
+                "content": "draft\n",
+                "action_id": "x",
+                "confirmed": True,
+                "visit_id": "visit-a",
+            },
+            object(),
+        )
+    )
+    assert (receipt.status, receipt.refusal) == ("refused", "policy_unavailable")
+    assert notes.read_bytes() == b"text\n"

@@ -561,6 +561,31 @@ describe("useFileEditing", () => {
     unsubscribe();
   });
 
+  it("a binding from another pane owner is kept recoverable but is neither editable nor sendable", async () => {
+    const saveFile = vi.fn();
+    const openEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
+      ...workspaceBinding(target),
+      owner: "pane-1",
+    }));
+    const view = renderHook(
+      ({ owner }) => useFileEditing({ canEdit: true, file, openEdit, saveFile, owner }),
+      { initialProps: { owner: "pane-1" } },
+    );
+    await begin(view.result);
+    act(() => view.result.current.setDraft("pane one text"));
+    view.rerender({ owner: "pane-2" });
+    expect(view.result.current.editing).toBe(false);
+    expect(view.result.current.staleDraft).toBe(true);
+    expect(view.result.current.draft).toBe("pane one text");
+    act(() => view.result.current.requestSave());
+    await confirm(view.result);
+    expect(saveFile).not.toHaveBeenCalled();
+    // The same owner again (for example history -> Current) is not stale.
+    view.rerender({ owner: "pane-1" });
+    expect(view.result.current.editing).toBe(true);
+    expect(view.result.current.staleDraft).toBe(false);
+  });
+
   it("keeps an unsaved draft when another file is selected and restores it on return", async () => {
     const otherFile = { ...file, path: "/repo/other.ts", contents: "other" };
     const saveFile = vi.fn();

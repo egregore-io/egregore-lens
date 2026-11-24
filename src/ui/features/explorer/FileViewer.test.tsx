@@ -572,6 +572,37 @@ describe("FileViewer edit writer and save lock", () => {
   });
 });
 
+describe("FileViewer stale draft from another pane owner", () => {
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
+  afterEach(() => { cleanup(); });
+
+  it("keeps the other owner's text recoverable and lets the user discard it before a new edit", async () => {
+    const file = {
+      path: "/repo/notes.md", contents: "# Notes", lines: 1, tokens: 2, size_bytes: 7,
+      ...({ [["trunca", "ted"].join("")]: false } as object), binary: false,
+    } as WorkspaceFileReadResult;
+    const onOpenFileEdit = vi.fn(async (target: WorkspaceFileReadResult) => ({
+      writer: "workspace" as const, path: target.path, grantId: "g", baseContents: target.contents, owner: "pane-1",
+    }));
+    const props = { ...baseProps, activePath: file.path, canEditFile: true, file, fileEditWriter: "workspace" as const,
+      onOpenFileEdit, onSaveFile: vi.fn(async () => file), openPaths: [file.path] };
+    const pane = render(<FileViewer {...props} fileEditOwner="pane-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
+    const editor = EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(() => editor.dispatch({ changes: { from: 7, insert: " kept" }, userEvent: "input" }));
+    pane.rerender(<FileViewer {...props} fileEditOwner="pane-2" />);
+    expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard kept text" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy kept text" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(onOpenFileEdit).toHaveBeenCalledTimes(2));
+  });
+});
+
 function fileResult(path: string): WorkspaceFileReadResult {
   return {
     binary: false,

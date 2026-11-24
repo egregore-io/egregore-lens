@@ -305,3 +305,60 @@ def test_an_existing_access_acl_is_kept_exactly(tmp_path):
     assert os.getxattr(path, "system.posix_acl_access") == acl_before
     assert stat.S_IMODE(os.stat(path).st_mode) == mode_before
     assert path.read_bytes() == b"new\n"
+
+
+def _fail_closing_staged(monkeypatch):
+    """Make closing the staging file (and only it) report a late write error."""
+    staged: list[int] = []
+    original_stage = file_edit._stage
+
+    def stage(*args):
+        name, fd = original_stage(*args)
+        staged.append(fd)
+        return name, fd
+
+    real_close = os.close
+
+    def close(fd):
+        real_close(fd)
+        if fd in staged:
+            staged.remove(fd)
+            raise OSError(errno.EIO, "late write-back error")
+
+    monkeypatch.setattr(file_edit, "_stage", stage)
+    monkeypatch.setattr(file_edit.os, "close", close)
+
+
+def test_a_staging_close_error_stops_before_publication(tmp_path, monkeypatch):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"original\n")
+    before = os.stat(path)
+    grant = _begin(path)
+    renames: list[str] = []
+    real_replace = file_edit.os.replace
+    monkeypatch.setattr(file_edit.os, "replace", lambda src, dst: (renames.append(str(dst)), real_replace(src, dst)))
+    _fail_closing_staged(monkeypatch)
+
+    receipt = _save(grant, path, "draft\n")
+    assert (receipt.status, receipt.written) == ("failed", False)
+    assert "unchanged" in receipt.message
+    assert renames == []
+    assert os.stat(path).st_ino == before.st_ino
+    assert path.read_bytes() == b"original\n"
+    assert _staging_leftovers(tmp_path) == []
+
+
+def test_cleanup_runs_when_closing_the_stage_during_a_refusal_raises(tmp_path, monkeypatch):
+    path = tmp_path / "notes.md"
+    path.write_bytes(b"opened\n")
+    grant = _begin(path)
+    _fail_closing_staged(monkeypatch)
+
+    def external_editor_writes(_grant):
+        path.write_bytes(b"written by another editor\n")
+
+    monkeypatch.setattr(file_edit, "_after_staging", external_editor_writes)
+    receipt = _save(grant, path, "draft\n")
+    assert (receipt.status, receipt.refusal) == ("refused", "stale")
+    assert path.read_bytes() == b"written by another editor\n"
+    assert _staging_leftovers(tmp_path) == []

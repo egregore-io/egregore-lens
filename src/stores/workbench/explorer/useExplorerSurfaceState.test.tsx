@@ -5,6 +5,7 @@ import type { WorkspaceFileReadResult } from "@/lib/types";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { useToasts } from "@/stores/toasts";
+import { useFileEditing } from "./useFileEditing";
 import {
   createDefaultLayout,
   createIdFactory,
@@ -136,6 +137,35 @@ function createFilesStateHarness(surfaceId: string): {
 }
 
 describe("useExplorerSurfaceState", () => {
+  it("does not bind a different canonical file after a background admission read",async()=>{
+    const selected="/repo/current/notes.md";
+    mockScaffoldMode.cold=true;
+    let target="/repo/chapter1/notes.md";
+    mockReadFile.mockImplementation(async()=>fileResult(target));
+    mockBeginWorkspaceFileEdit.mockImplementation(async()=>({editable:true,path:target,grant_id:"new",text:fileResult(target).contents}));
+    const {result}=renderExplorerHook();
+    await act(async()=>{await result.current.openFile({name:"notes.md",path:selected,is_dir:false});});
+    const displayed=result.current.activeFile!;
+    expect(displayed.path).toBe(target);
+    target="/repo/chapter2/notes.md";
+    await expect(result.current.openFileEdit(displayed)).rejects.toThrow();
+  });
+  it("independent r5: a close completion cannot remove the rebound session selection",async()=>{
+    mockReadFile.mockImplementation(async(p:string)=>fileResult(p));
+    mockScaffoldState.files={"/repo/A.md":{attrs:{path:"/repo/A.md"},aux:{source:"first",total_lines:1,tokens:1}}};
+    const view=switchedPane();
+    await show(()=>view.result.current,"/repo/A.md");
+    let done!:()=>void;
+    mockFileManagerInvoke.mockImplementationOnce(()=>new Promise<void>(r=>{done=r;}));
+    let pending!:Promise<void>;
+    act(()=>{pending=view.result.current.closeOpenFile("/repo/A.md");});
+    mockScaffoldState.files={};
+    view.rerender({id:"second"});
+    await show(()=>view.result.current,"/repo/A.md");
+    expect(view.result.current.activePath).toBe("/repo/A.md");
+    await act(async()=>{done();await pending;});
+    expect(view.result.current.activePath).toBe("/repo/A.md");
+  });
   it("independent r4: a context-backed selected file opens on disk when the native manager has gone cold",async()=>{
     mockScaffoldState.files={"/repo/A.md":{attrs:{path:"/repo/A.md"},aux:{source:"baseline",total_lines:1,tokens:1}}};
     mockProbeNativeFileManager.mockResolvedValueOnce("absent");
@@ -266,6 +296,55 @@ describe("useExplorerSurfaceState", () => {
   });
 
   // Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  // Bob's sequence, verbatim; assertions marked INVERTED replace his broken-outcome ones.
+  it("S1's pending close leaves S2's independently opened tab at the same path alone",async()=>{
+    const {contract}=createFilesStateHarness("old-close");const file=fileResult("/repo/shared.txt");
+    mockReadFile.mockImplementation(async()=>file);
+    mockScaffoldState.files={[file.path]:{attrs:{path:file.path},aux:{source:"S1",total_lines:1,tokens:2}}};
+    const view=renderHook(({id})=>useExplorerSurfaceState({instanceState:contract,contextScopeBinding:{mode:"fixed",target:{kind:"egregore.session",id}},contextScopeSnapshot:{}}),{initialProps:{id:"S1"}});
+    await act(async()=>{await view.result.current.selectOpenFile(file.path)});
+    let done!:()=>void;mockFileManagerInvoke.mockImplementationOnce(()=>new Promise<void>(r=>{done=r}));
+    let pending!:Promise<void>;act(()=>{pending=view.result.current.closeOpenFile(file.path)});
+    expect(mockFileManagerInvoke).toHaveBeenCalledWith("close",{path:file.path});
+    mockScaffoldState.files={};view.rerender({id:"S2"});
+    await act(async()=>{await view.result.current.selectOpenFile(file.path)});
+    expect(view.result.current.activeFile?.path).toBe(file.path);
+    await act(async()=>{done();await pending});
+    // INVERTED: were activePath null and openPaths without the file.
+    expect(view.result.current.activePath).toBe(file.path);expect(view.result.current.openPaths).toContain(file.path);
+  });
+  // Bob's sequence; assertions marked INVERTED replace his broken-outcome ones. One
+  // SEQUENCE CHANGE: the harness passes owner: host.editOwner, as the real FileViewer does.
+  it("rebind to a new session same path keeps the old draft recoverable but neither editable nor sendable",async()=>{
+    const {contract}=createFilesStateHarness("draft-rebind");const file=fileResult("/repo/shared.txt");
+    mockReadFile.mockImplementation(async()=>file);mockScaffoldMode.cold=true;
+    const view=renderHook(({id})=>{
+      const host=useExplorerSurfaceState({instanceState:contract,contextScopeBinding:{mode:"fixed",target:{kind:"egregore.session",id}},contextScopeSnapshot:{}});
+      const edit=useFileEditing({file:host.activeFile,visit:host.fileVisit,owner:host.editOwner,canEdit:host.canEditFile,openEdit:host.openFileEdit,openWorkspaceEdit:host.openWorkspaceFileEdit,saveFile:host.saveFile});return {host,edit};
+    },{initialProps:{id:"S1"}});
+    await act(async()=>{await view.result.current.host.selectOpenFile(file.path)});
+    await act(async()=>{await view.result.current.edit.begin()});act(()=>view.result.current.edit.setDraft("S1 new text"));
+    const oldVisit=mockBeginWorkspaceFileEdit.mock.calls[0]![1];
+    view.rerender({id:"S2"});
+    await act(async()=>{await view.result.current.host.selectOpenFile(file.path)});
+    expect(mockReadFile.mock.lastCall?.[1].visitId).not.toBe(oldVisit);
+    // INVERTED: was editing true. The S1 draft is kept (recoverable) but not editable here.
+    expect(view.result.current.edit.editing).toBe(false);expect(view.result.current.edit.draft).toBe("S1 new text");
+    expect(view.result.current.edit.staleDraft).toBe(true);
+    act(()=>view.result.current.edit.requestSave());await act(async()=>{await view.result.current.edit.confirmSave()});
+    // INVERTED: was called with the old grant and visit. No port call at all.
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
+  });
+  // Bob's sequence, verbatim; the assertion marked INVERTED replaces his broken-outcome one.
+  it("sync refusal from an unmounted pane publishes no global toast",async()=>{
+    const toastView=renderHook(()=>useToasts());let reject!:(e:Error)=>void;
+    mockFileManagerInvoke.mockImplementationOnce(()=>new Promise((_r,j)=>{reject=j}));
+    const view=renderExplorerHook();let pending!:Promise<void>;
+    act(()=>{pending=view.result.current.syncFileToContext("/repo/fixture.txt")});view.unmount();
+    await act(async()=>{reject(new Error("unmounted sync refused"));await pending});
+    // INVERTED: was true.
+    expect(toastView.result.current.some(t=>t.message.includes("unmounted sync refused"))).toBe(false);
+  });
   it("an old native save completes after rebind without replacing the new session's current bytes",async()=>{
     const {contract}=createFilesStateHarness("old-save-visit");
     const file=fileResult("/repo/shared.txt");
@@ -887,6 +966,71 @@ describe("useExplorerSurfaceState", () => {
     expect(toasts.result.current.some((toast) => toast.message.includes("old visit could not confirm"))).toBe(false);
     expect(mockReadFile).not.toHaveBeenCalled();
     expect(result.current.activeFile?.path).toBe("/notes/other.md");
+  });
+
+  it("saveFile refuses a binding from a previous pane owner before any port call", async () => {
+    mockScaffoldMode.cold = true;
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const { contract } = createFilesStateHarness(`files-test-${++filesSurfaceSequence}`);
+    const view = renderHook(
+      ({ id }: { id: string }) =>
+        useExplorerSurfaceState({
+          contextScopeBinding: { mode: ["fix", "ed"].join("") as never, target: { kind: "egregore.session", id } },
+          contextScopeSnapshot: {},
+          instanceState: contract,
+        }),
+      { initialProps: { id: "S1" } },
+    );
+    await show(() => view.result.current, "/repo/A.md");
+    const binding = await view.result.current.openFileEdit(view.result.current.activeFile!);
+    view.rerender({ id: "S2" });
+    await show(() => view.result.current, "/repo/A.md");
+    mockReadFile.mockClear();
+    await expect(view.result.current.saveFile(binding, "after", "stale-owner")).rejects.toThrow("earlier visit");
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+    expect(mockReadFile).not.toHaveBeenCalled();
+  });
+
+  it("a disk Begin whose grant names another target shows the fresh preview and binds nothing", async () => {
+    mockScaffoldMode.cold = true;
+    let target = "/repo/chapter1/notes.md";
+    mockReadFile.mockImplementation(async () => ({ ...fileResult(target), contents: `text of ${target}` }));
+    mockBeginWorkspaceFileEdit.mockImplementation(async () => ({
+      editable: true, path: target, grant_id: "g", text: `text of ${target}`, bom: false,
+    }));
+    const { result } = renderExplorerHook();
+    await act(async () => {
+      await result.current.openFile({ name: "notes.md", path: "/repo/current/notes.md", is_dir: false });
+    });
+    const displayed = result.current.activeFile!;
+    target = "/repo/chapter2/notes.md";
+    let failure: unknown = null;
+    await act(async () => {
+      await result.current.openFileEdit(displayed).catch((error: unknown) => { failure = error; });
+    });
+    expect(String(failure)).toContain("Press Edit again");
+    // The pane now shows what the path names today; a new explicit Edit is required.
+    expect(result.current.activeFile?.path).toBe("/repo/chapter2/notes.md");
+    expect(result.current.activeFile?.contents).toBe("text of /repo/chapter2/notes.md");
+  });
+
+  it("a close that completes after the user selected another file in the same pane leaves that selection", async () => {
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    mockScaffoldState.files = { "/repo/A.md": { attrs: { path: "/repo/A.md" }, aux: { source: "a", total_lines: 1, tokens: 1 } } };
+    const { result } = renderExplorerHook({
+      contextScopeBinding: { mode: ["fix", "ed"].join("") as never, target: { kind: "egregore.session", id: "session-1" } },
+      contextScopeSnapshot: {},
+    });
+    await show(() => result.current, "/repo/A.md");
+    let done!: () => void;
+    mockFileManagerInvoke.mockImplementationOnce(() => new Promise<void>((resolve) => { done = resolve; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.closeOpenFile("/repo/A.md"); });
+    await show(() => result.current, "/repo/B.md");
+    await act(async () => { done(); await pending; });
+    expect(result.current.activePath).toBe("/repo/B.md");
+    expect(result.current.activeFile?.path).toBe("/repo/B.md");
   });
 
   it("writes a confirmed edit through the bound file_manager and refreshes it", async () => {

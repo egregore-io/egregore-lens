@@ -248,3 +248,38 @@ def test_admission_never_creates_or_registers_anything(home):
         after = conn.execute("SELECT id, path, updated_at FROM project_resources ORDER BY id").fetchall()
     assert after == before
     assert sorted(str(p) for p in (home / "projects").rglob("*")) == tree_before
+
+
+def _policy_reads_fail(monkeypatch):
+    import sqlite3
+
+    from lens.stores import scaffold_cache
+
+    def unavailable(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(scaffold_cache, "_connect_ui_cache_db", unavailable)
+
+
+def test_an_unavailable_policy_refuses_at_publication_without_publishing(home, monkeypatch):
+    project_id = _project("Synthetic")
+    page = _page(project_id, "docs", "guide", "# Guide\n")
+    opened = _begin(page)
+    assert opened["editable"] is True
+    _policy_reads_fail(monkeypatch)
+    receipt = _save(opened["grant_id"], page, "# Guide edited\n")
+    assert receipt.status == "refused"
+    assert receipt.refusal == "policy_unavailable"
+    assert "try again" in receipt.message.lower()
+    assert page.read_text() == "# Guide\n"
+    assert not any(".lens-save-" in p.name for p in page.parent.iterdir())
+
+
+def test_an_unavailable_policy_is_reported_as_such_at_begin(home, monkeypatch):
+    project_id = _project("Synthetic")
+    page = _page(project_id, "docs", "guide", "# Guide\n")
+    _read(page)
+    _policy_reads_fail(monkeypatch)
+    opened = _run(dispatch("workspace.begin_file_edit", {"path": str(page), "visit_id": "visit"}, object())).model_dump()
+    assert opened["editable"] is False
+    assert "try again" in opened["reason"].lower()

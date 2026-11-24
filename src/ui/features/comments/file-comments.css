@@ -102,21 +102,28 @@
     color: var(--lens-warning);
   }
 
-  /* A table's own marks sit at its bottom edge (its header row has marks of
-     its own beside it): a quarter above the edge, clear of the last row's
-     mark and of the next block's. */
-  .lens-file-comment-mark[data-edge="end"],
-  .lens-file-comment-add[data-edge="end"] {
-    transform: translateY(-25%);
+  /* A wide table scrolls sideways inside its own box, so it never runs
+     under the margin and the document itself never scrolls sideways. The
+     table's space below moves to that box, so the margins around it collapse
+     as before. */
+  .lens-file-comments-content .lens-chat-table {
+    overflow-x: auto;
+    margin-bottom: 1.2em; /* the table's own 18px at the 15px body */
+  }
+
+  .lens-file-comments-content .lens-chat-table > table {
+    margin-bottom: 0;
   }
 
   /* The add mark: present for every block and table row (reachable by
-     keyboard), shown on the block or row under the pointer or when focused. */
+     keyboard), shown on the block or row under the pointer, when focused,
+     and while the pointer is on it. */
   .lens-file-comment-add {
     opacity: 0;
   }
 
   .lens-file-comment-add[data-visible="true"],
+  .lens-file-comment-add:hover,
   .lens-file-comment-add:focus-visible {
     opacity: 1;
   }

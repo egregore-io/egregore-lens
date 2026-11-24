@@ -91,11 +91,12 @@ export function FileCommentPanel({
       // Opened on a set of threads: exactly that set, by identity.
       if (opened?.length) return opened.includes(thread.alias);
       if (thread.alias === threadAlias) return true;
-      if (!focus.exact) return threadInBlock(thread, block, blocks);
+      // The rendered document groups by section, also for exact table rows.
+      if (!focus.exact || focus.rendered) return threadInBlock(thread, block, blocks);
       const location = thread.location;
       return Boolean(location && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
     },
-    [block, blocks, focus.exact, opened, path, threadAlias],
+    [block, blocks, focus.exact, focus.rendered, opened, path, threadAlias],
   );
   const newThreadBlocked = focus.exact
     ? sourceBlocked || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
@@ -121,6 +122,13 @@ export function FileCommentPanel({
       : undefined),
     [focus.exact, placement, readSaved],
   );
+  // A draft, a recipient choice and an open composer belong to the placement
+  // itself (its section and its own lines, and words), never only its section.
+  const section = block.row ? "row:" : block.inner ? "table:" : "";
+  const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
+    ? `@${placement.startLine}-${placement.endLine}`
+    : "";
+  const scope = `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
@@ -190,7 +198,7 @@ export function FileCommentPanel({
         presentation="discussion"
         marks
         threadFilter={inBlock}
-        scope={`${blockKey(block)}${placement.quote ? `#${placement.quote}` : ""}`}
+        scope={scope}
         initialThreadRef={focus.threadAlias}
         newThreadBlocked={newThreadBlocked}
         checkBeforeNew={checkBeforeNew}

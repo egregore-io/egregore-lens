@@ -35,8 +35,17 @@ const BLOCK_KINDS = new Set<CommentFileBlockKind>([
 /**
  * One rendered block's source lines. `row`: a table's header or body row
  * inside a block (one line), or adjacent body rows being commented on.
+ * `inner`: a table inside a block that holds more than it (a quote or a
+ * list), from its header row to its last row; a table that is the whole
+ * block is that block.
  */
-export type SourceBlock = { start: number; end: number; kind: CommentFileBlockKind; row?: "header" | "body" };
+export type SourceBlock = {
+  start: number;
+  end: number;
+  kind: CommentFileBlockKind;
+  row?: "header" | "body";
+  inner?: true;
+};
 
 export type FileCommentFocus =
   | {
@@ -55,6 +64,12 @@ export type FileCommentFocus =
        * still holds that text there.
        */
       exact?: boolean;
+      /**
+       * Chosen in the rendered document (table rows): the placement is still
+       * exact, and the panel shows the threads whose section `block` is,
+       * grouped by `blocks`, not the code view's threads that start in it.
+       */
+      rendered?: boolean;
       /**
        * Opened on these threads (a range's Open comments): the panel shows
        * exactly this set, by identity, wherever their comments are now.
@@ -204,13 +219,15 @@ export function blockForLine<T extends Pick<SourceBlock, "start" | "end">>(
   return next ?? blocks.at(-1) ?? null;
 }
 
-type Section = Pick<SourceBlock, "start" | "end" | "row">;
+type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
 
 /**
  * The section a comment on these lines shows on now: the table row its first
  * line is (several rows show on the first), else its block. Several lines
- * from a header row down are the whole table's (a table comment stays the
- * table's when rows are added under it).
+ * from a header row down are that table's: a table inside a quote or a list
+ * while they stay within it, else (and for a table that is a whole block)
+ * the block, so a table comment stays the table's when rows are added under
+ * it and a comment on a whole quote stays the quote's.
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
@@ -218,7 +235,11 @@ export function threadHome<T extends Section>(
 ): T | null {
   const row = blocks.find((block) => block.row && block.start === location.startLine);
   if (row && !(row.row === "header" && location.endLine > location.startLine)) return row;
-  return blockForLine(blocks.filter((block) => !block.row), location.startLine);
+  if (row) {
+    const table = blocks.find((block) => block.inner && block.start === location.startLine && location.endLine <= block.end);
+    if (table) return table;
+  }
+  return blockForLine(blocks.filter((block) => !block.row && !block.inner), location.startLine);
 }
 
 /**
@@ -235,7 +256,9 @@ export function threadInBlock(
   const home = threadHome(blocks, location);
   if (!home) return false;
   if (block.row) return Boolean(home.row) && home.start >= block.start && home.start <= block.end;
-  return !home.row && home.start === block.start && home.end === block.end;
+  const same = home.start === block.start && home.end === block.end;
+  if (block.inner) return Boolean(home.inner) && same;
+  return !home.row && !home.inner && same;
 }
 
 export function lineLabel(start: number, end: number): string {

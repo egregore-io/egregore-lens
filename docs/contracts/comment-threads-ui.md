@@ -692,19 +692,30 @@ this window.", "No agent is linked to this project yet."
   from the renderer's position of the row in its block) and is a section of
   its own with the same marks beside it: a row comment is the same `file`
   placement on that line (`block` `table`, the row's source as `anchor`),
-  relocated, edited and drifted by the same anchors (C39). A thread shows on
-  the row its first line is, except several lines from the header row down,
-  which are the table's; the table's own marks sit at its bottom edge. Words
-  selected across rows of one table, or Shift (Shift+Enter) on another row's
-  mark, place a comment on those rows' lines; the open thread's rows are
-  highlighted. Words selected inside one block show a Comment button
+  relocated, edited and drifted by the same anchors (C39). A table inside a
+  quote or a list (not all of it) is a section too. A thread shows on the
+  row its first line is, except several lines from a header row down, which
+  are that table's while they stay within it (else the block's, so a
+  whole-quote comment stays the quote's); a table's own marks sit at its
+  bottom edge, and no margin control covers another or a cell (a wide table
+  scrolls sideways in its own box). Words selected across rows of one table,
+  or Shift (Shift+Enter) on another row's mark, place a comment on those
+  rows' lines; the open thread's rows are highlighted. Rows are placed
+  exactly, as the code view places lines (`exact`, with `rendered` so the
+  panel still groups by section): the anchor is the rows' full saved text,
+  and lines too long to store whole, or the line a cut-short preview ends
+  inside, are refused with the draft kept, also against a fresh read at
+  save. The placement stays what the person chose: a refresh moves it only
+  with its exact text found once, else keeps it and the panel asks to choose
+  again; it is never widened to the section it shows on, and its draft and
+  recipient choice are its own (`scope` per placement). Words selected inside one block show a Comment button
   beside the selection; it places a highlight comment on the lines holding
   the words (markup characters ignored; the whole block when they cannot be
   placed) with the exact `quote`. Open, located comments with a quote stay
   highlighted (CSS Custom Highlight API, no element added); clicking the
   highlighted words opens their thread. A mark opens `FileCommentPanel` in the reader's side
   pane: the block's threads through `CommentThreads` (`presentation:
-  "discussion"`, `marks`, `threadFilter` to that block, `scope` per block), a
+  "discussion"`, `marks`, `threadFilter` to that block, `scope` per placement), a
   line per drifted or edited comment with its original anchor (a warning or
   pencil mark; the word is its hover and spoken text). `marks` density
   (`CommentMarksProvider`, opt-in, off for the Action Board) folds words that

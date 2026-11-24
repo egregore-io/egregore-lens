@@ -59,14 +59,15 @@ const BOB: CommentDeliveryTarget = {
 
 type ReaderProps = {
   contents: string;
-  truncated?: boolean;
+  /** The saved file was read cut short (its last line is incomplete). */
+  cutShort?: boolean;
   delivery?: CommentDelivery | null;
   initial?: FileCommentFocus | null;
   onFocus?: (focus: FileCommentFocus) => void;
 };
 
 /** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
-function Reader({ contents, truncated = false, delivery = null, initial = null, onFocus }: ReaderProps) {
+function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus }: ReaderProps) {
   const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
   const comments = useFileComments(port, PATH);
   const [focus, setFocus] = useState<FileCommentFocus | null>(initial);
@@ -74,6 +75,8 @@ function Reader({ contents, truncated = false, delivery = null, initial = null, 
     onFocus?.(next);
     setFocus(next);
   };
+  // The saved file as shown, and as a fresh read returns it.
+  const saved = { contents, truncated: cutShort };
   return (
     <>
       <FileCommentMarks path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
@@ -85,9 +88,8 @@ function Reader({ contents, truncated = false, delivery = null, initial = null, 
           marks={comments.marks}
           port={port}
           delivery={delivery}
-          contents={contents}
-          truncated={truncated}
-          readSaved={async () => ({ contents, truncated })}
+          {...saved}
+          readSaved={async () => saved}
           onClose={() => setFocus(null)}
           onFocus={focusOn}
         />
@@ -170,7 +172,8 @@ describe("the placement a person chose", () => {
   it("keeps its own draft and recipient choice, and coming back to it restores both", async () => {
     const delivery: CommentDelivery = {
       targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId, assigneeLinkId: null, unavailableReason: null,
-    } as CommentDelivery;
+      send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
+    };
     render(<Reader contents={DOC} delivery={delivery} />);
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
     fireEvent.change(await composer(), { target: { value: "For 3–5 only" } });
@@ -326,7 +329,7 @@ describe("rows that cannot be stored whole", () => {
   it("refuses the row a cut-short preview ends inside, and takes the complete row before it", async () => {
     // The file was read cut short partway through its last row.
     const cut = `${lineText(DOC, 1, 6)}\n| Ship | Lin`;
-    render(<Reader contents={cut} truncated />);
+    render(<Reader contents={cut} cutShort />);
     await refusedOn("Comment on this row (L7)", CODE_LINE_REFUSALS.truncated);
     await chooseRows("Comment on this row (L6)", "Comment on this row (L7)");
     expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.truncated })).toBeTruthy();

@@ -156,9 +156,19 @@ try {
     check("scrolled sideways, the row's control stays beside its row", () => assert.ok(Math.abs(afterTop - rowTop) < 1));
 
     // Pointer: from a row onto its control, then from the last row onto the table's own control.
+    const cellCenter = async (line, column = 0) => {
+      const cell = page.locator(`[data-source-row="${line}"] > *`).nth(column);
+      // In the middle of the reader, so the row and its controls are on screen.
+      await cell.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(100);
+      const found = await box(cell);
+      return { x: found.x + found.width / 2, y: found.y + found.height / 2 };
+    };
     const visibleAlong = async (from, name) => {
       const target = await box(control(name));
+      const viewport = page.viewportSize();
       const to = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
+      if (target.y < 0 || target.y + target.height > viewport.height) return { hidden: [`${name} is off screen`], to };
       await page.mouse.move(from.x, from.y);
       await page.waitForTimeout(200);
       const hidden = [];
@@ -166,15 +176,19 @@ try {
       for (let step = 1; step <= steps; step += 1) {
         await page.mouse.move(from.x + ((to.x - from.x) * step) / steps, from.y + ((to.y - from.y) * step) / steps);
         await page.waitForTimeout(160);
-        const opacity = await control(name).evaluate((element) => Number(getComputedStyle(element).opacity));
-        if (opacity < 0.9) hidden.push(`step ${step}: opacity ${opacity}`);
+        const seen = await control(name).evaluate((element, point) => {
+          const under = document.elementFromPoint(point.x, point.y);
+          return {
+            opacity: Number(getComputedStyle(element).opacity),
+            visible: element.getAttribute("data-visible"),
+            under: under?.closest("button")?.getAttribute("aria-label") ?? under?.tagName ?? "nothing",
+          };
+        }, { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps });
+        if (seen.opacity < 0.9) {
+          hidden.push(`step ${step}: opacity ${seen.opacity}, data-visible ${seen.visible}, pointer on ${seen.under}`);
+        }
       }
       return { hidden, to };
-    };
-    const cellCenter = async (line, column = 0) => {
-      const cell = page.locator(`[data-source-row="${line}"] > *`).nth(column);
-      const found = await box(cell);
-      return { x: found.x + found.width / 2, y: found.y + found.height / 2 };
     };
 
     await page.evaluate(() => {

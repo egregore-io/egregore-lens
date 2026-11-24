@@ -5,11 +5,17 @@
 // document. Clicking one asks the host to open the thread beside the file.
 //
 // Each row of a Markdown table (header and body rows) is a section of its
-// own, inside its block: its marks sit beside the row. A table's own marks
-// (any section whose first line is a row) sit at its bottom edge instead, so
-// they never cover the header row's. Selecting across rows of one table, or
+// own, inside its block, and so is a table inside a quote or a list: their
+// marks sit beside the row, a table's at its bottom edge (its header row has
+// its own), so no mark covers another. Selecting across rows of one table, or
 // Shift on another row's mark (Shift+Enter from the keyboard), comments on
-// those rows' lines; from the header row down it is the table's.
+// those rows' lines; from a header row down the comment shows on its table.
+//
+// Rows are placed exactly (the code view's rule): the anchor is the rows'
+// full saved text or nothing, and the panel refuses lines that cannot be
+// stored whole or no longer hold that text. What a person chose stays what
+// they chose: a refresh moves it only with its exact text, found once, and
+// never widens it to the section it shows on.
 import "./file-comments.css";
 import {
   useCallback,
@@ -24,7 +30,9 @@ import {
   type ReactNode,
 } from "react";
 import { CircleCheck, MessageCircle, MessageSquarePlus, PencilLine, TriangleAlert } from "lucide-react";
+import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
+import { exactLinesPlacement } from "./codeLineComments";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
   SOURCE_BLOCK_SELECTOR,
@@ -47,10 +55,19 @@ import {
 import type { FileCommentMark } from "./useFileComments";
 
 /**
- * A rendered section with where it sits in the document. A table row also
- * names the section it is in (`parent`) and which of that section's tables.
+ * A rendered section with where it sits in the document. A table row, and a
+ * table inside a quote or a list, also name their section's key (`parent`)
+ * and which of its tables they belong to (`tableIndex`).
  */
-type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; parent?: string; table?: number };
+type MeasuredBlock = SourceBlock & {
+  key: string;
+  top: number;
+  height: number;
+  parent?: string;
+  tableIndex?: number;
+};
+
+type PlaceFocus = Extract<FileCommentFocus, { kind: "place" }>;
 
 /**
  * Selected words inside one section (a block, or one table row), or a
@@ -65,8 +82,14 @@ type PendingSelection = {
   rows?: { first: number; last: number };
 };
 
+/** A margin control: its section, where it is drawn, and whether at its section's bottom edge. */
+type GutterItem = { section: MeasuredBlock; top: number; edge?: "end" };
+
 export const SAVED_HIGHLIGHT = "lens-file-comment";
 export const PENDING_HIGHLIGHT = "lens-file-comment-pending";
+
+/** Space kept between two margin controls. */
+const CONTROL_GAP = 2;
 
 function sourceElement(node: Node, content: Element): Element | null {
   const element = node instanceof Element ? node : node.parentElement;
@@ -82,30 +105,50 @@ function rowElement(node: Node, section: Element): Element | null {
 }
 
 /** The section's source lines only, as the panel and placements take them. */
-function spanOf(block: SourceBlock): SourceBlock {
-  return block.row
-    ? { start: block.start, end: block.end, kind: block.kind, row: block.row }
-    : { start: block.start, end: block.end, kind: block.kind };
+function spanOf(section: SourceBlock): SourceBlock {
+  const span: SourceBlock = { start: section.start, end: section.end, kind: section.kind };
+  if (section.row) span.row = section.row;
+  if (section.inner) span.inner = true;
+  return span;
 }
 
-function sameSection(a: Pick<SourceBlock, "start" | "end" | "row">, b: Pick<SourceBlock, "start" | "end" | "row">): boolean {
-  return a.start === b.start && a.end === b.end && Boolean(a.row) === Boolean(b.row);
+type Shape = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
+
+function sameSection(a: Shape, b: Shape): boolean {
+  return a.start === b.start && a.end === b.end && Boolean(a.row) === Boolean(b.row) && Boolean(a.inner) === Boolean(b.inner);
 }
 
-/** The rendered element of a section (a row by its line, rows by the first, others by their span). */
-function sectionSelector(block: Pick<SourceBlock, "start" | "end" | "row">): string {
-  return block.row
-    ? `[${SOURCE_ROW_ATTRIBUTE}="${block.start}"]`
-    : `[${SOURCE_START_ATTRIBUTE}="${block.start}"][${SOURCE_END_ATTRIBUTE}="${block.end}"]`;
+/** The rendered element of a section (a row, or rows and tables inside a block, by their first row). */
+function sectionSelector(section: Shape): string {
+  return section.row || section.inner
+    ? `[${SOURCE_ROW_ATTRIBUTE}="${section.start}"]`
+    : `[${SOURCE_START_ATTRIBUTE}="${section.start}"][${SOURCE_END_ATTRIBUTE}="${section.end}"]`;
 }
 
 function sameLayout(a: readonly MeasuredBlock[], b: readonly MeasuredBlock[]): boolean {
-  return a.length === b.length && a.every((block, index) => {
+  return a.length === b.length && a.every((entry, index) => {
     const other = b[index];
-    return block.key === other.key && block.kind === other.kind && block.row === other.row
-      && block.parent === other.parent && block.table === other.table
-      && Math.abs(block.top - other.top) < 0.5 && Math.abs(block.height - other.height) < 0.5;
+    return entry.key === other.key && entry.kind === other.kind && entry.row === other.row && entry.inner === other.inner
+      && entry.parent === other.parent && entry.tableIndex === other.tableIndex
+      && Math.abs(entry.top - other.top) < 0.5 && Math.abs(entry.height - other.height) < 0.5;
   });
+}
+
+/**
+ * Where the exact lines of `placement` are in `lines` now: still where they
+ * were, else the one other place they are. Null when they are gone, appear
+ * more than once, or were never stored (no anchor): nothing to follow.
+ */
+function relocatedLines(lines: readonly string[], placement: CommentFilePlacement): { start: number; end: number } | null {
+  if (!placement.anchor) return null;
+  const target = placement.anchor.split("\n");
+  const at = (index: number) => target.every((text, offset) => lines[index + offset] === text);
+  if (at(placement.startLine - 1)) return { start: placement.startLine, end: placement.startLine + target.length - 1 };
+  const found: number[] = [];
+  for (let index = 0; index + target.length <= lines.length && found.length < 2; index += 1) {
+    if (at(index)) found.push(index);
+  }
+  return found.length === 1 ? { start: found[0] + 1, end: found[0] + target.length } : null;
 }
 
 export type FileCommentMarksProps = {
@@ -137,6 +180,9 @@ export function FileCommentMarks({
   const [layout, setLayout] = useState<readonly MeasuredBlock[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
+  const [hoveredTable, setHoveredTable] = useState<string | null>(null);
+  // A margin control's drawn height (0 until one is drawn, and without layout).
+  const [controlHeight, setControlHeight] = useState(0);
   const lines = useMemo(() => sourceLines(contents), [contents]);
 
   const measure = useCallback(() => {
@@ -150,19 +196,31 @@ export function FileCommentMarks({
       const rect = element.getBoundingClientRect();
       const key = blockKey(span);
       next.push({ ...span, key, top: rect.top - origin.top, height: rect.height });
-      // Its table rows, each one line inside it.
-      const tables = new Map<Element | null, number>();
+      // Its tables' rows, each one line inside it, table by table.
+      const tables = new Map<Element | null, MeasuredBlock[]>();
       const seen = new Set<number>();
       for (const row of element.querySelectorAll(SOURCE_ROW_SELECTOR)) {
         const line = readSourceRow(row);
         if (line === null || line < span.start || line > span.end || seen.has(line)) continue;
         seen.add(line);
         const table = row.closest("table");
-        if (!tables.has(table)) tables.set(table, tables.size);
+        const rows = tables.get(table) ?? [];
+        if (!tables.has(table)) tables.set(table, rows);
         const box = row.getBoundingClientRect();
-        next.push({
+        rows.push({
           start: line, end: line, kind: "table", row: row.closest("thead") ? "header" : "body",
-          key: `${key}/${line}`, top: box.top - origin.top, height: box.height, parent: key, table: tables.get(table),
+          key: `${key}/${line}`, top: box.top - origin.top, height: box.height, parent: key, tableIndex: tables.size - 1,
+        });
+      }
+      for (const rows of tables.values()) {
+        next.push(...rows);
+        const first = rows[0];
+        const last = rows[rows.length - 1];
+        // A table inside a quote or a list (not all of it) is a section of its own.
+        if (first.start === span.start && last.end === span.end) continue;
+        next.push({
+          start: first.start, end: last.end, kind: "table", inner: true, key: `${key}/table${first.tableIndex}`,
+          top: first.top, height: last.top + last.height - first.top, parent: key, tableIndex: first.tableIndex,
         });
       }
     }
@@ -181,8 +239,15 @@ export function FileCommentMarks({
     return () => observer.disconnect();
   }, [measure]);
 
+  // Controls never overlap: the margin learns a control's height once one is drawn.
+  useLayoutEffect(() => {
+    const sample = contentRef.current?.querySelector(".lens-file-comments-gutter > button");
+    const height = sample ? sample.getBoundingClientRect().height : 0;
+    if (Math.abs(height - controlHeight) > 0.5) setControlHeight(height);
+  });
+
   // A comment belongs to the section its text is in now (a table row when it
-  // starts on one).
+  // starts on one, a table inside a quote for a range from its header row).
   const byBlock = useMemo(() => {
     const groups = new Map<string, FileCommentMark[]>();
     for (const mark of marks) {
@@ -199,106 +264,148 @@ export function FileCommentMarks({
 
   /** Rows `first`..`last` of one table, when both are rows of the same table. */
   const rowsBetween = useCallback((first: number, last: number): MeasuredBlock[] | null => {
-    const from = layout.find((block) => block.row && block.start === Math.min(first, last));
-    const to = layout.find((block) => block.row && block.start === Math.max(first, last));
-    if (!from || !to || from.parent !== to.parent || from.table !== to.table) return null;
-    return layout.filter((block) => block.row && block.parent === from.parent && block.table === from.table
-      && block.start >= from.start && block.start <= to.start);
+    const from = layout.find((entry) => entry.row && entry.start === Math.min(first, last));
+    const to = layout.find((entry) => entry.row && entry.start === Math.max(first, last));
+    if (!from || !to || from.parent !== to.parent || from.tableIndex !== to.tableIndex) return null;
+    return layout.filter((entry) => entry.row && entry.parent === from.parent && entry.tableIndex === from.tableIndex
+      && entry.start >= from.start && entry.start <= to.start);
   }, [layout]);
 
-  // After the text changed, keep the open panel on the same block: follow
-  // its thread, else the section with the same lines' text.
+  /** A row's table as a section: the table inside its block, else the section it is. */
+  const tableOf = useCallback((row: MeasuredBlock): MeasuredBlock | null => (
+    layout.find((entry) => entry.inner && entry.parent === row.parent && entry.tableIndex === row.tableIndex)
+      ?? layout.find((entry) => entry.key === row.parent) ?? null
+  ), [layout]);
+
+  /** Where comments on rows `first`..`last` show: one row, the rows, or (from a header row) their table. */
+  const sectionForRows = useCallback((rows: readonly MeasuredBlock[]): SourceBlock | null => {
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (!first || !last) return null;
+    if (first === last) return spanOf(first);
+    if (first.row === "header") {
+      const table = tableOf(first);
+      return table ? spanOf(table) : null;
+    }
+    return { start: first.start, end: last.end, kind: "table", row: "body" };
+  }, [tableOf]);
+
+  /** The exact lines of rows: their full saved text, or no anchor when it cannot be stored whole. */
+  const rowsPlacement = useCallback(
+    (start: number, end: number) => exactLinesPlacement(lines, { start, end, kind: "table" }),
+    [lines],
+  );
+
+  /** The panel on a section: rows exactly, other sections as their block. */
+  const focusOn = useCallback((section: MeasuredBlock, threadAlias?: string): PlaceFocus => {
+    const span = spanOf(section);
+    return section.row
+      ? { kind: "place", path, block: span, blocks, placement: rowsPlacement(span.start, span.end), exact: true, rendered: true, threadAlias }
+      : { kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias };
+  }, [blocks, lines, path, rowsPlacement]);
+
+  // After the text changed, keep the open panel on the same thing: the thread
+  // it was opened on, the exact rows a person chose (moved only with their
+  // text, else kept for the panel to ask again), else the section with the
+  // same lines' text.
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
     const current = focusRef.current;
     if (!current || current.path !== path || !layout.length) return;
+    const locate = (alias: string) => marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
     if (current.kind === "thread") {
       // Another view (the change log) asked for a thread: open its section.
-      const location = marks.find((mark) => mark.thread.alias === current.threadAlias)?.thread.location;
+      const location = locate(current.threadAlias);
       const home = location ? threadHome(layout, location) : null;
-      if (!home) return;
-      const span = spanOf(home);
-      onFocus({
-        kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias: current.threadAlias,
-      });
+      if (home) onFocus(focusOn(home, current.threadAlias));
       return;
     }
     if (current.kind !== "place") return;
-    // Adjacent rows are no one section: they are there while both ends are rows of one table.
-    const rowRange = Boolean(current.block.row) && current.block.start !== current.block.end;
-    const sameSpan: SourceBlock | undefined = rowRange
-      ? (rowsBetween(current.block.start, current.block.end) ? current.block : undefined)
-      : layout.find((block) => sameSection(block, current.block));
     const sameBlocks = current.blocks.length === blocks.length
-      && current.blocks.every((block, index) => sameSection(block, blocks[index]));
-    if (sameSpan && sameBlocks) return;
-    const thread = current.threadAlias
-      ? marks.find((mark) => mark.thread.alias === current.threadAlias)?.thread.location
-      : null;
-    const home = thread
-      ? threadHome(layout, thread)
-      : layout.find((block) => blockPlacement(lines, block).anchor === current.placement.anchor) ?? sameSpan;
-    if (!home) return;
-    const placement = current.placement.quote ? current.placement : blockPlacement(lines, home);
-    // A rendered block's placement, no longer the code view's exact lines.
-    const { exact: _exact, ...rest } = current;
-    onFocus({ ...rest, block: spanOf(home), blocks, placement });
-  }, [blocks, layout, lines, marks, onFocus, path, rowsBetween]);
-
-  const open = (block: MeasuredBlock, threadAlias?: string) => {
-    const span = spanOf(block);
-    onFocus({ kind: "place", path, block: span, blocks, placement: blockPlacement(lines, span), threadAlias });
-  };
-
-  /**
-   * Comment on rows `first`..`last` of one table (their lines). From the
-   * header row down the comment is the table's (its section's), so the panel
-   * opens there; otherwise on the rows.
-   */
-  const openRows = (first: number, last: number) => {
-    const rows = rowsBetween(first, last);
-    if (!rows?.length) return;
-    const top = rows[0];
-    const bottom = rows[rows.length - 1];
-    if (top === bottom) {
-      open(top);
+      && current.blocks.every((entry, index) => sameSection(entry, blocks[index]));
+    const thread = current.threadAlias ? locate(current.threadAlias) : null;
+    if (current.exact && !thread) {
+      const rendered = current.rendered === true;
+      const at = relocatedLines(lines, current.placement);
+      const rows = at ? rowsBetween(at.start, at.end) : null;
+      const onRows = rows?.length && rows[0].start === at?.start && rows[rows.length - 1].end === at?.end;
+      if (!rendered && !onRows) {
+        // The code view's exact lines that are not table rows: a rendered block's placement.
+        const home = layout.find((entry) => !entry.row && sameSection(entry, current.block))
+          ?? layout.find((entry) => !entry.row && blockPlacement(lines, entry).anchor === current.placement.anchor);
+        if (!home) return;
+        const { exact: _exact, ...rest } = current;
+        onFocus({ ...rest, block: spanOf(home), blocks, placement: blockPlacement(lines, home) });
+        return;
+      }
+      // Lines a person chose: kept as chosen, moved only with their exact text found once.
+      const section = onRows && rows ? sectionForRows(rows) : null;
+      const placement = at && at.start !== current.placement.startLine
+        ? { ...current.placement, startLine: at.start, endLine: at.end }
+        : current.placement;
+      const nextBlock = section ?? current.block;
+      if (rendered && sameBlocks && placement === current.placement && sameSection(nextBlock, current.block)) return;
+      onFocus({ ...current, rendered: true, block: nextBlock, blocks, placement });
       return;
     }
-    const placement = blockPlacement(lines, { start: top.start, end: bottom.end, kind: "table" });
-    const owner = top.row === "header" ? layout.find((block) => block.key === top.parent) : null;
-    const block: SourceBlock = owner ? spanOf(owner) : { start: top.start, end: bottom.end, kind: "table", row: "body" };
-    onFocus({ kind: "place", path, block, blocks, placement });
+    const sameSpan = layout.find((entry) => sameSection(entry, current.block));
+    if (sameSpan && sameBlocks) return;
+    const home = thread
+      ? threadHome(layout, thread)
+      : layout.find((entry) => !entry.row && blockPlacement(lines, entry).anchor === current.placement.anchor) ?? sameSpan;
+    if (!home) return;
+    const next = focusOn(home, current.threadAlias);
+    const placement = current.placement.quote ? current.placement : next.placement;
+    const { exact: _exact, rendered: _rendered, ...rest } = current;
+    onFocus({ ...rest, ...(next.exact ? { exact: true, rendered: true } : {}), block: next.block, blocks, placement });
+  }, [blocks, focusOn, layout, lines, marks, onFocus, path, rowsBetween, sectionForRows]);
+
+  const open = (section: MeasuredBlock, threadAlias?: string) => onFocus(focusOn(section, threadAlias));
+
+  /** Comment on rows `first`..`last` of one table: their exact lines, shown where such a comment shows. */
+  const openRows = (first: number, last: number) => {
+    const rows = rowsBetween(first, last);
+    const section = rows ? sectionForRows(rows) : null;
+    if (!rows?.length || !section) return;
+    if (rows.length === 1) {
+      open(rows[0]);
+      return;
+    }
+    const placement = rowsPlacement(rows[0].start, rows[rows.length - 1].end);
+    onFocus({ kind: "place", path, block: section, blocks, placement, exact: true, rendered: true });
   };
 
   /** A row's mark or add mark: Shift extends the rows being commented on to it. */
-  const choose = (block: MeasuredBlock, shift: boolean, threadAlias?: string) => {
-    const chosen = focus?.kind === "place" && focus.path === path && !focus.exact ? focus.placement : null;
-    const from = shift && block.row && chosen && rowsBetween(chosen.startLine, chosen.endLine) ? chosen : null;
-    if (from && rowsBetween(from.startLine, block.start)) {
-      openRows(Math.min(from.startLine, block.start), Math.max(from.endLine, block.end));
+  const choose = (section: MeasuredBlock, shift: boolean, threadAlias?: string) => {
+    const placed = focus?.kind === "place" && focus.path === path && (!focus.exact || focus.rendered) ? focus.placement : null;
+    const from = shift && section.row && placed && rowsBetween(placed.startLine, placed.endLine) ? placed : null;
+    if (from && rowsBetween(from.startLine, section.start)) {
+      openRows(Math.min(from.startLine, section.start), Math.max(from.endLine, section.end));
       return;
     }
-    open(block, threadAlias);
+    open(section, threadAlias);
   };
 
   // Highlighted words stay highlighted: every open, located comment with a
   // quote, plus the words of a highlight being written. Painted with the
   // Custom Highlight API, so the document's elements never change.
-  const highlighted = useRef<{ range: Range; block: MeasuredBlock; alias: string }[]>([]);
+  const highlighted = useRef<{ range: Range; section: MeasuredBlock; alias: string }[]>([]);
   useEffect(() => {
     const content = contentRef.current;
     if (!content) return;
-    const elementFor = (block: SourceBlock) =>
-      content.querySelector(sectionSelector(block));
-    const found: { range: Range; block: MeasuredBlock; alias: string }[] = [];
+    const elementFor = (section: Shape) => {
+      const found = content.querySelector(sectionSelector(section));
+      return section.inner ? found?.closest("table") ?? null : found;
+    };
+    const found: { range: Range; section: MeasuredBlock; alias: string }[] = [];
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location?.quote || location.path !== path || location.state === "drifted" || mark.thread.state !== "open") continue;
       const home = threadHome(layout, location);
       const element = home ? elementFor(home) : null;
       const range = element ? findTextRange(element, location.quote) : null;
-      if (home && range) found.push({ range, block: home, alias: mark.thread.alias });
+      if (home && range) found.push({ range, section: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
     const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
@@ -319,7 +426,8 @@ export function FileCommentMarks({
       shown.current = null;
       return;
     }
-    const key = `${focus.block.row ? "row:" : ""}${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
+    const kind = focus.block.row ? "row:" : focus.block.inner ? "table:" : "";
+    const key = `${kind}${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
     if (key === shown.current) return;
     shown.current = key;
     const selector = sectionSelector(focus.block);
@@ -381,6 +489,11 @@ export function FileCommentMarks({
     if (!selection) return;
     if (selection.rows) {
       openRows(selection.rows.first, selection.rows.last);
+    } else if (selection.block.row) {
+      // Words in one row: the row's exact line, with the words.
+      const quoted = selectionPlacement(lines, selection.block, selection.text).quote;
+      const placement = { ...rowsPlacement(selection.block.start, selection.block.end), ...(quoted ? { quote: quoted } : {}) };
+      onFocus({ kind: "place", path, block: selection.block, blocks, placement, exact: true, rendered: true });
     } else {
       onFocus({
         kind: "place", path, block: selection.block, blocks,
@@ -405,62 +518,84 @@ export function FileCommentMarks({
         return false;
       }
     });
-    if (hit) open(hit.block, hit.alias);
+    if (hit) open(hit.section, hit.alias);
   };
+
+  // The margin, in reading order: each section, then its tables' rows, each
+  // table's own marks after its rows at its bottom edge (a quarter above it),
+  // any section whose first line is a row last, at its bottom edge too. A control
+  // that would overlap the one above it moves down just clear of it.
+  const items = useMemo<GutterItem[]>(() => {
+    const inside = new Map<string, MeasuredBlock[]>();
+    for (const entry of layout) {
+      if (entry.parent) inside.set(entry.parent, [...(inside.get(entry.parent) ?? []), entry]);
+    }
+    const edgeOf = (section: MeasuredBlock) => section.top + section.height - controlHeight / 4;
+    const out: GutterItem[] = [];
+    for (const entry of layout) {
+      if (entry.parent) continue;
+      const parts = inside.get(entry.key) ?? [];
+      const atEnd = parts.some((part) => part.row && part.start === entry.start);
+      if (!atEnd) out.push({ section: entry, top: entry.top });
+      for (const part of parts) {
+        out.push(part.inner ? { section: part, top: edgeOf(part), edge: "end" } : { section: part, top: part.top });
+      }
+      if (atEnd) out.push({ section: entry, top: edgeOf(entry), edge: "end" });
+    }
+    if (controlHeight > 0) {
+      let floor = -Infinity;
+      for (const item of [...out].sort((a, b) => a.top - b.top)) {
+        item.top = Math.max(item.top, floor);
+        floor = item.top + controlHeight + CONTROL_GAP;
+      }
+    }
+    return out;
+  }, [controlHeight, layout]);
 
   const track = (event: ReactPointerEvent<HTMLDivElement>) => {
     const content = contentRef.current;
     if (!content) return;
+    // On a margin control: keep what shows it.
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".lens-file-comments-gutter button")) return;
     const y = event.clientY - content.getBoundingClientRect().top;
-    const over = (block: MeasuredBlock) => y >= block.top && y < block.top + Math.max(block.height, 1);
-    const under = layout.find((block) => !block.row && over(block));
-    const row = under ? layout.find((block) => block.parent === under.key && over(block)) : undefined;
+    // A section reaches down to its own control at its bottom edge.
+    const reach = new Map(items.filter((item) => item.edge).map((item) => [item.section.key, item.top + controlHeight]));
+    const over = (section: MeasuredBlock) => y >= section.top
+      && y < Math.max(section.top + Math.max(section.height, 1), reach.get(section.key) ?? -Infinity);
+    const under = layout.find((entry) => !entry.parent && over(entry));
+    const row = under ? layout.find((entry) => entry.parent === under.key && entry.row && over(entry)) : undefined;
+    const table = under ? layout.find((entry) => entry.parent === under.key && entry.inner && over(entry)) : undefined;
     setHovered(under?.key ?? null);
     setHoveredRow(row?.key ?? null);
+    setHoveredTable(table?.key ?? null);
   };
 
   const placed = focus?.kind === "place" && focus.path === path ? focus : null;
   // The section the panel is open on (its marks show as active).
-  const active = placed ? layout.find((block) => sameSection(block, placed.block)) ?? null : null;
+  const active = placed ? layout.find((entry) => sameSection(entry, placed.block)) ?? null : null;
   // What is highlighted: the open thread's lines, else the lines being
-  // commented on, as rows when they are rows (not all of a table), else the
-  // section the panel is open on.
+  // commented on, as rows when they are rows (not all of their table), else
+  // the section the panel is open on.
   const wash = ((): { top: number; height: number } | null => {
     if (!placed) return null;
     const location = placed.threadAlias
       ? marks.find((mark) => mark.thread.alias === placed.threadAlias)?.thread.location
       : null;
     const chosen = location && location.path === path ? location : placed.placement;
-    const first = layout.find((block) => block.row && block.start === chosen.startLine);
+    const first = layout.find((entry) => entry.row && entry.start === chosen.startLine);
     if (first) {
-      const rows = layout.filter((block) => block.row && block.parent === first.parent && block.table === first.table
-        && block.start >= first.start && block.start <= chosen.endLine);
-      const owner = layout.find((block) => block.key === first.parent);
-      const whole = owner && chosen.startLine === owner.start && chosen.endLine >= owner.end;
+      const rows = layout.filter((entry) => entry.row && entry.parent === first.parent && entry.tableIndex === first.tableIndex
+        && entry.start >= first.start && entry.start <= chosen.endLine);
+      const table = tableOf(first);
       const last = rows[rows.length - 1] ?? first;
-      if (!whole) return { top: first.top, height: last.top + last.height - first.top };
+      if (table && chosen.startLine === table.start && chosen.endLine >= table.end) {
+        return { top: table.top, height: table.height };
+      }
+      return { top: first.top, height: last.top + last.height - first.top };
     }
     return active ? { top: active.top, height: active.height } : null;
   })();
-
-  // The margin, in reading order: each section, then its rows. A table's own
-  // marks (its first line is a row) come after its rows, at its bottom edge.
-  const items = useMemo(() => {
-    const rowsOf = new Map<string, MeasuredBlock[]>();
-    for (const entry of layout) {
-      if (entry.parent) rowsOf.set(entry.parent, [...(rowsOf.get(entry.parent) ?? []), entry]);
-    }
-    const out: { block: MeasuredBlock; top: number; edge?: "end" }[] = [];
-    for (const entry of layout) {
-      if (entry.row) continue;
-      const rows = rowsOf.get(entry.key) ?? [];
-      const atEnd = rows.some((row) => row.start === entry.start);
-      if (!atEnd) out.push({ block: entry, top: entry.top });
-      for (const row of rows) out.push({ block: row, top: row.top });
-      if (atEnd) out.push({ block: entry, top: entry.top + entry.height, edge: "end" });
-    }
-    return out;
-  }, [layout]);
 
   const selectedLabel = selection?.rows ? "Comment on the selected rows" : "Comment on the selected words";
 
@@ -471,6 +606,7 @@ export function FileCommentMarks({
       onPointerLeave={() => {
         setHovered(null);
         setHoveredRow(null);
+        setHoveredTable(null);
       }}
       onPointerUp={() => window.setTimeout(readSelection, 0)}
       onKeyUp={(event) => {
@@ -508,42 +644,42 @@ export function FileCommentMarks({
           />
         ) : null}
         <div className="lens-file-comments-gutter" role="group" aria-label="Comments in the margin">
-          {items.map(({ block, top, edge }) => {
-            const threads = byBlock.get(block.key);
+          {items.map(({ section, top, edge }) => {
+            const threads = byBlock.get(section.key);
             const style = { top } as CSSProperties;
             // Shift-click on a row would also extend the document's text selection.
             const keepSelection = (event: ReactMouseEvent) => {
-              if (event.shiftKey && block.row) event.preventDefault();
+              if (event.shiftKey && section.row) event.preventDefault();
             };
             if (threads?.length) {
               return (
                 <BlockMark
-                  key={block.key}
-                  block={block}
+                  key={section.key}
+                  section={section}
                   threads={threads}
-                  active={active?.key === block.key}
+                  active={active?.key === section.key}
                   edge={edge}
                   style={style}
                   onMouseDown={keepSelection}
-                  onOpen={(shift) => choose(block, shift, firstOpen(threads))}
+                  onOpen={(shift) => choose(section, shift, firstOpen(threads))}
                 />
               );
             }
             if (readOnly) return null;
-            const label = `Comment on this ${sectionName(block)} (${lineLabel(block.start, block.end)})`;
-            const shown = block.row ? hoveredRow === block.key : hovered === block.key;
+            const label = `Comment on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`;
+            const hover = section.row ? hoveredRow : section.inner ? hoveredTable : hovered;
             return (
               <button
-                key={block.key}
+                key={section.key}
                 type="button"
                 className="lens-file-comment-add"
-                data-visible={shown || active?.key === block.key ? "true" : "false"}
+                data-visible={hover === section.key || active?.key === section.key ? "true" : "false"}
                 data-edge={edge}
                 style={style}
                 aria-label={label}
                 title={label}
                 onMouseDown={keepSelection}
-                onClick={(event) => choose(block, event.shiftKey)}
+                onClick={(event) => choose(section, event.shiftKey)}
               >
                 <MessageSquarePlus aria-hidden="true" />
               </button>
@@ -560,7 +696,7 @@ function firstOpen(threads: readonly FileCommentMark[]): string | undefined {
 }
 
 function BlockMark({
-  block,
+  section,
   threads,
   active,
   edge,
@@ -568,10 +704,10 @@ function BlockMark({
   onMouseDown,
   onOpen,
 }: {
-  block: MeasuredBlock;
+  section: MeasuredBlock;
   threads: readonly FileCommentMark[];
   active: boolean;
-  /** Drawn at the section's bottom edge (its first line is a table row with marks of its own). */
+  /** Drawn at the section's bottom edge (a table: its first line is a row with marks of its own). */
   edge?: "end";
   style: CSSProperties;
   onMouseDown: (event: ReactMouseEvent) => void;
@@ -590,7 +726,7 @@ function BlockMark({
   const fromAgent = latest?.author.kind === "agent" || latest?.author.kind === "reply_door";
   const count = shown.length;
   const label = [
-    `${count} ${count === 1 ? "comment" : "comments"} on this ${sectionName(block)} (${lineLabel(block.start, block.end)})`,
+    `${count} ${count === 1 ? "comment" : "comments"} on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`,
   ];
   if (!openThreads.length) label.push("resolved");
   if (drift === "drifted") label.push("its text changed or is gone");

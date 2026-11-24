@@ -38,9 +38,14 @@ git. Every folder is made under tmp_path.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
+import shutil
 import signal
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -743,3 +748,280 @@ def test_a_queue_write_failure_is_not_queued_and_the_page_stands(tmp_path: Path)
     assert nh.capture_pending(home, runner=runner) == []
     after = survivors(home)
     assert (after["main"], after["lock"], after["saves"]) == (tip, None, [])
+
+
+# --- Bob's hold at bab92b80 -----------------------------------------------------------------------
+
+
+def _offline(home: Path) -> Any:
+    return nh.GitRunner(home, path_env="")
+
+
+# group 1: the base names this repository, and an offline base is one proved page receipt
+
+
+@pytest.mark.parametrize("replacement", ["copy", "copy_then_drain"])
+def test_a_base_from_a_repository_that_was_replaced_by_a_copy_proves_nothing(tmp_path: Path, replacement: str) -> None:
+    home, runner = enrolled_home(tmp_path)
+    base = nh.save_base(home, PAGE, runner=runner)
+    (home / fx.GIT_DIR).rename(tmp_path / "original-git")
+    shutil.copytree(tmp_path / "original-git", home / fx.GIT_DIR, symlinks=True)
+    assert nh.save_base(home, PAGE, runner=runner).repository != base.repository, "another folder: another identity"
+    tip = fx.branch_tip(home)
+    if replacement == "copy":
+        outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-copy", runner, base=base)
+    else:
+        lock = fx.hold_index_lock(home)
+        outcome = host_save(home, PAGE, "# Plan A\n\nsaved\n", "act-copy", runner, base=base)
+        lock.unlink()
+        [outcome] = nh.capture_pending(home, runner=runner)
+    assert outcome.state == "pending" and "order unproved" in outcome.reason, outcome
+    assert fx.branch_tip(home) == tip and save_lines(home) == []
+
+
+def test_an_offline_base_is_one_proved_receipt_of_that_page(tmp_path: Path) -> None:
+    home, runner = enrolled_home(tmp_path)
+    baseline = fx.branch_tip(home)
+    fx.outside_commit(home, PAGE, "# Plan A\n\ncommitted outside Lens\n")
+    assert host_save(home, "docs/b.md", "# Doc B\n\nsaved in Lens\n", "act-b", runner).state == "recorded"
+    offline = nh.save_base(home, PAGE, runner=_offline(home))
+    assert (offline.source, offline.tip) == ("ledger", baseline), "the page's own last receipt, not the newest commit"
+    assert offline.entry == ("100644", fx.blob_id_at(home, baseline, PAGE)), "the entry at that very tip"
+    b_base = nh.save_base(home, "docs/b.md", runner=_offline(home))
+    assert b_base.tip == save_lines(home)[-1]["commit"] and b_base.entry[1] == save_lines(home)[-1]["blob"]
+    # the start of the traversal never moves past the unaccounted same-page commit
+    outcome = host_save(home, PAGE, "# Plan A\n\nsaved offline\n", "act-offline", runner, base=offline)
+    assert outcome.state == "pending" and "order unproved" in outcome.reason
+
+
+def test_an_offline_base_for_a_page_lens_never_recorded(tmp_path: Path) -> None:
+    home, runner = enrolled_home(tmp_path)
+    baseline = fx.branch_tip(home)
+    offline = nh.save_base(home, "docs/new-page.md", runner=_offline(home))
+    assert (offline.source, offline.tip, offline.entry) == ("ledger", baseline, None), "absent at the baseline"
+    outcome = host_save(home, "docs/new-page.md", "# New\n", "act-new", runner, base=offline)
+    assert outcome.state == "recorded" and fx.parent_of(home, outcome.commit) == baseline
+    fresh = fx.make_home(tmp_path / "fresh")
+    assert nh.set_up_new(fresh, runner=nh.GitRunner(fresh)).status == "set_up"
+    assert nh.save_base(fresh, PAGE, runner=_offline(fresh)).source == "none", "no receipt, no proof"
+
+
+# group 2: admission is atomic; the queue is bounded; durability is reported as it is
+
+
+def _together(monkeypatch: pytest.MonkeyPatch, parties: int) -> None:
+    """Every caller passes its own checks, then they all queue at once."""
+    barrier = threading.Barrier(parties)
+    original = nh._admit
+
+    def together(*args: Any, **kwargs: Any) -> Any:
+        try:
+            barrier.wait(timeout=5)
+        except threading.BrokenBarrierError:
+            pass
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nh, "_admit", together)
+
+
+@pytest.mark.parametrize("same", ["page_and_payload", "payload_only_differs", "page_differs"])
+def test_one_action_id_is_admitted_once_whoever_arrives_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same: str
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    plan = {
+        "page_and_payload": [(PAGE, "# one save\n"), (PAGE, "# one save\n")],
+        "payload_only_differs": [(PAGE, "# first\n"), (PAGE, "# second\n")],
+        "page_differs": [(PAGE, "# one save\n"), ("docs/b.md", "# one save\n")],
+    }[same]
+    bases = [nh.save_base(home, rel, runner=runner) for rel, _text in plan]
+    _together(monkeypatch, 2)
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = list(pool.map(
+            lambda job: nh.capture_save(home, job[0][0], job[0][1].encode(), action_id="act-shared",
+                                        saved_at_ms=SAVED_AT, writer=nh.Writer("local_user"), base=job[1],
+                                        runner=nh.GitRunner(home)),
+            zip(plan, bases),
+        ))
+    nh.capture_pending(home, runner=runner)
+    claims = [line for line in save_lines(home) if line["action_id"] == "act-shared"]
+    assert len(claims) == 1, (outcomes, claims)
+    states = sorted(o.state for o in outcomes)
+    if same == "page_and_payload":
+        assert "not_queued" not in states, "an identical retry is the same save"
+    else:
+        assert states.count("not_queued") == 1 and "different save" in next(
+            o.reason for o in outcomes if o.state == "not_queued")
+    assert len(names(home, "queue")) == 0
+
+
+def _fill_queue(home: Path, count: int, body: bytes = b"x\n") -> None:
+    """Valid entries written straight into the queue, as if earlier saves were waiting."""
+    queue = home / fx.GIT_DIR / "lens" / "queue"
+    queue.mkdir(exist_ok=True)
+    base = nh.save_base(home, PAGE, runner=nh.GitRunner(home))
+    for n in range(1, count + 1):
+        header = {"action_id": f"act-fill-{n}", "path": PAGE, "sha256": sha(body), "saved_at_ms": SAVED_AT,
+                  "writer": {"kind": "local_user", "claim": None}, "source": "save", "seq": n,
+                  "base": {"repository": base.repository, "checkout": base.checkout, "eligible": True,
+                           "tip": base.tip, "entry": list(base.entry), "queued": [], "source": "git", "reason": None}}
+        (queue / f"{n:08d}.entry").write_bytes(json.dumps(header).encode() + b"\n" + body)
+
+
+def test_the_queue_admits_the_256th_entry_and_refuses_the_257th(tmp_path: Path) -> None:
+    home, _runner = enrolled_home(tmp_path)
+    offline = _offline(home)
+    _fill_queue(home, 255)
+    assert host_save(home, PAGE, "# number 256\n", "act-256", offline).state == "pending"
+    refused = host_save(home, PAGE, "# number 257\n", "act-257", offline)
+    assert refused.state == "not_queued" and "full" in refused.reason
+    assert len(names(home, "queue")) == 256
+
+
+def test_concurrent_arrivals_at_the_last_place_admit_exactly_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, _runner = enrolled_home(tmp_path)
+    _fill_queue(home, 255)
+    pages = [f"docs/late-{n}.md" for n in range(4)]
+    bases = {rel: nh.save_base(home, rel, runner=_offline(home)) for rel in pages}
+    _together(monkeypatch, len(pages))
+    with ThreadPoolExecutor(len(pages)) as pool:
+        outcomes = list(pool.map(lambda rel: host_save(home, rel, f"# {rel}\n", f"act-{rel}", _offline(home),
+                                                       base=bases[rel]), pages))
+    assert sorted(o.state for o in outcomes) == ["not_queued"] * 3 + ["pending"], outcomes
+    assert len(names(home, "queue")) == 256
+
+
+def test_the_queue_admits_up_to_64_mib_and_refuses_one_byte_more(tmp_path: Path) -> None:
+    home, _runner = enrolled_home(tmp_path)
+    offline = _offline(home)
+    big = b"a" * (2 * 1024 * 1024 - 4096)
+    _fill_queue(home, 31, big)
+    queue = home / fx.GIT_DIR / "lens" / "queue"
+    used = sum(p.stat().st_size for p in queue.iterdir())
+    probe = host_save(home, PAGE, "", "act-probe", offline)  # measures one entry's header
+    assert probe.state == "pending"
+    header_size = (queue / max(names(home, "queue"))).stat().st_size
+    (queue / max(names(home, "queue"))).unlink()
+    room = nh.MAX_QUEUE_BYTES - used - header_size
+    exact = host_save(home, PAGE, b"b" * room, "act-exact", offline)
+    assert exact.state == "pending", exact.reason
+    assert sum(p.stat().st_size for p in queue.iterdir()) == nh.MAX_QUEUE_BYTES
+    over = host_save(home, PAGE, b"c", "act-over", offline)
+    assert over.state == "not_queued" and "full" in over.reason
+
+
+def test_save_base_reads_only_bounded_queue_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, _runner = enrolled_home(tmp_path)
+    offline = _offline(home)
+    assert host_save(home, PAGE, "# queued\n", "act-q", offline).state == "pending"
+
+    def no_bodies(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("save_base read whole queue entries")
+
+    monkeypatch.setattr(nh, "_read_entries", no_bodies)
+    base = nh.save_base(home, PAGE, runner=nh.GitRunner(home))
+    assert [(a, d) for a, _s, d in base.queued] == [("act-q", sha("# queued\n"))]
+
+
+def _failing_fsync(monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+    sync = os.fsync
+
+    def fail(fd: int) -> None:
+        if os.readlink(f"/proc/self/fd/{fd}").endswith(suffix):
+            raise OSError(errno.EIO, "injected sync failure")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail)
+
+
+def test_a_visible_entry_whose_sync_failed_is_reported_as_queued_not_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, runner = enrolled_home(tmp_path)
+    with monkeypatch.context() as m:
+        _failing_fsync(m, "/lens/queue")
+        first = host_save(home, PAGE, "# Plan A\n\nqueued, not synced\n", "act-sync", _offline(home))
+    assert first.state == "pending" and "could not be synced" in first.reason, first
+    assert len(names(home, "queue")) == 1, "the entry is visible"
+    [later] = nh.capture_pending(home, runner=runner)
+    assert later.state == "recorded"
+
+
+def test_a_failure_before_the_entry_is_visible_is_not_queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, runner = enrolled_home(tmp_path)
+    with monkeypatch.context() as m:
+        _failing_fsync(m, ".tmp")
+        refused = host_save(home, PAGE, "# Plan A\n\nnever queued\n", "act-tmp", runner)
+    assert refused.state == "not_queued" and "could not be queued" in refused.reason
+    assert names(home, "queue") == [] and names(home, "tmp") == []
+    assert nh.capture_pending(home, runner=runner) == []
+
+
+# group 3: a receipt is the whole line, synced; partial and unknown stay report-only
+
+
+def _torn_ledger_write(monkeypatch: pytest.MonkeyPatch, keep: int) -> None:
+    write = os.write
+
+    def torn(fd: int, data: Any) -> int:
+        if os.readlink(f"/proc/self/fd/{fd}").endswith("/lens/ledger.jsonl"):
+            write(fd, bytes(data)[:keep])
+            raise OSError(errno.EIO, "the disk failed mid-write")
+        return write(fd, data)
+
+    monkeypatch.setattr(os, "write", torn)
+
+
+@pytest.mark.parametrize("keep", [1, 40, "all_but_newline"])
+def test_a_torn_receipt_is_partial_and_never_swallows_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: Any
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    ledger = home / fx.GIT_DIR / "lens" / "ledger.jsonl"
+    with monkeypatch.context() as m:
+        if keep == "all_but_newline":
+            write = os.write
+
+            def no_newline(fd: int, data: Any) -> int:
+                if os.readlink(f"/proc/self/fd/{fd}").endswith("/lens/ledger.jsonl"):
+                    write(fd, bytes(data).rstrip(b"\n"))
+                    raise OSError(errno.EIO, "the disk failed before the newline")
+                return write(fd, data)
+
+            m.setattr(os, "write", no_newline)
+        else:
+            _torn_ledger_write(m, keep)
+        first = host_save(home, PAGE, "# Plan A\n\ntorn receipt\n", "act-torn", runner)
+    assert first.state == "partial", first
+    left = survivors(home)
+    assert len(left["evidence"]) == 1 and len(left["queue"]) == 1 and left["saves"] == []
+    assert not ledger.read_bytes().endswith(b"\n"), "the torn line is still there"
+    second = host_save(home, "docs/b.md", "# Doc B\n\nthe next receipt\n", "act-next", runner)
+    assert second.state == "recorded", second
+    assert [line["action_id"] for line in save_lines(home)] == (
+        ["act-torn", "act-next"] if keep == "all_but_newline" else ["act-next"]
+    ), "the next receipt is its own whole line"
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"], "report-only"
+    assert host_save(home, PAGE, "# Plan A\n\ntorn receipt\n", "act-torn", runner).state == "partial"
+    assert host_save(home, "docs/b.md", "# Doc B\n\nthe next receipt\n", "act-next", runner) == second
+    assert len(survivors(home)["evidence"]) == 1, "the evidence of the torn close is kept"
+
+
+def test_a_receipt_whose_sync_failed_stays_partial_after_the_disk_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, runner = enrolled_home(tmp_path)
+    with monkeypatch.context() as m:
+        _failing_fsync(m, "/lens/ledger.jsonl")
+        first = host_save(home, PAGE, "# Plan A\n\nunsynced receipt\n", "act-unsynced", runner)
+        assert first.state == "partial"
+        assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"]
+    for _again in range(2):  # the disk works again: still report-only, never upgraded
+        assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["partial"]
+        assert host_save(home, PAGE, "# Plan A\n\nunsynced receipt\n", "act-unsynced", runner).state == "partial"
+    left = survivors(home)
+    assert len(left["evidence"]) == 1 and len(left["queue"]) == 1
+    other = host_save(home, "docs/b.md", "# Doc B\n\nlater\n", "act-later", runner, base=nh.save_base(home, "docs/b.md", runner=runner))
+    assert other.state == "recorded"
+    blocked = host_save(home, PAGE, "# Plan A\n\nnewer\n", "act-newer", runner)
+    assert blocked.state == "pending" and "order unproved" in blocked.reason, (
+        "an unconfirmed receipt proves no predecessor"
+    )
